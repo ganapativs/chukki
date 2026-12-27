@@ -91,6 +91,7 @@ extension CanvasView {
         // 840: each of the 3 columns gets 242 points, room for the longest row ("New Incognito Window" and
         // its cap) without a cut. Height: the list's own.
         let sheetW = min(840, max(360, bounds.width - 48))
+        let hkPrefix = (Settings.shared.withCommand || isVoiceOverEnabledCached()) ? "⌃⌥⌘" : "⌃⌥"
         let modalItems: [(String, String)] = [
             ("Switcher", "⌘K"),
             ("Split / Private", "⌥↩"),
@@ -98,9 +99,9 @@ extension CanvasView {
             ("Close Selected / Row", "⌘⌫"),
             ("Jump Browser (Launcher)", "⌘1–7"),
             ("Confirm Close", "⌘↩"),
-            ("Linked Scroll (Split)", "⌃⌥⇧L"),
-            ("Reload Both (Split)", "⌃⌥⇧R"),
-            ("Filter Lenses", "⌃⌥\\"),
+            ("Linked Scroll (Split)", "\(hkPrefix)⇧L"),
+            ("Reload Both (Split)", "\(hkPrefix)⇧R"),
+            ("Filter Lenses", "\(hkPrefix)\\"),
         ]
         let list = NSHostingView(
             rootView: VStack(alignment: .leading, spacing: 18) {

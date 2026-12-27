@@ -235,16 +235,18 @@ final class WipeCompareOverlay: NSView {
         leftLayer.contentsRect = leftContentsRect
         rightLayer.contents = rightContents
         rightLayer.contentsRect = rightContentsRect
-        leftLabel.stringValue = leftTitle
-        rightLabel.stringValue = rightTitle
-        layoutLabels()
+        if leftLabel.stringValue != leftTitle || rightLabel.stringValue != rightTitle {
+            leftLabel.stringValue = leftTitle
+            rightLabel.stringValue = rightTitle
+            layoutLabels()
+        }
     }
 
     func restyle(_ theme: Theme) {
         let light = theme.light
         let ink = theme.ink
         let accent = Tokens.accent.cgColor
-        let bg = solidMaterials ? Tokens.solid(light: light) : (light ? hex(0xFAFAF8, 0.94) : hex(0x1C1C1F, 0.92))
+        let bg = Tokens.hudFill(light: light)
         let border = ink.withAlphaComponent(highContrast ? 0.5 : (light ? 0.14 : 0.18)).cgColor
 
         layer?.backgroundColor = theme.base.cgColor
@@ -383,11 +385,33 @@ final class WipeCompareOverlay: NSView {
         }
         let targetX = (bounds.width * clamped).rounded()
         let prevX = leftMask.frame.width
+        let prevMaskPosX = leftMask.position.x
+        let prevLinePosX = dividerLine.position.x
+        let prevShadowPosX = edgeShadow.position.x
+        let prevHandlePosX = handle.layer?.position.x ?? handle.frame.origin.x
         layoutCurtain()
-        let anim = Tokens.spring("bounds.size.width", Tokens.snapRelease)
-        anim.fromValue = prevX
-        anim.toValue = targetX
-        leftMask.add(anim, forKey: "snap")
+        let maskW = Tokens.spring("bounds.size.width", Tokens.snapRelease)
+        maskW.fromValue = prevX
+        maskW.toValue = targetX
+        leftMask.add(maskW, forKey: "snapW")
+        let maskP = Tokens.spring("position.x", Tokens.snapRelease)
+        maskP.fromValue = prevMaskPosX
+        maskP.toValue = leftMask.position.x
+        leftMask.add(maskP, forKey: "snapX")
+        let lineP = Tokens.spring("position.x", Tokens.snapRelease)
+        lineP.fromValue = prevLinePosX
+        lineP.toValue = dividerLine.position.x
+        dividerLine.add(lineP, forKey: "snapX")
+        let shadowP = Tokens.spring("position.x", Tokens.snapRelease)
+        shadowP.fromValue = prevShadowPosX
+        shadowP.toValue = edgeShadow.position.x
+        edgeShadow.add(shadowP, forKey: "snapX")
+        if let hl = handle.layer {
+            let handleP = Tokens.spring("position.x", Tokens.snapRelease)
+            handleP.fromValue = prevHandlePosX
+            handleP.toValue = hl.position.x
+            hl.add(handleP, forKey: "snapX")
+        }
     }
 }
 
@@ -479,9 +503,9 @@ final class QuickPeekOverlay: NSView {
         shadowLayer.opacity = light ? 0.28 : 0.65
         cardLayer.borderWidth = highContrast ? 2.5 : 1.5
         cardLayer.borderColor = Tokens.accent.cgColor
-        strip.layer?.backgroundColor =
-            (solidMaterials ? Tokens.solid(light: light) : (light ? hex(0xFAFAF8, 0.94) : hex(0x1C1C1F, 0.92))).cgColor
+        strip.layer?.backgroundColor = Tokens.hudFill(light: light).cgColor
         strip.layer?.borderColor = ink.withAlphaComponent(highContrast ? 0.5 : (light ? 0.14 : 0.18)).cgColor
+        strip.layer?.borderWidth = highContrast ? 1.0 : Tokens.hairline
         titleLabel.textColor = ink.withAlphaComponent(Tokens.inkPrimary)
         hintLabel.textColor = ink.withAlphaComponent(Tokens.inkTertiary)
     }
@@ -498,6 +522,8 @@ final class QuickPeekOverlay: NSView {
 private final class WipePeekHost {
     var wipeOverlay: WipeCompareOverlay?
     var quickPeek: QuickPeekOverlay?
+    var quickPeekPendingWork: DispatchWorkItem?
+    var quickPeekPendingTileID: CGWindowID?
 }
 
 private let wipePeekHosts = NSMapTable<CanvasView, WipePeekHost>.weakToStrongObjects()
@@ -576,8 +602,9 @@ extension CanvasView {
     // MARK: Option-Hover Quick Peek
 
     /// Evaluates whether Option-hover Quick Peek should show, update, or dismiss at `viewPoint`.
+    /// Gates initial appearance behind a cancellable 90 ms hold (zero flash on Option-Tab / Option-drag).
     /// Zero idle timers; uses existing tile layer.contents directly.
-    func updateQuickPeek(at viewPoint: CGPoint, optionHeld: Bool) {
+    func updateQuickPeek(at viewPoint: CGPoint, optionHeld: Bool, holdDelay: Double = 0.09) {
         let host = wipePeekHost(for: self)
         let overMini = mini?.takesPointer(at: viewPoint) == true
         let (_, hitTile) = underPointer(viewPoint)
@@ -597,6 +624,36 @@ extension CanvasView {
             dismissQuickPeek()
             return
         }
+        // If already peeking a tile, update or switch immediately without re-waiting 90 ms.
+        if host.quickPeek != nil || holdDelay <= 0 {
+            host.quickPeekPendingWork?.cancel()
+            host.quickPeekPendingWork = nil
+            host.quickPeekPendingTileID = nil
+            presentQuickPeek(for: tile)
+            return
+        }
+        if host.quickPeekPendingTileID == tile.id, host.quickPeekPendingWork != nil { return }
+        host.quickPeekPendingWork?.cancel()
+        host.quickPeekPendingTileID = tile.id
+        let tileID = tile.id
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let h = wipePeekHost(for: self)
+            h.quickPeekPendingWork = nil
+            h.quickPeekPendingTileID = nil
+            guard let t = self.tiles[tileID], !t.closing, !self.isConcealed(t), t.paused != .concealed,
+                self.inside == nil, self.cam.scale < QuickPeekPolicy.maxOverviewZoom,
+                self.modal == nil, self.renaming == nil, self.drag == nil, self.resizing == nil,
+                h.wipeOverlay == nil, !self.isCutoutCropActive
+            else { return }
+            self.presentQuickPeek(for: t)
+        }
+        host.quickPeekPendingWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + holdDelay, execute: work)
+    }
+
+    private func presentQuickPeek(for tile: Tile) {
+        let host = wipePeekHost(for: self)
         let tileRect = cam.toView(tile.layer.frame)
         let aspect = tile.size.width / max(1, tile.size.height)
         let cardFrame = QuickPeekPolicy.previewFrame(for: tileRect, tileAspect: aspect, in: bounds)
@@ -621,7 +678,6 @@ extension CanvasView {
         }
         peek.onScroll = { [weak self, weak tile] _ in
             guard let self, let tile, self.tiles[tile.id] === tile else { return }
-            // Keep interaction safe and predictable: clicking jumps straight into the live window.
             self.syncQuickPeek()
         }
         host.quickPeek = peek
@@ -655,6 +711,9 @@ extension CanvasView {
 
     func dismissQuickPeek() {
         let host = wipePeekHost(for: self)
+        host.quickPeekPendingWork?.cancel()
+        host.quickPeekPendingWork = nil
+        host.quickPeekPendingTileID = nil
         guard let peek = host.quickPeek else { return }
         host.quickPeek = nil
         NSAnimationContext.runAnimationGroup({

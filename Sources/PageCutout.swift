@@ -124,7 +124,8 @@ private final class PageCutoutHost {
     var order: [UUID] = []
     var views: [UUID: PageCutoutView] = [:]
     var cropOverlay: CutoutCropOverlay?
-    var loaded = false
+    var pendingRestore: [PageCutout] = []
+    var loadedFromStore = false
 }
 
 private let cutoutHosts = NSMapTable<CanvasView, PageCutoutHost>.weakToStrongObjects()
@@ -151,6 +152,8 @@ final class CutoutCropOverlay: NSView {
     private let badgeText = CATextLayer()
     private var dragStart: CGPoint?
     private var selection: CGRect = .zero
+
+    var currentSelectionRect: CGRect { selection.standardized.intersection(targetRect) }
 
     #if HOOKS
         var testSelection: CGRect { selection }
@@ -319,29 +322,10 @@ final class CutoutCropOverlay: NSView {
 }
 
 /// Floating live mini-card displaying a cropped slice of an existing tile's IOSurface.
-/// Matches MiniPlayer's shell geometry and uses a pre-baked 9-slice shadow (no live blur).
+/// Matches MiniPlayer's shell geometry and reuses Chrome's pre-baked 9-slice shadow (no live blur).
 final class PageCutoutView: NSView {
     static let halo: CGFloat = 6, edge: CGFloat = 8, cornerEdge: CGFloat = 14, radius: CGFloat = 12
     static let barGap: CGFloat = 4, barHeight: CGFloat = 26, headerPad: CGFloat = 30
-    private static let shadowMargin: CGFloat = 44, shadowSide = 2 * (shadowMargin + radius) + 2
-    private static let shadowImage: CGImage? = {
-        let k: CGFloat = 2
-        let side = Int(shadowSide * k)
-        let inner = (shadowSide - 2 * shadowMargin) * k
-        guard let c = Backgrounds.context(side, side) else { return nil }
-        let rect = CGRect(x: shadowMargin * k, y: shadowMargin * k, width: inner, height: inner)
-        let shape = CGPath(roundedRect: rect, cornerWidth: radius * k, cornerHeight: radius * k, transform: nil)
-        c.setShadow(
-            offset: CGSize(width: 0, height: -6 * k), blur: 18 * k, color: NSColor(white: 0, alpha: 0.4).cgColor)
-        c.addPath(shape)
-        c.setFillColor(NSColor.black.cgColor)
-        c.fillPath()
-        c.setShadow(offset: .zero, blur: 0, color: nil)
-        c.setBlendMode(.clear)
-        c.addPath(shape)
-        c.fillPath()
-        return c.makeImage()
-    }()
 
     var cutout: PageCutout
     private weak var canvas: CanvasView?
@@ -374,11 +358,10 @@ final class PageCutoutView: NSView {
         wantsLayer = true
         layer!.zPosition = 20
 
-        shadowLayer.contents = PageCutoutView.shadowImage
+        shadowLayer.contents = Chrome.shadow
         shadowLayer.contentsScale = 2
-        let sc = (PageCutoutView.shadowMargin + PageCutoutView.radius) / PageCutoutView.shadowSide
-        shadowLayer.contentsCenter = CGRect(
-            x: sc, y: sc, width: 2 / PageCutoutView.shadowSide, height: 2 / PageCutoutView.shadowSide)
+        let sc = (Chrome.margin + Chrome.radius) / Chrome.side
+        shadowLayer.contentsCenter = CGRect(x: sc, y: sc, width: 2 / Chrome.side, height: 2 / Chrome.side)
         shadowLayer.actions = Chrome.still("position", "bounds", "opacity", "hidden")
         layer!.addSublayer(shadowLayer)
 
@@ -387,8 +370,10 @@ final class PageCutoutView: NSView {
         picture.masksToBounds = true
         picture.borderWidth = Tokens.hairline
         picture.contentsGravity = .resize
-        picture.magnificationFilter = .trilinear
-        picture.minificationFilter = .trilinear
+        // Rule 7 (how-it-works.md): linear for magnification; trilinear only when downscaled < 60%.
+        picture.magnificationFilter = .linear
+        picture.minificationFilter = .linear
+        picture.minificationFilterBias = -0.75
         picture.actions = Chrome.still("position", "bounds", "contentsRect", "contents", "borderColor", "borderWidth")
         layer!.addSublayer(picture)
 
@@ -465,7 +450,8 @@ final class PageCutoutView: NSView {
         picture.frame = pic
         if pic != lastShadowPic {
             lastShadowPic = pic
-            shadowLayer.frame = pic.insetBy(dx: -PageCutoutView.shadowMargin, dy: -PageCutoutView.shadowMargin)
+            shadowLayer.frame = pic.insetBy(dx: -Chrome.margin, dy: -Chrome.margin)
+            updateMinificationFilter()
         }
         let buttonsW: CGFloat = 3 * 22 + 4
         let maxTitleW = max(24, min(140, pic.width - buttonsW - 36))
@@ -492,24 +478,33 @@ final class PageCutoutView: NSView {
     func restyle(_ theme: Theme) {
         let light = theme.light
         let ink = theme.ink
-        let solidBG = Tokens.solid(light: light)
         shadowLayer.isHidden = solidMaterials
         shadowLayer.opacity = light ? 0.28 : 0.65
         picture.borderWidth = highContrast ? 1.0 : Tokens.hairline
         picture.borderColor = ink.withAlphaComponent(highContrast ? 0.5 : (light ? 0.14 : 0.18)).cgColor
-        bar.layer?.backgroundColor =
-            (solidMaterials ? solidBG : (light ? NSColor(white: 0.98, alpha: 0.94) : NSColor(white: 0.13, alpha: 0.94)))
-            .cgColor
+        bar.layer?.backgroundColor = Tokens.hudFill(light: light).cgColor
         bar.layer?.borderColor = ink.withAlphaComponent(highContrast ? 0.5 : (light ? 0.14 : 0.18)).cgColor
+        bar.layer?.borderWidth = highContrast ? 1.0 : Tokens.hairline
         bar.layer?.shadowOpacity = solidMaterials ? 0 : (light ? 0.16 : 0.35)
-        // Success/Live green from Tokens palette (index 3) — zero hardcoded hex.
-        liveDot.backgroundColor = (Tokens.tileColours[3].color ?? Tokens.accent).cgColor
+        liveDot.backgroundColor = (Tokens.tileColour(named: "Green") ?? Tokens.accent).cgColor
         titleLabel.textColor = ink.withAlphaComponent(Tokens.inkPrimary)
         divider.layer?.backgroundColor = ink.withAlphaComponent(0.16).cgColor
         for b in [goBtn, cropBtn, closeBtn] {
             b.contentTintColor = ink.withAlphaComponent(b === closeBtn ? Tokens.inkSecondary : Tokens.inkPrimary)
             b.hoverInk = ink
         }
+    }
+
+    private func updateMinificationFilter() {
+        let pixels = window?.backingScaleFactor ?? 2
+        let want: CALayerContentsFilter
+        if let s = picture.contents as? IOSurface {
+            let srcPx = CGFloat(s.width) * picture.contentsRect.width
+            want = (picture.frame.width * pixels >= 0.6 * srcPx) ? .linear : .trilinear
+        } else {
+            want = .linear
+        }
+        if picture.minificationFilter != want { picture.minificationFilter = want }
     }
 
     /// Updates live image contents directly from the source tile's existing IOSurface/CGImage.
@@ -524,6 +519,7 @@ final class PageCutoutView: NSView {
         isHidden = false
         picture.contents = tile.layer.contents
         picture.contentsRect = PageCutout.contentsRect(for: cutout.normRect, tileContentsRect: tile.layer.contentsRect)
+        updateMinificationFilter()
         let title = canvas?.title(tile, profile: false) ?? cutout.title
         if !title.isEmpty, title != cutout.title {
             cutout.title = title
@@ -720,11 +716,14 @@ extension CanvasView {
         let overlay = CutoutCropOverlay(frame: bounds, tileID: tile.id, targetRect: targetRect)
         overlay.onCommit = { [weak self, weak tile] norm in
             guard let self else { return }
+            let sourceRect = overlay.currentSelectionRect
             self.cancelCutoutCrop()
             if let onCommit {
                 onCommit(norm)
             } else if let tile {
-                _ = self.addPageCutout(tileID: tile.id, normRect: norm, title: self.title(tile, profile: false))
+                _ = self.addPageCutout(
+                    tileID: tile.id, normRect: norm, title: self.title(tile, profile: false),
+                    fromCropRect: sourceRect.isEmpty ? nil : sourceRect)
             }
         }
         overlay.onCancel = { [weak self] in self?.cancelCutoutCrop() }
@@ -735,8 +734,10 @@ extension CanvasView {
 
     func cancelCutoutCrop() {
         let host = cutoutHost(for: self)
-        host.cropOverlay?.removeFromSuperview()
+        guard let overlay = host.cropOverlay else { return }
         host.cropOverlay = nil
+        overlay.removeFromSuperview()
+        if modal == nil, newWindowPopover == nil { window?.makeFirstResponder(self) }
     }
 
     var isCutoutCropActive: Bool {
@@ -745,8 +746,10 @@ extension CanvasView {
 
     /// Pins a live cutout backed directly by the source tile's existing IOSurface (0 extra SCStreams).
     @discardableResult
-    func addPageCutout(tileID: CGWindowID, normRect: CGRect, title: String? = nil, frame: CGRect? = nil) -> PageCutout?
-    {
+    func addPageCutout(
+        tileID: CGWindowID, normRect: CGRect, title: String? = nil, frame: CGRect? = nil,
+        fromCropRect: CGRect? = nil
+    ) -> PageCutout? {
         guard let tile = tiles[tileID], !tile.closing else { return nil }
         let host = cutoutHost(for: self)
         let clampedNorm = PageCutout.clampNormRect(normRect)
@@ -776,6 +779,19 @@ extension CanvasView {
         view.sync(from: tile, concealed: isConcealed(tile) || tile.paused == .concealed)
         addSubview(view)
         host.views[cutout.id] = view
+        if !calm, let cropRect = fromCropRect, let l = view.layer {
+            let dx = cropRect.midX - cardFrame.midX
+            let dy = cropRect.midY - cardFrame.midY
+            let sx = max(0.35, min(2.0, cropRect.width / max(1, cardFrame.width)))
+            let sy = max(0.35, min(2.0, cropRect.height / max(1, cardFrame.height)))
+            let start = CATransform3DConcat(
+                CATransform3DMakeScale(sx, sy, 1),
+                CATransform3DMakeTranslation(dx, dy, 0))
+            let a = Tokens.spring("transform", Tokens.miniMove)
+            a.fromValue = NSValue(caTransform3D: start)
+            a.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+            l.add(a, forKey: "appearFromCrop")
+        }
         host.store.save(host.order.compactMap { host.cutouts[$0] })
         haptic(.land)
         return cutout
@@ -821,13 +837,21 @@ extension CanvasView {
         for v in host.views.values { v.restyle(theme) }
     }
 
-    /// Restores persisted cutouts matching currently open tiles (safe to call once at steady state).
+    /// Restores persisted cutouts matching currently open tiles. Keeps unmatched entries pending so cutouts
+    /// whose tiles finish arriving after the first `updateLOD()` still restore automatically.
     func restorePageCutouts(using store: PageCutoutStore? = nil) {
         let host = cutoutHost(for: self)
-        if let store { host.store = store }
-        guard !host.loaded else { return }
-        host.loaded = true
-        for saved in host.store.load() {
+        if let store {
+            host.store = store
+            host.loadedFromStore = false
+        }
+        if !host.loadedFromStore {
+            host.loadedFromStore = true
+            host.pendingRestore = host.store.load()
+        }
+        guard !host.pendingRestore.isEmpty else { return }
+        var remaining: [PageCutout] = []
+        for saved in host.pendingRestore {
             guard host.cutouts[saved.id] == nil else { continue }
             let matchedTile =
                 tiles[saved.tileID]
@@ -836,7 +860,10 @@ extension CanvasView {
                         tileID: t.id, bundleID: t.app?.bundleIdentifier, profile: t.profile,
                         title: title(t, profile: false)) == saved.identityKey
                 }
-            guard let tile = matchedTile else { continue }
+            guard let tile = matchedTile else {
+                remaining.append(saved)
+                continue
+            }
             var restored = saved
             restored.tileID = tile.id
             let frame = PageCutout.clampedCardFrame(
@@ -853,6 +880,7 @@ extension CanvasView {
             addSubview(view)
             host.views[restored.id] = view
         }
+        host.pendingRestore = remaining
     }
 
     fileprivate func persistCutoutFrame(_ cutout: PageCutout) {

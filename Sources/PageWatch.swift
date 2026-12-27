@@ -220,10 +220,8 @@ final class PageWatchBadge: NSView {
     func restyle(_ theme: Theme) {
         let light = theme.light
         let ink = theme.ink
-        // Info/Watch Blue from Tokens palette (index 5) — zero hardcoded hex.
-        let info = Tokens.tileColours[5].color ?? Tokens.accent
-        let bg = light ? hex(0xFAFAF8, 0.92) : hex(0x1C1C1F, 0.88)
-        layer?.backgroundColor = (solidMaterials ? Tokens.solid(light: light) : bg).cgColor
+        let info = Tokens.tileColour(named: "Blue") ?? Tokens.accent
+        layer?.backgroundColor = Tokens.hudFill(light: light, alphaLight: 0.92, alphaDark: 0.88).cgColor
         layer?.borderColor = info.withAlphaComponent(highContrast ? 0.9 : 0.45).cgColor
         layer?.borderWidth = highContrast ? 1.0 : Tokens.hairline
         dot.backgroundColor = info.cgColor
@@ -232,10 +230,14 @@ final class PageWatchBadge: NSView {
     }
 }
 
+private let pageWatchDigestQueue = DispatchQueue(label: "app.chukki.pagewatch.digest", qos: .utility)
+
 private final class PageWatchHost {
     var engine = PageWatchEngine()
     var badges: [CGWindowID: PageWatchBadge] = [:]
     var pendingSettleWork: [CGWindowID: DispatchWorkItem] = [:]
+    var lastDigestAt: [CGWindowID: Double] = [:]
+    var inFlightDigest: Set<CGWindowID> = []
 }
 
 private let watchHosts = NSMapTable<CanvasView, PageWatchHost>.weakToStrongObjects()
@@ -257,16 +259,14 @@ extension CanvasView {
             return
         }
         guard tiles[tile.id] === tile, !tile.closing, !isConcealed(tile), tile.paused != .concealed else { return }
-        let baseline: [UInt64]
-        if let surface = tile.layer.contents as? IOSurface,
-            let computed = PageWatchEngine.computeDigest64(from: surface)
-        {
-            baseline = computed
-        } else {
-            baseline = []
+        // Arm immediately with an empty baseline; compute the initial IOSurface digest off-main so main never locks IOSurface.
+        let now = CACurrentMediaTime()
+        host.engine.arm(tileID: tile.id, mode: mode, baseline: [], at: now)
+        if let surface = tile.layer.contents as? IOSurface {
+            scheduleOffMainPageWatchDigest(for: tile, surface: surface, at: now)
         }
-        host.engine.arm(tileID: tile.id, mode: mode, baseline: baseline, at: CACurrentMediaTime())
         haptic(.change)
+        updateStateMark(tile, animate: true)
         syncPageWatchBadges()
         let desc = mode == .anyChange ? "Watching for changes" : "Watching until page finishes updating"
         showToast("\(desc) in \"\(title(tile, profile: false))\"")
@@ -275,7 +275,10 @@ extension CanvasView {
     func clearPageWatch(for tileID: CGWindowID) {
         let host = watchHost(for: self)
         host.pendingSettleWork.removeValue(forKey: tileID)?.cancel()
+        host.lastDigestAt.removeValue(forKey: tileID)
+        host.inFlightDigest.remove(tileID)
         host.engine.disarm(tileID: tileID)
+        if let tile = tiles[tileID] { updateStateMark(tile) }
         if let badge = host.badges.removeValue(forKey: tileID) {
             NSAnimationContext.runAnimationGroup({
                 $0.duration = Tokens.time(0.12)
@@ -300,6 +303,8 @@ extension CanvasView {
     }
 
     /// Evaluates one frame for `tile` if armed. O(1) instant return when no watches are armed.
+    /// When `digest` is nil (live frame delivery), throttles to <= 4 Hz and reads `IOSurface` off-main so
+    /// main-thread `CATransaction` never stalls on `IOSurfaceLock`.
     func evaluatePageWatchFrame(tile: Tile, digest: [UInt64]? = nil, at now: Double = CACurrentMediaTime()) {
         let host = watchHost(for: self)
         guard !host.engine.isEmpty, host.engine.entry(for: tile.id) != nil else { return }
@@ -310,10 +315,11 @@ extension CanvasView {
         let resolved: [UInt64]
         if let digest {
             resolved = digest
-        } else if let surface = tile.layer.contents as? IOSurface,
-            let computed = PageWatchEngine.computeDigest64(from: surface)
-        {
-            resolved = computed
+        } else if let surface = tile.layer.contents as? IOSurface {
+            let lastAt = host.lastDigestAt[tile.id] ?? -1
+            guard now - lastAt >= 0.25, !host.inFlightDigest.contains(tile.id) else { return }
+            scheduleOffMainPageWatchDigest(for: tile, surface: surface, at: now)
+            return
         } else {
             return
         }
@@ -335,6 +341,23 @@ extension CanvasView {
             }
             host.pendingSettleWork[tile.id] = work
             DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
+        }
+    }
+
+    private func scheduleOffMainPageWatchDigest(for tile: Tile, surface: IOSurface, at now: Double) {
+        let host = watchHost(for: self)
+        let tileID = tile.id
+        host.lastDigestAt[tileID] = now
+        host.inFlightDigest.insert(tileID)
+        pageWatchDigestQueue.async { [weak self] in
+            let computed = PageWatchEngine.computeDigest64(from: surface)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let h = watchHost(for: self)
+                h.inFlightDigest.remove(tileID)
+                guard let computed, let t = self.tiles[tileID], h.engine.entry(for: tileID) != nil else { return }
+                self.evaluatePageWatchFrame(tile: t, digest: computed, at: CACurrentMediaTime())
+            }
         }
     }
 
@@ -362,10 +385,34 @@ extension CanvasView {
         showToast(message, action: "Jump \u{21A9}") { [weak self, weak tile] in
             guard let self, let tile, self.tiles[tile.id] === tile else { return }
             self.jump(to: tile)
+            self.pulseAccentRing(on: tile)
         }
         NSAccessibility.post(
             element: self, notification: .announcementRequested,
             userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+
+    /// One-shot 450 ms accent ring highlight on the watched tile when jumping from an alert (skipped in `calm`).
+    private func pulseAccentRing(on tile: Tile) {
+        guard !calm else { return }
+        let ringLayer = CALayer()
+        ringLayer.frame = tile.layer.bounds
+        ringLayer.cornerRadius = Chrome.radius
+        ringLayer.cornerCurve = .continuous
+        ringLayer.borderWidth = 3.0 / max(0.25, cam.scale)
+        ringLayer.borderColor = (Tokens.tileColour(named: "Blue") ?? Tokens.accent).cgColor
+        ringLayer.opacity = 0
+        ringLayer.zPosition = 5
+        tile.layer.addSublayer(ringLayer)
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1.0
+        fade.toValue = 0.0
+        fade.duration = 0.45
+        fade.timingFunction = easeOut
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { ringLayer.removeFromSuperlayer() }
+        ringLayer.add(fade, forKey: "watchPulse")
+        CATransaction.commit()
     }
 
     /// Places or hides static armed badges anchored at the top-right inside each watched tile.

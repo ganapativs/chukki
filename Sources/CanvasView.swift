@@ -666,7 +666,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var pendingStageHandoff: PendingStageHandoff?
     var focusCoalesceWork: DispatchWorkItem?
     var lastEscapeAt = 0.0
-    var shortcutScroll: NSScrollView?
+    weak var shortcutScroll: NSScrollView?
     var overviewFocusID: CGWindowID?
     let overviewRing = CALayer()
     var cachedRealRects: [CGRect]?
@@ -1686,6 +1686,11 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     hand?.wakeFromInput()
                     if isScroll {
                         s.noteVideoTileScrolled(t)
+                        if s.splitPair != nil, s.linkedScrollEnabled,
+                            e.cgEvent?.getIntegerValueField(.eventSourceUserData) != CanvasView.linkedScrollEventTag
+                        {
+                            _ = s.forwardLinkedScroll(deltaY: e.scrollingDeltaY, from: t)
+                        }
                         s.refreshCursorShape()
                         s.wake()
                         s.wakeLookTimer()
@@ -1938,7 +1943,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             zenPill?.stopPulse()
             // Keep NSGlassEffectView layers visible while out-of-sight so Space swipes back into Chukki never pop in
             // missing bars; only pause NSVisualEffectView blur sampling and already-faded glass bars.
-            for v in [toolbar, map, playBar, zenPill, focusBar, pickBar, toast, launchPill, firstRunHint] as [NSView?] {
+            for v in [
+                toolbar, map, playBar, zenPill, focusBar, pickBar, toast, launchPill, firstRunHint, filterLensBar,
+            ] as [NSView?] {
                 setGlassActive(v, false, allowHideLayer: false)
             }
             stopPeriodicTimers()
@@ -1960,7 +1967,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             // Phase 1 (+0 ms): lightweight visual resume + anchor/visible LOD so Space landing never stalls on IPC.
             fadeBars()
             if headUp { setGlassActive(focusBar, true) }
-            for v in [pickBar, toast, launchPill, firstRunHint] as [NSView?] {
+            for v in [pickBar, toast, launchPill, firstRunHint, filterLensBar] as [NSView?] {
                 if let v, !v.isHidden, v.alphaValue > 0.01 { setGlassActive(v, true, allowHideLayer: false) }
             }
             layoutClock()

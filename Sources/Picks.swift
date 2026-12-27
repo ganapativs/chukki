@@ -52,7 +52,8 @@ extension CanvasView {
     /// Command-A, from the Edit menu (a text field or a window in use takes it first).
     override func selectAll(_ sender: Any?) { if modal == nil, fan == nil { choose(Set(ordered.map(\.id))) } }
     @objc func validateMenuItem(_ i: NSMenuItem) -> Bool {
-        i.action != #selector(selectAll(_:)) || modal == nil && fan == nil
+        if i.action == #selector(paste(_:)) { return canPasteLinksNow() }
+        return i.action != #selector(selectAll(_:)) || modal == nil && fan == nil
     }
 
     func closeAll(_ ts: [Tile]) {

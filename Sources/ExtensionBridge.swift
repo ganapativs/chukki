@@ -34,6 +34,7 @@ enum BridgeOutbound: Equatable {
     case ping(id: String)
     case activateTab(id: String, tabId: String)
     case closeTab(id: String, tabId: String)
+    case discardTab(id: String, tabId: String)
     case toggleMute(id: String, tabId: String)
     case newTab(id: String, url: String?, windowId: Int?)
 
@@ -43,6 +44,7 @@ enum BridgeOutbound: Equatable {
         case .ping(let id): obj = ["type": "ping", "id": id]
         case .activateTab(let id, let tabId): obj = ["type": "activateTab", "id": id, "tabId": tabId]
         case .closeTab(let id, let tabId): obj = ["type": "closeTab", "id": id, "tabId": tabId]
+        case .discardTab(let id, let tabId): obj = ["type": "discardTab", "id": id, "tabId": tabId]
         case .toggleMute(let id, let tabId): obj = ["type": "toggleMute", "id": id, "tabId": tabId]
         case .newTab(let id, let url, let windowId):
             obj = ["type": "newTab", "id": id]
@@ -173,6 +175,11 @@ final class ExtensionBridge: ObservableObject {
             guard let self, tab.id.hasPrefix("ext:") else { return false }
             let rawID = String(tab.id.dropFirst(4))
             return self.closeTab(rawID)
+        }
+        BrowserRegistry.externalTabDiscarder = { [weak self] tab in
+            guard let self, tab.id.hasPrefix("ext:") else { return false }
+            let rawID = String(tab.id.dropFirst(4))
+            return self.discardTab(rawID)
         }
     }
 
@@ -587,6 +594,9 @@ final class ExtensionBridge: ObservableObject {
     }
     @discardableResult func closeTab(_ tabID: String) -> Bool {
         send(.closeTab(id: nextID(), tabId: tabID))
+    }
+    @discardableResult func discardTab(_ tabID: String) -> Bool {
+        send(.discardTab(id: nextID(), tabId: tabID))
     }
 
     /// Writes the Chromium native messaging host manifest pointing to `extension/host/chukki-bridge-host.py`.

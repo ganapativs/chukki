@@ -619,7 +619,7 @@ final class ScopePillView: NSView {
         let target = CGRect(x: 2 + CGFloat(idx) * segW, y: 2, width: segW, height: bounds.height - 4)
         CATransaction.begin()
         CATransaction.setDisableActions(!animated || calm)
-        CATransaction.setAnimationDuration(0.16)
+        CATransaction.setAnimationDuration(Tokens.time(0.16))
         CATransaction.setAnimationTimingFunction(easeOut)
         thumb.frame = target
         CATransaction.commit()
@@ -1221,18 +1221,20 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             return
         }
         let t = item.tile
-        v.requestClose([t]) { [weak self] in
-            guard let self else { return }
-            self.windowItems.removeAll { $0.tile.id == t.id }
-            self.tabItems.removeAll { $0.tile.id == t.id }
-            self.byID[t.id] = nil
-            let oldPick = self.pick
-            self.filter()
-            if !self.shownItems.isEmpty {
-                self.pick = min(oldPick, self.shownItems.count - 1)
-                self.show()
-            }
-        }
+        v.requestClose(
+            [t],
+            onImmediateClose: { [weak self] in
+                guard let self else { return }
+                self.windowItems.removeAll { $0.tile.id == t.id }
+                self.tabItems.removeAll { $0.tile.id == t.id }
+                self.byID[t.id] = nil
+                let oldPick = self.pick
+                self.filter()
+                if !self.shownItems.isEmpty {
+                    self.pick = min(oldPick, self.shownItems.count - 1)
+                    self.show()
+                }
+            })
     }
 
     func controlTextDidChange(_ n: Notification) { filter() }
@@ -1314,7 +1316,8 @@ extension CanvasView {
             let b = entry.backdrop
             b.layer?.removeAllAnimations()
             NSAnimationContext.runAnimationGroup {
-                $0.duration = 0
+                $0.duration = 0.001
+                $0.allowsImplicitAnimation = false
                 b.animator().alphaValue = 1
             }
             b.alphaValue = 1
@@ -1470,6 +1473,7 @@ extension CanvasView {
         scenesPanel = nil
         closeConfirm = nil
         tour = nil
+        shortcutScroll = nil
         if let active = issueSession {
             issueSession = nil
             active.cleanup()

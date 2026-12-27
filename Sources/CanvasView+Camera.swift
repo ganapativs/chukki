@@ -625,7 +625,7 @@ extension CanvasView {
         // (updateLOD). In this commit: one a frame, not two
         layoutMap(ringOnly: true)
         if armedPageWatchCount > 0 { syncPageWatchBadges() }
-        if !flying { layoutZones() }
+        if !flying { layoutZonesIfScaleChanged() }
         if filterLensBar != nil { layoutFilterLensBar() }
         CATransaction.commit()
         if !flying { updateNearShade() }

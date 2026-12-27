@@ -25,20 +25,9 @@ func parsePastedURLs(from text: String, maxCount: Int = 12) -> [URL] {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return [] }
 
-    var rawCandidates: [String] = []
-    // First pull Markdown link targets `[label](target)` so labels with spaces never corrupt extraction.
-    if trimmed.contains("]("),
-        let mdRegex = try? NSRegularExpression(pattern: #"\]\(([^)\s]+)\)"#)
-    {
-        let ns = trimmed as NSString
-        for m in mdRegex.matches(in: trimmed, range: NSRange(location: 0, length: ns.length)) where m.numberOfRanges > 1
-        {
-            rawCandidates.append(ns.substring(with: m.range(at: 1)))
-        }
-    }
-    // Also split by whitespace/newlines for plain URL lists and single URLs.
-    let tokens = trimmed.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
-    rawCandidates.append(contentsOf: tokens)
+    // Split by whitespace/newlines preserving original order; the token trimmer handles Markdown `[label](url)`
+    // (including multi-word labels and balanced parentheses such as Wikipedia URLs) cleanly in one pass.
+    let rawCandidates = trimmed.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
 
     var seen = Set<String>()
     var out: [URL] = []
@@ -264,12 +253,13 @@ extension CanvasView {
         return true
     }
 
-    /// Opens pasted URLs onto the canvas: 1-2 links land as neat side-by-side tiles; 3+ links group into a stack.
-    /// Strictly invoked only from guarded empty-canvas `⌘V`.
+    /// Opens pasted URLs onto the canvas: 1-2 links land as neat side-by-side tiles; 3+ links group into a stack
+    /// (overridable via `forceStack`). Strictly invoked only from guarded empty-canvas `⌘V` or its confirmation pill.
     @discardableResult func pasteLinksToCanvas(
         _ urls: [URL],
         at spot: CGPoint? = nil,
         browserID: String? = nil,
+        forceStack: Bool? = nil,
         openHandler: ((URL, String, Bool) -> Void)? = nil
     ) -> Bool {
         let capped = Array(urls.prefix(12))
@@ -280,10 +270,21 @@ extension CanvasView {
                 near: cam.toWorld(CGPoint(x: bounds.midX, y: bounds.midY)),
                 among: ordered.map(\.layer.position), size: CanvasView.workSize)
         let plan = planPastedLinksLayout(count: capped.count, origin: anchor, tileSize: CanvasView.workSize)
-        let groupKey = plan.shouldStack ? "paste-\(UUID().uuidString)" : nil
+        let shouldStack = forceStack ?? plan.shouldStack
+        let spots: [CGPoint]
+        if shouldStack {
+            spots = Array(repeating: anchor, count: capped.count)
+        } else if capped.count > 2 {
+            let step = CanvasView.workSize.width + Tokens.fillGap
+            let startX = anchor.x - step * CGFloat(capped.count - 1) / 2
+            spots = (0..<capped.count).map { CGPoint(x: startX + CGFloat($0) * step, y: anchor.y) }
+        } else {
+            spots = plan.spots
+        }
+        let groupKey = shouldStack ? "paste-\(UUID().uuidString)" : nil
         let targetBundle = preferredBrowserForURL(explicit: browserID)
         for (i, url) in capped.enumerated() {
-            let tileSpot = plan.spots.indices.contains(i) ? plan.spots[i] : anchor
+            let tileSpot = spots.indices.contains(i) ? spots[i] : anchor
             openURLInBrowser(
                 url, browserID: targetBundle, incognito: false, splitWith: nil,
                 at: tileSpot, stackGroupKey: groupKey, openHandler: openHandler)
@@ -291,11 +292,13 @@ extension CanvasView {
         haptic(.snap)
         let msg = "Opened \(capped.count) link\(capped.count == 1 ? "" : "s")"
         showToast(msg)
-        log("links: pasted \(capped.count) link(s)\(plan.shouldStack ? " as stack" : "")")
+        log("links: pasted \(capped.count) link(s)\(shouldStack ? " as stack" : "")")
         return true
     }
 
-    /// Reads the pasteboard and opens any valid URLs when invoked from guarded empty-canvas `⌘V`.
+    /// Reads the pasteboard and opens a single URL immediately, or prompts with an actionable confirmation pill
+    /// (`"Open N copied links?"` with `"As Stack"` / `"Side by Side"`) when 2+ URLs are pasted so accidental `⌘V`
+    /// never launches a burst of windows unexpectedly.
     @discardableResult func pasteLinksFromClipboard(
         pasteboard: NSPasteboard = linkBoard,
         at spot: CGPoint? = nil,
@@ -304,7 +307,27 @@ extension CanvasView {
         guard let text = pasteboard.string(forType: .string) else { return false }
         let urls = parsePastedURLs(from: text)
         guard !urls.isEmpty else { return false }
-        return pasteLinksToCanvas(urls, at: spot, openHandler: openHandler)
+        if urls.count == 1 {
+            return pasteLinksToCanvas(urls, at: spot, openHandler: openHandler)
+        }
+        haptic(.change)
+        showToast(
+            "Open \(urls.count) copied links?",
+            actions: [
+                (
+                    "As Stack",
+                    { [weak self] in
+                        self?.pasteLinksToCanvas(urls, at: spot, forceStack: true, openHandler: openHandler)
+                    }
+                ),
+                (
+                    "Side by Side",
+                    { [weak self] in
+                        self?.pasteLinksToCanvas(urls, at: spot, forceStack: false, openHandler: openHandler)
+                    }
+                ),
+            ])
+        return true
     }
 
     /// The windows' links, in their order. Chrome answers off the main thread. ponytail: a page that fills the

@@ -2252,14 +2252,17 @@ func renderLayoutAndDisplayFixes() {
             v.apply()
             let tileRect = v.cam.toView(ta.layer.frame)
             let tileCenter = CGPoint(x: tileRect.midX, y: tileRect.midY)
+            // Verify 90 ms hold gate: zero flash at 0 ms, opens after >= 90 ms, dismisses on release.
             v.updateQuickPeek(at: tileCenter, optionHeld: true)
+            let noInstantFlash = v.quickPeekOverlay == nil
+            RunLoop.main.run(until: Date().addingTimeInterval(0.13))
             let peekShown = v.quickPeekOverlay?.tileID == ta.id
             v.updateQuickPeek(at: tileCenter, optionHeld: false)
             let peekDismissed = v.quickPeekOverlay == nil
             ok(
-                "quick peek enforces Overview zoom < 0.65, excludes inside/PiP Option-drag/optionless states, clamps to viewport, and dismisses on release",
+                "quick peek enforces Overview zoom < 0.65, 90ms hold gate, excludes inside/PiP Option-drag/optionless states, clamps to viewport, and dismisses on release",
                 okOverview && blockedZoom && blockedInside && blockedMini && blockedNoOption
-                    && peekInBounds && peekShown && peekDismissed)
+                    && peekInBounds && noInstantFlash && peekShown && peekDismissed)
 
             // 5. Wave 2B: Cross-Browser Switch In Place (geometry preservation, stack/split slot, timeout rollback).
             let swA = v.add(
@@ -2419,6 +2422,167 @@ func renderLayoutAndDisplayFixes() {
                     && dedupHit1?.tileID == fl1.id && dedupHit1?.tabIndex == 2
                     && dedupHit2?.tileID == fl2.id && dedupMiss == nil
                     && focusHit?.tileID == fl1.id && !openedNew && openedMiss)
+
+            // 8. Wave 3 review P0 regressions: real hitTest/onBars on 5 overlays, FocusHandoff wakeMinimized->stage
+            // round-trip & prevBundleID, CanvasZones shadow/strip sync, FilterLens hidden stack cards, SplitSeamView
+            // non-clipping stacked title pills, parsePastedURLs order+balanced parens, savedPlaceCompatible domains.
+            v.cam = Camera(scale: 0.50, offset: CGPoint(x: 400, y: 400))
+            v.apply()
+            let cutAdded = v.addPageCutout(
+                tileID: ta.id, normRect: CGRect(x: 0.1, y: 0.1, width: 0.4, height: 0.4), title: "Hit Cutout")!
+            let cutView = v.pageCutoutView(id: cutAdded.id)!
+            let cutPt = CGPoint(x: cutView.frame.midX, y: cutView.frame.midY)
+            let hitCutout =
+                (v.hitTest(cutPt) === cutView || v.hitTest(cutPt)?.isDescendant(of: cutView) == true)
+                && v.onBars(cutPt)
+            v.removePageCutout(cutAdded.id)
+
+            v.startCutoutCrop(for: ta)
+            let cropOv = v.cutoutCropOverlay()!
+            let cropPt = CGPoint(x: cropOv.frame.midX, y: cropOv.frame.midY)
+            let hitCrop =
+                (v.hitTest(cropPt) === cropOv || v.hitTest(cropPt)?.isDescendant(of: cropOv) == true)
+                && v.onBars(cropPt)
+            v.cancelCutoutCrop()
+
+            v.startWipeCompare(left: ta, right: tb)
+            let wipeOv = v.wipeCompareOverlay!
+            let wipePt = CGPoint(x: wipeOv.frame.midX, y: wipeOv.frame.midY)
+            let hitWipe =
+                (v.hitTest(wipePt) === wipeOv || v.hitTest(wipePt)?.isDescendant(of: wipeOv) == true)
+                && v.onBars(wipePt)
+            v.dismissWipeCompare()
+
+            v.togglePageWatch(for: ta, mode: .anyChange)
+            v.syncPageWatchBadges()
+            let watchBadge = v.pageWatchBadge(for: ta.id)!
+            let watchPt = CGPoint(x: watchBadge.frame.midX, y: watchBadge.frame.midY)
+            let hitWatch =
+                !watchBadge.isHidden
+                && (v.hitTest(watchPt) === watchBadge || v.hitTest(watchPt)?.isDescendant(of: watchBadge) == true)
+                && v.onBars(watchPt)
+                && v.stateMarkKey(ta) == "watch"
+            v.clearPageWatch(for: ta.id)
+
+            v.cam = Camera(scale: 0.40, offset: CGPoint(x: 600, y: 500))
+            v.apply()
+            let qpRect = v.cam.toView(ta.layer.frame)
+            v.updateQuickPeek(at: CGPoint(x: qpRect.midX, y: qpRect.midY), optionHeld: true, holdDelay: 0)
+            let qpOv = v.quickPeekOverlay!
+            let qpPt = CGPoint(x: qpOv.frame.midX, y: qpOv.frame.midY)
+            let hitPeek =
+                (v.hitTest(qpPt) === qpOv || v.hitTest(qpPt)?.isDescendant(of: qpOv) == true)
+                && v.onBars(qpPt)
+            v.dismissQuickPeek()
+            ok(
+                "review P0 #1: CanvasView.hitTest and onBars accept CutoutCropOverlay, PageCutoutView, WipeCompareOverlay, QuickPeekOverlay, and PageWatchBadge",
+                hitCutout && hitCrop && hitWipe && hitWatch && hitPeek)
+
+            // FocusHandoff: wakeMinimizedThenJump does not burn cooldown before stage completes,
+            // consumePendingHandoff retains unexpired handoff while tile hasn't arrived yet, and prevFrontBundleIDOverride works.
+            let minTile = v.add(
+                id: 9701, window: nil2(), size: CGSize(width: 900, height: 600),
+                centre: CGPoint(x: 3200, y: 0), appearing: false)
+            minTile.paused = .minimized
+            minTile.staged = false
+            let nowT = CACurrentMediaTime()
+            v.applyHandoffDecision(
+                .wakeMinimizedThenJump(minTile.id), pid: nil, reason: .externalActivation, now: nowT)
+            let noPrematureCooldown = !v.focusSuppressor.isInCooldown(tileID: minTile.id, now: nowT + 0.05)
+            minTile.paused = nil
+            minTile.staged = true
+            v.consumePendingStageHandoff(for: minTile)
+            let jumpedAfterStage = v.focusSuppressor.isInCooldown(tileID: minTile.id, now: CACurrentMediaTime())
+            v.pendingHandoff = PendingHandoff(
+                tileID: 99_999, pid: nil, reason: .externalNewWindow, at: CACurrentMediaTime())
+            v.consumePendingHandoff()
+            let retainedMissingPending = v.pendingHandoff?.tileID == 99_999
+            v.pendingHandoff = nil
+            let launcherCtx = v.handoffContext(
+                for: ta.id, targetPID: nil, reason: .externalActivation, awayFromYou: false, userChangedApp: false,
+                prevFrontBundleIDOverride: "com.apple.Spotlight")
+            let prevBidPassed = launcherCtx.prevFrontBundleID == "com.apple.Spotlight"
+            ok(
+                "review P0 #2/#3: FocusHandoff preserves wakeMinimized->stage jump, retains pendingHandoff for arriving tiles, and passes prevBundleID",
+                noPrematureCooldown && jumpedAfterStage && retainedMissingPending && prevBidPassed)
+
+            // CanvasZones move syncs shadow/strip with layer.position.
+            let zSuite = "chukki.zone.sync.\(UUID().uuidString)"
+            let zDefaults = UserDefaults(suiteName: zSuite)!
+            defer { zDefaults.removePersistentDomain(forName: zSuite) }
+            v.setZoneStore(CanvasZoneStore(defaults: zDefaults))
+            let zTile = v.add(
+                id: 9702, window: nil2(), size: CGSize(width: 600, height: 400),
+                centre: CGPoint(x: 5000, y: 1000), appearing: false)
+            let zone = v.createZone(named: "SyncZone", colorIndex: 0, around: [zTile])
+            _ = v.moveZone(id: zone.id, by: CGPoint(x: 150, y: -80), undoable: false)
+            let zoneShadowSynced =
+                abs(zTile.layer.position.x - 5150) < 0.5 && abs(zTile.layer.position.y - 920) < 0.5
+                && abs(zTile.shadow.position.x - zTile.layer.position.x) < 0.5
+                && abs(zTile.shadow.position.y - zTile.layer.position.y) < 0.5
+            ok(
+                "review P0 #6: CanvasZones moveZone syncs tile shadow and strip positions with tile layer",
+                zoneShadowSynced)
+
+            // FilterLens skips hidden stack cards (`isHiddenCard`).
+            let stTop = v.add(
+                id: 9703, window: nil2(), size: CGSize(width: 600, height: 400),
+                centre: CGPoint(x: 6200, y: 0), appearing: false)
+            let stBuried = v.add(
+                id: 9704, window: nil2(), size: CGSize(width: 600, height: 400),
+                centre: CGPoint(x: 6200, y: 0), appearing: false)
+            v.piles = [[stTop.id, stBuried.id]]
+            v.layPiles()
+            stBuried.layer.opacity = 0
+            stBuried.strip.opacity = 0
+            v.setFilterLens(.all, announce: false)
+            let buriedKeptHidden = stBuried.layer.opacity == 0 && stBuried.strip.opacity == 0
+            v.piles = []
+            ok(
+                "review P1: FilterLens never exposes buried stack cards when updating lens opacity",
+                buriedKeptHidden)
+
+            // SplitSeamView title pills stack above pill strictly inside 0...524 bounds.
+            let seamCheck = SplitSeamView(frame: NSRect(x: 0, y: 0, width: SplitSeamView.viewWidth, height: 800))
+            seamCheck.setTitles(left: "Long Documentation Page Title", right: "Another Very Long Page Title")
+            seamCheck.testSetShown(true)
+            seamCheck.relayout()
+            let lpF = seamCheck.testLeftTitlePill.frame
+            let rpF = seamCheck.testRightTitlePill.frame
+            let pillF = seamCheck.testPill.frame
+            let seamNoClip =
+                lpF.minX >= 0 && rpF.maxX <= SplitSeamView.viewWidth
+                && lpF.maxX < rpF.minX
+                && lpF.minY >= pillF.maxY + 5 && rpF.minY >= pillF.maxY + 5
+            ok(
+                "review UI P0 #1: SplitSeamView title pills stack above control pill with zero horizontal clipping",
+                seamNoClip)
+
+            // parsePastedURLs preserves mixed order and balanced parentheses in Markdown Wikipedia links.
+            let mixed =
+                "https://first.example.com and [Wiki](https://en.wikipedia.org/wiki/Swift_(programming_language)) then https://third.example.org"
+            let parsedMixed = parsePastedURLs(from: mixed)
+            let parseOrderOK =
+                parsedMixed.count == 3
+                && parsedMixed[0].absoluteString == "https://first.example.com"
+                && parsedMixed[1].absoluteString == "https://en.wikipedia.org/wiki/Swift_(programming_language)"
+                && parsedMixed[2].absoluteString == "https://third.example.org"
+            ok(
+                "review P1 #12: parsePastedURLs preserves order on mixed plain+Markdown text and balanced parens in URLs",
+                parseOrderOK)
+
+            // savedPlaceCompatible rejects same-browser domain mismatch after reboot.
+            v.savedPlaces["777"] = [100, 100, 1.0, 0, 900, 600]
+            v.launchMeta["777"] = LaunchMeta(
+                bundleID: "com.google.Chrome", profile: nil, incognito: false, number: 1,
+                domain: "github.com", titleTokens: ["github", "reference"], appName: "Google Chrome")
+            let domMatch = v.savedPlaceCompatible(
+                key: "777", bundleID: "com.google.Chrome", incognito: false, title: "GitHub — Pull Requests")
+            let domMismatch = !v.savedPlaceCompatible(
+                key: "777", bundleID: "com.google.Chrome", incognito: false, title: "Figma — Design System")
+            ok(
+                "review P1: savedPlaceCompatible rejects same-browser domain swaps across reboots",
+                domMatch && domMismatch)
         }
     }
     Camera.maxScale = 1

@@ -469,8 +469,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             } else if let app, isChromiumApp(app) || self.canvas?.ownsTile(app) == true,
                 !self.awayFromYou, app.processIdentifier != getpid()
             {
-                _ = prevBid
-                self.canvas?.handleInSightBrowserActivation(app)
+                self.canvas?.handleInSightBrowserActivation(app, prevBundleID: prevBid)
             } else {
                 self.canvas?.resumeTile()
             }  // The pointer comes back from the stage for the other app

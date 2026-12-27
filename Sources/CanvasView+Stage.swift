@@ -607,8 +607,6 @@ extension CanvasView {
             syncDisplayLinkRate()
         }
         guard plan.needsStageSwap else { return }
-        CanvasView.setTileSize(plan.tileSize)
-        stageCutsCache = nil
         if canAdaptDisplayStage(
             displayQuiet: DisplayGate.isQuiet(),
             dyingEmpty: dying.isEmpty,
@@ -620,9 +618,15 @@ extension CanvasView {
             pageUp: pageUp,
             inInteraction: inside != nil || fly != nil || steering != nil || drag != nil)
         {
+            CanvasView.setTileSize(plan.tileSize)
+            stageCutsCache = nil
             setLive()
         } else if !stages.isEmpty {
             deferredSetLive = true
+            DisplayGate.whenQuiet { [weak self] in
+                guard let self, self.deferredSetLive, !Tile.quitting else { return }
+                self.adaptToCurrentDisplay()
+            }
         }
     }
 
@@ -2482,7 +2486,8 @@ extension CanvasView {
                                     ?? BrowserRegistry.shared.isPrivateWindow(
                                         title: titles[w.windowID] ?? w.title, bundleID: bid)
                                 let directOK = self.savedPlaceCompatible(
-                                    key: String(w.windowID), bundleID: bid, incognito: isPriv)
+                                    key: String(w.windowID), bundleID: bid, incognito: isPriv,
+                                    title: titles[w.windowID] ?? w.title)
                                 if directOK { return nil }
                                 let appN = pid != cpid ? appByPID[pid]?.localizedName : nil
                                 return (
@@ -2590,7 +2595,8 @@ extension CanvasView {
                                 ?? BrowserRegistry.shared.isPrivateWindow(
                                     title: titles[w.windowID] ?? w.title, bundleID: newWinBid)
                             let hasCompatibleSavedPlace = self.savedPlaceCompatible(
-                                key: savedKey, bundleID: newWinBid, incognito: newWinPriv)
+                                key: savedKey, bundleID: newWinBid, incognito: newWinPriv,
+                                title: titles[w.windowID] ?? w.title)
                             if heir == nil, !mine, tearSpot == nil, !hasCompatibleSavedPlace,
                                 self.mayBeConcealed(app: w.owningApplication?.bundleIdentifier, alive: alive.contains)
                             {

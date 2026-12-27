@@ -107,7 +107,7 @@ func renderFirstRun() {
     for theme in ["Graphite", "Paper"] {  // the toast's action and the closed lock, on a dark and a light theme
         UserDefaults.standard.setVolatileDomain(["theme": theme], forName: UserDefaults.argumentDomain)
         scene("toast-\(theme)") { v in
-            v.showToast(Copy.Toast.notOpened("Chrome"), action: Copy.Toast.tryAgain)
+            v.showToast(Copy.Toast.notOpened("Browser"), action: Copy.Toast.tryAgain)
             return v.toast
         }
         let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
@@ -237,7 +237,10 @@ func renderSettingsWindow() {
     let w = SettingsWindow.make()
     defer { w.close() }
     w.appearance = NSAppearance(named: .darkAqua)
-    for (name, item) in zip(SettingsWindow.paneNames, (w.contentViewController as! NSTabViewController).tabViewItems) {
+    let tabs = w.contentViewController as! NSTabViewController
+    for (idx, (name, item)) in zip(SettingsWindow.paneNames, tabs.tabViewItems).enumerated() {
+        tabs.selectedTabViewItemIndex = idx
+        (item.viewController as? LazyPaneContainer)?.ensureLoaded()
         let h = item.viewController!.view
         h.appearance = w.appearance
         h.frame = CGRect(x: 0, y: 0, width: 660, height: 660)

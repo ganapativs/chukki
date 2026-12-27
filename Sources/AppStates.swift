@@ -56,11 +56,6 @@ extension CanvasView {
     /// Fresh installs land straight on the user's real windows instead of auto-launching the 5-step tour modal.
     /// The tour stays reachable anytime from the Help menu, Settings > General, empty card, and first-run help pill.
     var shouldAutoOpenTour: Bool { false }
-    func shouldAutoOpenTour(screen: Bool, access: Bool) -> Bool {
-        _ = screen
-        _ = access
-        return false
-    }
 
     /// Once a second: the card of the state, or none. do=state forces a look (forcedState); the real state then waits.
     /// After permissions and browser install are confirmed, TCC and LaunchServices checks pause completely out of sight

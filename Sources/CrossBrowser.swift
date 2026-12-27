@@ -246,13 +246,6 @@ private func switchStore(for view: CanvasView) -> SwitchBrowserStoreEntry {
     return fresh
 }
 
-/// Target object keeping NSMenuItem closures strongly owned by the menu's representedObject.
-private final class SwitchMenuActionBox: NSObject {
-    let handler: () -> Void
-    init(_ handler: @escaping () -> Void) { self.handler = handler }
-    @objc func run() { handler() }
-}
-
 extension CanvasView {
     /// Active pending browser swap for a tile, if one is in flight.
     func pendingBrowserSwap(for sourceID: CGWindowID) -> PendingBrowserSwap? {
@@ -293,13 +286,13 @@ extension CanvasView {
                 item.state = .on
                 item.isEnabled = false
             } else {
-                let box = SwitchMenuActionBox { [weak self, weak tile] in
+                let box = MenuActionBox { [weak self, weak tile] in
                     guard let self, let tile else { return }
                     self.switchTileBrowser(tile: tile, to: desc, incognito: false)
                 }
                 item.representedObject = box
                 item.target = box
-                item.action = #selector(SwitchMenuActionBox.run)
+                item.action = #selector(MenuActionBox.run)
                 item.isEnabled = true
             }
             menu.addItem(item)
@@ -312,13 +305,13 @@ extension CanvasView {
             menu.addItem(.separator())
             let privItem = NSMenuItem(title: "Private Window", action: nil, keyEquivalent: "")
             privItem.image = NSImage(systemSymbolName: "eyeglasses", accessibilityDescription: "Private Window")
-            let box = SwitchMenuActionBox { [weak self, weak tile] in
+            let box = MenuActionBox { [weak self, weak tile] in
                 guard let self, let tile else { return }
                 self.switchTileBrowser(tile: tile, to: privateTarget, incognito: true)
             }
             privItem.representedObject = box
             privItem.target = box
-            privItem.action = #selector(SwitchMenuActionBox.run)
+            privItem.action = #selector(MenuActionBox.run)
             privItem.isEnabled = true
             menu.addItem(privItem)
         }
@@ -454,8 +447,9 @@ extension CanvasView {
     }
 
     private func openSwappedURL(_ url: URL, in target: BrowserDescriptor, incognito: Bool) {
+        let adapter = BrowserRegistry.shared.anyAdapter(for: target.bundleID)
+        let isRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: target.bundleID).isEmpty
         if incognito {
-            let adapter = BrowserRegistry.shared.anyAdapter(for: target.bundleID)
             var args = adapter?.coldStartArguments(incognito: true, bundleID: target.bundleID) ?? []
             if args.isEmpty {
                 switch adapter?.engine {
@@ -474,6 +468,44 @@ extension CanvasView {
                 if let err { log("crossbrowser: open incognito failed \(err.localizedDescription)") }
             }
             return
+        }
+        // When a browser is already running, request a brand-new window rather than a tab inside an existing window
+        // so the arriving window drops into the exact swap slot instead of hitting the 8 s timeout.
+        if isRunning {
+            let newWinArgs = adapter?.coldStartArguments(incognito: false, bundleID: target.bundleID) ?? []
+            if !newWinArgs.isEmpty {
+                let cfg = NSWorkspace.OpenConfiguration()
+                cfg.arguments = newWinArgs + [url.absoluteString]
+                cfg.createsNewApplicationInstance = false
+                cfg.activates = false
+                NSWorkspace.shared.openApplication(at: target.url, configuration: cfg) { _, err in
+                    if let err { log("crossbrowser: open new window failed \(err.localizedDescription)") }
+                }
+                return
+            }
+            if target.bundleID == "com.apple.Safari" {
+                let urlStr = url.absoluteString
+                axQueue.async {
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                    proc.arguments = [
+                        "-e", "on run argv",
+                        "-e", "tell application \"Safari\" to make new document with properties {URL:(item 1 of argv)}",
+                        "-e", "end run",
+                        "--", urlStr,
+                    ]
+                    if (try? proc.run()) != nil {
+                        proc.waitUntilExit()
+                        if proc.terminationStatus == 0 { return }
+                    }
+                    DispatchQueue.main.async {
+                        let cfg = NSWorkspace.OpenConfiguration()
+                        cfg.activates = false
+                        NSWorkspace.shared.open([url], withApplicationAt: target.url, configuration: cfg)
+                    }
+                }
+                return
+            }
         }
         let cfg = NSWorkspace.OpenConfiguration()
         cfg.activates = false
@@ -531,6 +563,7 @@ extension CanvasView {
             }
         }
         if focus?.id == sourceID { focus = arrivedTile }
+        if pending.wasSplitOpen, let active = splitPair { layoutSplitPair(active, animated: false) }
         layPiles()
         dressStrips()
         savePlaces()

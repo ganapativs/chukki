@@ -36,6 +36,7 @@ extension CanvasView {
         let c = timeClock.layer
         if place == "Left", c.frame.maxX + 24 > x || c.opacity > 0 { layoutClock() }
         layoutFilterLensBar()
+        layoutFirstRunHint()
     }
     /// How high the bottom-right shelf is with what is open now, for what stands over it.
     var shelfTop: CGFloat {

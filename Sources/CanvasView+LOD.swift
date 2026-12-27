@@ -339,7 +339,6 @@ extension CanvasView {
             }
             endDirect(keep: true)
             light?.layer.isHidden = true
-            Backgrounds.markActiveWorldVolatile()
             // Never cover tiles actively screen-sharing/recording (Zoom/Slack/Teams) out of sight so shared tabs
             // keep painting cleanly on the hidden display.
             lid(
@@ -895,7 +894,6 @@ extension CanvasView {
             while let w = lidPool.popLast() { w.close() }
             endDirect()
         }
-        Backgrounds.markActiveWorldVolatile()
         Backgrounds.clearCache()
         if gridStep >= 0, let cur = gridPictures[gridStep] {
             gridPictures = [gridStep: cur]

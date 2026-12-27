@@ -56,7 +56,6 @@ enum SettingsWindow {
             forName: NSWindow.willCloseNotification, object: w, queue: .main
         ) { _ in
             Backgrounds.settingsOpen = false
-            Backgrounds.clearActivePlate()
             releaseWork?.cancel()
             let work = DispatchWorkItem { release() }
             releaseWork = work
@@ -1996,35 +1995,42 @@ struct GeneralPane: View {
                     Text(Copy.Update.daily)
                     Text(Copy.Update.dailyNote)
                 }
-                HStack(spacing: 10) {
-                    Button {
-                        haptic(.change)
-                        SettingsWindow.window?.close()
-                        let del = NSApp.delegate as? AppDelegate
-                        del?.back()
-                        del?.canvas?.openOnboarding()
-                    } label: {
-                        Label(Copy.Pref.replayTour, systemImage: "sparkles.rectangle.stack")
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+                    GridRow {
+                        Button {
+                            haptic(.change)
+                            SettingsWindow.window?.close()
+                            let del = NSApp.delegate as? AppDelegate
+                            del?.back()
+                            del?.canvas?.openOnboarding()
+                        } label: {
+                            Label(Copy.Pref.replayTour, systemImage: "sparkles.rectangle.stack")
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        Button(Copy.Pref.checkPermissions) {
+                            haptic(.press)
+                            (NSApp.delegate as? AppDelegate)?.checkPermissions()
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
                     }
-                    Button(Copy.Pref.checkPermissions) {
-                        haptic(.press)
-                        (NSApp.delegate as? AppDelegate)?.checkPermissions()
+                    GridRow {
+                        Button {
+                            haptic(.press)
+                            SettingsWindow.window?.close()
+                            (NSApp.delegate as? AppDelegate)?.canvas?.openBrowserPicker()
+                        } label: {
+                            Label(Copy.BrowserPicker.title, systemImage: "globe")
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        Button {
+                            haptic(.press)
+                            SettingsWindow.window?.close()
+                            (NSApp.delegate as? AppDelegate)?.reportIssue()
+                        } label: {
+                            Label(Copy.Issue.buttonTitle, systemImage: "ladybug")
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
                     }
-                    Button {
-                        haptic(.press)
-                        SettingsWindow.window?.close()
-                        (NSApp.delegate as? AppDelegate)?.canvas?.openBrowserPicker()
-                    } label: {
-                        Label(Copy.BrowserPicker.title, systemImage: "globe")
-                    }
-                    Button {
-                        haptic(.press)
-                        SettingsWindow.window?.close()
-                        (NSApp.delegate as? AppDelegate)?.reportIssue()
-                    } label: {
-                        Label(Copy.Issue.buttonTitle, systemImage: "ladybug")
-                    }
-                    Spacer()
                 }
             }
 

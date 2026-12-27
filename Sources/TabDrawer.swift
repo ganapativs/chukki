@@ -4,31 +4,10 @@
 import AppKit
 import Carbon.HIToolbox
 
-/// Normalizes a tab URL for duplicate detection: lowercases scheme/host, removes `www.`, drops trailing `/`,
-/// strips fragment `#...`, and removes common analytics query parameters (`utm_*`, `fbclid`, `gclid`, `ref`).
+/// Normalizes a tab URL for duplicate detection using the shared `SmartLinkOpening.normalizeURLForDedup` helper
+/// with tracking query parameters (`utm_*`, `fbclid`, `gclid`, `ref`) stripped.
 func normalizeTabURLForDedup(_ rawURL: String) -> String {
-    let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty, var comps = URLComponents(string: trimmed) else { return "" }
-    guard let scheme = comps.scheme?.lowercased(), !scheme.isEmpty else { return "" }
-    comps.scheme = scheme
-    if var host = comps.host?.lowercased() {
-        if host.hasPrefix("www.") { host = String(host.dropFirst(4)) }
-        comps.host = host
-    }
-    if comps.path.count > 1 && comps.path.hasSuffix("/") {
-        comps.path = String(comps.path.dropLast())
-    } else if comps.path == "/" {
-        comps.path = ""
-    }
-    comps.fragment = nil
-    if let items = comps.queryItems, !items.isEmpty {
-        let kept = items.filter { item in
-            let k = item.name.lowercased()
-            return !k.hasPrefix("utm_") && k != "fbclid" && k != "gclid" && k != "ref"
-        }
-        comps.queryItems = kept.isEmpty ? nil : kept.sorted { $0.name < $1.name }
-    }
-    return comps.string ?? trimmed.lowercased()
+    SmartLinkOpening.normalizeURLForDedup(rawURL, stripTracking: true) ?? ""
 }
 
 /// Identifies duplicate tab IDs inside a window, always preserving the active tab (or lowest-index tab) in each group.
@@ -174,8 +153,7 @@ private final class TabDrawerRowView: NSView {
         closeBtn.setAccessibilityLabel("Close \(tab.title)")
         addSubview(closeBtn)
 
-        let amber =
-            (light ? Tokens.paperColours : Tokens.darkColours).first { $0.name == "Orange" }?.color ?? Tokens.accent
+        let amber = Tokens.semanticText(named: "Orange", light: light)
         var badgeW: CGFloat = 0
         if isDuplicate {
             badgeLabel.stringValue = "Dupe"
@@ -368,7 +346,7 @@ final class TabDrawerPopover: NSView {
         var dupesAction: (() -> Void)?
         var sleepAction: (() -> Void)?
         closeDupesBtn = Press(title: "Close Dupes") { dupesAction?() }
-        sleepIdleBtn = Press(title: "Sleep Idle*") { sleepAction?() }
+        sleepIdleBtn = Press(title: "Sleep Idle") { sleepAction?() }
         emptyLabel = textLabel(
             "Loading tabs\u{2026}", Tokens.caption, ink.withAlphaComponent(Tokens.inkSecondary), align: .center)
 
@@ -381,10 +359,8 @@ final class TabDrawerPopover: NSView {
 
         contentView.addSubview(headerTitle)
 
-        let amber =
-            (light ? Tokens.paperColours : Tokens.darkColours).first { $0.name == "Orange" }?.color ?? Tokens.accent
-        let green =
-            (light ? Tokens.paperColours : Tokens.darkColours).first { $0.name == "Green" }?.color ?? Tokens.accent
+        let amber = Tokens.semanticText(named: "Orange", light: light)
+        let green = Tokens.semanticText(named: "Green", light: light)
 
         closeDupesBtn.isBordered = false
         closeDupesBtn.font = Tokens.font((10.5, .semibold, 0))
@@ -410,10 +386,10 @@ final class TabDrawerPopover: NSView {
         sleepIdleBtn.ground = green.withAlphaComponent(0.14)
         sleepIdleBtn.contentTintColor = green
         sleepIdleBtn.attributedTitle = NSAttributedString(
-            string: "Sleep Idle*",
+            string: "Sleep Idle",
             attributes: [.font: Tokens.font((10.5, .semibold, 0)), .foregroundColor: green])
-        sleepIdleBtn.toolTip = "Put inactive tabs to sleep (optional Chromium extension bonus)"
-        sleepIdleBtn.setAccessibilityLabel("Sleep idle tabs, optional Chromium extension")
+        sleepIdleBtn.toolTip = "Put inactive tabs to sleep"
+        sleepIdleBtn.setAccessibilityLabel("Sleep idle tabs")
         contentView.addSubview(sleepIdleBtn)
 
         divider.backgroundColor = ink.withAlphaComponent(highContrast ? 0.50 : 0.10).cgColor
@@ -479,7 +455,10 @@ final class TabDrawerPopover: NSView {
         let isChromium =
             bundleID.flatMap { BrowserRegistry.shared.anyAdapter(for: $0)?.engine } == .chromium || bundleID == nil
         sleepIdleBtn.isHidden = !isChromium
-        sleepIdleBtn.alphaValue = bridgeConnected ? 1.0 : 0.65
+        sleepIdleBtn.isEnabled = bridgeConnected
+        sleepIdleBtn.alphaValue = bridgeConnected ? 1.0 : 0.45
+        sleepIdleBtn.toolTip =
+            bridgeConnected ? "Put inactive tabs to sleep" : "Needs Chukki Chromium extension"
         if sleepIdleBtn.isHidden {
             closeDupesBtn.frame.origin.x = Self.popoverWidth - dupesW - 8
         }
@@ -538,6 +517,36 @@ final class TabDrawerPopover: NSView {
         }
     }
 
+    func paintTheme() {
+        let th = Settings.shared.theme
+        let light = th.light
+        let ink = th.ink
+        machine(
+            contentView, th,
+            system: {
+                if #available(macOS 26.0, *) { return panelView is NSGlassEffectView }
+                return false
+            }())
+        headerTitle.textColor = ink.withAlphaComponent(Tokens.inkPrimary)
+        emptyLabel.textColor = ink.withAlphaComponent(Tokens.inkSecondary)
+        let amber = Tokens.semanticText(named: "Orange", light: light)
+        let green = Tokens.semanticText(named: "Green", light: light)
+        closeDupesBtn.ground = amber.withAlphaComponent(0.14)
+        closeDupesBtn.contentTintColor = amber
+        closeDupesBtn.attributedTitle = NSAttributedString(
+            string: "Close Dupes",
+            attributes: [.font: Tokens.font((10.5, .semibold, 0)), .foregroundColor: amber])
+        sleepIdleBtn.ground = green.withAlphaComponent(0.14)
+        sleepIdleBtn.contentTintColor = green
+        sleepIdleBtn.attributedTitle = NSAttributedString(
+            string: "Sleep Idle",
+            attributes: [.font: Tokens.font((10.5, .semibold, 0)), .foregroundColor: green])
+        divider.backgroundColor = ink.withAlphaComponent(highContrast ? 0.50 : 0.10).cgColor
+        divider.frame.size.height = highContrast ? 1 : 0.5
+        rebuildRows()
+        syncFocusRings()
+    }
+
     private func syncFocusRings() {
         for (i, row) in rowViews.enumerated() {
             row.setHighlighted(focusZone == .list && i == selectedIndex)
@@ -569,7 +578,7 @@ final class TabDrawerPopover: NSView {
     func cycleFocus(reverse: Bool = false) {
         var order: [FocusZone] = [.list]
         if closeDupesBtn.isEnabled { order.append(.closeDupes) }
-        if !sleepIdleBtn.isHidden { order.append(.sleepIdle) }
+        if !sleepIdleBtn.isHidden && sleepIdleBtn.isEnabled { order.append(.sleepIdle) }
         guard let idx = order.firstIndex(of: focusZone) else {
             focusZone = .list
             syncFocusRings()
@@ -766,8 +775,14 @@ extension CanvasView {
             popover.animator().alphaValue = 1
         }
         if !calm, let l = popover.layer {
+            // Scale around the anchored corner (top-right when opening below trigger; bottom-right when flipped above).
+            let ax = l.bounds.width
+            let ay = popover.flippedAbove ? 0 : l.bounds.height
+            let s: CGFloat = 0.95
+            var t = CATransform3DMakeTranslation(ax * (1 - s), ay * (1 - s), 0)
+            t = CATransform3DScale(t, s, s, 1)
             let a = Tokens.spring("transform", Tokens.panelOpen)
-            a.fromValue = NSValue(caTransform3D: scaled(l, 0.95))
+            a.fromValue = NSValue(caTransform3D: t)
             a.toValue = NSValue(caTransform3D: CATransform3DIdentity)
             l.add(a, forKey: "open")
         }
@@ -871,16 +886,27 @@ extension CanvasView {
     private func sleepIdleTabsFromDrawer(_ idleTabs: [BrowserTab]) {
         guard BrowserRegistry.shared.isBridgeConnected else {
             haptic(.limit)
-            showToast("Sleep Idle* requires the optional Chromium extension.")
+            showToast("Needs Chukki Chromium extension")
             return
         }
         guard !idleTabs.isEmpty else {
             showToast("No idle tabs to sleep.")
             return
         }
-        tabDrawerPopover?.markSleeping(idleTabs.map(\.id))
+        var discardedIDs: [String] = []
+        for tab in idleTabs where tab.id.hasPrefix("ext:") {
+            if BrowserRegistry.shared.discardBridgeTab(tab) {
+                discardedIDs.append(tab.id)
+            }
+        }
+        guard !discardedIDs.isEmpty else {
+            haptic(.limit)
+            showToast("No eligible extension tabs to sleep.")
+            return
+        }
+        tabDrawerPopover?.markSleeping(discardedIDs)
         haptic(.snap)
-        showToast("Put \(idleTabs.count) idle tab\(idleTabs.count == 1 ? "" : "s") to sleep")
+        showToast("Put \(discardedIDs.count) idle tab\(discardedIDs.count == 1 ? "" : "s") to sleep")
     }
 
     /// Closes the Tab Drawer popover (called on pan/zoom start, click-outside, or Escape) and restores prior focus.
@@ -898,6 +924,21 @@ extension CanvasView {
             }
         }
         if animated {
+            if !calm, let l = pop.layer {
+                let ax = l.bounds.width
+                let ay = pop.flippedAbove ? 0 : l.bounds.height
+                let s: CGFloat = 0.96
+                var t = CATransform3DMakeTranslation(ax * (1 - s), ay * (1 - s), 0)
+                t = CATransform3DScale(t, s, s, 1)
+                let a = CABasicAnimation(keyPath: "transform")
+                a.fromValue = NSValue(caTransform3D: CATransform3DIdentity)
+                a.toValue = NSValue(caTransform3D: t)
+                a.duration = Tokens.panelClose
+                a.timingFunction = easeOut
+                a.fillMode = .forwards
+                a.isRemovedOnCompletion = false
+                l.add(a, forKey: "close")
+            }
             NSAnimationContext.runAnimationGroup({
                 $0.duration = Tokens.panelClose
                 $0.timingFunction = easeOut

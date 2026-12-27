@@ -214,14 +214,14 @@ final class CanvasZoneStore {
         defaults.set(data, forKey: key)
     }
 
-    func upsert(_ zone: CanvasZone) {
+    func upsert(_ zone: CanvasZone, persist: Bool = true) {
         guard let clean = Self.sanitize(zone) else { return }
         if let idx = zones.firstIndex(where: { $0.id == clean.id }) {
             zones[idx] = clean
         } else {
             zones.append(clean)
         }
-        save()
+        if persist { save() }
     }
 
     func replaceAll(_ next: [CanvasZone]) {
@@ -256,6 +256,10 @@ final class CanvasZoneLayer: CALayer {
     let toggleLabel = CATextLayer()
 
     private var highlighted = false
+    private var lastBorderSize: CGSize = .zero
+    private var lastMeasuredTitle: String = ""
+    private var lastMeasuredTitleW: CGFloat = 0
+    private var lastShieldKey: String = ""
 
     init(zoneID: String) {
         self.zoneID = zoneID
@@ -353,9 +357,12 @@ final class CanvasZoneLayer: CALayer {
         frame = rect
         fillLayer.frame = bounds
         borderLayer.frame = bounds
-        borderLayer.path = CGPath(
-            roundedRect: bounds, cornerWidth: CanvasZone.cornerRadius, cornerHeight: CanvasZone.cornerRadius,
-            transform: nil)
+        if lastBorderSize != bounds.size {
+            lastBorderSize = bounds.size
+            borderLayer.path = CGPath(
+                roundedRect: bounds, cornerWidth: CanvasZone.cornerRadius, cornerHeight: CanvasZone.cornerRadius,
+                transform: nil)
+        }
 
         let baseColor = CanvasZone.paletteColor(index: zone.colorIndex, light: light) ?? ink
         let fillAlpha: CGFloat = light ? 0.06 : 0.07
@@ -391,8 +398,7 @@ final class CanvasZoneLayer: CALayer {
         let toggleH: CGFloat = 22
         let toggleX = max(120, headerW - toggleW - 12)
         togglePill.frame = CGRect(x: toggleX, y: (headerH - toggleH) / 2, width: toggleW, height: toggleH)
-        let amber =
-            (light ? Tokens.paperColours : Tokens.darkColours).first { $0.name == "Orange" }?.color ?? Tokens.accent
+        let amber = Tokens.semanticText(named: "Orange", light: light)
         if zone.concealed {
             togglePill.backgroundColor = amber.withAlphaComponent(highContrast ? 0.28 : 0.18).cgColor
             togglePill.borderWidth = highContrast ? 1.0 : Tokens.hairline
@@ -424,9 +430,13 @@ final class CanvasZoneLayer: CALayer {
         if zone.autoHideOnShare {
             shieldLayer.isHidden = false
             shieldLayer.frame = CGRect(x: rightCursor - 16, y: (headerH - 14) / 2, width: 14, height: 14)
-            shieldLayer.contents = Chrome.mark(
-                zone.concealed ? amber : ink.withAlphaComponent(Tokens.inkSecondary),
-                "video.slash", "Auto-hide on screen share", size: 11, weight: .semibold)
+            let shieldKey = "\(zone.concealed ? 1 : 0)-\(light ? 1 : 0)-\(highContrast ? 1 : 0)"
+            if lastShieldKey != shieldKey || shieldLayer.contents == nil {
+                lastShieldKey = shieldKey
+                shieldLayer.contents = Chrome.mark(
+                    zone.concealed ? amber : ink.withAlphaComponent(Tokens.inkSecondary),
+                    "video.slash", "Auto-hide on screen share", size: 11, weight: .semibold)
+            }
             rightCursor -= 22
         } else {
             shieldLayer.isHidden = true
@@ -435,11 +445,17 @@ final class CanvasZoneLayer: CALayer {
         let countText = "\(memberCount)"
         let countW = max(20, CGFloat(countText.count) * 7 + 10)
         let titleMaxW = max(48, rightCursor - 28 - countW - 8)
-        let measuredTitle = (zone.name as NSString).size(withAttributes: [.font: Tokens.font((13, .semibold, 0))]).width
-        let titleW = min(ceil(measuredTitle) + 4, titleMaxW)
+        if lastMeasuredTitle != zone.name {
+            lastMeasuredTitle = zone.name
+            lastMeasuredTitleW =
+                (zone.name as NSString).size(withAttributes: [.font: Tokens.font((13, .semibold, 0))]).width
+        }
+        let titleW = min(ceil(lastMeasuredTitleW) + 4, titleMaxW)
 
         titleLayer.string = zone.name
-        titleLayer.foregroundColor = (light ? baseColor : baseColor.withAlphaComponent(0.95)).cgColor
+        // On Paper, primary ink guarantees >= 4.5:1 WCAG contrast on every zone tint while dot + border carry colour.
+        titleLayer.foregroundColor =
+            (light ? ink.withAlphaComponent(Tokens.inkPrimary) : baseColor.withAlphaComponent(0.95)).cgColor
         titleLayer.frame = CGRect(x: 28, y: (headerH - 17) / 2, width: titleW, height: 17)
 
         countPill.frame = CGRect(x: 28 + titleW + 6, y: (headerH - 16) / 2, width: countW, height: 16)
@@ -511,8 +527,8 @@ private final class CanvasZoneRuntime {
             zoneID: String, startWorld: CGPoint, lastWorld: CGPoint,
             startZoneRect: CGRect, tileStartPositions: [CGWindowID: CGPoint]
         )?
-    var hoveredZoneID: String?
     var lastShareState = false
+    var lastLayoutScale: CGFloat = -1
 
     init(owner: CanvasView) { self.owner = owner }
 }
@@ -628,9 +644,10 @@ extension CanvasView {
         CATransaction.setDisableActions(true)
         for t in members {
             let p = t.layer.position
-            t.layer.position = CGPoint(x: p.x + worldDelta.x, y: p.y + worldDelta.y)
+            put(t, CGPoint(x: p.x + worldDelta.x, y: p.y + worldDelta.y))
         }
         CATransaction.commit()
+        layPiles()
         layoutZones()
         savePlaces()
         layoutMap()
@@ -646,10 +663,8 @@ extension CanvasView {
     private func registerZoneMoveUndo(
         zoneID: String, fromRect: CGRect, toRect: CGRect, tileBefore: [CGWindowID: CGPoint]
     ) {
-        let delta = CGPoint(x: toRect.origin.x - fromRect.origin.x, y: toRect.origin.y - fromRect.origin.y)
         undoStep("Move Zone") {
             $0.registerUndo(withTarget: self) { v in
-                let backDelta = CGPoint(x: -delta.x, y: -delta.y)
                 if var z = v.zoneStore.zone(id: zoneID) {
                     z.worldRect = fromRect
                     v.zoneStore.upsert(z)
@@ -660,16 +675,16 @@ extension CanvasView {
                 for (tid, oldPos) in tileBefore {
                     if let t = v.tiles[tid] {
                         curPositions[tid] = t.layer.position
-                        t.layer.position = oldPos
+                        v.put(t, oldPos)
                     }
                 }
                 CATransaction.commit()
+                v.layPiles()
                 v.layoutZones()
                 v.savePlaces()
                 v.layoutMap()
                 v.registerZoneMoveUndo(
                     zoneID: zoneID, fromRect: toRect, toRect: fromRect, tileBefore: curPositions)
-                _ = backDelta
             }
         }
     }
@@ -737,6 +752,14 @@ extension CanvasView {
         return (result.toHideIDs, result.toShowIDs)
     }
 
+    /// Lightweight camera-frame hook: skips completely when no zones exist or when panning without a zoom change.
+    func layoutZonesIfScaleChanged() {
+        let rt = zoneRuntime()
+        guard !rt.store.zones.isEmpty else { return }
+        guard abs(cam.scale - rt.lastLayoutScale) > 0.005 else { return }
+        layoutZones()
+    }
+
     /// Synchronizes world-space `CanvasZoneLayer`s behind tiles (0 GPU blur, 0 NSVisualEffectView).
     /// Safe to call from `apply()`, `paintTheme()`, and tile layout updates.
     func layoutZones() {
@@ -746,7 +769,11 @@ extension CanvasView {
             layer.removeFromSuperlayer()
             rt.layers[id] = nil
         }
-        guard !rt.store.zones.isEmpty else { return }
+        guard !rt.store.zones.isEmpty else {
+            rt.lastLayoutScale = -1
+            return
+        }
+        rt.lastLayoutScale = cam.scale
         let light = Settings.shared.theme.light
         let inkColor = ink
         let backing = window?.backingScaleFactor ?? 2.0
@@ -775,7 +802,9 @@ extension CanvasView {
 
     /// Handles pointer-down on a zone header or its Hide/Show capsule. Returns true when consumed.
     func handleZoneMouseDown(at viewPoint: CGPoint) -> Bool {
+        guard splitPair == nil && full == nil && page == nil && fan == nil else { return false }
         let rt = zoneRuntime()
+        guard !rt.store.zones.isEmpty else { return false }
         let wp = cam.toWorld(viewPoint)
         for zone in rt.store.zones.reversed() {
             if zone.hideButtonRect(camScale: cam.scale).contains(wp) {
@@ -794,6 +823,7 @@ extension CanvasView {
     }
 
     /// Handles pointer-drag while dragging a zone header, moving the zone and all enclosed tiles together 1:1.
+    /// Keeps zone updates in memory during drag and persists once in `handleZoneMouseUp`.
     func handleZoneMouseDragged(at viewPoint: CGPoint) -> Bool {
         let rt = zoneRuntime()
         guard var drag = rt.dragging, var zone = rt.store.zone(id: drag.zoneID) else { return false }
@@ -803,22 +833,23 @@ extension CanvasView {
         drag.lastWorld = wp
         rt.dragging = drag
         zone = zone.moved(by: step)
-        rt.store.upsert(zone)
+        rt.store.upsert(zone, persist: false)
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for tid in drag.tileStartPositions.keys {
             if let t = tiles[tid] {
-                t.layer.position = CGPoint(x: t.layer.position.x + step.x, y: t.layer.position.y + step.y)
+                put(t, CGPoint(x: t.layer.position.x + step.x, y: t.layer.position.y + step.y))
             }
         }
         CATransaction.commit()
+        layPiles()
         layoutZones()
         layoutMap()
         return true
     }
 
-    /// Finishes an active zone header drag, registering one `"Move Zone"` undo step.
+    /// Finishes an active zone header drag, persisting once and registering one `"Move Zone"` undo step.
     func handleZoneMouseUp(at viewPoint: CGPoint) -> Bool {
         let rt = zoneRuntime()
         guard let drag = rt.dragging else { return false }
@@ -826,6 +857,7 @@ extension CanvasView {
         if let zone = rt.store.zone(id: drag.zoneID) {
             rt.layers[zone.id]?.setHighlighted(false, zone: zone, light: Settings.shared.theme.light, ink: ink)
             if zone.worldRect != drag.startZoneRect {
+                rt.store.save()
                 registerZoneMoveUndo(
                     zoneID: zone.id, fromRect: drag.startZoneRect, toRect: zone.worldRect,
                     tileBefore: drag.tileStartPositions)

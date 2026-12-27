@@ -376,7 +376,8 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             view.addSubview(nameLabel)
             dot.wantsLayer = true
             dot.layer!.cornerRadius = 2
-            dot.layer!.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.9).cgColor
+            dot.layer!.backgroundColor =
+                (Tokens.tileColour(named: "Green") ?? hex(0x2CC76F)).withAlphaComponent(0.9).cgColor
             view.addSubview(dot)
         }
     }
@@ -452,7 +453,8 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             view.addSubview(label)
             dot.wantsLayer = true
             dot.layer!.cornerRadius = 2.5
-            dot.layer!.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.9).cgColor
+            dot.layer!.backgroundColor =
+                (Tokens.tileColour(named: "Green") ?? hex(0x2CC76F)).withAlphaComponent(0.9).cgColor
             view.addSubview(dot)
         }
     }
@@ -589,7 +591,8 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         }
         statusDot.wantsLayer = true
         statusDot.layer!.cornerRadius = 2.5
-        statusDot.layer!.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.9).cgColor
+        statusDot.layer!.backgroundColor =
+            (Tokens.tileColour(named: "Green") ?? hex(0x2CC76F)).withAlphaComponent(0.9).cgColor
         for v in [sectionHead, statusLabel, statusDot, emptyLabel, chipsHead, footerHint] as [NSView] {
             bodyContainer.addSubview(v)
         }

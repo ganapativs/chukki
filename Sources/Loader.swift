@@ -1084,12 +1084,27 @@ extension CanvasView {
     }
 
     /// True when an incoming window with the same numeric `CGWindowID` is compatible with the saved metadata.
-    /// After a Mac reboot, window numbers reset and a completely different browser/incognito window can reuse an old ID.
-    func savedPlaceCompatible(key: String, bundleID: String?, incognito: Bool) -> Bool {
+    /// After a Mac reboot, window numbers reset and a completely different browser, incognito state, or same-browser
+    /// domain/title window can reuse an old ID; rejecting mismatches routes them through `rebootHeirMap`.
+    func savedPlaceCompatible(key: String, bundleID: String?, incognito: Bool, title: String? = nil) -> Bool {
         guard savedPlaces[key] != nil else { return false }
         guard let meta = launchMeta[key] else { return true }
         if meta.incognito != incognito { return false }
         if let sb = meta.bundleID, !sb.isEmpty, let lb = bundleID, !lb.isEmpty, sb != lb { return false }
+        if !incognito, let raw = title, !raw.isEmpty {
+            let savedDom = meta.domain ?? normalizedDomain(from: tileTitles[key] ?? "")
+            let incomingDom = normalizedDomain(from: raw)
+            if let sd = savedDom, let id = incomingDom, sd != id {
+                return false
+            }
+            if savedDom == nil || incomingDom == nil {
+                let savedToks = Set(meta.titleTokens ?? titleTokens(from: tileTitles[key] ?? ""))
+                let incomingToks = Set(titleTokens(from: raw))
+                if savedToks.count >= 2 && incomingToks.count >= 2 && savedToks.isDisjoint(with: incomingToks) {
+                    return false
+                }
+            }
+        }
         return true
     }
 

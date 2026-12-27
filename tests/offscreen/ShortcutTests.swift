@@ -5960,12 +5960,17 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
         Settings.shared.set(.firstRunHintSeen, false)
         v.shownState = .ok
         v.dismissFirstRunHint(permanent: false)
-        let noAutoTour = !v.shouldAutoOpenTour(screen: true, access: true)
+        let noAutoTour = !v.shouldAutoOpenTour
         let fakeLP = LaunchPill([101, 102], ink: .white)
+        v.addSubview(fakeLP)
         v.launchPill = fakeLP
         v.startFirstRunHint()
         let blockedWhileWaking = v.firstRunHint == nil
+        // Even after launchPill reference clears while LaunchPill is still fading out in subviews, hint stays blocked.
         v.launchPill = nil
+        v.startFirstRunHint()
+        let blockedWhileFadingOut = v.firstRunHint == nil
+        fakeLP.removeFromSuperview()
         v.startFirstRunHint()
         let shownAfterWaking = v.firstRunHint != nil
         v.firstRunHint?.triggerDismiss()
@@ -5976,7 +5981,8 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
         Settings.shared.set(.firstRunHintSeen, prevHintSeen)
         ok(
             "Wave 1A: no auto tour takeover, hint pill never overlaps LaunchPill, and dismiss persists forever",
-            noAutoTour && blockedWhileWaking && shownAfterWaking && dismissedForever && staysGone)
+            noAutoTour && blockedWhileWaking && blockedWhileFadingOut && shownAfterWaking && dismissedForever
+                && staysGone)
 
         // 9. 1-card Browser Picker state.
         let installedBrowsers = BrowserPickerModel.installedRows()

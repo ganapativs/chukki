@@ -751,6 +751,32 @@
                 }
             }
         }
+        // Semantic pill/badge text pairs (Amber/Green/Blue on Graphite/Paper glass) and CanvasZone headers >= 4.5:1.
+        for light in [false, true] {
+            let glassSurface = Tokens.solid(light: light)
+            let canvasBase = (light ? Theme.named("Paper") : Theme.named("Graphite")).base
+            let ink = (light ? Theme.named("Paper") : Theme.named("Graphite")).ink
+            for name in ["Orange", "Green", "Blue"] {
+                let fg = Tokens.semanticText(named: name, light: light)
+                let pillBG = mix(fg, over: glassSurface, 0.16)
+                let rSolid = contrast(fg, 1, on: glassSurface)
+                let rPill = contrast(fg, 1, on: pillBG)
+                assert(
+                    rSolid >= 4.5 && rPill >= 4.5,
+                    "semantic \(name) ink on light=\(light) glass/pill must be >= 4.5:1 (solid=\(rSolid), pill=\(rPill))"
+                )
+            }
+            for idx in 0..<CanvasZone.paletteNames.count {
+                let baseCol = CanvasZone.paletteColor(index: idx, light: light) ?? ink
+                let zoneBG = mix(baseCol, over: canvasBase, light ? 0.06 : 0.07)
+                let titleFG = light ? ink : baseCol
+                let titleAlpha: CGFloat = light ? Tokens.inkPrimary : 0.95
+                let rZone = contrast(titleFG, titleAlpha, on: zoneBG)
+                assert(
+                    rZone >= 4.5,
+                    "CanvasZone header index \(idx) on light=\(light) must be >= 4.5:1 (got \(rZone))")
+            }
+        }
         // A still window is asked about at every size of its picture (Tile.stream): its changed part keeps
         // the window's shape, the picture's two sizes are rounded apart.
         for size in [

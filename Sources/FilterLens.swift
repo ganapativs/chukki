@@ -92,8 +92,9 @@ struct OpenTabCandidate: Equatable {
 
 enum SmartLinkOpening {
     /// Normalizes a URL string for duplicate detection: lowercases scheme & host, strips leading `www.`,
-    /// removes fragment (`#...`), removes default ports (`:80` / `:443`), and strips trailing slash on path.
-    static func normalizeURLForDedup(_ url: URL) -> String? {
+    /// removes fragment (`#...`), removes default ports (`:80` / `:443`), strips trailing slash on path,
+    /// and optionally strips common tracking query parameters (`utm_*`, `fbclid`, `gclid`, `ref`).
+    static func normalizeURLForDedup(_ url: URL, stripTracking: Bool = false) -> String? {
         guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
             let scheme = comps.scheme?.lowercased(),
             let rawHost = comps.host?.lowercased(),
@@ -107,15 +108,22 @@ enum SmartLinkOpening {
         if (scheme == "http" && comps.port == 80) || (scheme == "https" && comps.port == 443) {
             comps.port = nil
         }
-        while comps.path.count > 0 && comps.path.hasSuffix("/") {
+        while !comps.path.isEmpty && comps.path.hasSuffix("/") {
             comps.path.removeLast()
+        }
+        if stripTracking, let items = comps.queryItems, !items.isEmpty {
+            let kept = items.filter { item in
+                let k = item.name.lowercased()
+                return !k.hasPrefix("utm_") && k != "fbclid" && k != "gclid" && k != "ref"
+            }
+            comps.queryItems = kept.isEmpty ? nil : kept.sorted { $0.name < $1.name }
         }
         return comps.string
     }
 
-    static func normalizeURLForDedup(_ raw: String) -> String? {
+    static func normalizeURLForDedup(_ raw: String, stripTracking: Bool = false) -> String? {
         guard let url = pageLink(raw) else { return nil }
-        return normalizeURLForDedup(url)
+        return normalizeURLForDedup(url, stripTracking: stripTracking)
     }
 
     /// Finds the first open tile/tab whose normalized URL matches `target`.
@@ -127,8 +135,8 @@ enum SmartLinkOpening {
     }
 }
 
-/// Target wrapper for overflow `"More ▾"` NSMenu items.
-private final class LensMenuActionBox: NSObject {
+/// Shared NSMenuItem closure target box (used by FilterLens overflow menu and CrossBrowser switch submenu).
+final class MenuActionBox: NSObject {
     let handler: () -> Void
     init(_ handler: @escaping () -> Void) { self.handler = handler }
     @objc func run() { handler() }
@@ -322,13 +330,13 @@ final class FilterLensBar: NSView {
         for lens in overflowLenses {
             let item = NSMenuItem(title: lens.label, action: nil, keyEquivalent: "")
             item.state = lens == activeLens ? .on : .off
-            let box = LensMenuActionBox { [weak self] in
+            let box = MenuActionBox { [weak self] in
                 haptic(.change)
                 self?.onSelect?(lens)
             }
             item.representedObject = box
             item.target = box
-            item.action = #selector(LensMenuActionBox.run)
+            item.action = #selector(MenuActionBox.run)
             menu.addItem(item)
         }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height + 4), in: anchor)
@@ -337,7 +345,12 @@ final class FilterLensBar: NSView {
     func paintTheme() {
         let th = Settings.shared.theme
         let ink = th.ink
-        machine(glassContent, th, system: true)
+        machine(
+            glassContent, th,
+            system: {
+                if #available(macOS 26.0, *) { return glassPanel is NSGlassEffectView }
+                return false
+            }())
         glassContent.layer?.backgroundColor = solidMaterials ? Tokens.solid(light: th.light).cgColor : nil
         let accentCG = Tokens.accentFill(self)
         let onAccentCG = Tokens.onAccent(self)
@@ -460,9 +473,9 @@ extension CanvasView {
         bar.alphaValue = 0
         bar.setGlassActiveState(true)
         if !calm, let l = bar.layer {
-            let s = CABasicAnimation(keyPath: "transform.scale")
-            s.fromValue = 0.96
-            s.toValue = 1
+            let s = CABasicAnimation(keyPath: "transform")
+            s.fromValue = NSValue(caTransform3D: scaled(l, 0.96))
+            s.toValue = NSValue(caTransform3D: CATransform3DIdentity)
             s.duration = Tokens.time(0.12)
             s.timingFunction = easeOut
             l.add(s, forKey: "lensIn")
@@ -482,8 +495,21 @@ extension CanvasView {
         guard let bar = store.bar else { return }
         store.bar = nil
         bar.setGlassActiveState(false)
+        if modal == nil, newWindowPopover == nil, window?.firstResponder === bar {
+            window?.makeFirstResponder(self)
+        }
+        if !calm, let l = bar.layer {
+            let s = CABasicAnimation(keyPath: "transform")
+            s.fromValue = NSValue(caTransform3D: CATransform3DIdentity)
+            s.toValue = NSValue(caTransform3D: scaled(l, 0.96))
+            s.duration = Tokens.panelClose
+            s.timingFunction = easeOut
+            s.fillMode = .forwards
+            s.isRemovedOnCompletion = false
+            l.add(s, forKey: "lensOut")
+        }
         NSAnimationContext.runAnimationGroup({
-            $0.duration = Tokens.time(0.12)
+            $0.duration = Tokens.panelClose
             $0.timingFunction = easeOut
             bar.animator().alphaValue = 0
         }) {
@@ -513,9 +539,13 @@ extension CanvasView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for t in tiles.values where !t.closing {
+            // Never unhide buried stack cards or split strips while dimming/restoring lenses.
+            if isHiddenCard(t) { continue }
             let match = lens.matches(t)
             let target = FilterLens.dimOpacity(matches: match, highContrast: highContrast)
-            for l in [t.layer, t.shadow, t.strip] {
+            var layersToDim: [CALayer] = [t.layer, t.shadow]
+            if !inSplit(t) { layersToDim.append(t.strip) }
+            for l in layersToDim {
                 let anim = CABasicAnimation(keyPath: "opacity")
                 anim.fromValue = l.presentation()?.opacity ?? l.opacity
                 anim.toValue = target

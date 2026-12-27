@@ -1309,36 +1309,44 @@ extension CanvasView {
                 tiles: savedTiles,
                 parked: true,
                 skippedPrivateOrHidden: skipped)
-            store.upsert(scene)
+
+            let commitParked = { [weak self] in
+                guard let self else { return }
+                store.upsert(scene)
+                haptic(.snap)
+                self.showToast(
+                    "Parked \"\(name)\" (\(savedTiles.count) window\(savedTiles.count == 1 ? "" : "s"))",
+                    action: "Wake"
+                ) { [weak self] in
+                    self?.wakeScene(scene)
+                }
+                log("scenes: parked one (\(savedTiles.count) tiles, \(skipped) skipped)")
+                completion?(scene)
+            }
 
             if closeWindows {
                 let closable = eligible.filter { $0.pid != nil }
                 if !closable.isEmpty {
                     if confirm && Settings.shared.bool(.confirmCloseMultiTab) {
-                        self.requestClose(closable)
-                    } else {
-                        for (i, t) in closable.enumerated() {
-                            let delay = Tokens.stagger(i, closable.count, Tokens.staggerArrange)
-                            if delay <= 0.001 || calm {
-                                self.closeWindow(t)
-                            } else {
-                                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak t] in
-                                    if let self, let t, !t.closing { self.closeWindow(t) }
-                                }
+                        // Persist parked scene only after close confirmation succeeds (never if the user cancels).
+                        self.requestClose(closable, onConfirm: commitParked)
+                        return
+                    }
+                    commitParked()
+                    for (i, t) in closable.enumerated() {
+                        let delay = Tokens.stagger(i, closable.count, Tokens.staggerArrange)
+                        if delay <= 0.001 || calm {
+                            self.closeWindow(t)
+                        } else {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak t] in
+                                if let self, let t, !t.closing { self.closeWindow(t) }
                             }
                         }
                     }
+                    return
                 }
             }
-            haptic(.snap)
-            self.showToast(
-                "Parked \"\(name)\" (\(savedTiles.count) window\(savedTiles.count == 1 ? "" : "s"))",
-                action: "Wake"
-            ) { [weak self] in
-                self?.wakeScene(scene)
-            }
-            log("scenes: parked one (\(savedTiles.count) tiles, \(skipped) skipped)")
-            completion?(scene)
+            commitParked()
         }
 
         if let urlsByID {

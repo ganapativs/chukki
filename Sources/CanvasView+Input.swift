@@ -724,11 +724,29 @@ extension CanvasView {
         inside: Bool, pipInside: Bool, modalOpen: Bool, popoverOpen: Bool,
         renaming: Bool, fanOpen: Bool, splitOpen: Bool,
         cutoutCrop: Bool = false, wipeActive: Bool = false,
+        tabDrawerOpen: Bool = false, filterLensOpen: Bool = false,
         firstResponderIsText: Bool, appActive: Bool, hasShortcutMods: Bool
     ) -> Bool {
         appActive && !inside && !pipInside && !modalOpen && !popoverOpen
             && !renaming && !fanOpen && !splitOpen && !cutoutCrop && !wipeActive
+            && !tabDrawerOpen && !filterLensOpen
             && !firstResponderIsText && !hasShortcutMods
+    }
+
+    func canPasteLinksNow() -> Bool {
+        Self.canHandleCanvasKey(
+            inside: inside != nil, pipInside: pipInside, modalOpen: modal != nil,
+            popoverOpen: newWindowPopover != nil, renaming: renaming != nil,
+            fanOpen: fan != nil, splitOpen: splitPair != nil,
+            cutoutCrop: isCutoutCropActive, wipeActive: wipeCompareOverlay != nil,
+            tabDrawerOpen: isTabDrawerOpen, filterLensOpen: filterLensBar != nil,
+            firstResponderIsText: window?.firstResponder is NSText,
+            appActive: NSApp.isActive, hasShortcutMods: false)
+    }
+
+    @objc func paste(_ sender: Any?) {
+        guard canPasteLinksNow() else { return }
+        _ = pasteLinksFromClipboard()
     }
 
     func clearOverviewFocus() {
@@ -745,6 +763,7 @@ extension CanvasView {
             popoverOpen: newWindowPopover != nil, renaming: renaming != nil,
             fanOpen: fan != nil, splitOpen: splitPair != nil,
             cutoutCrop: isCutoutCropActive, wipeActive: wipeCompareOverlay != nil,
+            tabDrawerOpen: isTabDrawerOpen, filterLensOpen: filterLensBar != nil,
             firstResponderIsText: window?.firstResponder is NSText,
             appActive: NSApp.isActive, hasShortcutMods: !nonShift.isEmpty)
         guard allowed else { return false }
@@ -836,7 +855,6 @@ extension CanvasView {
             return
         }
         if handleWipeCompareKey(e) { return }
-        if handleFilterLensKey(e) { return }
         if let m = modal {
             if m.kind == .closeConfirm, closeConfirm?.handleKeyDown(e) == true { return }
             if m.kind == .sheet, scrollShortcutSheet(keyCode: Int(e.keyCode)) { return }
@@ -846,6 +864,7 @@ extension CanvasView {
             }
             return
         }  // the shortcut sheet or the first-run card has the keyboard
+        if handleFilterLensKey(e) { return }
         if Int(e.keyCode) == kVK_ANSI_K,
             e.modifierFlags.intersection([.command, .option, .control, .shift]) == .command
         {
@@ -853,13 +872,7 @@ extension CanvasView {
         }  // the usual search key. In a page it is the page's own (Slack, Notion): there Control-Option-K
         if Int(e.keyCode) == kVK_ANSI_V,
             e.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
-            Self.canHandleCanvasKey(
-                inside: inside != nil, pipInside: pipInside, modalOpen: modal != nil,
-                popoverOpen: newWindowPopover != nil, renaming: renaming != nil,
-                fanOpen: fan != nil, splitOpen: splitPair != nil,
-                cutoutCrop: isCutoutCropActive, wipeActive: wipeCompareOverlay != nil,
-                firstResponderIsText: window?.firstResponder is NSText,
-                appActive: NSApp.isActive, hasShortcutMods: false),
+            canPasteLinksNow(),
             pasteLinksFromClipboard()
         {
             return

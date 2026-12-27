@@ -359,10 +359,11 @@ extension CanvasView {
     /// Clears stale track metadata, cover art, and lookup caches when a tile's normalized page title moves to a
     /// different track or video. Also intended as the 1-line hook from `chromeRetitled()` in `CanvasView+Stage.swift`.
     func invalidateStaleMediaForTitleChange(_ t: Tile, newPage: String) {
+        let hadStale = t.art != nil || t.artOf != nil || t.song != nil || t.soundOf != nil
+        guard hadStale || t.media != .quiet else { return }
         let trimmed = newPage.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isBareAppTitle(trimmed, app: t.appName) else { return }
         if let cur = t.song?.title, !cur.isEmpty, titlesMatch(trimmed, cur) { return }
-        let hadStale = t.art != nil || t.artOf != nil || t.song != nil || t.soundOf != nil
         t.art = nil
         t.artOf = nil
         t.soundOf = nil
@@ -1277,7 +1278,12 @@ extension CanvasView {
             let minW = t.size.width * 1.9
             let tileSize = t.size
             let region = t.region ?? self.place(t)
+            let placedRect = self.place(t)
             let fromStageRegion = t.part != nil
+            let winOrigin: CGPoint = {
+                guard fromStageRegion, let reg = region, let pl = placedRect else { return .zero }
+                return CGPoint(x: max(0, pl.minX - reg.minX), y: max(0, pl.minY - reg.minY))
+            }()
             let snapShapes = t.shapes
             let surf = contents as? IOSurface
             surf?.incrementUseCount()
@@ -1289,7 +1295,7 @@ extension CanvasView {
                 let winSub = windowSubRectInImage(
                     imageWidth: Int(ext.width), imageHeight: Int(ext.height), tileSize: tileSize,
                     contentsRect: contentsRect, region: region,
-                    grown: isGrown, fromStageRegion: fromStageRegion)
+                    grown: isGrown, fromStageRegion: fromStageRegion, windowOriginInRegion: winOrigin)
                 let said = CGRect(
                     x: winSub.minX + coverRel.minX * winSub.width,
                     y: winSub.minY + coverRel.minY * winSub.height,
@@ -1437,12 +1443,18 @@ extension CanvasView {
             }
             if let gen, self.mediaState.artGen[t.id] != gen { return }
             if rank < (self.mediaState.artRank[t.id] ?? 0) { return }
+            let region = t.region ?? self.place(t)
+            let winOrigin: CGPoint = {
+                guard fromStageRegion, let reg = region, let pl = self.place(t) else { return .zero }
+                return CGPoint(x: max(0, pl.minX - reg.minX), y: max(0, pl.minY - reg.minY))
+            }()
             let winSub =
                 fromStageRegion
                 ? windowSubRectInImage(
                     imageWidth: img.width, imageHeight: img.height, tileSize: t.size,
-                    contentsRect: t.layer.contentsRect, region: t.region ?? self.place(t),
-                    grown: t.grown(img.width, img.height) != nil, fromStageRegion: true)
+                    contentsRect: t.layer.contentsRect, region: region,
+                    grown: t.grown(img.width, img.height) != nil, fromStageRegion: true,
+                    windowOriginInRegion: winOrigin)
                 : nil
             self.finishCoverCrop(t, img, song: song, coverRect: r, winSub: winSub, gen: gen, rank: rank)
         }

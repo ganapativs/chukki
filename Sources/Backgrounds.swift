@@ -106,10 +106,6 @@ enum Backgrounds {
         }
     }
 
-    static func clearActivePlate() {}
-
-    static func markActiveWorldVolatile() {}
-
     /// Drops only the Settings swatch LRU cache while keeping the active canvas world intact.
     static func clearSwatchCache() {
         cacheLock.withLock {
@@ -2412,6 +2408,7 @@ extension CanvasView {
             "conceal": mark(th.ink(Tokens.inkSecondary), "eye.slash", Copy.Strip.conceal),
             "reveal": mark(th.ink(Tokens.inkSecondary), "eye", Copy.Strip.reveal),
             "pin": mark(Tokens.accent, "bolt.fill", Copy.Strip.pinTip),
+            "watch": mark(Tokens.tileColour(named: "Blue") ?? Tokens.accent, "eye.circle.fill", "Watching for changes"),
             "saver": mark(th.ink(Tokens.inkSecondary), "leaf.fill", Copy.Strip.saver),
             "audio": mark(th.ink(Tokens.inkPrimary), "speaker.wave.2.fill", Copy.Strip.audio),
             "audioPin": mark(Tokens.accent, "speaker.wave.2.fill", Copy.Strip.audioPinTip),
@@ -2425,6 +2422,9 @@ extension CanvasView {
         window?.appearance = NSAppearance(named: th.light ? .aqua : .darkAqua)
         timeClock.paint(th.ink)
         (splitSeam ?? splitState.cachedSeam)?.paintTheme()
+        paintFirstRunHint(th)
+        filterLensBar?.paintTheme()
+        tabDrawerPopover?.paintTheme()
         restylePageCutouts(th)
         restylePageWatchBadges(th)
         restyleWipeAndPeek(th)
@@ -3197,7 +3197,6 @@ func wallDue(seen: URL?, now: URL?, age: Double) -> Bool { now != seen || age > 
         lidWin.backgroundColor = .white
         assert(lidWin.contentView?.layer?.backgroundColor != nil, "SolidStageWindow forwards backgroundColor to layer")
         lidWin.close()
-        Backgrounds.markActiveWorldVolatile()
 
         assert(
             LOD.crispRes(zoom: 0.60) == 1.0 && LOD.crispRes(zoom: 0.35) == 0.75 && LOD.crispRes(zoom: 0.20) == 0.5,

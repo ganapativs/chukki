@@ -209,11 +209,11 @@ final class SplitSeamView: NSView {
         ratioBtn.setAccessibilityValue(ratio.label)
         swapBtn.dress("arrow.left.arrow.right", Copy.Split.swap)
         swapBtn.setAccessibilityRole(.button)
-        linkedScrollBtn.dress("link", "Linked scroll")
+        linkedScrollBtn.dress("link", Self.linkedScrollTooltip())
         linkedScrollBtn.setAccessibilityRole(.checkBox)
         linkedScrollBtn.setAccessibilityLabel("Linked scroll")
         linkedScrollBtn.setAccessibilityValue(0)
-        reloadBtn.dress("arrow.clockwise", "Reload both windows (⌃⌥⇧R)")
+        reloadBtn.dress("arrow.clockwise", Self.reloadBothTooltip())
         reloadBtn.setAccessibilityRole(.button)
         reloadBtn.setAccessibilityLabel("Reload both windows")
         exitBtn.dress("xmark", Copy.Split.leave)
@@ -247,14 +247,16 @@ final class SplitSeamView: NSView {
         return false
     }
 
+    private static func shortcutPrefix() -> String {
+        (Settings.shared.withCommand || isVoiceOverEnabledCached()) ? "⌃⌥⌘" : "⌃⌥"
+    }
+    private static func linkedScrollTooltip() -> String { "Linked scroll (\(shortcutPrefix())⇧L)" }
+    private static func reloadBothTooltip() -> String { "Reload both windows (\(shortcutPrefix())⇧R)" }
+
     func paintTheme() {
         let light = Settings.shared.theme.light
         let ink = Settings.shared.theme.ink
-        let solid = Tokens.solid(light: light).cgColor
-        let surface =
-            solidMaterials
-            ? solid
-            : (light ? NSColor(white: 0.98, alpha: 0.94) : NSColor(white: 0.13, alpha: 0.94)).cgColor
+        let surface = Tokens.hudFill(light: light).cgColor
         let edgeColor =
             highContrast
             ? ink.withAlphaComponent(0.50).cgColor
@@ -273,6 +275,8 @@ final class SplitSeamView: NSView {
             b.hoverInk = ink
             if b.ground != nil { b.ground = ink.withAlphaComponent(Tokens.keyCapFill) }
         }
+        linkedScrollBtn.toolTip = Self.linkedScrollTooltip()
+        reloadBtn.toolTip = Self.reloadBothTooltip()
         paintLinkedScrollState()
         for label in [leftTitleLabel, rightTitleLabel] {
             label.textColor = ink.withAlphaComponent(Tokens.inkPrimary)
@@ -286,7 +290,7 @@ final class SplitSeamView: NSView {
     }
 
     private func linkedGreen() -> NSColor {
-        Tokens.tileColours.first { $0.name == "Green" }?.color ?? hex(0x2CC76F)
+        Tokens.tileColour(named: "Green") ?? hex(0x2CC76F)
     }
 
     private func paintLinkedScrollState() {
@@ -346,15 +350,23 @@ final class SplitSeamView: NSView {
         ] {
             b.resetHover()
         }
+        grip.opacity = 1
         grip.backgroundColor = Settings.shared.theme.ink.withAlphaComponent(0.36).cgColor
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         for a in trackingAreas { removeTrackingArea(a) }
+        var track = NSRect(x: pill.frame.minX, y: 0, width: pill.frame.width, height: bounds.height)
+        if shown {
+            if !leftTitleText.isEmpty { track = track.union(leftTitlePill.frame) }
+            if !rightTitleText.isEmpty { track = track.union(rightTitlePill.frame) }
+            track.origin.y = 0
+            track.size.height = bounds.height
+        }
         addTrackingArea(
             NSTrackingArea(
-                rect: NSRect(x: pill.frame.minX, y: 0, width: pill.frame.width, height: bounds.height),
+                rect: track,
                 options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways], owner: self))
     }
     /// The bar shows while your pointer moves on the line, and goes when it leaves or has rested there for 1.5 s: the line is
@@ -536,18 +548,20 @@ final class SplitSeamView: NSView {
         }
         for (l, x) in zip(lines, [34.5, 208.5]) { l.frame = CGRect(x: x, y: 8, width: 1, height: 14) }
 
-        // Compact flanking title pills anchored cleanly to the central divider pill.
+        // Stack title pills 6 pt above the central control pill, mirrored across bounds.midX with a 6 pt seam gap
+        // so both rounded endcaps and text stay completely inside SplitSeamView's 524 pt bounds.
         let tpH = Self.titlePillHeight
-        let tpY = (bounds.midY - tpH / 2).rounded()
-        let gap: CGFloat = 8
+        let tpY = (pill.frame.maxY + 6).rounded()
+        let seamGap: CGFloat = 6
         let font = Tokens.font(Tokens.caption)
         for (tp, label, closeBtn, text, isLeft) in [
             (leftTitlePill, leftTitleLabel, leftCloseBtn, leftTitleText, true),
             (rightTitlePill, rightTitleLabel, rightCloseBtn, rightTitleText, false),
         ] {
             let textW = (text as NSString).size(withAttributes: [.font: font]).width.rounded(.up)
-            let w = min(Self.titlePillMaxWidth, max(54, 12 + textW + 4 + 22 + 4))
-            let x = isLeft ? pill.frame.minX - gap - w : pill.frame.maxX + gap
+            let maxW = min(Self.titlePillMaxWidth, max(54, bounds.midX - seamGap / 2 - 4))
+            let w = min(maxW, max(54, 12 + textW + 4 + 22 + 4))
+            let x = isLeft ? (bounds.midX - seamGap / 2 - w).rounded() : (bounds.midX + seamGap / 2).rounded()
             tp.frame = NSRect(x: x, y: tpY, width: w, height: tpH)
             tp.layer?.shadowPath = CGPath(
                 roundedRect: tp.bounds, cornerWidth: tpH / 2, cornerHeight: tpH / 2, transform: nil)
@@ -579,6 +593,10 @@ final class SplitSeamView: NSView {
         updateTrackingAreas()
         grip.backgroundColor = Settings.shared.theme.ink.withAlphaComponent(show ? 0.72 : 0.36).cgColor
         let dur = calm ? Tokens.time(Tokens.hoverIn) : (show ? Tokens.hoverIn : Tokens.hoverOut)
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(dur)
+        grip.opacity = show ? 0 : 1
+        CATransaction.commit()
         NSAnimationContext.runAnimationGroup({
             $0.duration = dur
             $0.timingFunction = easeOut
@@ -604,6 +622,7 @@ private final class SplitLookupEntry {
     var byTile: [CGWindowID: Int] = [:]
     var linkedScroll = false
     var forwardingScroll = false
+    var scrollRemainder: CGFloat = 0
     var onLinkedScrollForwarded: ((CGWindowID, CGFloat) -> Void)?
     init(owner: CanvasView) { self.owner = owner }
 }
@@ -657,7 +676,11 @@ extension CanvasView {
         return next
     }
 
+    /// Magic tag stamped on synthetic linked-scroll CGEvents so `activeInputMonitors` ignores echoes.
+    static let linkedScrollEventTag: Int64 = 0x4348_4B53  // "CHKS"
+
     /// Reloads both panes of the open split (`⌃⌥⇧R`) in any browser using standard `⌘R` posted off-main.
+    /// Raises each pane's AX window before posting `⌘R` (sequenced on same-PID splits so both panes reload).
     func reloadBothSplitPanes() {
         guard let p = splitPair ?? aimedSplit else { return }
         let targets = [tiles[p.left], tiles[p.right]].compactMap { $0 }.filter { !isConcealed($0) }
@@ -668,18 +691,35 @@ extension CanvasView {
                 .announcement: "Reloading both windows",
                 .priority: NSAccessibilityPriorityLevel.medium.rawValue,
             ])
-        let pids = targets.compactMap(\.pid)
-        guard !pids.isEmpty else { return }
+        let jobs: [(pid: pid_t, ax: AXUIElement?)] = targets.compactMap { t in
+            guard let pid = t.pid else { return nil }
+            return (pid, t.ax)
+        }
+        guard !jobs.isEmpty else { return }
+        let samePID = jobs.count > 1 && jobs[0].pid == jobs[1].pid
+        let activeAX = inside?.ax
         axQueue.async {
-            for pid in pids {
+            for (idx, job) in jobs.enumerated() {
+                if let ax = job.ax {
+                    AXUIElementSetAttributeValue(ax, kAXMainAttribute as CFString, kCFBooleanTrue)
+                    AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
+                    if samePID { Thread.sleep(forTimeInterval: 0.04) }
+                }
                 if let down = CGEvent(keyboardEventSource: nil, virtualKey: 15, keyDown: true),
                     let up = CGEvent(keyboardEventSource: nil, virtualKey: 15, keyDown: false)
                 {
                     down.flags = .maskCommand
                     up.flags = .maskCommand
-                    down.postToPid(pid)
-                    up.postToPid(pid)
+                    down.postToPid(job.pid)
+                    up.postToPid(job.pid)
                 }
+                if samePID && idx == 0 { Thread.sleep(forTimeInterval: 0.06) }
+            }
+            // Restore originally focused pane as main window when same-PID split finished reloading both.
+            if samePID, let activeAX {
+                Thread.sleep(forTimeInterval: 0.04)
+                AXUIElementSetAttributeValue(activeAX, kAXMainAttribute as CFString, kCFBooleanTrue)
+                AXUIElementPerformAction(activeAX, kAXRaiseAction as CFString)
             }
         }
     }
@@ -700,13 +740,22 @@ extension CanvasView {
         defer { entry.forwardingScroll = false }
         if let hook = entry.onLinkedScrollForwarded {
             hook(twin.id, scaled)
-        } else if let pid = twin.pid,
-            let ev = CGEvent(
+        } else if let pid = twin.pid {
+            entry.scrollRemainder += scaled
+            let whole = Int32(entry.scrollRemainder.rounded(.towardZero))
+            guard whole != 0 else { return scaled }
+            entry.scrollRemainder -= CGFloat(whole)
+            if let ev = CGEvent(
                 scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-                wheel1: Int32(scaled.rounded()), wheel2: 0, wheel3: 0)
-        {
-            ev.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
-            ev.postToPid(pid)
+                wheel1: whole, wheel2: 0, wheel3: 0)
+            {
+                if let dest = place(twin), dest.width > 0, dest.height > 0 {
+                    ev.location = CGPoint(x: dest.midX, y: dest.midY)
+                }
+                ev.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+                ev.setIntegerValueField(.eventSourceUserData, value: Self.linkedScrollEventTag)
+                ev.postToPid(pid)
+            }
         }
         return scaled
     }

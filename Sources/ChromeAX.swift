@@ -68,9 +68,8 @@ func isAuthReturnOwner(name: String?, bundleID: String?) -> Bool {
 }
 func isAuthReturnApp(_ app: NSRunningApplication?) -> Bool {
     guard let app else { return false }
-    let bid = app.bundleIdentifier?.lowercased() ?? ""
-    if bid == "com.apple.usernotificationcenter" { return false }
-    return isSystemAuthApp(app)
+    return isAuthReturnOwner(name: app.localizedName, bundleID: app.bundleIdentifier)
+        || app.executableURL?.lastPathComponent.lowercased() == "coreautha"
 }
 func isSystemAuthApp(_ app: NSRunningApplication?) -> Bool {
     guard let app else { return false }

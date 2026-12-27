@@ -93,7 +93,7 @@ enum Copy {
         g("g.rename", "Rename", "Double-click name", "cursorarrow.click.2", windows),
         g("g.drag", "Move Window", "Drag name", "hand.draw", arrange),
         g("g.free", "No Snapping", "Command-drag", "command", arrange),
-        g("g.stack", "Stack, Split or Swap", "Drag onto another", "square.stack", stacks),
+        g("g.stack", "Stack, Split, Swap", "Drag onto another", "square.stack", stacks),
         g("g.tear", "Tear Off", "Option-drag name", "option", stacks),
     ]
     static func key(_ id: String) -> Key { keys.first { $0.id == id }! }  // selfCheck lists every id the code asks for
@@ -290,7 +290,13 @@ enum Copy {
         }
     }
     enum Toast {
-        static func notOpened(_ browser: String) -> String { "\(browser) didn't open a new window." }
+        static func notOpened(_ browser: String) -> String {
+            let trimmed = browser.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed == "Browser" {
+                return "The browser didn't open a new window."
+            }
+            return "\(trimmed) didn't open a new window."
+        }
         static let tryAgain = "Try Again", dismiss = "Dismiss"
         static let noKeyboard = "Keys didn't reach that window. Click it once."
         static let stillOpening = "That window is still opening. Try again in a moment."
@@ -352,7 +358,7 @@ enum Copy {
             noChromeBody = "Your windows appear here as soon as one starts.",
             openChrome = "Open Browser"
         static let lateTitle = "Browser didn't start.", lateBody = "Check that your browser is in Applications."
-        static let notInstalled = "No supported browser found.", getChrome = "Get Chrome"
+        static let notInstalled = "No supported browser found.", getChrome = "Get a Browser"
         static let noDisplayTitle = "Chukki couldn't start.",
             noDisplayBody = "Your windows are safe on your desktop. Reopen to try again."
         static let emptyTitle = "No windows on the canvas yet.", emptyBody = "Double-click anywhere to open one.",

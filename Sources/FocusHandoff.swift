@@ -214,7 +214,8 @@ extension CanvasView {
         awayFromYou: Bool,
         userChangedApp: Bool,
         now: Double = CACurrentMediaTime(),
-        exemptSpaceChange: Bool = false
+        exemptSpaceChange: Bool = false,
+        prevFrontBundleIDOverride: String? = nil
     ) -> HandoffContext {
         let target = tiles[targetID]
         let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -242,7 +243,7 @@ extension CanvasView {
             frontPIDMatchesTarget: targetPID == nil || frontPID == targetPID,
             awayFromYou: awayFromYou,
             userChangedApp: userChangedApp,
-            prevFrontBundleID: delegate?.prevFrontBundleID,
+            prevFrontBundleID: prevFrontBundleIDOverride ?? delegate?.prevFrontBundleID,
             escapeDismissed: lastEscapeAt > 0 && now - lastEscapeAt < 1.0,
             isSelfFocusEcho: focusSuppressor.isSelfEcho(pid: targetPID, tileID: targetID, now: now),
             raisingCount: raising,
@@ -294,11 +295,12 @@ extension CanvasView {
     }
 
     /// Handles browser/PWA activation while Chukki is visible (cross-tile hops, Dock/Cmd-Tab, web notifications).
-    func handleInSightBrowserActivation(_ app: NSRunningApplication) {
+    func handleInSightBrowserActivation(_ app: NSRunningApplication, prevBundleID: String? = nil) {
         let pid = app.processIdentifier
         let tilesForPid = tiles.values.filter { $0.pid == pid && !$0.closing }
         guard !tilesForPid.isEmpty else { return }
         let now = CACurrentMediaTime()
+        let capturedPrevBid = prevBundleID ?? (NSApp.delegate as? AppDelegate)?.prevFrontBundleID
         let userMoved =
             lastHand.changedApp(now, clickWindow: 1.5)
             || LastHand.told().changedApp(now, clickWindow: 1.8, keyWindow: 1.8)
@@ -323,7 +325,7 @@ extension CanvasView {
                     : (self.inside != nil ? .crossAppHop : .externalActivation)
                 let ctx = self.handoffContext(
                     for: targetID, targetPID: pid, reason: reason, awayFromYou: false,
-                    userChangedApp: userMoved, now: now)
+                    userChangedApp: userMoved, now: now, prevFrontBundleIDOverride: capturedPrevBid)
                 let decision = decideFocusHandoff(ctx)
                 if case .ignore = decision {
                     if self.away === target { self.resumeTile() }
@@ -389,12 +391,17 @@ extension CanvasView {
     }
 
     /// Executes any armed `pendingHandoff` once the canvas is back on the active Space.
+    /// Keeps `pendingHandoff` armed while unexpired and waiting for a newly opening tile to finish staging.
     func consumePendingHandoff() {
         guard let p = pendingHandoff else { return }
         let now = CACurrentMediaTime()
+        if p.isExpired(now: now) || Tile.quitting {
+            pendingHandoff = nil
+            return
+        }
+        guard let target = tiles[p.tileID] else { return }
         pendingHandoff = nil
-        guard !p.isExpired(now: now), !Tile.quitting else { return }
-        guard let target = tiles[p.tileID], !target.closing else { return }
+        guard !target.closing else { return }
         executeHandoff(to: target, reason: p.reason)
     }
 
@@ -416,7 +423,6 @@ extension CanvasView {
         case .wakeMinimizedThenJump(let id):
             guard let t = tiles[id], !t.closing else { return }
             pendingStageHandoff = PendingStageHandoff(tileID: id, reason: reason, at: now)
-            focusSuppressor.markHandoff(tileID: id, now: now)
             stageIt(t)
         case .focusConcealedOnly(let id):
             guard let t = tiles[id], !t.closing else { return }
@@ -442,8 +448,8 @@ extension CanvasView {
             }
             return
         }
-        focusSuppressor.markHandoff(tileID: target.id, now: now)
         if target.paused == .concealed {
+            focusSuppressor.markHandoff(tileID: target.id, now: now)
             if inside !== target { leaveTile(why: "handoff") }
             glide(to: tileView(target))
             keysHome(target)
@@ -454,6 +460,7 @@ extension CanvasView {
             stageIt(target)
             return
         }
+        focusSuppressor.markHandoff(tileID: target.id, now: now)
         if target.paused == .stale && !Tile.held {
             target.restreams = 0
             setPaused(target, nil)
@@ -508,7 +515,6 @@ extension CanvasView {
         let pipAX = pip?.ax
         let known = knownPipAX.values.map(\.0)
         guard pipAX != nil || !known.isEmpty else { return }
-        let hitCandidates = [pipAX].compactMap { $0 } + known
         axQueue.async { [weak self] in
             var el: AXUIElement?
             let sys = AXUIElementCreateSystemWide()
@@ -522,7 +528,6 @@ extension CanvasView {
                 let s = $0.lowercased()
                 return s.contains("close") || s.contains("dismiss")
             }
-            _ = hitCandidates
             DispatchQueue.main.async {
                 guard let self else { return }
                 if isBack {

@@ -230,12 +230,19 @@ extension CanvasView {
         let h = super.hitTest(p)
         if let m = modal, let h, h.isDescendant(of: m.backdrop) || h.isDescendant(of: m.panel) { return h }
         // The mini player's keys, line, rows and right click all get a press, not only its keys.
-        if let h,
-            [mini, playBar, zenPill, splitSeam, newWindowPopover, tabDrawerPopover, filterLensBar].contains(where: {
-                $0.map(h.isDescendant) == true
-            })
-        {
-            return h
+        // Workbench overlays, floating cutouts, and watch badges also own their own clicks and drags.
+        if let h {
+            if [
+                mini, playBar, zenPill, splitSeam, newWindowPopover, tabDrawerPopover, filterLensBar,
+                cutoutCropOverlay(), wipeCompareOverlay, quickPeekOverlay,
+            ].contains(where: { $0.map(h.isDescendant) == true }) {
+                return h
+            }
+            var cur: NSView? = h
+            while let v = cur, v !== self {
+                if v is PageCutoutView || v is PageWatchBadge { return h }
+                cur = v.superview
+            }
         }
         return h is NSButton || h is NSText || (h != nil && h === renaming) ? h : h == nil ? nil : self
     }
@@ -247,10 +254,14 @@ extension CanvasView {
             || splitSeam.map { !$0.isHidden && $0.alphaValue > 0 && $0.takes($0.convert(p, from: self)) } == true
             || [
                 toolbar, playBar, toast, coach, pickBar, fpsBox, zenPill, newWindowPopover, tabDrawerPopover,
-                filterLensBar,
+                filterLensBar, firstRunHint, cutoutCropOverlay(), wipeCompareOverlay, quickPeekOverlay,
             ]
             .contains {
                 $0.map { !$0.isHidden && $0.alphaValue > 0 && $0.frame.contains(p) } ?? false
+            }
+            || subviews.contains {
+                ($0 is PageCutoutView || $0 is PageWatchBadge) && !$0.isHidden && $0.alphaValue > 0
+                    && $0.frame.contains(p)
             }
     }
 

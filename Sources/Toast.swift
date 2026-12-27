@@ -571,22 +571,26 @@ extension CanvasView {
     /// while it fades in (120 ms); it sinks 4 points back as it fades out in 100 ms. Reduce Motion: the fades
     /// only.
     func showToast(_ text: String, action: String? = nil, _ act: (() -> Void)? = nil) {
+        let pairs: [(String, () -> Void)] = action.map { [($0, { act?() })] } ?? []
+        showToast(text, actions: pairs)
+    }
+
+    func showToast(_ text: String, actions: [(String, () -> Void)]) {
         // The old toast sinks and fades while the new one rises, with no blink; 80 ms, so the two texts do
         // not overlap for long.
         hideToast(replaced: true)
+        let wrapped = actions.map { title, fn in
+            (
+                title,
+                { [weak self] in
+                    self?.hideToast()
+                    fn()
+                }
+            )
+        }
         let p = pill(
             text,
-            actions: action.map {
-                [
-                    (
-                        $0,
-                        { [weak self] in
-                            self?.hideToast()
-                            act?()
-                        }
-                    )
-                ]
-            } ?? [], enter: true,
+            actions: wrapped, enter: true,
             close: { [weak self] in
                 log("toast: dismissed")
                 if text == Copy.Toast.stageManager { self?.stageManagerSeen = true }
@@ -596,7 +600,7 @@ extension CanvasView {
         toast = p
         layoutToastAndCoach()
         rise(p)
-        toastActs = action != nil
+        toastActs = !actions.isEmpty
         layoutClock()  // the clock steps aside while a toast shows
         NSAccessibility.post(
             element: p, notification: .announcementRequested,
@@ -606,7 +610,7 @@ extension CanvasView {
         // must not lose it): look again each second. Sticky applies per toast (e.g. Stage Manager).
         let isSticky = text == Copy.Toast.stageManager
         if isSticky { p.setAccessibilityIdentifier("stageManager") }
-        scheduleToastExpire(p, delay: action == nil ? 6 : 10, sticky: isSticky)
+        scheduleToastExpire(p, delay: actions.isEmpty ? 6 : 10, sticky: isSticky)
     }
     private func scheduleToastExpire(_ p: NSView, delay: TimeInterval, sticky: Bool = false) {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak p] in

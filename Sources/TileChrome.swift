@@ -245,11 +245,12 @@ extension CanvasView {
         t.hideMark.contents = headMarks[isConcealed(t) ? "reveal" : "conceal"]
         if inSplit(t) { paintSeamEyes() }
     }
-    /// Priority state-mark icon key: audio/recording > Always-Live pin > power-saver leaf.
+    /// Priority state-mark icon key: audio/recording > Watch for Changes > Always-Live pin > power-saver leaf.
     func stateMarkKey(_ t: Tile) -> String? {
         let pinned = isPinnedLive(t)
         if t.media == .recording { return "recording" }
         if t.media == .audio { return pinned ? "audioPin" : "audio" }
+        if isWatchingPage(t.id) { return "watch" }
         if pinned { return "pin" }
         if t.paused == .shared { return "saver" }
         return nil
@@ -1167,7 +1168,8 @@ extension CanvasView {
         guard let t = tiles[CGWindowID(i.tag)] else { return }
         let members = targets(t)
         let nextIndex = canvasZones.count + 1
-        _ = createZone(named: "Zone \(nextIndex)", colorIndex: canvasZones.count % 8, around: members)
+        _ = createZone(
+            named: "Zone \(nextIndex)", colorIndex: canvasZones.count % CanvasZone.paletteNames.count, around: members)
     }
     @objc func parkWorkspaceItem() {
         let name = "Workspace \(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short))"

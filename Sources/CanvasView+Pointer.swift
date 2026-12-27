@@ -1413,6 +1413,7 @@ extension CanvasView {
                     if pt.x >= 96 || pt.y >= 72 { cancelToolbarDefer() }
                 }
             } else if type == .flagsChanged {
+                updateQuickPeek(at: viewPoint(p), optionHeld: modifiers.contains(.option))
                 let cmdCtrl = !modifiers.intersection([.command, .control]).isEmpty
                 if !cmdCtrl {
                     keysSent = false
@@ -1430,7 +1431,6 @@ extension CanvasView {
             return
         }
         if type == .flagsChanged {  // a shortcut may open another app's panel: looks for it (bringHome)
-            updateQuickPeek(at: viewPoint(p), optionHeld: modifiers.contains(.option))
             let cmdCtrl = !modifiers.intersection([.command, .control]).isEmpty
             if !cmdCtrl {
                 keysSent = false
