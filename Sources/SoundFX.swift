@@ -43,7 +43,7 @@ enum SoundFX {
     /// Plays `feel` when `soundFX` allows it, volume > 0, and the Mac's output is not muted.
     static func play(_ feel: Feel) {
         let mode = Settings.shared.string(.soundFX)
-        guard feel.plays(mode) else { return }
+        guard mode != "Off", feel.plays(mode) else { return }
         emit(feel, volume: Settings.shared.soundVolumeLevel)
     }
 
@@ -54,9 +54,14 @@ enum SoundFX {
         emit(feel, volume: Settings.shared.soundVolumeLevel)
     }
 
-    /// Pre-builds the tiny PCM buffers off the main thread without starting CoreAudio hardware until needed.
+    /// True when any PCM buffer, CoreAudio route listener, or audio engine has been initialized.
+    static var isInitialized: Bool {
+        queue.sync { !buffers.isEmpty || engine != nil || listeningSystem }
+    }
+
+    /// Pre-builds PCM buffers only when sound effects are enabled; zero init at launch or when Off.
     static func warm() {
-        guard !isHeadlessRun else { return }
+        guard !isHeadlessRun, Settings.shared.string(.soundFX) != "Off" else { return }
         queue.async { ensureBuffers() }
     }
 

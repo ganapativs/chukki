@@ -26,7 +26,6 @@ func appState(_ f: AppFacts) -> AppState {
     return f.tiles == 0 ? .empty : .ok
 }
 
-private var autoTourShownThisRun = false
 private var openChromeGen = 0
 private var firstRunDismissGen = 0
 private let stateCacheLock = NSLock()
@@ -54,26 +53,13 @@ func shouldUseCachedAppState(shownState: AppState, isFirstRunModal: Bool, forced
 #endif
 
 extension CanvasView {
-    /// True when the interactive first-run story tour should open automatically after permissions are granted.
-    /// Skipped during --selfcheck, test hooks, and off-screen snapshot runs unless invoked explicitly via openOnboarding().
-    var shouldAutoOpenTour: Bool {
-        shouldAutoOpenTour(screen: CGPreflightScreenCaptureAccess(), access: AXIsProcessTrusted())
-    }
-    /// Reuses cached permission flags from `checkState()` so the 1 s timer avoids synchronous TCC IPC on main.
+    /// Fresh installs land straight on the user's real windows instead of auto-launching the 5-step tour modal.
+    /// The tour stays reachable anytime from the Help menu, Settings > General, empty card, and first-run help pill.
+    var shouldAutoOpenTour: Bool { false }
     func shouldAutoOpenTour(screen: Bool, access: Bool) -> Bool {
-        guard !autoTourShownThisRun,
-            !hooks,
-            !CommandLine.arguments.contains("--selfcheck"),
-            ProcessInfo.processInfo.environment["STACK_OUT"] == nil,
-            forcedState == nil,
-            modal == nil,
-            !Settings.shared.bool(.introSeen),
-            screen,
-            access,
-            screenAtLaunch,
-            !stageFailed
-        else { return false }
-        return true
+        _ = screen
+        _ = access
+        return false
     }
 
     /// Once a second: the card of the state, or none. do=state forces a look (forcedState); the real state then waits.
@@ -148,12 +134,8 @@ extension CanvasView {
         let s = forcedState ?? appState(f)
         if modal?.kind == .firstRun { updateGrants() }  // the check marks: asked once a second while the card shows
         if s == .firstRun, modal == nil, !firstRunClosed { openFirstRun() }
-        if s != .firstRun, s != .reopen, s != .noDisplay, shouldAutoOpenTour(screen: screen, access: access) {
-            autoTourShownThisRun = true
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.modal == nil, !Settings.shared.bool(.introSeen) else { return }
-                self.openOnboarding()
-            }
+        if s == .ok, launchPill == nil, firstRunHint == nil, !Settings.shared.bool(.firstRunHintSeen) {
+            startFirstRunHint()
         }
         let card = "\(s.rawValue) \(chromeLate) \(firstRunClosed)"
         guard card != shownCard else { return }
@@ -192,9 +174,8 @@ extension CanvasView {
                     return
                 }
                 self.closeModal()
-                if self.shouldAutoOpenTour {
-                    autoTourShownThisRun = true
-                    self.openOnboarding()
+                if self.shownState == .ok, self.launchPill == nil, !Settings.shared.bool(.firstRunHintSeen) {
+                    self.startFirstRunHint()
                 }
             }
         }

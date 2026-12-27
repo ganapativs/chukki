@@ -193,9 +193,8 @@ func renderSettings() {
     AppearancePane.draw(Theme.all)
     RunLoop.main.run(until: Date().addingTimeInterval(2.5))
     for (name, d, dark) in [
-        ("taj", ["theme": "Taj"], true),
         ("glass", ["theme": "Desktop", "finish": "Frosted"], true),
-        ("glass-light", ["theme": "Taj", "finish": "Clear", "glassStrength": "75"], false),
+        ("glass-light", ["theme": "Desktop", "finish": "Clear", "glassStrength": "75"], false),
         ("wave", ["theme": "Wave"], true),
         ("wave-own", ["theme": "Wave", "themeColoursWave": "#0C1A2A,#12324A,#8FD0F0"], true),
         ("ember-light", ["theme": "Ember"], false), ("halftone", ["theme": "Halftone"], true),
@@ -388,8 +387,9 @@ func renderOnboarding() {
     let suite = "chukki.onboarding.test"
     let st = Settings(UserDefaults(suiteName: suite)!)
     ok(
-        "defaults: browserEngines All, introSeen false, soundFX Snaps, volume 70",
-        st.string(.browserEngines) == "All" && !st.bool(.introSeen) && st.string(.soundFX) == "Snaps"
+        "defaults: browserEngines All, introSeen false, soundFX Off, volume 70",
+        st.string(.browserEngines) == "All" && !st.bool(.introSeen) && !st.bool(.firstRunHintSeen)
+            && st.string(.soundFX) == "Off"
             && st.string(.soundVolume) == "70" && st.string(.bgParallax) == "60" && st.string(.bgVariant) == "0"
             && !st.bool(.autoRescueDRM))
     ok(
@@ -479,17 +479,8 @@ func renderOnboarding() {
             ok("report issue \(dark ? "dark" : "light") renders", false)
         }
     }
-    // Render crisp showcase PNGs for all 12 Metal procedural worlds + upgraded Wave & Topo textures.
+    // Render showcase PNGs for upgraded Wave, Topo, Ember, Tide, and Dusk themes.
     let showcaseSize = CGSize(width: 1440, height: 900)
-    for th in Theme.all where th.multiPlane {
-        if let cg = Backgrounds.backdrop(th, size: showcaseSize, scale: 1, variant: 0) {
-            try? NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])?.write(
-                to: URL(fileURLWithPath: "\(dir)/world-\(th.name.lowercased()).png"))
-            ok("world \(th.name) renders \(cg.width)x\(cg.height)", cg.width == 1440 && cg.height == 900)
-        } else {
-            ok("world \(th.name) renders", false)
-        }
-    }
     for name in ["Wave", "Topo", "Ember", "Tide", "Dusk"] {
         let th = Theme.named(name)
         if let pic = Backgrounds.backdrop(th, size: showcaseSize, scale: 2, variant: 0) {

@@ -15,7 +15,7 @@ enum SettingKey: String, CaseIterable {
     case halftoneAt, halftoneCell, playBar, equalizer, eqLook, eqSmall, eqColours, saverEvery, toolbarPlace
     case browserEngines, disabledBrowsers, extensionBridge, switcherScope, switcherTabs
     case autoStackMedia, autoStackDomain, autoColorProfile
-    case introSeen, soundFX, soundVolume, bgParallax, bgVariant, bgLightAngle, autoRescueDRM
+    case introSeen, firstRunHintSeen, soundFX, soundVolume, bgParallax, bgVariant, bgLightAngle, autoRescueDRM
     case debugMode
 }
 
@@ -33,18 +33,18 @@ final class Settings: ObservableObject {
         // VoiceOver owns Control-Option. register(defaults:) fills only unset keys, so a choice made in
         // Settings stays.
         "batterySaver": true, "openAtLogin": false, "updates": true,
-        "haptics": "Snaps", "soundFX": "Snaps", "soundVolume": "70",
-        "liveWindows": "2", "clock": true, "showMap": false, "mapOpen": false, "clickFocus": false,
-        "focusBackdrop": "Blur", "finish": Finish.sharp.rawValue, "glassStrength": "50", "glassTint": "0",
-        "seeThrough": false, "ripple": true,
+        "haptics": "Snaps", "soundFX": "Off", "soundVolume": "70",
+        "liveWindows": "2", "clock": false, "showMap": false, "mapOpen": false, "clickFocus": false,
+        "focusBackdrop": "Dim", "finish": Finish.sharp.rawValue, "glassStrength": "50", "glassTint": "0",
+        "seeThrough": false, "ripple": false,
         "bgParallax": "60", "bgVariant": "0", "bgLightAngle": "",
         "halftoneAt": "0,0", "halftoneCell": "Small",
-        "playBar": true, "equalizer": true, "eqLook": Look.mirror.rawValue, "eqSmall": SmallLook.bars.rawValue,
-        "eqColours": Inks.cover.rawValue, "saverEvery": "30", "toolbarPlace": "Top", "browserEngines": "All",
+        "playBar": true, "equalizer": false, "eqLook": Look.mirror.rawValue, "eqSmall": SmallLook.bars.rawValue,
+        "eqColours": Inks.cover.rawValue, "saverEvery": "60", "toolbarPlace": "Top", "browserEngines": "All",
         "disabledBrowsers": "",
-        "extensionBridge": false, "switcherScope": "All", "switcherTabs": true,
+        "extensionBridge": false, "switcherScope": "All", "switcherTabs": false,
         "autoStackMedia": false, "autoStackDomain": false, "autoColorProfile": false,
-        "autoRescueDRM": false, "introSeen": false, "debugMode": false,
+        "autoRescueDRM": false, "introSeen": false, "firstRunHintSeen": false, "debugMode": false,
             // PlayBar.swift, Equalizer.swift, Saver.swift. halftoneAt: Halftone's light, "x,y" in 0...1 of the
             // view from its top left (no control: a click sets it)
     ]
@@ -85,6 +85,12 @@ final class Settings: ObservableObject {
             if string(.gridStyle).isEmpty { d.set(GridStyle.dots.rawValue, forKey: "gridStyle") }
             d.set(Finish.frosted.rawValue, forKey: "finish")
             d.set("Desktop", forKey: "theme")
+        }
+        // Removed photo/3D worlds migrate cleanly to Graphite on load.
+        if let rawTheme = d.string(forKey: "theme")?.lowercased(),
+            let survivor = Theme.renamed[rawTheme], rawTheme != "glass"
+        {
+            d.set(survivor, forKey: "theme")
         }
     }
     // theme is read from main and background queues: guard worn cache against concurrent mutation

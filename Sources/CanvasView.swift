@@ -915,6 +915,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                         s.unlidVisibleForSlide()
                         for v in [
                             s.toolbar, s.map, s.playBar, s.zenPill, s.focusBar, s.pickBar, s.toast, s.launchPill,
+                            s.firstRunHint,
                         ] as [NSView?] {
                             if let v, !v.isHidden, v.alphaValue > 0.01 {
                                 setGlassActive(v, true, allowHideLayer: false)
@@ -1514,22 +1515,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             t.tolerance = 0.2
             reportTimer = t
         }
-        if mediaTimer == nil {
-            let t = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] timer in
-                guard let self else { return }
-                self.lookMedia()
-                // While CoreAudio SoundWatch is active and nothing is playing, back off the safety poll to 15 s
-                // instead of waking the main thread every 2 s just to skip inside shouldSkipLookMedia().
-                if self.soundWatch != nil, !self.mediaOn, !self.mediaAgain,
-                    !self.tiles.values.contains(where: { $0.media != .quiet }),
-                    self.appTracks.values.allSatisfy({ !$0.on })
-                {
-                    timer.fireDate = Date(timeIntervalSinceNow: 15.0)
-                }
-            }
-            t.tolerance = 0.4
-            mediaTimer = t
-        }
+        syncMediaTracking()
         if winTimer == nil {
             let t = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
                 if !Tile.quitting {
@@ -1541,6 +1527,35 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             winTimer = t
         }
     }
+
+    func startMediaTimerIfNeeded() {
+        guard mediaTimer == nil else { return }
+        let t = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] timer in
+            guard let self else { return }
+            guard self.needsMediaTracking else {
+                self.stopMediaTimer()
+                return
+            }
+            self.lookMedia()
+            // While CoreAudio SoundWatch is active and nothing is playing, back off the safety poll to 15 s
+            // instead of waking the main thread every 2 s just to skip inside shouldSkipLookMedia().
+            if self.soundWatch != nil, !self.mediaOn, !self.mediaAgain,
+                !self.tiles.values.contains(where: { $0.media != .quiet }),
+                self.appTracks.values.allSatisfy({ !$0.on })
+            {
+                timer.fireDate = Date(timeIntervalSinceNow: 15.0)
+            }
+        }
+        t.tolerance = 0.4
+        mediaTimer = t
+    }
+
+    func stopMediaTimer() {
+        mediaTimer?.invalidate()
+        mediaTimer = nil
+    }
+
+    var isMediaTimerActive: Bool { mediaTimer != nil }
 
     /// Pulls `mediaTimer` back to its 2 s active cadence when CoreAudio or playback onset fires.
     func wakeMediaTimer() {
@@ -1876,7 +1891,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             zenPill?.stopPulse()
             // Keep NSGlassEffectView layers visible while out-of-sight so Space swipes back into Chukki never pop in
             // missing bars; only pause NSVisualEffectView blur sampling and already-faded glass bars.
-            for v in [toolbar, map, playBar, zenPill, focusBar, pickBar, toast, launchPill] as [NSView?] {
+            for v in [toolbar, map, playBar, zenPill, focusBar, pickBar, toast, launchPill, firstRunHint] as [NSView?] {
                 setGlassActive(v, false, allowHideLayer: false)
             }
             stopPeriodicTimers()
@@ -1898,7 +1913,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             // Phase 1 (+0 ms): lightweight visual resume + anchor/visible LOD so Space landing never stalls on IPC.
             fadeBars()
             if headUp { setGlassActive(focusBar, true) }
-            for v in [pickBar, toast, launchPill] as [NSView?] {
+            for v in [pickBar, toast, launchPill, firstRunHint] as [NSView?] {
                 if let v, !v.isHidden, v.alphaValue > 0.01 { setGlassActive(v, true, allowHideLayer: false) }
             }
             layoutClock()
@@ -2121,6 +2136,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // cleaned up on finishWaking / dropLayers / forget.
     var wakingTiles: Set<ObjectIdentifier> = []
     var launchPill: LaunchPill?  // LaunchPill.swift: how many of them are live
+    var firstRunHint: FirstRunHintPill?  // LaunchPill.swift: dismissible first-run help pill
     /// The windows whose contents are hidden, by window number, as the names and colours (Conceal.swift).
     var concealed = Set(UserDefaults.standard.stringArray(forKey: "concealed") ?? []) {
         didSet { if concealed != oldValue { UserDefaults.standard.set(Array(concealed), forKey: "concealed") } }

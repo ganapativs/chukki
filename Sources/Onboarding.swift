@@ -209,7 +209,7 @@ extension CanvasView {
     func openOnboarding(chapter: OnboardingChapter = .fourDots) {
         SoundFX.warm()
         if AppearancePane.cache.isEmpty {
-            let warm = ["Graphite", "Taj", "Thar", "Borealis", "Citadel", "Dawn"].compactMap { Theme.find($0) }
+            let warm = ["Graphite", "Blueprint", "Dusk", "Ember", "Tide", "Dawn"].compactMap { Theme.find($0) }
             AppearancePane.draw(
                 warm.isEmpty ? Array(Theme.all.filter { !$0.isDesktop }.prefix(6)) : warm)
         }
@@ -1444,7 +1444,7 @@ private struct TunedForMacStageView: View {
     @State private var swatches: [String: NSImage] = AppearancePane.cache
 
     private var samplerThemes: [Theme] {
-        let preferred = ["Graphite", "Taj", "Thar", "Borealis", "Citadel", "Dawn"]
+        let preferred = ["Graphite", "Blueprint", "Dusk", "Ember", "Tide", "Dawn"]
         var picked = preferred.compactMap { name in Theme.all.first { $0.name == name } }
         for t in Theme.all where picked.count < 6 && !picked.contains(where: { $0.name == t.name }) {
             picked.append(t)
@@ -1801,10 +1801,10 @@ private struct TourFoleyPad: View {
         defer { UserDefaults().removePersistentDomain(forName: suite) }
         let st = Settings(UserDefaults(suiteName: suite)!)
         assert(
-            !st.bool(.introSeen) && st.string(.soundFX) == "Snaps" && st.string(.soundVolume) == "70"
-                && st.string(.bgParallax) == "60" && st.string(.bgVariant) == "0"
+            !st.bool(.introSeen) && !st.bool(.firstRunHintSeen) && st.string(.soundFX) == "Off"
+                && st.string(.soundVolume) == "70" && st.string(.bgParallax) == "60" && st.string(.bgVariant) == "0"
                 && st.string(.bgLightAngle).isEmpty && !st.bool(.autoRescueDRM)
-                && st.bgLightAngle(for: Theme.named("Citadel")) == Theme.named("Citadel").lightAngle,
+                && st.bgLightAngle(for: Theme.named("Graphite")) == Theme.named("Graphite").lightAngle,
             "new settings carry their smart defaults")
         assert(
             st.set(.soundFX, "all") && st.string(.soundFX) == "All" && !st.set(.soundFX, "loud")
@@ -1813,12 +1813,9 @@ private struct TourFoleyPad: View {
                 && !st.set(.soundVolume, "101") && !st.set(.soundVolume, "-5")
                 && st.set(.bgParallax, "100") && st.bgParallaxLevel == 1.0 && !st.set(.bgParallax, "120")
                 && st.set(.bgVariant, "7") && st.bgVariantIndex == 7 && !st.set(.bgVariant, "8")
-                && st.set(.bgLightAngle, "305") && st.bgLightAngle(for: Theme.named("Thar")) == 305
-                && st.set(.bgLightAngle, 45) && st.string(.bgLightAngle) == "45"
-                && !st.set(.bgLightAngle, "361") && !st.set(.bgLightAngle, "-1")
                 && st.set(.bgLightAngle, "") && st.string(.bgLightAngle).isEmpty
-                && st.bgLightAngle(for: Theme.named("Thar")) == Theme.named("Thar").lightAngle
                 && st.set(.introSeen, true) && st.bool(.introSeen)
+                && st.set(.firstRunHintSeen, true) && st.bool(.firstRunHintSeen)
                 && st.set(.autoRescueDRM, true) && st.bool(.autoRescueDRM),
             "new typed SettingKeys validate ranges and reject out-of-range inputs")
 

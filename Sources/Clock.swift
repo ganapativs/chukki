@@ -11,6 +11,7 @@ final class Clock {
     private var envObservers: [NSObjectProtocol] = []
     private var startedOnce = false
     private var paused = false
+    var isTimerActive: Bool { timer != nil }
     // light goes faint on Halftone and on a picture at thin
     private var font: NSFont { .monospacedDigitSystemFont(ofSize: 28, weight: highContrast ? .regular : .light) }
     // "AM" and the date: one size, as one line
@@ -250,6 +251,15 @@ extension CanvasView {
         guard let bar = toolbar else { return }
         let clockOn = HotSettings.shared.clock
         let l = timeClock.layer
+        guard clockOn else {
+            // Do not attach, start timers, register observers, or scan tile gaps while Clock is off.
+            timeClock.setPaused(true)
+            if l.superlayer != nil, l.opacity != 0 {
+                l.removeAllAnimations()
+                l.opacity = 0
+            }
+            return
+        }
         if l.superlayer == nil {
             layer!.addSublayer(l)
             timeClock.start(ink: ink)
@@ -261,9 +271,13 @@ extension CanvasView {
             : CGPoint(x: bar.frame.maxX + 16, y: bar.frame.minY)
         let end = at.x + l.bounds.width + 24
         if l.position != at { l.position = at }
+        if outOfSight {
+            timeClock.setPaused(true)
+            return
+        }
         let clockRect = CGRect(origin: at, size: l.bounds.size)
         var k =
-            clockOn && !zenMode && inside == nil && modal == nil && toast == nil
+            !zenMode && inside == nil && modal == nil && toast == nil
                 && cam.scale < 0.9
                 && end < (isTop ? bar.frame.minX : (pickBar?.frame.minX ?? widgets.last?.frame.minX ?? bounds.maxX))
             ? clockPart(scale: cam.scale, gap: clockGap(clockRect, cam)) : 0

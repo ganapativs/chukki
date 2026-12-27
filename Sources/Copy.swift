@@ -248,6 +248,23 @@ enum Copy {
         static func count(_ n: Int, _ of: Int) -> String { "\(n) of \(of)" }
         static let ready = "Your windows are live."
     }
+    /// Dismissible first-run help pill shown in the launch pill's slot once windows are live.
+    enum FirstRunHint {
+        static let prompt = "Click a window to use it."
+        static let tour = "Tour"
+        static let shortcuts = "Shortcuts"
+        static let browsers = "Browsers"
+        static let dismiss = "Dismiss help"
+        static let label = "Getting started"
+    }
+    /// Single-card installed browser picker opened from the first-run help pill and Settings > General.
+    enum BrowserPicker {
+        static let title = "Choose Browsers"
+        static let subtitle = "Pick which browsers share your canvas."
+        static let keepOne = "Keep at least one browser enabled."
+        static let empty = "No supported browsers found in Applications."
+        static let done = "Done"
+    }
     /// Toasts: above the toolbar, 6 s (10 s with a button), newest wins (DESIGN.md section 9). What happened,
     /// then what to do. The layout lock (Lock.swift): its menu's lines, the toast when a part holds, and the
     /// one line of help the first lock shows.

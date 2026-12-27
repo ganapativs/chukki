@@ -239,6 +239,19 @@ func focusedSiblingWebAudioWindow(
 }
 
 extension CanvasView {
+    /// Pure gate for background media polling (`lookMedia`, `SoundWatch`, `Song` lookups): stays completely idle
+    /// when Now Playing bar and MiniPlayer are both off and no browser PiP window is active.
+    static func shouldTrackMedia(playBar: Bool, miniVideo: Bool, activePiP: Bool) -> Bool {
+        playBar || miniVideo || activePiP
+    }
+
+    var needsMediaTracking: Bool {
+        CanvasView.shouldTrackMedia(
+            playBar: Settings.shared.bool(.playBar),
+            miniVideo: Settings.shared.bool(.miniVideo),
+            activePiP: pip != nil)
+    }
+
     /// True whenever Chukki's canvas cannot be seen (another Space, occluded, hidden, or sleeping).
     /// Headless/offscreen test canvases (`window == nil`) keep `outOfSight == false` so tests run normally.
     var isMediaAway: Bool {
@@ -362,6 +375,16 @@ extension CanvasView {
     /// lockout while browsers populate their AX audio markers.
     func lookMedia(force: Bool, burst: Bool) {
         guard !Tile.quitting else { return }
+        guard needsMediaTracking else {
+            cancelMediaOnsetBursts()
+            mediaOn = false
+            mediaAgain = false
+            mediaState.forceAgain = false
+            mediaState.mediaDirty = false
+            keyClock?.invalidate()
+            keyClock = nil
+            return
+        }
         let away = isMediaAway
         setCanvasMediaAway(away)
         // Suspend all browser AX and CoreAudio polling while Chukki is out of sight; remember dirty state so

@@ -535,9 +535,9 @@
         UserDefaults().removePersistentDomain(forName: suite)
         let st = Settings(UserDefaults(suiteName: suite)!)
         assert(
-            st.bool(.ripple) && st.halftoneAt == .zero && st.apply(line: "halftoneAt=2,-1")
+            !st.bool(.ripple) && st.halftoneAt == .zero && st.apply(line: "halftoneAt=2,-1")
                 && st.string(.halftoneAt) == "1.000,0.000" && !st.apply(line: "halftoneAt=a,b")
-                && st.halftoneAt == CGPoint(x: 1, y: 0) && st.apply(line: "ripple=false") && !st.bool(.ripple),
+                && st.halftoneAt == CGPoint(x: 1, y: 0) && st.apply(line: "ripple=true") && st.bool(.ripple),
             "ripple and halftoneAt go through settings.request; garbage is refused")
         assert(
             st.theme.name == "Graphite" && st.gridStyle == .dots && st.bool(.depth) && st.bool(.snapGrid)
@@ -562,7 +562,7 @@
             "switches and choices round trip through UserDefaults")
         assert(
             st.string(.haptics) == "Snaps" && st.apply(line: "haptics=all") && st.string(.haptics) == "All"
-                && !st.apply(line: "haptics=loud") && st.bool(.clock) && !st.bool(.mapOpen) && !st.bool(.clickFocus)
+                && !st.apply(line: "haptics=loud") && !st.bool(.clock) && !st.bool(.mapOpen) && !st.bool(.clickFocus)
                 && Copy.Pref.feels.count == Settings.feels.count, "haptics has 3 steps; the map rests as a pill")
         assert(
             Settings.loginShown(.enabled) == (true, "") && Settings.loginShown(.notRegistered) == (false, "")
@@ -637,9 +637,9 @@
             "a texture is a faint tile over the light; a mesh is a quarter of the window")
         assert(
             Theme.all.filter(\.light).map(\.name) == ["Dawn", "Paper"]
-                && Theme.all.count == 17
+                && Theme.all.count == 12
                 && Set(Theme.all.map(\.name)).count == Theme.all.count,
-            "the 17 built-in themes and 2 light themes; no name twice")
+            "the 12 built-in themes and 2 light themes; no name twice")
         worldsCheck()
         roundOneRegressionCheck()
         UserDefaults().removePersistentDomain(forName: suite)
@@ -2243,15 +2243,10 @@
             "Tide": (true, false, false, true, true, true, true),
             "Dawn": (true, false, false, true, true, true, true),
             "Halftone": (false, false, false, true, true, false, true),
-            "Citadel": (true, true, true, true, true, true, true),
-            "Thar": (false, false, false, false, true, true, true),
-            "Taj": (false, false, false, false, true, true, true),
-            "Borealis": (false, false, false, false, true, true, true),
-            "Spiti": (false, false, false, false, true, true, true),
             "Desktop": (false, false, false, false, true, true, true),
             "Void": (false, false, false, false, false, false, false),
         ]
-        assert(table.count == Theme.all.count, "capability truth table covers all 17 built-in themes")
+        assert(table.count == Theme.all.count, "capability truth table covers all 12 built-in themes")
         for th in Theme.all {
             guard let want = table[th.name] else {
                 assertionFailure("missing truth table row for \(th.name)")
@@ -2408,12 +2403,12 @@
         assert(
             checked.string(.haptics) == "Snaps"
                 && checked.string(.toolbarPlace) == "Top"
-                && checked.string(.focusBackdrop) == "Blur"
+                && checked.string(.focusBackdrop) == "Dim"
                 && checked.string(.finish) == "Sharp"
                 && checked.string(.browserEngines) == "All"
                 && checked.string(.switcherScope) == "All"
                 && checked.string(.liveWindows) == "2"
-                && checked.string(.saverEvery) == "30"
+                && checked.string(.saverEvery) == "60"
                 && checked.string(.hotKeyMods) == "Control-Option"
                 && checked.string(.gradient) == Gradient.dusk.text
                 && checked.string(.halftoneAt) == "0,0",

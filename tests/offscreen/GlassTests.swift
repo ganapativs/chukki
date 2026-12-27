@@ -32,10 +32,10 @@ func renderGlass() {
             && s.finish == .clear && !s.set(.finish, "milky") && s.finish == .clear)
     ok(
         "a drawn theme has no finish, and the one you chose is there again with a picture",
-        s.set(.theme, "Graphite") && s.finish == .sharp && s.set(.theme, "Taj") && s.finish == .clear)
+        s.set(.theme, "Graphite") && s.finish == .sharp && s.set(.theme, "Desktop") && s.finish == .clear)
     ok(
         "themes with a finish",
-        Theme.all.filter(\.supportsFinish).map(\.name) == ["Thar", "Taj", "Borealis", "Spiti", "Desktop"])
+        Theme.all.filter(\.supportsFinish).map(\.name) == ["Desktop"])
 
     ok(
         "strength 50 is the finish as meant, 100 twice that, 0 nearly clear; garbage refused",
@@ -92,7 +92,6 @@ func renderGlass() {
         c.setFillColor(red: 1, green: 0.8, blue: 0.2, alpha: 1)
         c.fill(CGRect(x: 0, y: 0, width: 800, height: 1116))
     }
-    var ms: [Double] = []
     let looks: [(String, (CGContext) -> Void)] = [
         ("black", grey(0)), ("mid grey", grey(0.49)), ("light grey", grey(0.55)), ("white", grey(1)),
         ("half yellow", half),
@@ -128,20 +127,10 @@ func renderGlass() {
         ok(
             "\(f.rawValue): darkness goes from what text needs to nine tenths (\(plain ?? -1), \(darker ?? -1), \(most ?? -1))",
             plain == 0 && abs(darker! - 0.45) < 0.01 && abs(most! - 0.9) < 0.01)
-        for th in Theme.all where th.isPhotoWorld {
-            let at = CACurrentMediaTime()
-            let img = Backgrounds.backdrop(th, size: size, scale: 2, finish: f, blur: f == .clear ? 12 : 48)
-            ms.append((CACurrentMediaTime() - at) * 1000)
-            let c = img.map { worst($0, th.ink) } ?? 0
-            ok(
-                "\(f.rawValue) \(th.name): text at \(String(format: "%.2f", c)):1, no sharp picture kept",
-                c >= 4.4 && img!.width == 864 && Backgrounds.cachedWorldCount == 0)
-        }
     }
-    print("glass: \(ms.map { Int($0.rounded()) }) ms a picture, off the main thread")
 
-    // The canvas, over one of the app's photos made brighter, as a desktop picture
-    let photo = Backgrounds.backdrop(.named("Borealis"), size: size, scale: 1)!
+    // The canvas, over a synthetic mesh gradient made brighter, as a desktop picture
+    let photo = Backgrounds.backdrop(.named("Tide"), size: size, scale: 1)!
     desktop { c in
         let img = CIImage(cgImage: photo).applyingFilter("CIGammaAdjust", parameters: ["inputPower": 0.55])
         c.draw(Backgrounds.ci.createCGImage(img, from: img.extent)!, in: CGRect(origin: .zero, size: size))
@@ -156,7 +145,7 @@ func renderGlass() {
         while !done(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
     }
     for (theme, finish) in [
-        ("Desktop", "Sharp"), ("Desktop", "Clear"), ("Desktop", "Frosted"), ("Taj", "Clear"), ("Taj", "Frosted"),
+        ("Desktop", "Sharp"), ("Desktop", "Clear"), ("Desktop", "Frosted"),
         ("Graphite", "Frosted"),
     ] {
         wear(theme, finish)

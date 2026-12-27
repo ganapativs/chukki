@@ -5840,4 +5840,161 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
                 && smallCueBox.height < smallPic.height * 0.48
                 && rBefore > 29 && rAfter < 20 && abs(boxBefore.width - boxAfter.width) > 10)
     }
+
+    // Wave 1A: removed worlds migration, 7 default flips, idle compute gating, Meter Debug Mode gate,
+    // first-run help pill non-overlap + permanent dismiss, and 1-card Browser Picker state.
+    do {
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        v.toolbar = NSView(frame: NSRect(x: 589, y: 840, width: 262, height: 36))
+        defer {
+            v.soundWatch?.stop()
+            v.soundWatch = nil
+            v.stopMediaTimer()
+        }
+        let prevArg = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain)
+        defer { UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain) }
+
+        // 1. Removed photo/3D worlds migrate cleanly to Graphite.
+        for gone in ["Thar", "Taj", "Borealis", "Spiti", "Citadel", "yamuna", "monolith", "horizon", "prism"] {
+            let suite = "chukki.wave1a.migrate.\(gone)"
+            UserDefaults().removePersistentDomain(forName: suite)
+            let d = UserDefaults(suiteName: suite)!
+            d.set(gone, forKey: "theme")
+            let st = Settings(d)
+            ok(
+                "Wave 1A: removed world '\(gone)' migrates to Graphite",
+                st.theme.name == "Graphite" && d.string(forKey: "theme") == "Graphite")
+            UserDefaults().removePersistentDomain(forName: suite)
+        }
+
+        // 2. All 7 proposed default flips.
+        let defSuite = "chukki.wave1a.defaults"
+        UserDefaults().removePersistentDomain(forName: defSuite)
+        let defS = Settings(UserDefaults(suiteName: defSuite)!)
+        ok(
+            "Wave 1A: all 7 default flips match spec",
+            !defS.bool(.equalizer)
+                && defS.string(.focusBackdrop) == "Dim"
+                && defS.string(.saverEvery) == "60"
+                && !defS.bool(.switcherTabs)
+                && defS.string(.soundFX) == "Off"
+                && !defS.bool(.ripple)
+                && !defS.bool(.clock)
+                && !defS.bool(.firstRunHintSeen))
+        UserDefaults().removePersistentDomain(forName: defSuite)
+
+        // 3. PlayBar / MediaCoordinator idle gating.
+        ok(
+            "Wave 1A: shouldTrackMedia stays idle only when playBar, miniVideo, and activePiP are all off",
+            !CanvasView.shouldTrackMedia(playBar: false, miniVideo: false, activePiP: false)
+                && CanvasView.shouldTrackMedia(playBar: true, miniVideo: false, activePiP: false)
+                && CanvasView.shouldTrackMedia(playBar: false, miniVideo: true, activePiP: false)
+                && CanvasView.shouldTrackMedia(playBar: false, miniVideo: false, activePiP: true))
+        let prevPlay = Settings.shared.bool(.playBar)
+        let prevMini = Settings.shared.bool(.miniVideo)
+        Settings.shared.set(.playBar, false)
+        Settings.shared.set(.miniVideo, false)
+        v.pip = nil
+        v.syncMediaTracking()
+        let idleStopped = v.soundWatch == nil && !v.isMediaTimerActive && !v.needsMediaTracking
+        Settings.shared.set(.playBar, true)
+        v.syncMediaTracking()
+        let resumedOn = v.isMediaTimerActive && v.needsMediaTracking
+        Settings.shared.set(.playBar, prevPlay)
+        Settings.shared.set(.miniVideo, prevMini)
+        ok(
+            "Wave 1A: syncMediaTracking stops polling when off and resumes immediately when playBar turns on",
+            idleStopped && resumedOn)
+
+        // 4. Equalizer idle gating.
+        ok(
+            "Wave 1A: Equalizer.shouldRun gates on enabled + playing + visible + unheld + !calm + !lowPower + !suspended",
+            !Equalizer.shouldRun(equalizerOn: false, audioPlaying: true, barVisible: true)
+                && !Equalizer.shouldRun(equalizerOn: true, audioPlaying: false, barVisible: true)
+                && !Equalizer.shouldRun(equalizerOn: true, audioPlaying: true, barVisible: false)
+                && !Equalizer.shouldRun(equalizerOn: true, audioPlaying: true, barVisible: true, held: true)
+                && !Equalizer.shouldRun(equalizerOn: true, audioPlaying: true, barVisible: true, calm: true)
+                && !Equalizer.shouldRun(equalizerOn: true, audioPlaying: true, barVisible: true, lowPower: true)
+                && !Equalizer.shouldRun(equalizerOn: true, audioPlaying: true, barVisible: true, suspended: true)
+                && Equalizer.shouldRun(equalizerOn: true, audioPlaying: true, barVisible: true))
+
+        // 5. SoundFX lazy init when Off.
+        let prevSFX = Settings.shared.string(.soundFX)
+        Settings.shared.set(.soundFX, "Off")
+        SoundFX.warm()
+        ok("Wave 1A: SoundFX.warm() performs zero initialization when soundFX is Off", !SoundFX.isInitialized)
+        Settings.shared.set(.soundFX, prevSFX)
+
+        // 6. Clock idle gating.
+        let prevClock = Settings.shared.bool(.clock)
+        Settings.shared.set(.clock, false)
+        HotSettings.shared.refresh()
+        v.layoutClock()
+        let clockOffIdle = !v.timeClock.isTimerActive && v.timeClock.layer.opacity == 0
+        Settings.shared.set(.clock, true)
+        HotSettings.shared.refresh()
+        let savedAway = testAway
+        testAway = true
+        v.layoutClock()
+        let clockAwayIdle = !v.timeClock.isTimerActive
+        testAway = savedAway
+        Settings.shared.set(.clock, prevClock)
+        HotSettings.shared.refresh()
+        ok("Wave 1A: Clock timer stays stopped when off or out of sight", clockOffIdle && clockAwayIdle)
+
+        // 7. Meter Debug Mode gating.
+        let prevDebug = Settings.shared.bool(.debugMode)
+        Settings.shared.set(.debugMode, false)
+        v.toggleMeter()
+        let meterRefused = v.fpsBox == nil
+        Settings.shared.set(.debugMode, prevDebug)
+        ok("Wave 1A: Meter refuses to start while Debug Mode is off", meterRefused)
+
+        // 8. Tour no longer auto-opens on fresh install; FirstRunHintPill non-overlap & permanent dismiss.
+        let prevHintSeen = Settings.shared.bool(.firstRunHintSeen)
+        let prevState = v.shownState
+        Settings.shared.set(.firstRunHintSeen, false)
+        v.shownState = .ok
+        v.dismissFirstRunHint(permanent: false)
+        let noAutoTour = !v.shouldAutoOpenTour(screen: true, access: true)
+        let fakeLP = LaunchPill([101, 102], ink: .white)
+        v.launchPill = fakeLP
+        v.startFirstRunHint()
+        let blockedWhileWaking = v.firstRunHint == nil
+        v.launchPill = nil
+        v.startFirstRunHint()
+        let shownAfterWaking = v.firstRunHint != nil
+        v.firstRunHint?.triggerDismiss()
+        let dismissedForever = v.firstRunHint == nil && Settings.shared.bool(.firstRunHintSeen)
+        v.startFirstRunHint()
+        let staysGone = v.firstRunHint == nil
+        v.shownState = prevState
+        Settings.shared.set(.firstRunHintSeen, prevHintSeen)
+        ok(
+            "Wave 1A: no auto tour takeover, hint pill never overlaps LaunchPill, and dismiss persists forever",
+            noAutoTour && blockedWhileWaking && shownAfterWaking && dismissedForever && staysGone)
+
+        // 9. 1-card Browser Picker state.
+        let installedBrowsers = BrowserPickerModel.installedRows()
+        if !installedBrowsers.isEmpty {
+            let prevDisabled = Settings.shared.string(.disabledBrowsers)
+            let prevEngines = Settings.shared.string(.browserEngines)
+            BrowserRegistry.shared.enableAllInstalledBrowsers()
+            let first = installedBrowsers[0].bundleID
+            for b in installedBrowsers.dropFirst() {
+                _ = BrowserPickerModel.toggle(b.bundleID, enabled: false)
+            }
+            let refusedLast = !BrowserPickerModel.toggle(first, enabled: false)
+            BrowserRegistry.shared.enableAllInstalledBrowsers()
+            let allEnabledAgain = installedBrowsers.allSatisfy { BrowserRegistry.shared.isBrowserEnabled($0.bundleID) }
+            Settings.shared.set(.browserEngines, prevEngines)
+            Settings.shared.set(.disabledBrowsers, prevDisabled)
+            ok(
+                "Wave 1A: 1-card Browser Picker keeps at least one browser enabled and restores cleanly",
+                refusedLast && allEnabledAgain)
+        } else {
+            ok("Wave 1A: 1-card Browser Picker handles empty install list cleanly", installedBrowsers.isEmpty)
+        }
+    }
 }

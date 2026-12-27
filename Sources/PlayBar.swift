@@ -452,7 +452,8 @@ final class PlayBar: NSView {
         // Track on-canvas presence separately from window occlusion so transient occlusion (and offscreen windows)
         // pauses timers and the equalizer without collapsing an open card mid-interaction.
         let shownOnCanvas =
-            !isHidden && alphaValue > 0.01 && superview != nil && canvas?.playBar === self
+            Settings.shared.bool(.playBar)
+            && !isHidden && alphaValue > 0.01 && superview != nil && canvas?.playBar === self
             && canvas?.systemAsleep != true
         let visible =
             shownOnCanvas && !away && canvas?.page == nil
@@ -1125,9 +1126,32 @@ func matchNowPlayingTileID(
 }
 
 extension CanvasView {
-    /// Called once, at the start.
-    // at once: by default an app that is not in front gets these messages when it comes to the front
-    func watchSound() { soundWatch = SoundWatch { [weak self] in self?.lookMedia(force: true) } }
+    /// Called once, at the start, and whenever `playBar`, `miniVideo`, or PiP state changes.
+    func watchSound() { syncMediaTracking() }
+
+    /// Starts or tears down `SoundWatch`, `mediaTimer`, and onset bursts based on `needsMediaTracking`.
+    func syncMediaTracking() {
+        if needsMediaTracking {
+            if soundWatch == nil {
+                soundWatch = SoundWatch { [weak self] in
+                    guard let self, self.needsMediaTracking else { return }
+                    self.lookMedia(force: true)
+                }
+            }
+            startMediaTimerIfNeeded()
+        } else {
+            soundWatch?.stop()
+            soundWatch = nil
+            stopMediaTimer()
+            cancelMediaOnsetBursts()
+            keyClock?.invalidate()
+            keyClock = nil
+            mediaOn = false
+            mediaAgain = false
+            mediaState.forceAgain = false
+            mediaState.mediaDirty = false
+        }
+    }
     func hearMusic() {
         guard !mediaState.musicHeard else { return }
         mediaState.musicHeard = true
@@ -1147,7 +1171,7 @@ extension CanvasView {
             }
         }
         ExtensionBridge.shared.onUpdate = { [weak self] in
-            guard let self, !Tile.quitting else { return }
+            guard let self, !Tile.quitting, self.needsMediaTracking else { return }
             let sig = ExtensionBridge.shared.audibleSignature()
             guard sig != self.mediaState.lastBridgeAudioSig else { return }
             self.mediaState.lastBridgeAudioSig = sig
@@ -1170,7 +1194,7 @@ extension CanvasView {
     }
 
     func applyNativeMusicUpdate(_ update: NativeMusicUpdate, resolveArt: Bool = true) {
-        guard !Tile.quitting else { return }
+        guard !Tile.quitting, needsMediaTracking else { return }
         let app = update.app
         let was = appTracks[app]
         // Never clobber an already-known newer notification or real song title with a stale or bare app-name fallback.
@@ -1208,7 +1232,7 @@ extension CanvasView {
     /// Instant MediaRemote Now Playing update: keeps album art, title, artist and seek spot crisp at 0 ms lag
     /// across YouTube Music, Spotify, Music, Safari, Safari TP, Firefox, Brave, Edge, Dia, and any Chromium PWA/tab.
     func applyNowPlaying(_ snap: NowPlayingSnapshot) {
-        guard !Tile.quitting else { return }
+        guard !Tile.quitting, needsMediaTracking else { return }
         // Cleared MediaRemote snapshot (title disappeared): drop stale browser Now Playing pin.
         if snap.title.isEmpty {
             if let oldID = nowPlayingTileID, let oldTile = tiles[oldID], oldTile.media == .audio {
@@ -1306,6 +1330,7 @@ extension CanvasView {
         layoutPlay()
     }
     @objc private func heardMusic(_ n: Notification) {
+        guard needsMediaTracking else { return }
         let app = n.name.rawValue.hasPrefix("com.apple") ? "com.apple.Music" : "com.spotify.client"
         NativeMusicBridge.shared.noteExternalUpdate(for: app)
         let info = n.userInfo ?? [:]

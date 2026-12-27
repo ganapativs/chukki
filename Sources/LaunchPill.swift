@@ -98,7 +98,16 @@ extension CanvasView {
         let due = loaders.filter {
             isWaking($0) && !$0.layer.isHidden && cam.toView($0.layer.frame).intersects(bounds)
         }
-        guard launchPill == nil, !due.isEmpty else { return }
+        guard launchPill == nil else { return }
+        guard !due.isEmpty else {
+            startFirstRunHint()
+            return
+        }
+        // Never overlap LaunchPill with the first-run help pill; hide the hint while windows wake up.
+        if let hint = firstRunHint {
+            firstRunHint = nil
+            hint.removeFromSuperview()
+        }
         let p = LaunchPill(Set(due.map(\.expect)), ink: ink)
         p.setFrameOrigin(NSPoint(x: ((bounds.width - p.frame.width) / 2).rounded(), y: 28))
         p.autoresizingMask = [.minXMargin, .maxXMargin]  // the way into full screen comes after this
@@ -123,12 +132,300 @@ extension CanvasView {
             element: p, notification: .announcementRequested,
             userInfo: [.announcement: Copy.Launch.ready, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.pillStay) { [weak self] in
-            self?.sink(p, Tokens.hoverOut)
+            guard let self else { return }
+            self.sink(p, Tokens.hoverOut)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.time(Tokens.hoverOut)) { [weak self] in
+                self?.startFirstRunHint()
+            }
         }
     }
     func endLaunchPill() {
         guard let p = launchPill else { return }
         launchPill = nil
         sink(p, Tokens.hoverOut)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.time(Tokens.hoverOut)) { [weak self] in
+            self?.startFirstRunHint()
+        }
+    }
+
+    /// Shows the dismissible first-run help pill in `LaunchPill`'s exact slot once waking finishes.
+    func startFirstRunHint() {
+        guard launchPill == nil,
+            firstRunHint == nil,
+            !Settings.shared.bool(.firstRunHintSeen),
+            shownState == .ok,
+            modal == nil,
+            !zenMode
+        else { return }
+        let p = FirstRunHintPill(
+            ink: ink,
+            onTour: { [weak self] in
+                self?.dismissFirstRunHint(permanent: true)
+                self?.openOnboarding()
+            },
+            onShortcuts: { [weak self] in
+                self?.openShortcuts()
+            },
+            onBrowsers: { [weak self] in
+                self?.openBrowserPicker()
+            },
+            onDismiss: { [weak self] in
+                self?.dismissFirstRunHint(permanent: true)
+            })
+        p.setFrameOrigin(NSPoint(x: ((bounds.width - p.frame.width) / 2).rounded(), y: 28))
+        p.autoresizingMask = [.minXMargin, .maxXMargin]
+        addSubview(p)
+        firstRunHint = p
+        rise(p)
+    }
+
+    func dismissFirstRunHint(permanent: Bool) {
+        if permanent { Settings.shared.set(.firstRunHintSeen, true) }
+        guard let p = firstRunHint else { return }
+        firstRunHint = nil
+        sink(p, Tokens.hoverOut)
+    }
+
+    func paintFirstRunHint(_ th: Theme) {
+        guard let old = firstRunHint else { return }
+        let origin = old.frame.origin
+        old.removeFromSuperview()
+        firstRunHint = nil
+        startFirstRunHint()
+        if let fresh = firstRunHint { fresh.setFrameOrigin(origin) }
+    }
+
+    /// Opens the single glass card listing installed browsers with enabled/disabled toggles.
+    func openBrowserPicker() {
+        let size = NSSize(width: 360, height: 340)
+        let (panel, content) = glass(size, radius: Tokens.Radius.sheet)
+        let view = BrowserPickerCardView(
+            ink: ink,
+            onDone: { [weak self] in self?.closeModal() })
+        view.frame = content.bounds
+        view.autoresizingMask = [.width, .height]
+        content.addSubview(view)
+        openModal(.sheet, panel)
+        modal?.backdrop.onClick = { [weak self] in self?.closeModal() }
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+        window?.makeFirstResponder(view)
+        log("browsers: picker open")
+    }
+}
+
+/// Sleek, dismissible first-run help pill sharing `LaunchPill`'s bottom-center visual slot and Chukki glass tokens.
+final class FirstRunHintPill: NSView {
+    private let onTour: () -> Void
+    private let onShortcuts: () -> Void
+    private let onBrowsers: () -> Void
+    private let onDismiss: () -> Void
+
+    init(
+        ink: NSColor,
+        onTour: @escaping () -> Void,
+        onShortcuts: @escaping () -> Void,
+        onBrowsers: @escaping () -> Void,
+        onDismiss: @escaping () -> Void
+    ) {
+        self.onTour = onTour
+        self.onShortcuts = onShortcuts
+        self.onBrowsers = onBrowsers
+        self.onDismiss = onDismiss
+
+        let primary = ink.withAlphaComponent(Tokens.inkPrimary)
+        let secondary = ink.withAlphaComponent(Tokens.inkSecondary)
+        let prompt = textLabel(Copy.FirstRunHint.prompt, Tokens.pill, primary)
+        let pw = prompt.fittingSize.width.rounded(.up) + 2
+
+        let tourBtn = FirstRunHintPill.makePillButton(
+            title: Copy.FirstRunHint.tour, ink: ink, primary: primary, action: onTour)
+        let keysBtn = FirstRunHintPill.makePillButton(
+            title: "?", toolTip: Copy.FirstRunHint.shortcuts, ink: ink, primary: primary, action: onShortcuts)
+        let browsersBtn = FirstRunHintPill.makePillButton(
+            title: Copy.FirstRunHint.browsers, ink: ink, primary: primary, action: onBrowsers)
+        let closeBtn = Press(title: "", onDismiss)
+        closeBtn.isBordered = false
+        closeBtn.imagePosition = .imageOnly
+        closeBtn.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: Copy.FirstRunHint.dismiss)?
+            .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
+        closeBtn.contentTintColor = secondary
+        closeBtn.hoverInk = ink
+        closeBtn.press = true
+        closeBtn.wantsLayer = true
+        closeBtn.toolTip = Copy.FirstRunHint.dismiss
+        closeBtn.setAccessibilityLabel(Copy.FirstRunHint.dismiss)
+
+        let gap: CGFloat = 6
+        let h: CGFloat = 36
+        let tw = max(46, tourBtn.fittingSize.width.rounded(.up) + 14)
+        let kw: CGFloat = 24
+        let bw = max(68, browsersBtn.fittingSize.width.rounded(.up) + 14)
+        let cw: CGFloat = 22
+        let divW: CGFloat = 1
+        let totalW = 14 + pw + 10 + divW + 10 + tw + gap + kw + gap + bw + gap + cw + 10
+
+        super.init(frame: NSRect(origin: .zero, size: NSSize(width: totalW, height: h)))
+        wantsLayer = true
+        let (panel, content) = glass(frame.size, radius: Tokens.Radius.toolbar)
+        panel.autoresizingMask = [.width, .height]
+        addSubview(panel)
+
+        var x: CGFloat = 14
+        prompt.frame = NSRect(x: x, y: 9, width: pw, height: 18)
+        content.addSubview(prompt)
+        x += pw + 10
+
+        let sep = CALayer()
+        sep.frame = CGRect(x: x, y: 10, width: divW, height: 16)
+        sep.backgroundColor = ink.withAlphaComponent(highContrast ? 0.45 : 0.16).cgColor
+        content.layer?.addSublayer(sep)
+        x += divW + 10
+
+        for (btn, w) in [(tourBtn, tw), (keysBtn, kw), (browsersBtn, bw)] {
+            btn.frame = NSRect(x: x, y: 6, width: w, height: 24)
+            content.addSubview(btn)
+            x += w + gap
+        }
+        closeBtn.frame = NSRect(x: x, y: 7, width: cw, height: 22)
+        content.addSubview(closeBtn)
+
+        setAccessibilityElement(false)
+        setAccessibilityLabel(Copy.FirstRunHint.label)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    private static func makePillButton(
+        title: String, toolTip: String? = nil, ink: NSColor, primary: NSColor, action: @escaping () -> Void
+    ) -> Press {
+        let b = Press(title: title, action)
+        b.isBordered = false
+        b.font = Tokens.font(Tokens.caption)
+        b.contentTintColor = primary
+        b.hoverInk = ink
+        b.press = true
+        b.wantsLayer = true
+        b.layer?.cornerRadius = 12
+        b.layer?.cornerCurve = .continuous
+        b.layer?.backgroundColor = ink.withAlphaComponent(highContrast ? 0.22 : 0.10).cgColor
+        b.layer?.borderWidth = highContrast ? 1 : Tokens.hairline
+        b.layer?.borderColor = ink.withAlphaComponent(highContrast ? 0.5 : 0.12).cgColor
+        b.toolTip = toolTip ?? title
+        b.setAccessibilityLabel(toolTip ?? title)
+        return b
+    }
+
+    func triggerTour() { onTour() }
+    func triggerShortcuts() { onShortcuts() }
+    func triggerBrowsers() { onBrowsers() }
+    func triggerDismiss() { onDismiss() }
+}
+
+/// Pure testable state helper for the 1-card Browser Picker.
+enum BrowserPickerModel {
+    static let curatedBundleIDs = [
+        "com.google.Chrome",
+        "com.apple.Safari",
+        "org.mozilla.firefox",
+        "com.brave.Browser",
+        "com.microsoft.edgemac",
+        "company.thebrowser.Browser",
+        "company.thebrowser.dia",
+    ]
+    static func installedRows() -> [BrowserDescriptor] {
+        BrowserRegistry.shared.allInstalledBrowsers()
+    }
+    static func toggle(_ bundleID: String, enabled: Bool) -> Bool {
+        BrowserRegistry.shared.setBrowserEnabled(bundleID, enabled: enabled)
+    }
+}
+
+/// Single glass card listing installed browsers with checkboxes wired directly to `BrowserRegistry`.
+final class BrowserPickerCardView: NSView {
+    private let ink: NSColor
+    private let onDone: () -> Void
+    private var rows: [BrowserDescriptor] = []
+    private var checkboxes: [String: NSButton] = [:]
+    private let noteLabel: NSTextField
+
+    init(ink: NSColor, onDone: @escaping () -> Void) {
+        self.ink = ink
+        self.onDone = onDone
+        self.noteLabel = textLabel(
+            Copy.BrowserPicker.subtitle, Tokens.caption, ink.withAlphaComponent(Tokens.inkSecondary))
+        super.init(frame: NSRect(x: 0, y: 0, width: 360, height: 340))
+        wantsLayer = true
+        build()
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override var acceptsFirstResponder: Bool { true }
+    override func keyDown(with e: NSEvent) {
+        if e.keyCode == 53 || e.keyCode == 36 || e.keyCode == 76 {
+            onDone()
+        } else {
+            super.keyDown(with: e)
+        }
+    }
+
+    private func build() {
+        subviews.forEach { $0.removeFromSuperview() }
+        checkboxes.removeAll()
+        rows = BrowserPickerModel.installedRows()
+        let primary = ink.withAlphaComponent(Tokens.inkPrimary)
+        let secondary = ink.withAlphaComponent(Tokens.inkSecondary)
+
+        let title = textLabel(Copy.BrowserPicker.title, Tokens.sheetTitle, primary)
+        title.frame = NSRect(x: 20, y: bounds.height - 44, width: bounds.width - 40, height: 24)
+        addSubview(title)
+
+        noteLabel.stringValue = Copy.BrowserPicker.subtitle
+        noteLabel.textColor = secondary
+        noteLabel.frame = NSRect(x: 20, y: bounds.height - 66, width: bounds.width - 40, height: 18)
+        addSubview(noteLabel)
+
+        var y = bounds.height - 104
+        if rows.isEmpty {
+            let empty = textLabel(Copy.BrowserPicker.empty, Tokens.body, secondary)
+            empty.frame = NSRect(x: 20, y: y - 10, width: bounds.width - 40, height: 22)
+            addSubview(empty)
+        } else {
+            for b in rows.prefix(7) {
+                let icon = NSImageView(frame: NSRect(x: 20, y: y + 2, width: 20, height: 20))
+                icon.image = NSWorkspace.shared.icon(forFile: b.url.path)
+                addSubview(icon)
+
+                let cb = NSButton(checkboxWithTitle: b.fullName, target: self, action: #selector(toggled(_:)))
+                cb.identifier = NSUserInterfaceItemIdentifier(b.bundleID)
+                cb.state = BrowserRegistry.shared.isBrowserEnabled(b.bundleID) ? .on : .off
+                cb.font = Tokens.font(Tokens.body)
+                cb.frame = NSRect(x: 48, y: y, width: bounds.width - 68, height: 24)
+                cb.setAccessibilityLabel(b.fullName)
+                addSubview(cb)
+                checkboxes[b.bundleID] = cb
+                y -= 30
+            }
+        }
+
+        let done = Press(title: Copy.BrowserPicker.done, onDone)
+        done.bezelStyle = .rounded
+        done.keyEquivalent = "\r"
+        done.frame = NSRect(x: bounds.width - 92, y: 18, width: 72, height: 28)
+        addSubview(done)
+    }
+
+    @objc private func toggled(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue else { return }
+        let want = sender.state == .on
+        if BrowserPickerModel.toggle(id, enabled: want) {
+            haptic(.change)
+            noteLabel.stringValue = Copy.BrowserPicker.subtitle
+            noteLabel.textColor = ink.withAlphaComponent(Tokens.inkSecondary)
+        } else {
+            sender.state = .on
+            haptic(.limit)
+            noteLabel.stringValue = Copy.BrowserPicker.keepOne
+            noteLabel.textColor = Tokens.danger(light: Settings.shared.theme.light)
+        }
     }
 }

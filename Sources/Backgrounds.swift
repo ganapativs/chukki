@@ -7,8 +7,6 @@
 import AppKit
 import CoreImage
 import ImageIO
-import Metal
-import MetalFX
 import QuartzCore
 import ScreenCaptureKit
 import UniformTypeIdentifiers
@@ -66,7 +64,7 @@ enum Backgrounds {
     // MARK: Tight Memory Cache & Pressure Relief
 
     /// Holds at most 1 full-screen canvas world (stratum 0 at native 4K-6K Retina, soft atmospheric overlays at 0.5x
-    /// = ~51-57 MB for plate worlds, <= 81 MB for analytical Citadel) plus a compact 8 MB LRU ring for Settings swatches.
+    /// for a custom image) plus a compact 8 MB LRU ring for Settings swatches.
     static let maxCacheBytes = 96 * 1024 * 1024
     private static let maxSwatchBytes = 8 * 1024 * 1024
     private static let cacheLock = NSLock()
@@ -93,30 +91,24 @@ enum Backgrounds {
             swatchBytes = 0
         }
         if Thread.isMainThread { worldPlanesReady = nil } else { DispatchQueue.main.async { worldPlanesReady = nil } }
-        MetalWorldRenderer.shared?.clearActivePlate()
         tileLock.withLock { tiles.removeAll() }
         ci.clearCaches()
         malloc_zone_pressure_relief(nil, 0)
     }
 
+    private static var _settingsOpen = false
     static var settingsOpen: Bool {
-        get { MetalWorldRenderer.settingsOpen }
+        get { _settingsOpen }
         set {
-            let wasOpen = MetalWorldRenderer.settingsOpen
-            MetalWorldRenderer.settingsOpen = newValue
+            let wasOpen = _settingsOpen
+            _settingsOpen = newValue
             if wasOpen && !newValue { clearSwatchCache() }
         }
     }
 
-    static func clearActivePlate() {
-        MetalWorldRenderer.clearActivePlate()
-    }
+    static func clearActivePlate() {}
 
-    /// Marks the active 4K GPU world plate volatile while the canvas is off-space or occluded so macOS can reclaim
-    /// VRAM under pressure and reloads transparently if purged before the next render.
-    static func markActiveWorldVolatile() {
-        MetalWorldRenderer.shared?.markActivePlateVolatile()
-    }
+    static func markActiveWorldVolatile() {}
 
     /// Drops only the Settings swatch LRU cache while keeping the active canvas world intact.
     static func clearSwatchCache() {
@@ -127,11 +119,10 @@ enum Backgrounds {
         }
     }
 
-    /// Drops only the full-screen canvas world and active plate once switching to a non-world theme completes.
+    /// Drops the cached full-screen custom image once switching away completes.
     static func clearActiveWorld() {
         cacheLock.withLock { activeWorld = nil }
         if Thread.isMainThread { worldPlanesReady = nil } else { DispatchQueue.main.async { worldPlanesReady = nil } }
-        MetalWorldRenderer.shared?.clearActivePlate()
         ci.clearCaches()
         malloc_zone_pressure_relief(nil, 0)
     }
@@ -176,22 +167,7 @@ enum Backgrounds {
         lightAngle: CGFloat? = nil,
         scale: CGFloat = 1
     ) -> [ParallaxPlane]? {
-        guard case .world(var recipe) = th.backdrop, recipe.kind == .citadel else { return nil }
-        let reqW = max(24, size.width * max(scale, 1))
-        let reqH = max(24, size.height * max(scale, 1))
-        let maxSide: CGFloat = 6144
-        let down = max(reqW, reqH) > maxSide ? maxSide / max(reqW, reqH) : 1
-        let pw = max(24, Int((reqW * down).rounded()))
-        let ph = max(16, Int((reqH * down).rounded()))
-        let v = min(max(variant ?? th.variant, 0), 7)
-        if let lightAngle, lightAngle.isFinite {
-            let rem = lightAngle.truncatingRemainder(dividingBy: 360)
-            recipe.lightAngle = rem < 0 ? rem + 360 : rem
-        }
-        let key =
-            "\(recipe.kind.rawValue)|v\(v)|a\(Int(recipe.lightAngle.rounded()))|"
-            + "\(hexText(th.base)),\(hexText(recipe.tone)),\(hexText(recipe.accent))|\(pw)x\(ph)"
-        return cachedPlanes(for: key, swatch: false)
+        nil
     }
 
     private static func storePlanes(_ planes: [ParallaxPlane], for key: String, swatch: Bool) {
@@ -743,10 +719,7 @@ enum Backgrounds {
 
     // MARK: Backdrop, Native-Retina Multi-Stratum Baker & Swatches
 
-    /// Pre-bakes strata for `.world` or `.custom` themes:
-    /// - `Citadel`: 3 native-Retina procedural Metal parallax strata (`far`, `mid`, `near` haze).
-    /// - Photographic plates (`Thar`, `Taj`, `Borealis`, `Spiti`) & `.custom`: single-plane 1:1 native 4K backdrop
-    ///   (zero redundant mist/vignette strata, saving ~66-82 MB RAM per world).
+    /// Pre-bakes a single-plane image for `.custom` themes.
     static func planes(
         _ th: Theme,
         size: CGSize,
@@ -763,124 +736,14 @@ enum Backgrounds {
         let ph = max(16, Int((reqH * down).rounded()))
         let swatch = explicitSwatch || isSwatchSize(pw, ph)
 
-        switch th.backdrop {
-        case .custom(let id):
-            let img =
-                swatch
-                ? (CustomWallStore.thumbnailImage(id: id)
-                    ?? CustomWallStore.fullImage(id: id, maxSize: size, scale: scale, cacheAsActive: false))
-                : CustomWallStore.fullImage(id: id, maxSize: size, scale: scale)
-            guard let img else { return [] }
-            return [ParallaxPlane(image: img, depth: 0, opacity: 1)]
-        case .world(var recipe):
-            if recipe.kind != .citadel {
-                guard let img = photoBackdrop(kind: recipe.kind, size: size, scale: scale, swatch: swatch) else {
-                    return []
-                }
-                return [ParallaxPlane(image: img, depth: 0, opacity: 1)]
-            }
-            let v = min(max(variant ?? th.variant, 0), 7)
-            if let lightAngle, lightAngle.isFinite {
-                let rem = lightAngle.truncatingRemainder(dividingBy: 360)
-                recipe.lightAngle = rem < 0 ? rem + 360 : rem
-            }
-            let key =
-                "\(recipe.kind.rawValue)|v\(v)|a\(Int(recipe.lightAngle.rounded()))|"
-                + "\(hexText(th.base)),\(hexText(recipe.tone)),\(hexText(recipe.accent))|\(pw)x\(ph)"
-            if let hit = cachedPlanes(for: key, swatch: swatch) { return hit }
-
-            // Evict the previous full-screen world BEFORE allocating new 4K strata so peak CG Raster RAM never
-            // doubles during world switches.
-            if !swatch {
-                cacheLock.withLock { activeWorld = nil }
-            }
-            let built = autoreleasepool {
-                renderWorldPlanes(
-                    base: th.base, light: th.light, recipe: recipe, variant: v, width: pw, height: ph, swatch: swatch)
-            }
-            if !built.isEmpty { storePlanes(built, for: key, swatch: swatch) }
-            if !swatch { malloc_zone_pressure_relief(nil, 0) }
-            return built
-        default:
-            return []
-        }
-    }
-
-    /// Renders one of the 4 photographic world plates (`Thar`, `Taj`, `Borealis`, `Spiti`) as a clean single-plane
-    /// 1:1 Retina backdrop (zero mist/vignette extra bitmaps, zero fake flip/relighting). Swatches decode a bounded
-    /// ImageIO thumbnail directly on CPU (0 Metal, 0 MetalFX). Full-screen renders upscale once via MetalFX Spatial
-    /// Scaler when smaller than display pixels and immediately purge all GPU textures (0 MB persistent VRAM).
-    static func photoBackdrop(kind: WorldKind, size: CGSize, scale: CGFloat, swatch: Bool) -> CGImage? {
-        let reqW = max(24, size.width * max(scale, 1))
-        let reqH = max(24, size.height * max(scale, 1))
-        let maxSide: CGFloat = 6144
-        let down = max(reqW, reqH) > maxSide ? maxSide / max(reqW, reqH) : 1
-        let pw = max(24, Int((reqW * down).rounded()))
-        let ph = max(16, Int((reqH * down).rounded()))
-        let isSwatch = swatch || isSwatchSize(pw, ph)
-        let key = "photo|\(kind.assetID)|\(pw)x\(ph)"
-        if let hit = cachedPlanes(for: key, swatch: isSwatch)?.first?.image { return hit }
-
-        if !isSwatch {
-            cacheLock.withLock { activeWorld = nil }
-        }
-        guard let url = locatePlateURL(for: kind) else { return nil }
-        let built: CGImage? = autoreleasepool {
-            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-            if isSwatch {
-                let opts: [CFString: Any] = [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: max(pw, ph) * 2,
-                ]
-                guard
-                    let raw = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
-                        ?? CGImageSourceCreateImageAtIndex(src, 0, nil)
-                else { return nil }
-                return aspectFillCrop(raw, width: pw, height: ph)
-            }
-            guard let raw = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
-            let plate: CGImage
-            if raw.width < pw || raw.height < ph, let gpu = MetalWorldRenderer.shared {
-                let targetScale = max(
-                    CGFloat(pw) / CGFloat(max(raw.width, 1)), CGFloat(ph) / CGFloat(max(raw.height, 1)))
-                // Apply one uniform scale capped at 3840x2160 so aspect ratio stays intact and neither axis shrinks.
-                let cappedScale = min(
-                    targetScale,
-                    3840.0 / CGFloat(max(raw.width, 1)),
-                    2160.0 / CGFloat(max(raw.height, 1)))
-                if cappedScale > 1.0 {
-                    let upW = max(raw.width, Int((CGFloat(raw.width) * cappedScale).rounded()))
-                    let upH = max(raw.height, Int((CGFloat(raw.height) * cappedScale).rounded()))
-                    plate = gpu.upscalePlateOnce(raw, outW: upW, outH: upH, label: kind.assetID) ?? raw
-                } else {
-                    plate = raw
-                }
-            } else {
-                plate = raw
-            }
-            return aspectFillCrop(plate, width: pw, height: ph)
-        }
-        if let built {
-            storePlanes([ParallaxPlane(image: built, depth: 0, opacity: 1)], for: key, swatch: isSwatch)
-            if !isSwatch { malloc_zone_pressure_relief(nil, 0) }
-        }
-        return built
-    }
-
-    static func locatePlateURL(for kind: WorldKind) -> URL? {
-        if let u = Bundle.main.url(forResource: kind.assetID, withExtension: "heic", subdirectory: "worlds") {
-            return u
-        }
-        let fm = FileManager.default
-        for path in [
-            "Chukki.app/Contents/Resources/worlds/\(kind.assetID).heic",
-            "assets/worlds/\(kind.assetID).heic",
-        ] {
-            let u = URL(fileURLWithPath: path)
-            if fm.fileExists(atPath: u.path) { return u }
-        }
-        return nil
+        guard case .custom(let id) = th.backdrop else { return [] }
+        let img =
+            swatch
+            ? (CustomWallStore.thumbnailImage(id: id)
+                ?? CustomWallStore.fullImage(id: id, maxSize: size, scale: scale, cacheAsActive: false))
+            : CustomWallStore.fullImage(id: id, maxSize: size, scale: scale)
+        guard let img else { return [] }
+        return [ParallaxPlane(image: img, depth: 0, opacity: 1)]
     }
 
     /// Aspect-fill center-crop of `src` into exact `(width, height)` sRGB pixels with high-quality filtering.
@@ -926,7 +789,6 @@ enum Backgrounds {
     /// - Mesh: `size / 4` when `scale <= 1` (compatibility invariant), `size / 2` on Retina (`scale >= 2`).
     /// - Halftone: 1 pixel per cell, integer-upscaled at Retina so Space swipes never shimmer.
     /// - Clear and Frosted of a theme with a picture: `size / 2` (glass).
-    /// - World: single-plane 1:1 native photographic plate (`Thar`, `Taj`, `Borealis`, `Spiti`) or composited Citadel.
     /// - Custom: aspect-fill center-cropped user image stored in `CustomWallStore`.
     static func backdrop(
         _ th: Theme,
@@ -980,27 +842,6 @@ enum Backgrounds {
         case .desktop: return desk(shoot: shoot)
         case .custom(let id):
             return CustomWallStore.fullImage(id: id, maxSize: size, scale: scale)
-        case .world(let recipe):
-            if recipe.kind != .citadel {
-                return photoBackdrop(kind: recipe.kind, size: size, scale: scale, swatch: false)
-            }
-            let layers = planes(th, size: size, variant: v, lightAngle: lightAngle, scale: scale)
-            guard let first = layers.first else { return nil }
-            if layers.count == 1 { return first.image }
-            let w = first.image.width
-            let h = first.image.height
-            guard let c = context(w, h) else { return first.image }
-            for p in layers {
-                let r = CGRect(
-                    x: p.unitRect.minX * CGFloat(w),
-                    y: p.unitRect.minY * CGFloat(h),
-                    width: p.unitRect.width * CGFloat(w),
-                    height: p.unitRect.height * CGFloat(h))
-                c.setAlpha(CGFloat(p.opacity))
-                c.draw(p.image, in: r)
-            }
-            c.setAlpha(1)
-            return c.makeImage() ?? first.image
         default:
             return nil
         }
@@ -1024,35 +865,9 @@ enum Backgrounds {
         let all = CGRect(origin: .zero, size: size)
         var th = th
         let v = variant ?? (th.variant != 0 ? th.variant : Settings.shared.bgVariantIndex)
-        let angle = lightAngle ?? Settings.shared.bgLightAngle(for: th)
+        _ = lightAngle
 
-        if th.multiPlane {
-            let layers = planes(th, size: size, variant: v, lightAngle: angle, scale: scale, swatch: true)
-            if !layers.isEmpty {
-                c.interpolationQuality = .high
-                for p in layers {
-                    c.setAlpha(CGFloat(p.opacity))
-                    let r = CGRect(
-                        x: (p.unitRect.minX * size.width * scale).rounded() / scale,
-                        y: (p.unitRect.minY * size.height * scale).rounded() / scale,
-                        width: (p.unitRect.width * size.width * scale).rounded() / scale,
-                        height: (p.unitRect.height * size.height * scale).rounded() / scale)
-                    c.draw(p.image, in: r)
-                }
-                c.setAlpha(1)
-            } else {
-                c.setFillColor(th.base.cgColor)
-                c.fill(all)
-            }
-        } else if case .world(let recipe) = th.backdrop {
-            if let pic = photoBackdrop(kind: recipe.kind, size: size, scale: scale, swatch: true) {
-                c.interpolationQuality = .high
-                c.draw(pic, in: all)
-            } else {
-                c.setFillColor(th.base.cgColor)
-                c.fill(all)
-            }
-        } else if case .desktop = th.backdrop {
+        if case .desktop = th.backdrop {
             let pic = desk(small: Int(max(pw, ph)) * 2)
             c.interpolationQuality = .high
             if let pic = pic.flatMap({ aspectFillCrop($0, width: pw, height: ph) }) {
@@ -1129,7 +944,7 @@ enum Backgrounds {
             }
         }
 
-        // Preview tile scaled cleanly inside the swatch frame (never covers the focal landmark on Taj/Thar/etc.).
+        // Preview tile scaled cleanly inside the swatch frame.
         let tile = CGRect(
             x: (size.width * 0.48).rounded(), y: (size.height * 0.20).rounded(),
             width: (size.width * 0.42).rounded(), height: (size.height * 0.39).rounded())
@@ -1384,7 +1199,6 @@ enum Backgrounds {
         switch th.backdrop {
         case .desktop: src = desk(shoot: shoot, small: Int(max(half.width, half.height)) * 2)
         case .custom(let id): src = CustomWallStore.fullImage(id: id, maxSize: half, scale: 1, cacheAsActive: false)
-        case .world(let w): src = photoBackdrop(kind: w.kind, size: half, scale: 1, swatch: true)
         default: src = nil
         }
         guard let src, let c = context(Int(half.width), Int(half.height)) else { return nil }
@@ -1518,396 +1332,6 @@ enum Backgrounds {
         return captured
     }
 
-    // MARK: 4K Native-Retina Metal Procedural World Renderer
-
-    struct StratumSpec {
-        let depth: CGFloat
-        let opacity: Float
-        let yMin: CGFloat
-        let yMax: CGFloat
-        let inverseParallax: Bool
-    }
-
-    static func stratumSpecs(for kind: WorldKind, hasPlate: Bool = false) -> [StratumSpec] {
-        switch kind {
-        case .citadel:
-            return [
-                StratumSpec(depth: -0.92, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: false),
-                StratumSpec(depth: -0.28, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: false),
-                StratumSpec(depth: 0.38, opacity: 1.0, yMin: 0.0, yMax: 0.48, inverseParallax: false),
-            ]
-        case .thar, .taj, .borealis, .spiti:
-            return [StratumSpec(depth: 0.0, opacity: 1.0, yMin: 0.0, yMax: 1.0, inverseParallax: false)]
-        }
-    }
-
-    private struct WorldUniforms {
-        var fullSize: SIMD2<Float>
-        var lightDir: SIMD2<Float>
-        var yRange: SIMD2<Float>
-        var plateSize: SIMD2<Float>
-        var baseColor: SIMD4<Float>
-        var toneColor: SIMD4<Float>
-        var accentColor: SIMD4<Float>
-        var defaultBase: SIMD4<Float>
-        var defaultTone: SIMD4<Float>
-        var defaultAccent: SIMD4<Float>
-        var toneAlpha: Float
-        var accentAlpha: Float
-        var variant: UInt32
-        var stratum: UInt32
-        var isLight: UInt32
-        var aaSamples: UInt32
-        var seed: UInt32
-        var worldIdx: UInt32
-    }
-
-    private static func worldIndex(for kind: WorldKind) -> UInt32 {
-        UInt32(WorldKind.allCases.firstIndex(of: kind) ?? 0)
-    }
-
-    private static func defaultPalette(for kind: WorldKind) -> (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) {
-        if let th = Theme.all.first(where: {
-            if case .world(let r) = $0.backdrop { return r.kind == kind }
-            return false
-        }), case .world(let rec) = th.backdrop {
-            return (srgbVec(th.base), srgbVec(rec.tone), srgbVec(rec.accent))
-        }
-        return (SIMD4(0, 0, 0, 1), SIMD4(0, 0, 0, 1), SIMD4(1, 1, 1, 1))
-    }
-
-    private static func srgbVec(_ c: NSColor) -> SIMD4<Float> {
-        let s = c.usingColorSpace(.sRGB) ?? c
-        return SIMD4<Float>(Float(s.redComponent), Float(s.greenComponent), Float(s.blueComponent), 1.0)
-    }
-
-    private static func renderWorldPlanes(
-        base: NSColor, light: Bool, recipe: WorldRecipe, variant: Int, width w: Int, height h: Int,
-        swatch: Bool = false
-    ) -> [ParallaxPlane] {
-        let rad = Double(recipe.lightAngle) * .pi / 180.0
-        let lv = SIMD2<Float>(Float(sin(rad)), Float(cos(rad)))
-        let specs = stratumSpecs(for: recipe.kind)
-        let seedSalt = UInt32(truncatingIfNeeded: (variant + 1) * 0x45D9_F3B)
-
-        if let gpu = MetalWorldRenderer.shared {
-            let rendered = gpu.render(
-                kind: recipe.kind,
-                specs: specs,
-                width: w,
-                height: h,
-                lightDir: lv,
-                baseColor: srgbVec(base),
-                toneColor: srgbVec(recipe.tone),
-                accentColor: srgbVec(recipe.accent),
-                toneAlpha: Float(recipe.toneAlpha),
-                accentAlpha: Float(recipe.accentAlpha),
-                variant: UInt32(variant),
-                isLight: light,
-                aaSamples: swatch ? 1 : 4,
-                seed: seedSalt,
-                swatch: swatch)
-            if !rendered.isEmpty { return rendered }
-        }
-
-        // Software fallback only when Metal is unavailable (e.g., headless CI VM without GPU).
-        return renderWorldPlanesCPUFallback(
-            base: base, light: light, recipe: recipe, specs: specs, width: w, height: h, lightDir: lv)
-    }
-
-    private static func renderWorldPlanesCPUFallback(
-        base: NSColor, light: Bool, recipe: WorldRecipe, specs: [StratumSpec], width w: Int, height h: Int,
-        lightDir lv: SIMD2<Float>
-    ) -> [ParallaxPlane] {
-        let b = srgbVec(base)
-        let t = srgbVec(recipe.tone)
-        let a = srgbVec(recipe.accent)
-        return specs.enumerated().compactMap { idx, sp in
-            let sh = max(8, Int((CGFloat(h) * (sp.yMax - sp.yMin)).rounded()))
-            guard let c = context(w, sh), let ptr = c.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
-            let rowBytes = c.bytesPerRow
-            DispatchQueue.concurrentPerform(iterations: sh) { y in
-                let row = ptr + y * rowBytes
-                let v = Float(sp.yMax) - (Float(y) + 0.5) / Float(sh) * Float(sp.yMax - sp.yMin)
-                for x in 0..<w {
-                    let u = (Float(x) + 0.5) / Float(w)
-                    let q = row + x * 4
-                    if idx == 0 {
-                        let g = max(0, min(1, 1.0 - hypot(u - (0.5 + 0.3 * lv.x), v - (0.5 + 0.3 * lv.y))))
-                        let k = g * Float(recipe.toneAlpha)
-                        let r = b.x + (t.x - b.x) * k + a.x * Float(recipe.accentAlpha) * g * g
-                        let gr = b.y + (t.y - b.y) * k + a.y * Float(recipe.accentAlpha) * g * g
-                        let bl = b.z + (t.z - b.z) * k + a.z * Float(recipe.accentAlpha) * g * g
-                        q[0] = UInt8(min(max(r, 0), 1) * 255)
-                        q[1] = UInt8(min(max(gr, 0), 1) * 255)
-                        q[2] = UInt8(min(max(bl, 0), 1) * 255)
-                        q[3] = 255
-                    } else {
-                        let alpha = max(0, min(0.35, (0.45 - v) * 0.9))
-                        q[0] = UInt8(min(max(a.x * alpha, 0), 1) * 255)
-                        q[1] = UInt8(min(max(a.y * alpha, 0), 1) * 255)
-                        q[2] = UInt8(min(max(a.z * alpha, 0), 1) * 255)
-                        q[3] = UInt8(min(max(alpha, 0), 1) * 255)
-                    }
-                }
-            }
-            guard let img = c.makeImage() else { return nil }
-            return ParallaxPlane(
-                image: img, depth: sp.depth, opacity: sp.opacity,
-                unitRect: CGRect(x: 0, y: sp.yMin, width: 1, height: sp.yMax - sp.yMin),
-                inverseParallax: sp.inverseParallax)
-        }
-    }
-
-    // MARK: Lazy Singleton Metal Compute Pipeline
-
-    private final class MetalWorldRenderer {
-        static let shared: MetalWorldRenderer? = {
-            guard let device = MTLCreateSystemDefaultDevice(),
-                let queue = device.makeCommandQueue()
-            else { return nil }
-            return MetalWorldRenderer(device: device, queue: queue)
-        }()
-
-        private let device: MTLDevice
-        private let queue: MTLCommandQueue
-        private let lock = NSLock()
-        private var library: MTLLibrary?
-        private var pipelines: [String: MTLComputePipelineState] = [:]
-        private var failed = false
-
-        private init(device: MTLDevice, queue: MTLCommandQueue) {
-            self.device = device
-            self.queue = queue
-        }
-
-        static var settingsOpen: Bool {
-            get { settingsLock.withLock { settingsOpenFlag } }
-            set { settingsLock.withLock { settingsOpenFlag = newValue } }
-        }
-        private static let settingsLock = NSLock()
-        private static var settingsOpenFlag = false
-
-        static func clearActivePlate() { shared?.clearActivePlate() }
-
-        func clearActivePlate() {}
-
-        func markActivePlateVolatile() {}
-
-        /// One-shot perceptual Apple MetalFX Spatial Scaler for photographic plates smaller than display pixels.
-        /// Immediately purges both input and output GPU textures via `.empty` so zero VRAM persists at rest.
-        func upscalePlateOnce(_ cg: CGImage, outW: Int, outH: Int, label: String) -> CGImage? {
-            let srcW = cg.width
-            let srcH = cg.height
-            guard srcW > 0, srcH > 0, outW >= srcW, outH >= srcH, outW > srcW || outH > srcH,
-                MTLFXSpatialScalerDescriptor.supportsDevice(device)
-            else { return nil }
-            return autoreleasepool {
-                guard let inCtx = context(srcW, srcH), let inPtr = inCtx.data else { return nil }
-                inCtx.draw(cg, in: CGRect(x: 0, y: 0, width: srcW, height: srcH))
-                let inDesc = MTLTextureDescriptor.texture2DDescriptor(
-                    pixelFormat: .rgba8Unorm, width: srcW, height: srcH, mipmapped: false)
-                inDesc.usage = [.shaderRead]
-                inDesc.storageMode = .shared
-                guard let inTex = device.makeTexture(descriptor: inDesc) else { return nil }
-                defer { _ = inTex.setPurgeableState(.empty) }
-                inTex.replace(
-                    region: MTLRegionMake2D(0, 0, srcW, srcH), mipmapLevel: 0,
-                    withBytes: inPtr, bytesPerRow: inCtx.bytesPerRow)
-
-                let fxDesc = MTLFXSpatialScalerDescriptor()
-                fxDesc.inputWidth = srcW
-                fxDesc.inputHeight = srcH
-                fxDesc.outputWidth = outW
-                fxDesc.outputHeight = outH
-                fxDesc.colorTextureFormat = .rgba8Unorm
-                fxDesc.outputTextureFormat = .rgba8Unorm
-                fxDesc.colorProcessingMode = .perceptual
-                guard let scaler = fxDesc.makeSpatialScaler(device: device) else { return nil }
-
-                let outDesc = MTLTextureDescriptor.texture2DDescriptor(
-                    pixelFormat: .rgba8Unorm, width: outW, height: outH, mipmapped: false)
-                outDesc.usage = [.shaderRead, .renderTarget, scaler.outputTextureUsage]
-                outDesc.storageMode = .private
-                let stageDesc = MTLTextureDescriptor.texture2DDescriptor(
-                    pixelFormat: .rgba8Unorm, width: outW, height: outH, mipmapped: false)
-                stageDesc.usage = [.shaderRead]
-                stageDesc.storageMode = .shared
-                guard let outTex = device.makeTexture(descriptor: outDesc),
-                    let stageTex = device.makeTexture(descriptor: stageDesc),
-                    let cb = queue.makeCommandBuffer()
-                else { return nil }
-                defer {
-                    _ = outTex.setPurgeableState(.empty)
-                    _ = stageTex.setPurgeableState(.empty)
-                }
-
-                scaler.colorTexture = inTex
-                scaler.outputTexture = outTex
-                scaler.inputContentWidth = srcW
-                scaler.inputContentHeight = srcH
-                scaler.encode(commandBuffer: cb)
-                guard let blit = cb.makeBlitCommandEncoder() else { return nil }
-                blit.copy(
-                    from: outTex, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
-                    sourceSize: MTLSize(width: outW, height: outH, depth: 1),
-                    to: stageTex, destinationSlice: 0, destinationLevel: 0,
-                    destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
-                blit.endEncoding()
-                cb.commit()
-                cb.waitUntilCompleted()
-                guard cb.status == .completed else {
-                    log(
-                        "worlds: MetalFX upscale failed for \(label): \(cb.error?.localizedDescription ?? "status \(cb.status.rawValue)")"
-                    )
-                    return nil
-                }
-                guard let outCtx = context(outW, outH), let outPtr = outCtx.data else { return nil }
-                stageTex.getBytes(
-                    outPtr, bytesPerRow: outCtx.bytesPerRow, from: MTLRegionMake2D(0, 0, outW, outH), mipmapLevel: 0)
-                log("worlds: MetalFX upscaled \(label) \(srcW)x\(srcH) -> \(outW)x\(outH)")
-                return outCtx.makeImage()
-            }
-        }
-
-        private func pipeline(named name: String) -> MTLComputePipelineState? {
-            lock.lock()
-            defer { lock.unlock() }
-            if failed { return nil }
-            if let cached = pipelines[name] { return cached }
-            if library == nil {
-                do {
-                    let t0 = CACurrentMediaTime()
-                    let opts = MTLCompileOptions()
-                    if #available(macOS 15.0, *) {
-                        opts.mathMode = .fast
-                    } else {
-                        opts.fastMathEnabled = true
-                    }
-                    library = try device.makeLibrary(source: worldShaderSource, options: opts)
-                    log(
-                        "worlds: compiled Citadel 3D shader library in \(Int((CACurrentMediaTime() - t0) * 1000)) ms"
-                    )
-                } catch {
-                    log("worlds: Metal compile failed: \(error.localizedDescription)")
-                    failed = true
-                    return nil
-                }
-            }
-            guard let fn = library?.makeFunction(name: name) else { return nil }
-            guard let pso = try? device.makeComputePipelineState(function: fn) else { return nil }
-            pipelines[name] = pso
-            return pso
-        }
-
-        func render(
-            kind: WorldKind,
-            specs: [StratumSpec],
-            width: Int,
-            height: Int,
-            lightDir: SIMD2<Float>,
-            baseColor: SIMD4<Float>,
-            toneColor: SIMD4<Float>,
-            accentColor: SIMD4<Float>,
-            toneAlpha: Float,
-            accentAlpha: Float,
-            variant: UInt32,
-            isLight: Bool,
-            aaSamples: UInt32,
-            seed: UInt32,
-            swatch explicitSwatch: Bool = false
-        ) -> [ParallaxPlane] {
-            guard kind == .citadel else { return [] }
-            let swatch = explicitSwatch || Backgrounds.isSwatchSize(width, height)
-            guard let pso = pipeline(named: "world_citadel") else { return [] }
-            let (defBase, defTone, defAccent) = Backgrounds.defaultPalette(for: kind)
-            let pSize = SIMD2<Float>(1, 1)
-            let wIdx = Backgrounds.worldIndex(for: kind)
-            var out: [ParallaxPlane] = []
-            out.reserveCapacity(specs.count)
-
-            for (idx, sp) in specs.enumerated() {
-                // Keep strata 0 & 1 at 1:1 native physical Retina resolution; render soft foreground haze (stratum 2)
-                // at 0.5x when full-screen (> 1200 px) to keep Citadel comfortably under the 96 MB cache budget.
-                let halfOverlay = !swatch && width > 1200 && idx == 2
-                let sw = halfOverlay ? max(16, (width + 1) / 2) : width
-                let fullSH = max(8, Int((CGFloat(height) * (sp.yMax - sp.yMin)).rounded()))
-                let sh = halfOverlay ? max(8, (fullSH + 1) / 2) : fullSH
-                guard
-                    let img: CGImage = autoreleasepool(invoking: {
-                        let desc = MTLTextureDescriptor.texture2DDescriptor(
-                            pixelFormat: .rgba8Unorm, width: sw, height: sh, mipmapped: false)
-                        desc.usage = [.shaderWrite]
-                        desc.storageMode = .shared
-                        guard let tex = device.makeTexture(descriptor: desc),
-                            let cb = queue.makeCommandBuffer(),
-                            let enc = cb.makeComputeCommandEncoder()
-                        else { return nil }
-
-                        var u = WorldUniforms(
-                            fullSize: SIMD2<Float>(Float(width), Float(height)),
-                            lightDir: lightDir,
-                            yRange: SIMD2<Float>(Float(sp.yMin), Float(sp.yMax)),
-                            plateSize: pSize,
-                            baseColor: baseColor,
-                            toneColor: toneColor,
-                            accentColor: accentColor,
-                            defaultBase: defBase,
-                            defaultTone: defTone,
-                            defaultAccent: defAccent,
-                            toneAlpha: toneAlpha,
-                            accentAlpha: accentAlpha,
-                            variant: variant,
-                            stratum: UInt32(idx),
-                            isLight: isLight ? 1 : 0,
-                            aaSamples: aaSamples,
-                            seed: seed,
-                            worldIdx: wIdx)
-
-                        enc.setComputePipelineState(pso)
-                        enc.setTexture(tex, index: 0)
-                        enc.setBytes(&u, length: MemoryLayout<WorldUniforms>.stride, index: 0)
-                        let tgW = min(16, pso.threadExecutionWidth)
-                        let tgH = max(1, min(16, pso.maxTotalThreadsPerThreadgroup / tgW))
-                        enc.dispatchThreads(
-                            MTLSize(width: sw, height: sh, depth: 1),
-                            threadsPerThreadgroup: MTLSize(width: tgW, height: tgH, depth: 1))
-                        enc.endEncoding()
-                        cb.commit()
-                        cb.waitUntilCompleted()
-
-                        guard cb.status == .completed else {
-                            log(
-                                "worlds: Metal compute failed for \(kind.assetID) stratum \(idx): \(cb.error?.localizedDescription ?? "status \(cb.status.rawValue)")"
-                            )
-                            _ = tex.setPurgeableState(.empty)
-                            return nil
-                        }
-                        guard let ctx = context(sw, sh), let dst = ctx.data else {
-                            _ = tex.setPurgeableState(.empty)
-                            return nil
-                        }
-                        // Use ctx.bytesPerRow (64-byte aligned by CoreGraphics), not sw * 4, so unaligned Retina
-                        // widths like 3748 px never shear diagonally across rows.
-                        tex.getBytes(
-                            dst, bytesPerRow: ctx.bytesPerRow,
-                            from: MTLRegionMake2D(0, 0, sw, sh), mipmapLevel: 0)
-                        _ = tex.setPurgeableState(.empty)
-                        return ctx.makeImage()
-                    })
-                else { return [] }
-
-                out.append(
-                    ParallaxPlane(
-                        image: img,
-                        depth: sp.depth,
-                        opacity: sp.opacity,
-                        unitRect: CGRect(x: 0, y: sp.yMin, width: 1, height: sp.yMax - sp.yMin),
-                        inverseParallax: sp.inverseParallax))
-            }
-            return out
-        }
-    }
 }
 
 // MARK: - Custom User Wallpapers Store (Up to 50 Native-Sharpness Images)
@@ -2268,303 +1692,6 @@ enum CustomWallStore {
     }
 }
 
-// MARK: - Metal Shading Language Library (Citadel 3D Procedural World)
-
-private let worldShaderSource = #"""
-    #include <metal_stdlib>
-    using namespace metal;
-
-    struct WorldUniforms {
-        float2 fullSize;
-        float2 lightDir;
-        float2 yRange;
-        float2 plateSize;
-        float4 baseColor;
-        float4 toneColor;
-        float4 accentColor;
-        float4 defaultBase;
-        float4 defaultTone;
-        float4 defaultAccent;
-        float toneAlpha;
-        float accentAlpha;
-        uint variant;
-        uint stratum;
-        uint isLight;
-        uint aaSamples;
-        uint seed;
-        uint worldIdx;
-    };
-
-    inline float sat(float x) { return clamp(x, 0.0f, 1.0f); }
-    inline float3 sat3(float3 x) { return clamp(x, 0.0f, 1.0f); }
-
-    inline float hash21(float2 p) {
-        p = fract(p * float2(123.34f, 456.21f));
-        p += dot(p, p + 45.32f);
-        return fract(p.x * p.y);
-    }
-
-    inline float ign(float2 px, uint seed) {
-        float s = float(seed & 255u) * 0.137f;
-        return fract(52.9829189f * fract(dot(px + s, float2(0.06711056f, 0.00583715f))));
-    }
-
-    inline float3 applyDither(float3 rgb, float2 px, uint seed, float amp) {
-        float n1 = ign(px, seed);
-        float n2 = ign(px + float2(17.0f, 31.0f), seed ^ 97u);
-        float tri = (n1 + n2 - 1.0f) * amp;
-        return sat3(rgb + tri);
-    }
-
-    inline float3 noised(float2 p) {
-        float2 i = floor(p);
-        float2 f = fract(p);
-        float2 u = f * f * f * (f * (f * 6.0f - 15.0f) + 10.0f);
-        float2 du = 30.0f * f * f * (f * (f - 2.0f) + 1.0f);
-
-        float a = hash21(i + float2(0.0f, 0.0f));
-        float b = hash21(i + float2(1.0f, 0.0f));
-        float c = hash21(i + float2(0.0f, 1.0f));
-        float d = hash21(i + float2(1.0f, 1.0f));
-
-        float k0 = a;
-        float k1 = b - a;
-        float k2 = c - a;
-        float k3 = a - b - c + d;
-
-        float val = k0 + k1 * u.x + k2 * u.y + k3 * u.x * u.y;
-        float2 grad = du * float2(k1 + k3 * u.y, k2 + k3 * u.x);
-        return float3(val, grad.x, grad.y);
-    }
-
-    inline float vnoise(float2 p) { return noised(p).x; }
-
-    inline float fbm(float2 p, int octaves) {
-        float sum = 0.0f, amp = 0.5f, norm = 0.0f;
-        float2x2 m = float2x2(0.8f, -0.6f, 0.6f, 0.8f);
-        for (int i = 0; i < octaves; ++i) {
-            sum += amp * vnoise(p);
-            norm += amp;
-            p = m * p * 2.03f + float2(13.7f, 7.3f);
-            amp *= 0.5f;
-        }
-        return sum / max(norm, 1e-4f);
-    }
-
-    inline float sdBox3(float3 p, float3 b) {
-        float3 q = abs(p) - b;
-        return length(max(q, 0.0f)) + min(max(q.x, max(q.y, q.z)), 0.0f);
-    }
-
-    inline float3 acesFilm(float3 x) {
-        const float a = 2.51f, b = 0.03f, c = 2.43f, d = 0.59f, e = 0.14f;
-        return sat3((x * (a * x + b)) / (x * (c * x + d) + e));
-    }
-
-    inline float3 guardLuminance(float3 rgb, bool isLight) {
-        if (isLight) {
-            float lum = dot(rgb, float3(0.2126f, 0.7152f, 0.0722f));
-            if (lum < 0.76f) {
-                float k = sat((0.76f - lum) / max(1.0f - lum, 1e-3f));
-                rgb = mix(rgb, float3(0.95f, 0.95f, 0.93f), k * 0.85f);
-            }
-            return sat3(rgb);
-        }
-        float3 graded = max(rgb, float3(0.0f));
-        float lum = dot(graded, float3(0.2126f, 0.7152f, 0.0722f));
-        float shadowMask = exp(-lum * 6.5f);
-        graded += float3(0.004f, 0.006f, 0.014f) * shadowMask;
-        return sat3(acesFilm(graded * 1.18f));
-    }
-
-    inline float2 rgssOffset(uint sampleIdx, uint totalSamples) {
-        if (totalSamples < 4u) return float2(0.0f);
-        const float2 offsets[4] = {
-            float2(-0.375f, -0.125f),
-            float2(0.125f, -0.375f),
-            float2(0.375f, 0.125f),
-            float2(-0.125f, 0.375f),
-        };
-        return offsets[sampleIdx & 3u];
-    }
-
-    inline float2 getUV(uint2 gid, uint2 outSize, float2 fullSize, float2 yRange, float2 sub) {
-        float x = (float(gid.x) + 0.5f + sub.x) / float(outSize.x);
-        float ty = (float(gid.y) + 0.5f + sub.y) / float(outSize.y);
-        float y = mix(yRange.y, yRange.x, ty);
-        return float2(x, y);
-    }
-
-    inline void writePixel(texture2d<float, access::write> out, uint2 gid, float3 rgb, float a, uint seed, float ditherAmp) {
-        float ca = sat(a);
-        float3 cr = applyDither(rgb, float2(gid), seed, ditherAmp);
-        out.write(float4(cr * ca, ca), gid);
-    }
-
-    // CITADEL — Monument Valley / Tadao Ando raymarched concrete sanctuary
-    inline float citadelMap(float3 p, float vf) {
-        float s = p.y + 1.0f;
-        float seedShift = fmod(vf, 8.0f) * 0.30f;
-        s = min(s, sdBox3(p - float3(0.0f, -0.60f, 0.0f), float3(3.8f, 0.40f, 3.0f)));
-        float poolCut = sdBox3(p - float3(0.35f, -0.22f, 1.35f), float3(1.55f, 0.25f, 0.85f));
-        s = max(s, -poolCut);
-
-        float3 tc = float3(-0.65f + seedShift * 0.18f, 0.95f, -0.45f);
-        float main = sdBox3(p - tc, float3(1.18f, 1.95f, 1.18f));
-        float archBox = sdBox3(p - (tc + float3(0.0f, -0.95f, 0.95f)), float3(0.46f, 0.65f, 0.55f));
-        float archTop = length(float2(p.x - tc.x, p.y - (tc.y - 0.30f))) - 0.46f;
-        archTop = max(archTop, abs(p.z - (tc.z + 0.95f)) - 0.55f);
-        main = max(main, -min(archBox, archTop));
-        s = min(s, main);
-
-        for (int st = 0; st < 5; ++st) {
-            float fs = float(st);
-            float stepY = -0.18f + fs * 0.09f;
-            float stepZ = 0.82f - fs * 0.12f;
-            s = min(s, sdBox3(p - float3(tc.x, stepY, stepZ), float3(0.55f, 0.06f, 0.14f)));
-        }
-
-        float3 wc = float3(1.75f, 0.48f, -0.75f + seedShift * 0.20f);
-        float wing = sdBox3(p - wc, float3(0.95f, 1.48f, 1.05f));
-        for (int a = -1; a <= 1; ++a) {
-            float ax = wc.x + float(a) * 0.52f;
-            float colHole = sdBox3(p - float3(ax, wc.y - 0.55f, wc.z + 0.90f), float3(0.16f, 0.48f, 0.45f));
-            float colArc = max(length(float2(p.x - ax, p.y - (wc.y - 0.08f))) - 0.16f, abs(p.z - (wc.z + 0.90f)) - 0.45f);
-            wing = max(wing, -min(colHole, colArc));
-        }
-        s = min(s, wing);
-
-        s = min(s, sdBox3(p - float3(0.55f, 0.72f, -0.60f), float3(1.22f, 0.20f, 0.46f)));
-        s = min(s, sdBox3(p - float3(-2.40f, 0.12f, 0.65f), float3(0.68f, 1.12f, 1.40f)));
-        s = min(s, sdBox3(p - float3(2.35f, -0.05f, 1.05f), float3(0.52f, 0.55f, 0.95f)));
-        return s;
-    }
-
-    inline float3 citadelNormal(float3 p, float vf) {
-        float2 e = float2(0.004f, -0.004f);
-        return normalize(
-            e.xyy * citadelMap(p + e.xyy, vf) +
-            e.yyx * citadelMap(p + e.yyx, vf) +
-            e.yxy * citadelMap(p + e.yxy, vf) +
-            e.xxx * citadelMap(p + e.xxx, vf));
-    }
-
-    inline float citadelShadow(float3 ro, float3 rd, float vf) {
-        float res = 1.0f;
-        float t = 0.06f;
-        for (int i = 0; i < 22; ++i) {
-            float h = citadelMap(ro + rd * t, vf);
-            res = min(res, 8.0f * h / t);
-            t += clamp(h, 0.07f, 0.42f);
-            if (res < 0.02f || t > 7.5f) break;
-        }
-        return sat(res);
-    }
-
-    inline float citadelAO(float3 pos, float3 nor, float vf) {
-        float occ = 0.0f, sca = 1.0f;
-        for (int i = 0; i < 5; ++i) {
-            float h = 0.08f + 0.16f * float(i);
-            float d = citadelMap(pos + h * nor, vf);
-            occ += (h - d) * sca;
-            sca *= 0.72f;
-        }
-        return sat(1.0f - 1.45f * occ);
-    }
-
-    inline float4 evalCitadelStratum1(float2 uv, float aspect, float vf, float3 base, float3 concreteMid, float3 concreteLit, float3 L) {
-        float2 p = float2((uv.x - 0.5f) * aspect, uv.y - 0.44f) * 6.9f;
-        float3 fwd = normalize(float3(-0.78f, -0.52f, -0.82f));
-        float3 right = normalize(cross(fwd, float3(0.0f, 1.0f, 0.0f)));
-        float3 up = cross(right, fwd);
-        float3 ro = float3(6.2f, 4.6f, 6.2f) + right * p.x + up * p.y;
-        float3 rd = fwd;
-
-        float t = 0.0f;
-        bool hit = false;
-        for (int i = 0; i < 68; ++i) {
-            float d = citadelMap(ro + rd * t, vf);
-            if (d < 0.007f) { hit = true; break; }
-            t += d;
-            if (t > 24.0f) break;
-        }
-        if (!hit) return float4(0.0f);
-        float3 pos = ro + rd * t;
-        float3 N = citadelNormal(pos, vf);
-        float sh = citadelShadow(pos + N * 0.02f, L, vf);
-        float ao = citadelAO(pos, N, vf);
-        float ndl = sat(dot(N, L));
-
-        float seedShift = fmod(vf, 8.0f) * 0.30f;
-        float3 portalPos = float3(-0.65f + seedShift * 0.18f, 0.05f, 0.45f);
-        float pDist = length(pos - portalPos);
-        float warmLantern = exp(-pDist * pDist * 0.95f) * 0.92f;
-        float3 lanternCol = float3(0.96f, 0.62f, 0.28f);
-
-        float formJoint = smoothstep(0.036f, 0.0f, abs(fract(pos.y * 2.2f) - 0.5f)) * 0.09f;
-        float grainTex = (fbm(pos.xz * 7.0f + pos.y * 4.5f, 3) - 0.5f) * 0.065f;
-        float3 coolShadow = mix(base * 0.62f, float3(0.06f, 0.08f, 0.14f), 0.55f);
-        float3 mat = mix(coolShadow, concreteLit * 1.15f, (ndl * sh * 0.78f + 0.12f) * ao + grainTex);
-        mat += lanternCol * warmLantern * (0.45f + 0.55f * ao);
-
-        bool inPool = pos.y < -0.44f && abs(pos.x - 0.35f) < 1.52f && abs(pos.z - 1.35f) < 0.82f;
-        if (inPool) {
-            float rip = sin(pos.x * 16.0f + pos.z * 12.0f + vf) * 0.5f + 0.5f;
-            mat = mix(mat, mix(float3(0.08f, 0.12f, 0.18f), lanternCol * 0.65f, warmLantern * 0.8f), 0.65f);
-            mat += lanternCol * pow(rip, 6.0f) * warmLantern * 0.22f;
-        }
-
-        mat *= (1.0f - formJoint);
-        float distFade = exp(-max(0.0f, t - 6.0f) * 0.13f);
-        return float4(mat, sat(0.90f * distFade + 0.10f));
-    }
-
-    kernel void world_citadel(
-        texture2d<float, access::write> out [[texture(0)]],
-        constant WorldUniforms &u [[buffer(0)]],
-        uint2 gid [[thread_position_in_grid]])
-    {
-        uint2 outSize = uint2(out.get_width(), out.get_height());
-        if (gid.x >= outSize.x || gid.y >= outSize.y) return;
-
-        float2 uv = getUV(gid, outSize, u.fullSize, u.yRange, float2(0.0f));
-        float aspect = u.fullSize.x / max(u.fullSize.y, 1.0f);
-        float vf = float(u.variant);
-        float3 base = u.baseColor.rgb;
-        float3 concreteMid = mix(base, u.toneColor.rgb, u.toneAlpha);
-        float3 concreteLit = mix(concreteMid, u.accentColor.rgb, u.accentAlpha * 2.4f);
-        float3 L = normalize(float3(u.lightDir.x * 1.4f, 0.85f, u.lightDir.y * 1.1f + 0.35f));
-
-        if (u.stratum == 0u) {
-            float2 lPos = float2(0.5f + 0.34f * u.lightDir.x, 0.66f + 0.2f * u.lightDir.y);
-            float glow = exp(-dot((uv - lPos) * float2(1.0f, 1.3f), (uv - lPos) * float2(1.0f, 1.3f)) * 1.5f);
-            float3 col = mix(base, concreteMid * 1.15f, glow * 0.88f);
-            col += float3(0.95f, 0.72f, 0.45f) * exp(-dot(uv - lPos, uv - lPos) * 8.0f) * 0.08f;
-            writePixel(out, gid, guardLuminance(col, false), 1.0f, u.seed, 0.005f);
-            return;
-        }
-
-        if (u.stratum == 1u) {
-            uint nS = u.aaSamples >= 4u ? 4u : 1u;
-            float3 premul = float3(0.0f);
-            float alphaSum = 0.0f;
-            for (uint s = 0u; s < nS; ++s) {
-                float2 suv = getUV(gid, outSize, u.fullSize, u.yRange, rgssOffset(s, nS));
-                float4 samp = evalCitadelStratum1(suv, aspect, vf, base, concreteMid, concreteLit, L);
-                premul += samp.rgb * samp.a;
-                alphaSum += samp.a;
-            }
-            float a = alphaSum / float(nS);
-            float3 rgb = a > 1e-4f ? (premul / alphaSum) : float3(0.0f);
-            writePixel(out, gid, guardLuminance(rgb, false), a, u.seed ^ 73u, 0.004f);
-            return;
-        }
-
-        float frame = smoothstep(0.32f, 0.0f, uv.y) * 0.34f;
-        writePixel(out, gid, base * 0.55f, frame, u.seed ^ 109u, 0.003f);
-    }
-    """#
-
 // MARK: - CanvasView Background, Grid, Dither & Pour Integration
 
 private var spreads: [CALayer] = []
@@ -2798,12 +1925,6 @@ extension CanvasView {
             let key: String
             if th.texture != nil {
                 key = "\(th.name) \(tint)"
-            } else if th.multiPlane {
-                let bleed = Backgrounds.parallaxBleed(for: bounds)
-                let envSize = CGSize(width: size.width + bleed * 2, height: size.height + bleed * 2)
-                key =
-                    "\(th.name) \(tint) v\(variant) a\(Int(lightAngle.rounded())) "
-                    + "\(Int(envSize.width))x\(Int(envSize.height))@\(Int(backing))x"
             } else if th.isDesktop {
                 key = desk + glass
             } else {
@@ -2815,28 +1936,7 @@ extension CanvasView {
                         ? " \(cell) @\(Int(backing))x \(at.x),\(at.y)" : " @\(Int(backing))x\(glass)")
             }
 
-            var needsKeyMatchBake = false
-            if picKey == key, th.multiPlane {
-                if picWanted != key {
-                    picWanted = key
-                    Backgrounds.tileLock.withLock { Backgrounds.wanted = key }
-                }
-                if worldPlanesReady?.key != key || (worldPlanesReady?.planes.isEmpty ?? true) {
-                    let bleed = Backgrounds.parallaxBleed(for: bounds)
-                    let envSize = CGSize(width: size.width + bleed * 2, height: size.height + bleed * 2)
-                    if let cached = Backgrounds.cachedPlanes(
-                        for: th, size: envSize, variant: variant, lightAngle: lightAngle, scale: backing),
-                        !cached.isEmpty
-                    {
-                        worldPlanesReady = (key, cached)
-                    } else {
-                        needsKeyMatchBake = true
-                        picKey = nil
-                        picWanted = nil
-                    }
-                }
-            }
-            guard !needsKeyMatchBake, picKey == key else {
+            guard picKey == key else {
                 guard picWanted != key, size.width > 0, size.height > 0 else { return }
                 picWanted = key
                 let screen = window?.screen ?? NSScreen.main
@@ -2855,32 +1955,12 @@ extension CanvasView {
                         NSApp.effectiveAppearance.name
                     )
                 }
-                let bleed = Backgrounds.parallaxBleed(for: bounds)
-                let renderSize =
-                    t.multiPlane
-                    ? CGSize(width: size.width + bleed * 2, height: size.height + bleed * 2)
-                    : t.isDesktop ? screenFrame.size : size
-                if t.multiPlane { worldPlanesReady = nil }
+                let renderSize = t.isDesktop ? screenFrame.size : size
                 Backgrounds.tileLock.withLock { Backgrounds.wanted = key }
                 Backgrounds.queue.async { [weak self] in
                     guard Backgrounds.tileLock.withLock({ Backgrounds.wanted == key }) else { return }
                     let t0 = CACurrentMediaTime()
-                    if t.multiPlane {
-                        let layers = Backgrounds.planes(
-                            t, size: renderSize, variant: variant, lightAngle: lightAngle, scale: backing)
-                        let ms = Int((CACurrentMediaTime() - t0) * 1000)
-                        DispatchQueue.main.async {
-                            guard let self, self.picWanted == key else { return }
-                            let desc =
-                                layers.first.map { "\($0.image.width)x\($0.image.height) px x\(layers.count)" }
-                                ?? "not made"
-                            log("theme: \(t.name) 4K strata \(desc) in \(ms) ms off the main thread")
-                            worldPlanesReady = (key, layers)
-                            self.picKey = key
-                            self.picture = layers.first?.image
-                            self.applyTheme(animated: animated)
-                        }
-                    } else {
+                    do {
                         Backgrounds.shot = false
                         let img = Backgrounds.backdrop(
                             t, size: renderSize, shoot: shoot, at: at, cell: cell,
@@ -3023,43 +2103,22 @@ extension CanvasView {
         if !hasWide { glow.opacity = 1 }
         backdrop.isHidden = !th.bitmap || th.texture != nil
 
-        if th.multiPlane {
-            if worldPlanesReady?.key != picKey || (worldPlanesReady?.planes.isEmpty ?? true) {
-                let bleed = Backgrounds.parallaxBleed(for: bounds)
-                let envSize = CGSize(width: bounds.width + bleed * 2, height: bounds.height + bleed * 2)
-                if let cached = Backgrounds.cachedPlanes(
-                    for: th, size: envSize, variant: variant, lightAngle: lightAngle, scale: backing),
-                    !cached.isEmpty, let picKey
-                {
-                    worldPlanesReady = (picKey, cached)
-                }
-            }
+        Backgrounds.detachParallaxPlanes(from: backdrop)
+        if spreads.isEmpty { backdrop.contents = th.bitmap && th.texture == nil ? picture : nil }
+        backdrop.contentsScale =
+            (th.name == "Halftone" || th.isCustom || th.isDesktop) ? backing : 1
+        backdrop.isOpaque = th.isCustom || th.isDesktop
+        backdrop.magnificationFilter = .linear
+        backdrop.staysSharpWhenSmaller()
+        worldPlanesReady = nil
+        if !th.bitmap {
+            picture = nil
+            picKey = nil
         }
-        if th.multiPlane, let ready = worldPlanesReady, ready.key == picKey, !ready.planes.isEmpty {
-            Backgrounds.attachParallaxPlanes(
-                ready.planes, in: backdrop, bounds: bounds, backingScale: backing,
-                parallaxStrength: th.parallaxStrength)
-        } else {
-            Backgrounds.detachParallaxPlanes(from: backdrop)
-            if spreads.isEmpty { backdrop.contents = th.bitmap && th.texture == nil ? picture : nil }
-            backdrop.contentsScale =
-                (th.name == "Halftone" || th.isPhotoWorld || th.isCustom || th.isDesktop) ? backing : 1
-            backdrop.isOpaque = th.isPhotoWorld || th.isCustom || th.isDesktop
-            backdrop.magnificationFilter = .linear
-            backdrop.staysSharpWhenSmaller()
-            if !th.multiPlane {
-                worldPlanesReady = nil
-                if !th.bitmap {
-                    picture = nil
-                    picKey = nil
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.pour) {
-                    let cur = Settings.shared.theme
-                    // on glass the sharp picture is needed no more: 30 MB
-                    if Settings.shared.finish != .sharp || !cur.multiPlane && !cur.isPhotoWorld && !cur.isCustom {
-                        Backgrounds.clearActiveWorld()
-                    }
-                }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.pour) {
+            let cur = Settings.shared.theme
+            if Settings.shared.finish != .sharp || !cur.isCustom {
+                Backgrounds.clearActiveWorld()
             }
         }
 
@@ -3960,21 +3019,22 @@ func wallDue(seen: URL?, now: URL?, age: Double) -> Bool { now != seen || age > 
 
 #if HOOKS
     func worldsCheck() {
-        // 1. All 17 built-in themes, backward-compatible renamed aliases, categories, and capability truth table.
-        assert(Theme.all.count == 17, "17 built-in themes: got \(Theme.all.count)")
+        // 1. All 12 built-in themes, removed worlds migrating to Graphite, categories, and capability truth table.
+        assert(Theme.all.count == 12, "12 built-in themes: got \(Theme.all.count)")
         let expectedNames = [
             "Graphite", "Blueprint", "Dusk", "Ember", "Tide", "Dawn",
-            "Topo", "Wave", "Halftone", "Void", "Paper",
-            "Thar", "Taj", "Borealis", "Spiti", "Citadel", "Desktop",
+            "Topo", "Wave", "Halftone", "Void", "Paper", "Desktop",
         ]
-        assert(Theme.all.map(\.name) == expectedNames, "all 17 built-in themes present in canonical order")
+        assert(Theme.all.map(\.name) == expectedNames, "all 12 built-in themes present in canonical order")
         for (legacy, modern) in [
             ("drafting", "Blueprint"), ("aurora", "Dusk"),
-            ("yamuna", "Taj"), ("mehtab", "Taj"), ("taj mahal", "Taj"),
-            ("monolith", "Citadel"),
+            ("thar", "Graphite"), ("taj", "Graphite"), ("borealis", "Graphite"),
+            ("spiti", "Graphite"), ("citadel", "Graphite"),
+            ("yamuna", "Graphite"), ("mehtab", "Graphite"), ("taj mahal", "Graphite"),
+            ("monolith", "Graphite"),
             ("kolar", "Graphite"), ("khadi", "Graphite"), ("kintsugi", "Graphite"),
-            ("horizon", "Spiti"), ("gridline", "Spiti"),
-            ("caustic", "Borealis"), ("prism", "Borealis"),
+            ("horizon", "Graphite"), ("gridline", "Graphite"),
+            ("caustic", "Graphite"), ("prism", "Graphite"),
             ("matcha", "Paper"), ("limestone", "Paper"),
         ] {
             assert(Theme.find(legacy)?.name == modern, "legacy id \(legacy) resolves to \(modern)")
@@ -3990,21 +3050,6 @@ func wallDue(seen: URL?, now: URL?, age: Double) -> Bool { now != seen || age > 
             Theme.all.filter(\.light).map(\.name) == ["Dawn", "Paper"],
             "built-in light themes are Dawn and Paper")
 
-        // Explicit capability truth table: static photos have a finish and no unusable variant/parallax/light/colour controls.
-        for photo in ["Thar", "Taj", "Borealis", "Spiti"] {
-            let th = Theme.named(photo)
-            assert(
-                th.isPhotoWorld && !th.multiPlane && !th.supportsVariants && !th.supportsParallax
-                    && !th.supportsLightAngle && !th.supportsColourWells && th.colours.isEmpty && th.supportsFinish
-                    && th.supportsGrid && th.supportsRipple,
-                "\(photo) photo capability truth table")
-        }
-        let citadelCheck = Theme.named("Citadel")
-        assert(
-            citadelCheck.multiPlane && citadelCheck.supportsVariants && citadelCheck.supportsParallax
-                && citadelCheck.supportsLightAngle && citadelCheck.supportsColourWells
-                && citadelCheck.hasCustomizations,
-            "Citadel procedural 3D capability truth table")
         for meshName in ["Ember", "Tide", "Dawn"] {
             let m = Theme.named(meshName)
             assert(
@@ -4017,9 +3062,9 @@ func wallDue(seen: URL?, now: URL?, age: Double) -> Bool { now != seen || age > 
             Theme.named("Halftone").supportsGrid && !Theme.named("Halftone").supportsRipple,
             "Halftone disables ripple")
 
-        // 2. Custom tint WCAG AA >= 4.5:1 enforcement across all 10 colourable themes.
+        // 2. Custom tint WCAG AA >= 4.5:1 enforcement across all 9 colourable themes.
         let colourable = Theme.all.filter(\.supportsColourWells)
-        assert(colourable.count == 10, "10 built-in themes expose colour wells: got \(colourable.count)")
+        assert(colourable.count == 9, "9 built-in themes expose colour wells: got \(colourable.count)")
         for th in colourable {
             for probe in [hex(0xFFFFFF), hex(0x000000), hex(0xFFE600), hex(0x0033FF)] {
                 let tinted = th.wearing(Array(repeating: probe, count: th.colours.count))
@@ -4031,71 +3076,7 @@ func wallDue(seen: URL?, now: URL?, age: Double) -> Bool { now != seen || age > 
             }
         }
 
-        // 3. Single-plane native 4K photographic plates + 3-plane Citadel unaligned row-stride regression.
-        Backgrounds.clearCache()
-        assert(Backgrounds.cachedBytes == 0, "clearCache empties all world and swatch caches")
-
-        let hiRes = Backgrounds.planes(.named("Taj"), size: CGSize(width: 1728, height: 1117), variant: 0, scale: 2)
-        assert(
-            hiRes.count == 1 && hiRes[0].image.width == 3456 && hiRes[0].image.height == 2234,
-            "Taj renders clean single-plane 1:1 Retina photo (got \(hiRes.count) planes \(hiRes.first.map { "\($0.image.width)x\($0.image.height)" } ?? "nil"))"
-        )
-        assert(
-            Backgrounds.cachedBytes <= 40 * 1024 * 1024,
-            "single-plane Taj stays <= 40 MB (got \(Backgrounds.cachedBytes / 1_048_576) MB)")
-
-        let unalignedCitadel = Backgrounds.planes(
-            .named("Citadel"), size: CGSize(width: 937, height: 600), variant: 0, lightAngle: 0, scale: 1)
-        let alignedCitadel = Backgrounds.planes(
-            .named("Citadel"), size: CGSize(width: 944, height: 600), variant: 0, lightAngle: 0, scale: 1)
-        assert(
-            unalignedCitadel.count == 3 && unalignedCitadel[1].image.width == 937
-                && unalignedCitadel[1].image.bytesPerRow > 937 * 4,
-            "Citadel 937 px wide tests non-64-byte-aligned row stride")
-        if let uImg = unalignedCitadel[1].image.dataProvider?.data as Data?,
-            let aImg = alignedCitadel[1].image.dataProvider?.data as Data?
-        {
-            let uBPR = unalignedCitadel[1].image.bytesPerRow
-            let aBPR = alignedCitadel[1].image.bytesPerRow
-            for row in [240, 420, 540] {
-                var diffSum = 0.0
-                var samples = 0
-                for x in stride(from: 20, to: 917, by: 8) {
-                    let ax = x * 944 / 937
-                    let uOff = row * uBPR + x * 4
-                    let aOff = row * aBPR + ax * 4
-                    diffSum += abs(Double(uImg[uOff]) - Double(aImg[aOff]))
-                    diffSum += abs(Double(uImg[uOff + 1]) - Double(aImg[aOff + 1]))
-                    diffSum += abs(Double(uImg[uOff + 2]) - Double(aImg[aOff + 2]))
-                    samples += 3
-                }
-                let meanDiff = diffSum / Double(max(samples, 1))
-                assert(meanDiff < 12.0, "Citadel 937 px row \(row) sheared vs 944 px (meanDiff=\(meanDiff))")
-            }
-        }
-        assert(Backgrounds.cachedWorldCount == 1, "active full-screen cache holds exactly 1 world")
-        _ = Backgrounds.planes(.named("Thar"), size: CGSize(width: 1728, height: 1117), variant: 0, scale: 2)
-        assert(
-            Backgrounds.cachedWorldCount == 1,
-            "switching worlds replaces active full-screen world instead of accumulating RAM")
-
-        let sampleSize = CGSize(width: 240, height: 150)
-        let citadel = Theme.named("Citadel")
-        let cp = Backgrounds.planes(citadel, size: sampleSize, variant: 0)
-        assert(
-            cp.count == 3 && cp[0].depth < cp[1].depth && cp[1].depth < cp[2].depth,
-            "Citadel renders 3 parallax strata ordered far -> mid -> near")
-        if let l45 = Backgrounds.backdrop(citadel, size: sampleSize, variant: 1, lightAngle: 45)?.dataProvider?.data
-            as Data?,
-            let l225 = Backgrounds.backdrop(citadel, size: sampleSize, variant: 1, lightAngle: 225)?.dataProvider?.data
-                as Data?
-        {
-            assert(l45 != l225, "Citadel raymarched shadows respond to lightAngle")
-        } else {
-            assertionFailure("Citadel backdrop images were not generated")
-        }
-
-        // All 17 built-in themes render crisp 2x swatches without populating activeWorld or invoking 4K MetalFX.
+        // 3. All 12 built-in themes render crisp 2x swatches without populating activeWorld.
         Backgrounds.clearCache()
         for th in Theme.all {
             let sw = Backgrounds.swatch(
@@ -4107,7 +3088,7 @@ func wallDue(seen: URL?, now: URL?, age: Double) -> Bool { now != seen || age > 
         Backgrounds.clearSwatchCache()
         assert(Backgrounds.cachedBytes == 0, "clearSwatchCache releases all swatch memory")
 
-        // 4. CustomWallStore end-to-end test (add, Rec.709 polarity, Theme.find, swatch, fullImage, .bak recovery, remove).
+        // 4. CustomWallStore end-to-end test.
         let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(
             "chukki-custom-wall-test-\(UUID().uuidString)", isDirectory: true)
         let prevStorage = CustomWallStore.storageDirectory
@@ -4173,7 +3154,6 @@ func wallDue(seen: URL?, now: URL?, age: Double) -> Bool { now != seen || age > 
                 assert(
                     full != nil && full!.width <= 640 && full!.height <= 400, "fullImage never upscales small source")
             }
-            // Corrupt index.json recovery from .bak
             try? Data("{bad".utf8).write(to: tempRoot.appendingPathComponent("index.json"))
             CustomWallStore.invalidateCache()
             assert(!CustomWallStore.list().isEmpty, "CustomWallStore recovers from corrupt index.json via .bak")
@@ -4183,7 +3163,7 @@ func wallDue(seen: URL?, now: URL?, age: Double) -> Bool { now != seen || age > 
                 "deleted custom theme falls back to Graphite")
         }
 
-        // 5. Regression checks for Themes, Energy, SystemPressure, SolidStageWindow, and mid-flight deferral (#34/#48).
+        // 5. Regression checks for Themes, Energy, SystemPressure, and SolidStageWindow.
         assert(Gradient.parse("#112233,#445566,#778899,nan") == nil, "Gradient.parse rejects NaN angle")
         assert(Gradient.parse("#112233,#445566,#778899,inf") == nil, "Gradient.parse rejects infinite angle")
         assert(Gradient.parse("#112233,#445566,#778899,-45")?.angle == 315, "Gradient.parse wraps negative angle")
@@ -4218,98 +3198,7 @@ func wallDue(seen: URL?, now: URL?, age: Double) -> Bool { now != seen || age > 
         assert(
             LOD.crispRes(zoom: 0.60) == 1.0 && LOD.crispRes(zoom: 0.35) == 0.75 && LOD.crispRes(zoom: 0.20) == 0.5,
             "LOD.crispRes keeps crisp 1.0/0.75/0.5 thresholds")
-
-        // 6. 17-theme switch memory soak at full-bleed Retina resolution: photo worlds <= 40 MB, Citadel <= 96 MB,
-        // cachedWorldCount <= 1, zero runaway accumulation across all theme switches.
         Backgrounds.clearCache()
-        let soakSize = CGSize(width: 1874, height: 1230)
-        var maxCachedBytes = 0
-        for th in Theme.all {
-            if th.multiPlane {
-                let ps = Backgrounds.planes(th, size: soakSize, variant: 0, scale: 2)
-                assert(
-                    ps.count == 3 && ps[0].image.width == 3748 && ps[0].image.height == 2460,
-                    "\(th.name) soak stratum 0 keeps 1:1 native 3748x2460 Retina sharpness")
-                let bytes = Backgrounds.cachedBytes
-                maxCachedBytes = max(maxCachedBytes, bytes)
-                assert(
-                    Backgrounds.cachedWorldCount == 1 && bytes <= Backgrounds.maxCacheBytes,
-                    "\(th.name) soak stays <= \(Backgrounds.maxCacheBytes / 1_048_576) MB")
-            } else if th.isPhotoWorld {
-                let img = Backgrounds.backdrop(th, size: CGSize(width: 1728, height: 1117), scale: 2)
-                assert(
-                    img != nil && img!.width == 3456 && img!.height == 2234,
-                    "\(th.name) single-plane photo renders 1:1 3456x2234 Retina")
-                let bytes = Backgrounds.cachedBytes
-                maxCachedBytes = max(maxCachedBytes, bytes)
-                assert(
-                    Backgrounds.cachedWorldCount == 1 && bytes <= 40 * 1024 * 1024,
-                    "\(th.name) photo world stays <= 40 MB (got \(bytes / 1_048_576) MB)")
-            } else if th.bitmap && !th.isDesktop {
-                _ = Backgrounds.backdrop(th, size: CGSize(width: 600, height: 400), scale: 2, variant: 0)
-                assert(Backgrounds.cachedWorldCount <= 1, "classic bitmap theme never accumulates worlds")
-            }
-        }
-        Backgrounds.clearCache()
-        assert(
-            Backgrounds.cachedBytes == 0 && Backgrounds.cachedWorldCount == 0,
-            "17-theme soak clearCache drops cachedBytes to 0 (peak \(maxCachedBytes / 1_048_576) MB)")
-
-        // 7. Retina-parallel parallax invariants on Citadel: m34 == 0, monotonic shift, pixel snap, calm identity.
-        let host = CALayer()
-        host.bounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
-        let citadelPlanes = Backgrounds.planes(citadel, size: sampleSize, variant: 0)
-        Backgrounds.attachParallaxPlanes(
-            citadelPlanes, in: host, bounds: host.bounds, backingScale: 2, parallaxStrength: 1.0)
-        assert(host.sublayers?.count == 3, "attachParallaxPlanes installs 3 Citadel plane sublayers")
-
-        Backgrounds.applyParallax(
-            in: host,
-            cameraOffset: CGPoint(x: 640, y: -420),
-            scale: 0.85,
-            pointer: CGPoint(x: 1.0, y: 0.0),
-            intensity: 1.0,
-            calm: false,
-            snapToPixels: true)
-        let subs = host.sublayers!
-        for sub in subs {
-            assert(sub.animationKeys() == nil, "applyParallax disables implicit CAAnimations")
-            assert(abs(sub.transform.m34) < 1e-9, "Retina-parallel parallax keeps m34 == 0 (zero tilt blur)")
-            let tx2 = sub.transform.m41 * 2.0
-            let ty2 = sub.transform.m42 * 2.0
-            assert(
-                abs(tx2 - tx2.rounded()) < 1e-5 && abs(ty2 - ty2.rounded()) < 1e-5,
-                "at-rest transforms snap to device pixels")
-        }
-        assert(abs(subs[1].transform.m41) > abs(subs[0].transform.m41), "mid plane shifts further than far plane")
-        assert(abs(subs[2].transform.m41) > abs(subs[1].transform.m41), "near plane shifts further than mid plane")
-
-        Backgrounds.applyParallax(
-            in: host,
-            cameraOffset: CGPoint(x: 640, y: -420),
-            scale: 0.85,
-            pointer: CGPoint(x: 1.0, y: 0.0),
-            intensity: 1.0,
-            calm: true)
-        assert(subs.allSatisfy { CATransform3DIsIdentity($0.transform) }, "calm == true resets transforms to identity")
-
-        let t0 = CACurrentMediaTime()
-        for i in 0..<400 {
-            let f = CGFloat(i)
-            Backgrounds.applyParallax(
-                in: host,
-                cameraOffset: CGPoint(x: f * 3, y: -f * 2),
-                scale: 0.5 + 0.001 * f,
-                pointer: CGPoint(x: (i % 100) == 0 ? 0.2 : 0.7, y: 0.4),
-                intensity: 0.75,
-                calm: false)
-        }
-        let dtMs = (CACurrentMediaTime() - t0) * 1000
-        assert(dtMs < 40.0, "400 applyParallax calls took \(dtMs) ms")
-
-        Backgrounds.detachParallaxPlanes(from: host)
-        assert((host.sublayers ?? []).isEmpty, "detachParallaxPlanes removes plane sublayers")
-        Backgrounds.clearCache()
-        assert(Backgrounds.cachedBytes == 0, "clearCache resets cachedBytes to 0")
+        assert(Backgrounds.cachedBytes == 0 && Backgrounds.cachedWorldCount == 0, "clearCache resets cachedBytes to 0")
     }
 #endif

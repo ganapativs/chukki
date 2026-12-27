@@ -554,7 +554,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 .saverEvery, .toolbarPlace, .browserEngines, .disabledBrowsers, .switcherScope, .switcherTabs,
                 .autoStackMedia,
                 .autoStackDomain, .autoColorProfile,
-                .introSeen, .soundFX, .soundVolume, .bgParallax, .bgVariant, .bgLightAngle, .autoRescueDRM:
+                .introSeen, .firstRunHintSeen, .soundFX, .soundVolume, .bgParallax, .bgVariant, .bgLightAngle,
+                .autoRescueDRM:
                 break
             }
         }
@@ -1373,7 +1374,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         case #selector(historyForward): return canvas?.canGo(1) == true
         case #selector(toggleGrid): i.state = s.gridStyle != .off ? .on : .off
         case #selector(toggleSnap): i.state = s.bool(.snapGrid) ? .on : .off
-        case #selector(toggleMeter): i.state = canvas?.fpsBox != nil ? .on : .off
+        case #selector(toggleMeter):
+            i.state = canvas?.fpsBox != nil ? .on : .off
+            i.isHidden = !s.bool(.debugMode) && canvas?.fpsBox == nil
+            return s.bool(.debugMode) || canvas?.fpsBox != nil
         case #selector(toggleMini): i.state = s.bool(.miniVideo) ? .on : .off
         case #selector(toggleGuides): i.state = s.bool(.guides) ? .on : .off
         case #selector(fanItem): return canvas.map { $0.fan != nil || $0.keyPile() != nil } ?? false

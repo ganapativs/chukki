@@ -20,6 +20,9 @@ extension CanvasView {
             NativeMeter.shared.stop()
             return log("meter: off")
         }
+        guard Settings.shared.bool(.debugMode) else {
+            return log("meter: refused while Debug Mode is off")
+        }
         // As wide as the widest numbers, so it does not move as they change: what happens at each step, a
         // divider, what to look out for.
         let words = (1...2).map { _ in textLabel("", Tokens.caption, ink) }

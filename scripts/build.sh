@@ -7,8 +7,6 @@ APP=Chukki.app
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # made from assets/icon/Chukki.icon (docs/development.md)
 cp assets/icon/Assets.car assets/icon/Chukki.icns "$APP/Contents/Resources/"
-rm -rf "$APP/Contents/Resources/worlds" && cp -R assets/worlds "$APP/Contents/Resources/worlds"
-find "$APP/Contents/Resources/worlds" -name '.DS_Store' -delete
 if [ -d extension ]; then
   rm -rf "$APP/Contents/Resources/extension" && cp -R extension "$APP/Contents/Resources/extension"
   find "$APP/Contents/Resources/extension" \( -name '__pycache__' -o -name '*.pyc' -o -name '.DS_Store' \) -prune -exec rm -rf {} +
@@ -82,11 +80,6 @@ EOF
 # Verify bundle completeness before signing so missing worlds, icons, or extension files fail fast.
 for req in Assets.car Chukki.icns; do
   [ -f "$APP/Contents/Resources/$req" ] || { echo "missing bundle resource: $req"; exit 1; }
-done
-for w in assets/worlds/*.heic; do
-  [ -f "$w" ] || continue
-  base=$(basename "$w")
-  [ -f "$APP/Contents/Resources/worlds/$base" ] || { echo "missing bundled world: $base"; exit 1; }
 done
 if [ -d extension ]; then
   for req in manifest.json background.js host/chukki-bridge-host.py; do

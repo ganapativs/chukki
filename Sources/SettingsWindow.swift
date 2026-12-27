@@ -70,7 +70,7 @@ enum SettingsWindow {
         AppearancePane.lastCacheKey = ""
         AppearancePane.clearDrawGenerations()
         let active = Settings.shared.theme
-        if active.multiPlane || active.isPhotoWorld || active.isCustom {
+        if active.isCustom {
             Backgrounds.clearSwatchCache()
         } else {
             Backgrounds.clearCache()
@@ -262,7 +262,7 @@ struct AppearancePane: View {
         let atCustomCap = customCount >= CustomWallStore.maxCount
         let showingCustomTab = categoryFilter == .custom
         let showsUploadAction = showingCustomTab || categoryFilter == nil
-        let variantLabel = th.multiPlane ? Copy.Pref.variant : Copy.Pref.meshVariant
+        let variantLabel = Copy.Pref.meshVariant
 
         Form {
             Section {
@@ -1941,6 +1941,13 @@ struct GeneralPane: View {
                     Button(Copy.Pref.checkPermissions) {
                         haptic(.press)
                         (NSApp.delegate as? AppDelegate)?.checkPermissions()
+                    }
+                    Button {
+                        haptic(.press)
+                        SettingsWindow.window?.close()
+                        (NSApp.delegate as? AppDelegate)?.canvas?.openBrowserPicker()
+                    } label: {
+                        Label(Copy.BrowserPicker.title, systemImage: "globe")
                     }
                     Button {
                         haptic(.press)
