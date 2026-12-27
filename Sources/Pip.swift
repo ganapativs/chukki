@@ -142,10 +142,213 @@ func pipWindowFrame(_ id: CGWindowID) -> CGRect? {
     (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first.flatMap(wsFrame)
 }
 
+struct PipSourceCandidate {
+    let id: CGWindowID
+    let pid: pid_t?
+    let bundleID: String?
+    let media: Media
+    let videoAt: Double
+    let soundAt: Double
+    let used: Double
+}
+
+/// True when `tile` belongs to the same browser family as the floating PiP window, including web-app shims
+/// (`<browser>.app.*` / Safari `.WebApp.*`) whose PiP windows are spawned under the host browser's PID.
+func pipMatchesBrowserFamily(pipPid: pid_t?, pipBundleID: String?, tilePid: pid_t?, tileBundleID: String?) -> Bool {
+    if let pipPid, let tilePid, pipPid == tilePid { return true }
+    guard let pipBid = pipBundleID, !pipBid.isEmpty, let tileBid = tileBundleID, !tileBid.isEmpty else {
+        return false
+    }
+    let reg = BrowserRegistry.shared
+    let pipHost = reg.hostBrowser(of: pipBid) ?? pipBid
+    let tileHost = reg.hostBrowser(of: tileBid) ?? tileBid
+    if pipHost == tileHost { return true }
+    return tileBid.hasPrefix(pipHost + ".WebApp.") || pipBid.hasPrefix(tileHost + ".WebApp.")
+}
+
+/// Resolves the originating tile for a floating PiP across the browser's full family (regular windows and sibling
+/// PWAs), preferring active video/call/media signals over whichever unrelated window was clicked most recently.
+func resolvePipSource(
+    pipPid: pid_t?, pipBundleID: String?, candidates: [PipSourceCandidate],
+    activeID: CGWindowID?, nowPlayingID: CGWindowID?, videoHeldID: CGWindowID?,
+    playHeldIDs: Set<CGWindowID>, captureActiveFallback: Bool
+) -> (id: CGWindowID, confirmed: Bool)? {
+    let family = candidates.filter {
+        pipMatchesBrowserFamily(pipPid: pipPid, pipBundleID: pipBundleID, tilePid: $0.pid, tileBundleID: $0.bundleID)
+    }
+    guard !family.isEmpty else { return nil }
+    let isMediaCandidate: (PipSourceCandidate) -> Bool = { c in
+        c.media == .recording || c.media == .audio || c.videoAt > 0
+            || c.id == nowPlayingID || c.id == videoHeldID || playHeldIDs.contains(c.id)
+    }
+    // 1. User is actively inside/focused on a media/video tile in the same browser family when PiP opens.
+    if let activeID, let active = family.first(where: { $0.id == activeID }), isMediaCandidate(active) {
+        return (active.id, true)
+    }
+    // 2. Active call/recording tile (e.g. Google Meet Document PiP).
+    let recording = family.filter { $0.media == .recording }
+    if let best = recording.max(by: {
+        ($0.id == activeID ? 1 : 0, $0.soundAt, $0.used) < ($1.id == activeID ? 1 : 0, $1.soundAt, $1.used)
+    }) {
+        return (best.id, true)
+    }
+    // 3. Tile with detected video playback (ranks video above audio-only music tabs like Spotify).
+    let withVideo = family.filter { $0.videoAt > 0 }
+    if let best = withVideo.max(by: {
+        let aLive = ($0.media == .audio || $0.id == nowPlayingID) ? 1 : 0
+        let bLive = ($1.media == .audio || $1.id == nowPlayingID) ? 1 : 0
+        return (aLive, $0.id == activeID ? 1 : 0, $0.videoAt, $0.soundAt, $0.used)
+            < (bLive, $1.id == activeID ? 1 : 0, $1.videoAt, $1.soundAt, $1.used)
+    }) {
+        return (best.id, true)
+    }
+    // 4. Current Now Playing tile in this browser family.
+    if let nowPlayingID,
+        let np = family.first(where: { $0.id == nowPlayingID }),
+        np.media == .audio || playHeldIDs.contains(np.id)
+    {
+        return (np.id, true)
+    }
+    // 5. Any audible tile in this browser family.
+    let audible = family.filter { $0.media == .audio }
+    if let best = audible.max(by: {
+        ($0.id == activeID ? 1 : 0, $0.soundAt, $0.used) < ($1.id == activeID ? 1 : 0, $1.soundAt, $1.used)
+    }) {
+        return (best.id, true)
+    }
+    // 6. Recently paused video or held player in this browser family.
+    if let videoHeldID, let vh = family.first(where: { $0.id == videoHeldID }) {
+        return (vh.id, true)
+    }
+    let held = family.filter { playHeldIDs.contains($0.id) }
+    if let best = held.max(by: {
+        ($0.id == activeID ? 1 : 0, $0.soundAt, $0.used) < ($1.id == activeID ? 1 : 0, $1.soundAt, $1.used)
+    }) {
+        return (best.id, true)
+    }
+    // 7. At initial PiP spawn, a muted video popped out of the focused tile still identifies that tile.
+    if captureActiveFallback, let activeID, let active = family.first(where: { $0.id == activeID }) {
+        return (active.id, true)
+    }
+    // 8. Cold-start fallback when all family tiles are quiet: unconfirmed so later media detection can upgrade it.
+    if !captureActiveFallback, let recent = family.max(by: { $0.used < $1.used }) {
+        return (recent.id, false)
+    }
+    return nil
+}
+
+/// Recognizes native browser PiP "Back to tab" / "Return to tab" / "Exit Picture-in-Picture" button labels while
+/// rejecting Close, Hide, Minimize, and Mute controls.
+func isPipBackToTabLabel(_ raw: String?) -> Bool {
+    guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !s.isEmpty else { return false }
+    if s.contains("close") || s.contains("hide") || s.contains("minimize") || s.contains("mute") { return false }
+    return s.contains("back to tab")
+        || s.contains("return to tab")
+        || s.contains("exit picture-in-picture")
+        || s.contains("exit picture in picture")
+}
+
+/// Presses the browser's native "Back to tab" button in a floating PiP window (shallow BFS, skipping `AXWebArea`),
+/// returning true if the press succeeded so the browser switches to the exact originating tab and restores playback.
+func pressPipBackToTab(_ root: AXUIElement) -> Bool {
+    var queue = [root]
+    var idx = 0
+    let limit = 80
+    while idx < queue.count, idx < limit {
+        let el = queue[idx]
+        idx += 1
+        let vals = axValues(el, [kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute])
+        let role = vals[0] as? String
+        if role == "AXWebArea" { continue }
+        if role == (kAXButtonRole as String) {
+            if isPipBackToTabLabel(vals[1] as? String)
+                || isPipBackToTabLabel(vals[2] as? String)
+                || isPipBackToTabLabel(vals[3] as? String)
+            {
+                if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success { return true }
+            }
+            continue
+        }
+        let kids = axKids(el)
+        if !kids.isEmpty {
+            let room = limit - queue.count
+            if room > 0 { queue.append(contentsOf: kids.prefix(room)) }
+        }
+    }
+    return false
+}
+
 extension CanvasView {
     private func detachPipObserver(for tile: Tile) {
         guard let ax = tile.ax, let pid = tile.pid, let o = watchers[pid] else { return }
         axQueue.async { AXObserverRemoveNotification(o, ax, kAXUIElementDestroyedNotification as CFString) }
+    }
+
+    func clearPipSource() {
+        pipSourceID = nil
+        pipSourceConfirmed = false
+        pipSourceTab = nil
+        pipSourceTabTitle = nil
+    }
+
+    private func pipBundleID(for tile: Tile) -> String? {
+        tile.window?.owningApplication?.bundleIdentifier ?? tile.app?.bundleIdentifier
+    }
+
+    private func pipSourceCandidates() -> [PipSourceCandidate] {
+        tiles.values.compactMap { t in
+            guard t.window != nil, !t.closing else { return nil }
+            return PipSourceCandidate(
+                id: t.id, pid: t.pid, bundleID: pipBundleID(for: t),
+                media: t.media, videoAt: t.videoAt, soundAt: t.soundAt, used: t.used)
+        }
+    }
+
+    private func capturePipSource(for pipTile: Tile, initial: Bool) {
+        let activeID = (inside ?? focus)?.id
+        guard
+            let hit = resolvePipSource(
+                pipPid: pipTile.pid, pipBundleID: pipBundleID(for: pipTile),
+                candidates: pipSourceCandidates(),
+                activeID: activeID, nowPlayingID: nowPlayingTileID, videoHeldID: videoHeld,
+                playHeldIDs: playHeld, captureActiveFallback: initial),
+            hit.confirmed,
+            let host = tiles[hit.id]
+        else { return }
+        let changed = pipSourceID != host.id || !pipSourceConfirmed
+        pipSourceID = host.id
+        pipSourceConfirmed = true
+        if changed {
+            let fallbackTitle = host.song?.title ?? host.tabTitle ?? host.window?.title
+            pipSourceTabTitle = fallbackTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+            pipSourceTab = nil
+            capturePipSourceTab(for: host, pipID: pipTile.id)
+        }
+    }
+
+    private func capturePipSourceTab(for host: Tile, pipID: CGWindowID) {
+        guard let pid = host.pid else { return }
+        let hostID = host.id
+        let hostAX = host.ax
+        let hostBid = pipBundleID(for: host)
+        let hostTitle = host.tabTitle ?? host.window?.title ?? ""
+        let hintTitle = pipSourceTabTitle ?? ""
+        axQueue.async { [weak self] in
+            let tabs = BrowserRegistry.shared.tabs(
+                for: hostID, windowTitle: hostTitle, ax: hostAX, pid: pid, bundleID: hostBid)
+            guard !tabs.isEmpty else { return }
+            let picked =
+                tabs.first(where: { $0.audible && !hintTitle.isEmpty && titlesMatch($0.title, hintTitle) })
+                ?? tabs.first(where: \.audible)
+                ?? (!hintTitle.isEmpty ? tabs.first(where: { titlesMatch($0.title, hintTitle) }) : nil)
+                ?? tabs.first(where: \.active)
+            guard let picked else { return }
+            DispatchQueue.main.async {
+                guard let self, self.pip?.id == pipID, self.pipSourceID == hostID else { return }
+                self.pipSourceTab = picked
+                if !picked.title.isEmpty { self.pipSourceTabTitle = picked.title }
+            }
+        }
     }
 
     /// Each look at the windows (refresh), main thread: the small windows that show nowhere while you look at
@@ -159,6 +362,7 @@ extension CanvasView {
             pip = nil
             pipAt = nil
             pipStageFrame = nil
+            clearPipSource()
             mediaState.pipProbeGen &+= 1
             settled = false
             wake()
@@ -180,9 +384,11 @@ extension CanvasView {
             p.pipOnly = true
             p.region = onStage ? f.w.frame : nil
             p.staged = onStage
+            if !pipSourceConfirmed { capturePipSource(for: p, initial: false) }
             let sizeChanged = p.size != f.w.frame.size
             if sizeChanged || p.part != p.shown {
                 p.size = f.w.frame.size
+                if sizeChanged, mini?.tile === p { mini?.needsLayout = true }
                 if !outOfSight, !miniClosed.contains(p.id), mini?.tile === p {
                     p.setLOD(LOD(res: miniLOD(p).res, fps: min(effectiveMaxHz, 60)), fresh: p.part != p.shown)
                     settled = false
@@ -197,6 +403,7 @@ extension CanvasView {
             detachPipObserver(for: prev)
             prev.stop()
         }
+        clearPipSource()
         let t = Tile(id: f.w.windowID, window: f.w, size: f.w.frame.size, origin: .zero)
         t.ax = f.e
         var axPid: pid_t = 0
@@ -219,6 +426,7 @@ extension CanvasView {
         pip = t
         pipAt = nil
         pipStageFrame = f.w.frame
+        capturePipSource(for: t, initial: true)
         mediaState.pipProbeGen &+= 1
         parkPip()
         if let pid = resolvedPid, let o = watchers[pid] {
@@ -252,7 +460,9 @@ extension CanvasView {
                 DispatchQueue.main.async {
                     guard let self, !Tile.quitting, self.pip === t else { return }
                     self.pipStageFrame = landed
+                    let sizeChanged = t.size != landed.size
                     t.size = landed.size
+                    if sizeChanged, self.mini?.tile === t { self.mini?.needsLayout = true }
                     let onStage = isPipOnStage(landed, stage: self.stageBounds)
                     t.region = onStage ? landed : nil
                     t.staged = onStage
@@ -505,18 +715,98 @@ extension CanvasView {
     }
 
     func pipSourceTile() -> Tile? {
-        guard let pipPid = pip?.pid else { return nil }
-        let same = tiles.values.filter { $0.window != nil && !$0.closing && $0.pid == pipPid }
-        return same.first(where: { $0.media == .recording })
-            ?? same.first(where: { $0.media == .audio })
-            ?? same.max(by: { $0.used < $1.used })
+        guard let pipTile = pip else { return nil }
+        if let id = pipSourceID, let locked = tiles[id], locked.window != nil, !locked.closing, pipSourceConfirmed {
+            return locked
+        }
+        let activeID = (inside ?? focus)?.id
+        guard
+            let hit = resolvePipSource(
+                pipPid: pipTile.pid, pipBundleID: pipBundleID(for: pipTile),
+                candidates: pipSourceCandidates(),
+                activeID: activeID, nowPlayingID: nowPlayingTileID, videoHeldID: videoHeld,
+                playHeldIDs: playHeld, captureActiveFallback: false),
+            let resolved = tiles[hit.id]
+        else { return nil }
+        if hit.confirmed {
+            let changed = pipSourceID != resolved.id || !pipSourceConfirmed
+            pipSourceID = resolved.id
+            pipSourceConfirmed = true
+            if changed {
+                let fallbackTitle = resolved.song?.title ?? resolved.tabTitle ?? resolved.window?.title
+                pipSourceTabTitle = fallbackTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+                pipSourceTab = nil
+                capturePipSourceTab(for: resolved, pipID: pipTile.id)
+            }
+        }
+        return resolved
     }
 
     @objc func goPipSourceWindow() {
         guard let host = pipSourceTile() else { return }
+        let pipAx = pip?.ax
+        let pipPid = pip?.pid
+        let pipBid = pip.flatMap { pipBundleID(for: $0) }
+        let hostID = host.id
+        let hostAX = host.ax
+        let hostPid = host.pid
+        let hostBid = pipBundleID(for: host)
+        let hostTitle = host.tabTitle ?? host.window?.title ?? ""
+        let savedTab = pipSourceTab?.windowID == hostID ? pipSourceTab : nil
+        let savedTitle = pipSourceTabTitle ?? ""
+        let confirmed = pipSourceConfirmed
+        let familyPids = Set(
+            tiles.values.compactMap { t -> pid_t? in
+                guard t.window != nil, !t.closing,
+                    pipMatchesBrowserFamily(
+                        pipPid: pipPid, pipBundleID: pipBid, tilePid: t.pid, tileBundleID: pipBundleID(for: t))
+                else { return nil }
+                return t.pid
+            })
         leavePip()
         leaveTile()
         jump(to: host)
+        axQueue.async { [weak self] in
+            // Prefer the browser's native "Back to tab" PiP button so it switches to the exact originating tab and
+            // restores video playback into the tab; fall back to direct tab activation if unavailable.
+            let backedToTab = pipAx.map { pressPipBackToTab($0) } ?? false
+            if !backedToTab, let pid = hostPid {
+                var activated = false
+                if let savedTab {
+                    activated = BrowserRegistry.shared.activateTab(
+                        savedTab, ax: hostAX, pid: pid, bundleID: hostBid)
+                }
+                if !activated {
+                    let tabs = BrowserRegistry.shared.tabs(
+                        for: hostID, windowTitle: hostTitle, ax: hostAX, pid: pid, bundleID: hostBid)
+                    let target =
+                        tabs.first(where: { $0.audible && !savedTitle.isEmpty && titlesMatch($0.title, savedTitle) })
+                        ?? tabs.first(where: \.audible)
+                        ?? (!savedTitle.isEmpty ? tabs.first(where: { titlesMatch($0.title, savedTitle) }) : nil)
+                    if let target, !target.active {
+                        _ = BrowserRegistry.shared.activateTab(target, ax: hostAX, pid: pid, bundleID: hostBid)
+                    }
+                }
+            } else if backedToTab, !confirmed, !familyPids.isEmpty {
+                // Rare cold-start case where PiP opened before Chukki launched and all tiles were silent:
+                // if the browser's Back-to-tab raised a different window in this family, jump straight to it.
+                axQueue.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                    let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                    let focusedID: CGWindowID? = {
+                        if let frontPid, familyPids.contains(frontPid), let wid = chromeFocused(frontPid) {
+                            return wid
+                        }
+                        if let pipPid, let wid = chromeFocused(pipPid) { return wid }
+                        return nil
+                    }()
+                    guard let focusedID, focusedID != hostID else { return }
+                    DispatchQueue.main.async {
+                        guard let self, let actual = self.tiles[focusedID], !actual.closing else { return }
+                        self.jump(to: actual)
+                    }
+                }
+            }
+        }
     }
 
     /// A click at (u, v) of its picture, v from the top: the pointer goes to that point of the real window,

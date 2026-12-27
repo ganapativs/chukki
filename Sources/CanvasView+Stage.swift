@@ -3776,6 +3776,7 @@ extension CanvasView {
             pip = nil
             pipAt = nil
             pipStageFrame = nil
+            clearPipSource()
             mediaState.pipProbeGen &+= 1
             settled = false
             wake()

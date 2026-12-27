@@ -5730,5 +5730,114 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
         ok(
             "narrow tall PiP keeps picSize.width >= 130 and lidAway skips cleanupInterruptedPageFull resize loop",
             tallMinWidthOK && lidSkippedResize)
+
+        // (h) PiP source resolution matches sibling Chrome PWAs across PIDs, prefers video over audio-only music,
+        // ignores unrelated browsers, upgrades unconfirmed cold starts, and recognizes Back-to-tab labels cleanly.
+        let chromePID: pid_t = 5001
+        let ytPwaPID: pid_t = 5002
+        let spotifyPwaPID: pid_t = 5003
+        let safariPID: pid_t = 5004
+        let cChromeActive = PipSourceCandidate(
+            id: 475, pid: chromePID, bundleID: "com.google.Chrome", media: .quiet, videoAt: 0, soundAt: 0, used: 900)
+        let cSpotifyAudio = PipSourceCandidate(
+            id: 634, pid: spotifyPwaPID, bundleID: "com.google.Chrome.app.spotify", media: .audio, videoAt: 0,
+            soundAt: 850, used: 800)
+        let cYouTubePwa = PipSourceCandidate(
+            id: 9749, pid: ytPwaPID, bundleID: "com.google.Chrome.app.youtube", media: .audio, videoAt: 880,
+            soundAt: 870, used: 700)
+        let cSafariVideo = PipSourceCandidate(
+            id: 8800, pid: safariPID, bundleID: "com.apple.Safari", media: .audio, videoAt: 999, soundAt: 999,
+            used: 999)
+        let pwaMatch = resolvePipSource(
+            pipPid: chromePID, pipBundleID: "com.google.Chrome",
+            candidates: [cChromeActive, cSpotifyAudio, cYouTubePwa, cSafariVideo],
+            activeID: 475, nowPlayingID: 9749, videoHeldID: nil, playHeldIDs: [9749], captureActiveFallback: true)
+        let pausedVideoHeld = resolvePipSource(
+            pipPid: chromePID, pipBundleID: "com.google.Chrome",
+            candidates: [
+                cChromeActive,
+                PipSourceCandidate(
+                    id: 9749, pid: ytPwaPID, bundleID: "com.google.Chrome.app.youtube", media: .quiet, videoAt: 0,
+                    soundAt: 870, used: 700),
+            ],
+            activeID: 475, nowPlayingID: nil, videoHeldID: 9749, playHeldIDs: [9749], captureActiveFallback: false)
+        let mutedActiveSpawn = resolvePipSource(
+            pipPid: chromePID, pipBundleID: "com.google.Chrome",
+            candidates: [
+                cChromeActive,
+                PipSourceCandidate(
+                    id: 9749, pid: ytPwaPID, bundleID: "com.google.Chrome.app.youtube", media: .quiet, videoAt: 0,
+                    soundAt: 0, used: 500),
+            ],
+            activeID: 9749, nowPlayingID: nil, videoHeldID: nil, playHeldIDs: [], captureActiveFallback: true)
+        let coldUnconfirmed = resolvePipSource(
+            pipPid: chromePID, pipBundleID: "com.google.Chrome",
+            candidates: [cChromeActive, cSafariVideo],
+            activeID: nil, nowPlayingID: nil, videoHeldID: nil, playHeldIDs: [], captureActiveFallback: false)
+        let safariIsolated = !pipMatchesBrowserFamily(
+            pipPid: chromePID, pipBundleID: "com.google.Chrome", tilePid: safariPID, tileBundleID: "com.apple.Safari")
+        let labelsOK =
+            isPipBackToTabLabel("Back to tab") && isPipBackToTabLabel("Return to Tab")
+            && isPipBackToTabLabel("Exit Picture-in-Picture") && isPipBackToTabLabel("Exit picture in picture")
+            && !isPipBackToTabLabel("Close") && !isPipBackToTabLabel("Hide") && !isPipBackToTabLabel("Minimize")
+            && !isPipBackToTabLabel("Mute") && !isPipBackToTabLabel("")
+        ok(
+            "PiP source resolution matches sibling Chrome PWAs, prefers video over audio-only/active tiles, isolates browsers, and classifies Back-to-tab labels",
+            pwaMatch?.id == 9749 && pwaMatch?.confirmed == true
+                && pausedVideoHeld?.id == 9749 && pausedVideoHeld?.confirmed == true
+                && mutedActiveSpawn?.id == 9749 && mutedActiveSpawn?.confirmed == true
+                && coldUnconfirmed?.id == 475 && coldUnconfirmed?.confirmed == false
+                && safariIsolated && labelsOK)
+
+        // (i) PiP corner resize cues match scaled continuous border radius concentrically at 2 pt (no 16 pt cap),
+        // stay non-overlapping on compact 160x90 PiPs, and rebuild when tile.size changes.
+        func cornerMidGap(pic: CGRect, r: CGFloat) -> CGFloat {
+            let p = MiniPlayer.cornerCuePath(for: pic, dx: -1, dy: -1, radius: r)
+            var curves: [(p0: CGPoint, c1: CGPoint, c2: CGPoint, p3: CGPoint)] = []
+            var cur = CGPoint.zero
+            p.applyWithBlock { el in
+                let e = el.pointee
+                switch e.type {
+                case .moveToPoint: cur = e.points[0]
+                case .addLineToPoint: cur = e.points[0]
+                case .addCurveToPoint:
+                    curves.append((cur, e.points[0], e.points[1], e.points[2]))
+                    cur = e.points[2]
+                default: break
+                }
+            }
+            guard curves.count == 3 else { return 99 }
+            let c = curves[1]
+            let midX = 0.125 * c.p0.x + 0.375 * c.c1.x + 0.375 * c.c2.x + 0.125 * c.p3.x
+            let midY = 0.125 * c.p0.y + 0.375 * c.c1.y + 0.375 * c.c2.y + 0.125 * c.p3.y
+            let picMidX = pic.minX + 0.291508 * r
+            let picMidY = pic.minY + 0.291508 * r
+            return hypot(picMidX - midX, picMidY - midY)
+        }
+        let bigPic = CGRect(x: 6, y: 6, width: 806, height: 372)
+        let smallPic = CGRect(x: 6, y: 6, width: 160, height: 90)
+        let gapAt12 = cornerMidGap(pic: smallPic, r: 12)
+        let gapAt30 = cornerMidGap(pic: bigPic, r: 30.7)
+        let bigCueBox = MiniPlayer.cornerCuePath(for: bigPic, dx: -1, dy: -1, radius: 30.7).boundingBoxOfPath
+        let smallCueBox = MiniPlayer.cornerCuePath(for: smallPic, dx: -1, dy: -1, radius: 12).boundingBoxOfPath
+        let radPip = Tile(id: 9751, window: nil2(), size: CGSize(width: 479, height: 221), origin: .zero)
+        v.pip = radPip
+        let radMP = MiniPlayer(radPip, v)
+        radMP.frame = NSRect(x: 0, y: 0, width: 818, height: 408)
+        radMP.layoutSubtreeIfNeeded()
+        let rBefore = radMP.picture.cornerRadius
+        let boxBefore = radMP.cornerCues[0].path?.boundingBoxOfPath ?? .zero
+        radPip.size = CGSize(width: 806, height: 372)
+        radMP.needsLayout = true
+        radMP.layoutSubtreeIfNeeded()
+        let rAfter = radMP.picture.cornerRadius
+        let boxAfter = radMP.cornerCues[0].path?.boundingBoxOfPath ?? .zero
+        v.pip = nil
+        ok(
+            "PiP corner resize cues track scaled continuous cornerRadius at 2 pt concentric gap and rebuild on tile.size change",
+            abs(gapAt12 - 2.0) < 0.15 && abs(gapAt30 - 2.0) < 0.15
+                && bigCueBox.width > 45 && smallCueBox.width < smallPic.width * 0.48
+                && smallCueBox.height < smallPic.height * 0.48
+                && rBefore > 29 && rAfter < 20 && abs(boxBefore.width - boxAfter.width) > 10)
     }
 }

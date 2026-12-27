@@ -43,7 +43,8 @@ final class MiniPlayer: NSView {
     private var grab: (at: CGPoint, frame: CGRect, x: CGFloat, y: CGFloat, option: Bool)?, dragged = false,
         onPipBar = false,
         trail: [(t: Double, p: CGPoint)] = []  // x, y: the edge in the hand, -1, 0 or 1
-    private var lastPipShadowSize = CGSize.zero, lastShadowPicRect = CGRect.null, lastCornerPicRect = CGRect.null
+    private var lastPipShadowSize = CGSize.zero, lastShadowPicRect = CGRect.null, lastCornerPicRect = CGRect.null,
+        lastCornerRadius: CGFloat = -1
     var placed = CGRect.null  // where it belongs; a drag and its way back are the hand's
     var held: Bool { grab != nil }
     var pausedHere = false  // paused by its own button: it stays until you close it
@@ -381,13 +382,50 @@ final class MiniPlayer: NSView {
         }
     }
 
-    private func cornerCuePath(for pic: CGRect, dx: CGFloat, dy: CGFloat, radius r: CGFloat) -> CGPath {
+    /// Builds a corner resize bracket concentric with `picture`'s rounded border at `out = 2 pt` outside `pic`.
+    /// Tracks Apple's continuous corner curve (`CALayerCornerCurve.continuous`) at any radius without clamping to 16 pt,
+    /// falling back to a circular arc only on pill-shaped extremes where `1.5287 * rad` would reach half a side.
+    static func cornerCuePath(for pic: CGRect, dx: CGFloat, dy: CGFloat, radius r: CGFloat) -> CGPath {
         let out: CGFloat = 2
-        let rad = max(4, min(r + out, 16))
-        let arm: CGFloat = 10
+        let effR = max(0, min(r, min(pic.width, pic.height) * 0.5))
+        let outerW = pic.width + 2 * out
+        let outerH = pic.height + 2 * out
+        let minOuter = min(outerW, outerH)
+        let rad = max(4, min(effR + out, minOuter * 0.5))
         let xEdge = dx < 0 ? pic.minX - out : pic.maxX + out
         let yEdge = dy < 0 ? pic.minY - out : pic.maxY + out
+        let span = 1.528665 * rad
         let path = CGMutablePath()
+        if span <= minOuter * 0.46 {
+            let desiredArm = max(3, min(8, 11 - rad * 0.18))
+            let arm = min(desiredArm, max(0, minOuter * 0.46 - span))
+            func pt(_ alongX: CGFloat, _ alongY: CGFloat) -> CGPoint {
+                CGPoint(x: xEdge - dx * alongX, y: yEdge - dy * alongY)
+            }
+            if arm > 0.25 {
+                path.move(to: pt(0, span + arm))
+                path.addLine(to: pt(0, span))
+            } else {
+                path.move(to: pt(0, span))
+            }
+            path.addCurve(
+                to: pt(0.074911 * rad, 0.631494 * rad),
+                control1: pt(0, 1.088490 * rad),
+                control2: pt(0, 0.868407 * rad))
+            path.addCurve(
+                to: pt(0.631494 * rad, 0.074911 * rad),
+                control1: pt(0.169060 * rad, 0.372824 * rad),
+                control2: pt(0.372824 * rad, 0.169060 * rad))
+            path.addCurve(
+                to: pt(span, 0),
+                control1: pt(0.868407 * rad, 0),
+                control2: pt(1.088490 * rad, 0))
+            if arm > 0.25 {
+                path.addLine(to: pt(span + arm, 0))
+            }
+            return path
+        }
+        let arm = max(0, min(6, minOuter * 0.48 - rad))
         let start = CGPoint(x: xEdge, y: yEdge - dy * (rad + arm))
         let cornerPt = CGPoint(x: xEdge, y: yEdge)
         let end = CGPoint(x: xEdge - dx * (rad + arm), y: yEdge)
@@ -555,7 +593,8 @@ final class MiniPlayer: NSView {
         picture.frame = pic
         controls.frame = pic
         // a window has round corners of its own: past them it is black
-        let r = isPip ? 18 * pic.width / max(tile.size.width, 1) : MiniPlayer.radius
+        let rawR = isPip ? 18 * pic.width / max(tile.size.width, 1) : MiniPlayer.radius
+        let r = min(rawR, min(pic.width, pic.height) * 0.5)
         picture.cornerRadius = r
         let p = controls.subviews
         let top = pic.height - 36
@@ -564,10 +603,11 @@ final class MiniPlayer: NSView {
         p[1].setFrameOrigin(NSPoint(x: pic.width - 70, y: top))
         p[3].setFrameOrigin(NSPoint(x: ((pic.width - 44) / 2).rounded(), y: ((pic.height - 44) / 2).rounded()))
         syncPipBarLayout()
-        if pic != lastCornerPicRect {
+        if pic != lastCornerPicRect || abs(r - lastCornerRadius) > 0.05 {
             lastCornerPicRect = pic
+            lastCornerRadius = r
             for (i, dir) in cornerDirs.enumerated() {
-                let path = cornerCuePath(for: pic, dx: dir.dx, dy: dir.dy, radius: r)
+                let path = Self.cornerCuePath(for: pic, dx: dir.dx, dy: dir.dy, radius: r)
                 cornerCasings[i].path = path
                 cornerCues[i].path = path
             }
