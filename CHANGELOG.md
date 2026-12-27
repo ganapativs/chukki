@@ -1,5 +1,46 @@
 # Changelog
 
+## 1.11.0
+
+### Added
+
+- Park and wake workspaces: save groups of browser windows as named workspaces and bring them back when you need them
+- Quick Open bar and Paste Links (`Command-V` on the empty canvas): jump straight to tabs, windows, or pasted links without digging through menus
+- Tile Tab Drawer and cleanup: view, discard, and tidy tabs for any window from one panel, including Chrome tab discarding through the companion extension
+- Canvas Zones and auto-hide on screen share: group areas of your canvas with named zones that tuck away automatically when a tab shares your screen
+- Live Page Cutouts: crop a live region of any page into a floating card on your canvas
+- Watch for Changes: monitor a page region for visual updates and get notified when it changes
+- Live Wipe Compare and Option-hover Quick Peek: compare two split windows with a draggable wipe divider, or hold Option over a tile to peek at it quickly
+- Cross-browser switch in place: reopen the current page in another installed browser without losing your spot on the canvas
+- Linked Scroll and Reload for splits: scroll or reload both sides of a split together
+- Filter Lenses (`Control-Option-\`) and smart link opening: apply quick visual filters to the canvas and avoid opening duplicate tabs for the same link
+- Dismissible first-run help pill: shows quick links to Tour, Shortcuts, and the single-card Browser Picker once launch finishes, replacing the automatic full tour on first open
+- Full mouse and keyboard navigation across the canvas, overlays, menus, and VoiceOver controls without interfering with browser shortcuts or trackpad gestures
+
+### Changed
+
+- Lighter defaults for new installs: Equalizer, tab counts in the switcher, sound effects, ripple, and clock default to off; Focus backdrop defaults to Dim; the idle saver runs after 60 seconds
+- Removed the 4 bundled photo worlds and the Citadel 3D shader to cut app size and idle graphics work while keeping themes, custom backgrounds, finishes, and grids
+- Opening a new window (`Command-N`) works immediately across supported browsers, Switcher supports `Option-Return` to open in Split with stable sorting, and Split dividers show window names on hover
+- Close confirmation scales more cleanly across multi-tab windows and standalone apps
+- Layout snapshots survive restarts and display changes adapt live to screen resolution, scale, and refresh rate
+
+### Better
+
+- Zero idle compute when optional media, equalizer, clock, sound effects, and debug meter features are turned off
+- Throttled glass relayouts during Now Playing spring animations and eliminated several main-thread stalls across focus, scroll, and display wake
+- Focused and split windows hide overview focus borders and colored rings so reading stays clean
+
+### Fixed
+
+- YouTube cover images in the Now Playing bar stay centered and accurate, channel names and subscriber rows are no longer misread as track titles, and switching videos clears stale titles and artwork
+- Spotify Web Player no longer triggers false floating MiniPlayer popups or shifted Daily Mix cover crops
+- External link opens, web-app handoffs, Picture-in-Picture back-to-tab actions, web notifications, and Dock or Command-Tab switches now focus the right tile and tab
+- Eliminated unwanted pointer jumps across window transitions, overlays, and Picture-in-Picture interactions
+- Fixed a display-adaptation recursion crash and ensured deferred display updates re-run after returning from another Space
+- Fixed Page Cutout opening animations to scale from the card center instead of the corner
+- Paused browser windows keep their Now Playing card when the browser strips the audio suffix from the window title, and slow hidden sliders retry briefly before giving up
+
 ## 1.10.0
 
 ### Added
