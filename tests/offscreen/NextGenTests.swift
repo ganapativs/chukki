@@ -4007,6 +4007,158 @@ func renderNextGen() {
         pbAttrs.removeAll()
     }
 
+    // Context Drop & Live-Frame Vision OCR tests.
+    do {
+        let win = CanvasWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
+            styleMask: .borderless, backing: .buffered, defer: true)
+        win.isReleasedWhenClosed = false
+        let v = CanvasView(frame: win.contentLayoutRect)
+        v.wantsLayer = true
+        win.contentView = v
+        v.places = [CGRect(x: 0, y: 0, width: 1280, height: 800)]
+        let srcTile = v.add(
+            id: 7001, window: nil2(), size: CGSize(width: 480, height: 320),
+            centre: CGPoint(x: 340, y: 400), appearing: false)
+        let dstTile = v.add(
+            id: 7002, window: nil2(), size: CGSize(width: 480, height: 320),
+            centre: CGPoint(x: 940, y: 400), appearing: false)
+        srcTile.staged = true
+        dstTile.staged = true
+        v.tileNames["7001"] = "Docs [Alpha]"
+        v.tileNames["7002"] = "Assistant"
+        v.piles = []
+        v.cam = v.allView()!
+        v.apply()
+        let srcHome = srcTile.layer.position
+
+        let board = NSPasteboard(name: NSPasteboard.Name("app.chukki.test.contextdrop.\(getpid())"))
+        board.clearContents()
+        var pasteEvents: [(CGWindowID, ContextDropPayload)] = []
+        v.contextPasteSink = { target, payload in
+            pasteEvents.append((target.id, payload))
+        }
+        v.contextPayloadResolver = { tile, done in
+            done(.markdownLink(title: v.baseName(tile), url: "https://example.com/guide"))
+        }
+
+        // Option-drag from standalone source strip highlights target ring without moving source tile.
+        let srcViewRect = v.cam.toView(srcTile.layer.frame)
+        let dstViewRect = v.cam.toView(dstTile.layer.frame)
+        let dragStart = CGPoint(x: srcViewRect.midX, y: srcViewRect.maxY + 12)
+        let dropPoint = CGPoint(x: dstViewRect.midX, y: dstViewRect.midY)
+        v.beginContextDrag(from: srcTile, at: dragStart)
+        v.updateContextDrag(at: dropPoint)
+        let ringShown =
+            v.contextDropTarget === dstTile
+            && v.layer?.sublayers?.contains(where: { $0.name == "contextDropRing" }) == true
+        let sourceAnchored = srcTile.layer.position == srcHome
+        // Explicit release writes Markdown link to clipboard, focuses target, fires paste sink once, clears ring, shows pill.
+        let targetBefore = v.contextDropTile(at: dropPoint, excluding: srcTile)
+        v.cancelContextDrag()
+        let ringCleared =
+            v.contextDropTarget == nil && v.layer?.sublayers?.contains(where: { $0.name == "contextDropRing" }) != true
+        if let targetBefore {
+            v.sendTileContext(from: srcTile, to: targetBefore, pasteboard: board)
+        }
+        let linkPasted = board.string(forType: .string) == "[Docs Alpha](https://example.com/guide)"
+        let sinkFiredOnce = pasteEvents.count == 1 && pasteEvents.first?.0 == dstTile.id
+        let sentPillShown = v.contextSentPill != nil
+        ok(
+            "Context drop Option-drag shows/clears ring, keeps source in place, pastes Markdown link once, and shows Sent pill",
+            ringShown && sourceAnchored && ringCleared && linkPasted && sinkFiredOnce && sentPillShown)
+
+        // CaptureCardOverlay shows "Copy Text" for screenshots and omits it for video recordings.
+        let tmpShot = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("chukki-ctx-\(getpid()).png")
+        let shotArtifact = CaptureArtifact(
+            kind: .screenshot, filename: "shot.png", title: "Shot", pixelSize: CGSize(width: 400, height: 240),
+            thumbnail: nil, fileURL: tmpShot, isTemporary: true, bytes: 128, copiedToClipboard: false)
+        let recArtifact = CaptureArtifact(
+            kind: .recording, filename: "rec.mp4", title: "Rec", pixelSize: CGSize(width: 400, height: 240),
+            duration: 5, thumbnail: nil, fileURL: tmpShot, isTemporary: true, bytes: 256, copiedToClipboard: false)
+        let shotCard = CaptureCardOverlay(artifact: shotArtifact, needsFolderChoice: false, light: false)
+        let recCard = CaptureCardOverlay(artifact: recArtifact, needsFolderChoice: false, light: false)
+        func buttonTitles(in root: NSView) -> [String] {
+            var out: [String] = []
+            for sub in root.subviews {
+                if let b = sub as? NSButton { out.append(b.title) }
+                out.append(contentsOf: buttonTitles(in: sub))
+            }
+            return out
+        }
+        let shotButtons = buttonTitles(in: shotCard)
+        let recButtons = buttonTitles(in: recCard)
+        ok(
+            "CaptureCardOverlay includes Copy Text button on screenshots only",
+            shotButtons.contains(Copy.Context.copyText) && !recButtons.contains(Copy.Context.copyText))
+
+        // Real Vision VNRecognizeTextRequest OCR on a synthetic high-contrast image containing two lines of text.
+        func makeTextImage(lines: [String], size: CGSize = CGSize(width: 900, height: 280)) -> CGImage {
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let ctx = CGContext(
+                data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
+                space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.setFillColor(NSColor.white.cgColor)
+            ctx.fill(CGRect(origin: .zero, size: size))
+            let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = nsCtx
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 48, weight: .semibold),
+                .foregroundColor: NSColor.black,
+            ]
+            for (idx, line) in lines.enumerated() {
+                let y = size.height - CGFloat(idx + 1) * 92
+                (line as NSString).draw(at: NSPoint(x: 48, y: y), withAttributes: attrs)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            return ctx.makeImage()!
+        }
+
+        let ocrBoard = NSPasteboard(name: NSPasteboard.Name("app.chukki.test.ocr.\(getpid())"))
+        ocrBoard.clearContents()
+        let textImg = makeTextImage(lines: ["Hello Chukki", "OCR Works 2026"])
+        var ocrDone = false
+        var ocrResult: ContextDropOCRResult?
+        v.ocrImage(textImg, tile: srcTile, pasteboard: ocrBoard) { res in
+            ocrResult = res
+            ocrDone = true
+        }
+        let deadline = Date().addingTimeInterval(45)
+        while !ocrDone && Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        }
+        let recognized = ocrBoard.string(forType: .string) ?? ""
+        let lower = recognized.lowercased()
+        let boxesValid = (ocrResult?.boxes ?? []).allSatisfy {
+            $0.minX >= -0.01 && $0.minY >= -0.01 && $0.maxX <= 1.01 && $0.maxY <= 1.01
+        }
+        ok(
+            "Vision OCR recognizes synthetic image text and copies to clipboard without auto-paste (got: \(recognized))",
+            ocrDone && (ocrResult?.lineCount ?? 0) >= 2 && lower.contains("hello") && lower.contains("ocr")
+                && lower.contains("2026") && boxesValid && pasteEvents.count == 1)
+
+        // Blank solid image returns empty OCR result cleanly.
+        let blankImg = makeTextImage(lines: [])
+        var blankDone = false
+        var blankResult: ContextDropOCRResult?
+        ocrBoard.clearContents()
+        v.ocrImage(blankImg, pasteboard: ocrBoard) { res in
+            blankResult = res
+            blankDone = true
+        }
+        let blankDeadline = Date().addingTimeInterval(45)
+        while !blankDone && Date() < blankDeadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        }
+        ok(
+            "Vision OCR handles blank image with zero lines and untouched pasteboard",
+            blankDone && (blankResult?.lineCount ?? -1) == 0 && (ocrBoard.string(forType: .string) ?? "").isEmpty)
+
+        win.contentView = nil
+        win.close()
+    }
+
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)

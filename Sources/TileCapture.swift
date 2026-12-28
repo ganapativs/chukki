@@ -414,9 +414,10 @@ final class CaptureArtifact {
     }
 }
 
-/// Draggable preview thumbnail so captures can drop directly into Slack, GitHub, Linear, or Finder.
-private final class CaptureThumbView: NSImageView, NSDraggingSource {
+/// Draggable preview thumbnail so captures can drop directly onto another canvas window, Slack, GitHub, or Finder.
+final class CaptureThumbView: NSImageView, NSDraggingSource {
     var fileURLProvider: (() -> URL?)?
+    weak var artifact: CaptureArtifact?
 
     func draggingSession(
         _ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext
@@ -440,6 +441,7 @@ final class CaptureCardOverlay: NSView {
     let needsFolderChoice: Bool
     var onChooseFolder: ((URL, Bool) -> Void)?
     var onCopy: (() -> Void)?
+    var onCopyText: (() -> Void)?
     var onReveal: (() -> Void)?
     var onDiscard: (() -> Void)?
     var onDismiss: (() -> Void)?
@@ -502,6 +504,7 @@ final class CaptureCardOverlay: NSView {
         thumb.layer?.borderColor = border
         thumb.imageScaling = .scaleProportionallyUpOrDown
         thumb.image = artifact.thumbnail
+        thumb.artifact = artifact
         thumb.fileURLProvider = { [weak self] in self?.artifact.fileURL }
         thumb.toolTip = Copy.Capture.dragHint
         thumb.setAccessibilityLabel("\(artifact.title) preview")
@@ -552,32 +555,69 @@ final class CaptureCardOverlay: NSView {
         card.addSubview(statusLabel)
 
         let btnY: CGFloat = 10
-        let btnW: CGFloat = (width - 20 - 12) / 3
-        let copyBtn = makeActionButton(
-            title: artifact.kind == .recording ? Copy.Capture.copyFile : Copy.Capture.copy,
-            frame: NSRect(x: 10, y: btnY, width: btnW, height: 24),
-            primary: false, light: light
-        ) { [weak self] in
-            self?.onCopy?()
-            self?.setStatus(Copy.Capture.copied)
+        if artifact.kind == .screenshot {
+            let copyBtn = makeActionButton(
+                title: Copy.Capture.copy,
+                frame: NSRect(x: 10, y: btnY, width: 58, height: 24),
+                primary: false, light: light
+            ) { [weak self] in
+                self?.onCopy?()
+                self?.setStatus(Copy.Capture.copied)
+            }
+            let copyTextBtn = makeActionButton(
+                title: Copy.Context.copyText,
+                frame: NSRect(x: 74, y: btnY, width: 84, height: 24),
+                primary: false, light: light
+            ) { [weak self] in
+                self?.onCopyText?()
+            }
+            copyTextBtn.toolTip = Copy.tip(Copy.Context.copyText, "ocrWindow")
+            let revealBtn = makeActionButton(
+                title: Copy.Capture.reveal,
+                frame: NSRect(x: 164, y: btnY, width: 66, height: 24),
+                primary: false, light: light
+            ) { [weak self] in
+                self?.onReveal?()
+            }
+            let doneBtn = makeActionButton(
+                title: Copy.Capture.done,
+                frame: NSRect(x: 236, y: btnY, width: 58, height: 24),
+                primary: false, light: light
+            ) { [weak self] in
+                self?.onDismiss?()
+            }
+            card.addSubview(copyBtn)
+            card.addSubview(copyTextBtn)
+            card.addSubview(revealBtn)
+            card.addSubview(doneBtn)
+        } else {
+            let btnW: CGFloat = (width - 20 - 12) / 3
+            let copyBtn = makeActionButton(
+                title: Copy.Capture.copyFile,
+                frame: NSRect(x: 10, y: btnY, width: btnW, height: 24),
+                primary: false, light: light
+            ) { [weak self] in
+                self?.onCopy?()
+                self?.setStatus(Copy.Capture.copied)
+            }
+            let revealBtn = makeActionButton(
+                title: Copy.Capture.reveal,
+                frame: NSRect(x: 10 + btnW + 6, y: btnY, width: btnW, height: 24),
+                primary: false, light: light
+            ) { [weak self] in
+                self?.onReveal?()
+            }
+            let doneBtn = makeActionButton(
+                title: Copy.Capture.done,
+                frame: NSRect(x: 10 + (btnW + 6) * 2, y: btnY, width: btnW, height: 24),
+                primary: false, light: light
+            ) { [weak self] in
+                self?.onDismiss?()
+            }
+            card.addSubview(copyBtn)
+            card.addSubview(revealBtn)
+            card.addSubview(doneBtn)
         }
-        let revealBtn = makeActionButton(
-            title: Copy.Capture.reveal,
-            frame: NSRect(x: 10 + btnW + 6, y: btnY, width: btnW, height: 24),
-            primary: false, light: light
-        ) { [weak self] in
-            self?.onReveal?()
-        }
-        let doneBtn = makeActionButton(
-            title: Copy.Capture.done,
-            frame: NSRect(x: 10 + (btnW + 6) * 2, y: btnY, width: btnW, height: 24),
-            primary: false, light: light
-        ) { [weak self] in
-            self?.onDismiss?()
-        }
-        card.addSubview(copyBtn)
-        card.addSubview(revealBtn)
-        card.addSubview(doneBtn)
 
         // Optional attached Save Popover when no default save folder is configured yet.
         if needsFolderChoice {
@@ -1199,6 +1239,31 @@ extension CanvasView {
         let card = CaptureCardOverlay(artifact: artifact, needsFolderChoice: needsFolderChoice, light: light)
         card.onCopy = { [weak self] in
             self?.copyCaptureArtifactToPasteboard(artifact)
+        }
+        card.onCopyText = { [weak self, weak card] in
+            guard let self else { return }
+            captureQueue.async {
+                let cg: CGImage? =
+                    CGImageSourceCreateWithURL(artifact.fileURL as CFURL, nil)
+                    .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+                    ?? artifact.thumbnail?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                guard let cg else {
+                    DispatchQueue.main.async {
+                        self.showToast(Copy.Context.ocrFailed)
+                        card?.setStatus(Copy.Context.ocrFailed)
+                    }
+                    return
+                }
+                DispatchQueue.main.async {
+                    self.ocrImage(cg) { result in
+                        if let result, result.lineCount > 0 {
+                            card?.setStatus(Copy.Context.ocrCopied(result.lineCount))
+                        } else {
+                            card?.setStatus(Copy.Context.ocrEmpty)
+                        }
+                    }
+                }
+            }
         }
         card.onReveal = {
             NSWorkspace.shared.activateFileViewerSelecting([artifact.fileURL])

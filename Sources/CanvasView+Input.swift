@@ -17,6 +17,9 @@ extension CanvasView {
         if id == 48, window?.isOnActiveSpace == true {
             return toggleWindowRecording()
         }
+        if id == 49, window?.isOnActiveSpace == true {
+            return ocrWindowText()
+        }
         // Command-Q with the keyboard in a window showed a toast and quit nothing. You see one app, Chukki:
         // it quits, Chrome stays.
         if id == 55, let t = inside ?? focus {
@@ -151,13 +154,26 @@ extension CanvasView {
         dropAt = nil
         return draggingUpdated(s)
     }
-    override func draggingExited(_ s: NSDraggingInfo?) { dropAt = nil }
+    override func draggingExited(_ s: NSDraggingInfo?) {
+        dropAt = nil
+        clearContextDropRing()
+    }
     override func draggingEnded(_ s: NSDraggingInfo) {
         dropAt = nil
+        clearContextDropRing()
         if NSEvent.pressedMouseButtons == 0 { dropping = false }
     }
     override func draggingUpdated(_ s: NSDraggingInfo) -> NSDragOperation {
         let p = convert(s.draggingLocation, from: nil)
+        if let thumb = s.draggingSource as? CaptureThumbView, thumb.artifact != nil {
+            if let target = contextDropTile(at: p) {
+                showContextDropRing(on: target)
+                return .copy
+            }
+            clearContextDropRing()
+            return []
+        }
+        clearContextDropRing()
         let now = CACurrentMediaTime()
         guard s.draggingSource == nil, inside == nil, modal == nil, newWindowPopover == nil,
             bounds.insetBy(dx: 8, dy: 8).contains(p),
@@ -183,6 +199,16 @@ extension CanvasView {
         goIn(t, u: (p.x - r.minX) / r.width, v: (r.maxY - p.y) / r.height, click: false, fly: false)
         dropping = inside === t
         return []
+    }
+    override func performDragOperation(_ s: NSDraggingInfo) -> Bool {
+        defer { clearContextDropRing() }
+        guard let thumb = s.draggingSource as? CaptureThumbView, let artifact = thumb.artifact else {
+            return false
+        }
+        let p = convert(s.draggingLocation, from: nil)
+        guard let target = contextDropTile(at: p) else { return false }
+        sendCaptureCardContext(artifact: artifact, to: target)
+        return true
     }
 
     func tile(at viewPoint: CGPoint) -> Tile? {
@@ -527,6 +553,18 @@ extension CanvasView {
             pressRecBadge(bt, false)
             recBadgePressedTile = nil
         }
+        if isContextDragging {
+            dragged = true
+            updateContextDrag(at: convert(p, from: nil))
+            return
+        }
+        // Option-dragging a standalone tile strip sends its link/context without moving windows on the canvas.
+        // Pile strips keep their existing Option-drag tear-off gesture.
+        if !dragged, !onMap, let t = dragTile, onHeader, e.modifierFlags.contains(.option), pile(t) == nil {
+            dragged = true
+            beginContextDrag(from: t, at: convert(p, from: nil))
+            return
+        }
         if !onMap, lockedDrag(p) { return }  // Lock.swift: a locked part keeps the press
         if resizing != nil {
             dragged = true
@@ -573,6 +611,7 @@ extension CanvasView {
     /// second.
     /// Single cleanup path for any active pointer press (drag, resize, selection box, map, opener, or locked hold).
     func clearActivePress() {
+        cancelContextDrag()
         _ = lockedUp()
         if let ph = markDown {
             markDown = nil
@@ -661,6 +700,12 @@ extension CanvasView {
         if let bt = recBadgePressedTile {
             pressRecBadge(bt, false)
             recBadgePressedTile = nil
+        }
+        if isContextDragging {
+            endContextDrag(at: convert(e.locationInWindow, from: nil))
+            settled = false
+            updateLOD()
+            return
         }
         guard !dragged else {
             // the grid catches it if no guide did; it rests on whole points
