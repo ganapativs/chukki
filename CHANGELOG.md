@@ -46,6 +46,7 @@
 - Fixed Page Cutout opening animations to scale from the card center instead of the corner
 - Paused browser windows keep their Now Playing card when the browser strips the audio suffix from the window title, and slow hidden sliders retry briefly before giving up
 - Intro Floating PiP card stays clamped and clipped inside its sample box instead of dragging out or passing behind the equalizer card
+- Windows recover cleanly when opening the Mac lid behind the lock screen instead of staying blurry on focus or reporting "still opening"
 - Pinch-to-fill works reliably under the pointer when a window fills most of the viewport height or area, matching the interactive tour
 - Selecting the Tabs filter in Go to Window loads open browser tabs on demand even when background tab indexing is turned off
 
