@@ -105,6 +105,72 @@ final class ExtensionBridge: ObservableObject {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Google/Chrome/NativeMessagingHosts/app.chukki.bridge.json")
     }()
+    /// Copy of the bundled MV3 extension kept outside the `.app` package so Chrome's Load Unpacked picker can select it.
+    static let stagedExtensionURL: URL = {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Chukki/extension", isDirectory: true)
+    }()
+
+    static func bundledExtensionURL() -> URL {
+        Bundle.main.resourceURL?.appendingPathComponent("extension", isDirectory: true)
+            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath + "/extension", isDirectory: true)
+    }
+
+    /// Mirrors the bundled MV3 extension files outside the opaque `.app` bundle and ensures the native host is executable.
+    @discardableResult
+    static func prepareExtensionFolder(
+        from source: URL = bundledExtensionURL(), to destination: URL = stagedExtensionURL
+    ) -> URL {
+        let fm = FileManager.default
+        let sourceManifest = source.appendingPathComponent("manifest.json")
+        guard fm.fileExists(atPath: sourceManifest.path) else { return source }
+        let files = ["manifest.json", "background.js", "README.md", "host/chukki-bridge-host.py"]
+        do {
+            try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+            try fm.createDirectory(
+                at: destination.appendingPathComponent("host", isDirectory: true), withIntermediateDirectories: true)
+            for rel in files {
+                let src = source.appendingPathComponent(rel)
+                let dst = destination.appendingPathComponent(rel)
+                guard fm.fileExists(atPath: src.path) else { continue }
+                if fm.fileExists(atPath: dst.path) { try fm.removeItem(at: dst) }
+                try fm.copyItem(at: src, to: dst)
+            }
+            let host = destination.appendingPathComponent("host/chukki-bridge-host.py")
+            if fm.fileExists(atPath: host.path) {
+                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: host.path)
+            }
+            return destination
+        } catch {
+            return source
+        }
+    }
+
+    /// Brings Finder to the front cooperatively so reveals/opens leave a Full Screen canvas Space reliably.
+    static func revealInFinder(_ url: URL, select: Bool = true) {
+        let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
+        if let finder { NSApp.yieldActivation(to: finder) }
+        if select {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+            finder?.activate(options: .activateAllWindows)
+        } else if let finderApp = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder") {
+            let cfg = NSWorkspace.OpenConfiguration()
+            cfg.activates = true
+            NSWorkspace.shared.open([url], withApplicationAt: finderApp, configuration: cfg)
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+        // When Finder had zero windows open, it may create one a moment later without switching off a Full Screen Space.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            guard NSApp.isActive,
+                let activeFinder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder")
+                    .first,
+                !activeFinder.isActive
+            else { return }
+            NSApp.yieldActivation(to: activeFinder)
+            activeFinder.activate(options: .activateAllWindows)
+        }
+    }
 
     @Published private(set) var isRunning = false
     @Published private(set) var isConnected = false
@@ -618,10 +684,12 @@ final class ExtensionBridge: ObservableObject {
                     domain: "app.chukki.bridge", code: 1,
                     userInfo: [NSLocalizedDescriptionKey: "Provide your loaded Chrome extension ID origin."]))
         }
-        let host =
-            hostScriptPath
-            ?? Bundle.main.resourceURL?.appendingPathComponent("extension/host/chukki-bridge-host.py").path
-            ?? FileManager.default.currentDirectoryPath + "/extension/host/chukki-bridge-host.py"
+        let host: String = {
+            if let hostScriptPath { return hostScriptPath }
+            let staged = prepareExtensionFolder().appendingPathComponent("host/chukki-bridge-host.py")
+            if FileManager.default.fileExists(atPath: staged.path) { return staged.path }
+            return bundledExtensionURL().appendingPathComponent("host/chukki-bridge-host.py").path
+        }()
         let manifest: [String: Any] = [
             "name": "app.chukki.bridge",
             "description": "Chukki optional native messaging bridge",

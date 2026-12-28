@@ -3227,10 +3227,8 @@ struct CanvasPane: View {
                 Spacer(minLength: 6)
                 Button(Copy.Pref.extReveal) {
                     haptic(.press)
-                    let url =
-                        Bundle.main.resourceURL?.appendingPathComponent("extension")
-                        ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath + "/extension")
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                    let url = ExtensionBridge.prepareExtensionFolder()
+                    ExtensionBridge.revealInFinder(url, select: true)
                 }
                 .controlSize(.small)
             }
@@ -3286,7 +3284,8 @@ struct CanvasPane: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: 8) {
-                    TextField("32-character Extension ID (a to p)", text: $bridgeExtID)
+                    TextField("", text: $bridgeExtID, prompt: Text("32-character Extension ID (a to p)"))
+                        .labelsHidden()
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 11.5, design: .monospaced))
                         .frame(maxWidth: 300)
@@ -3895,7 +3894,7 @@ struct GeneralPane: View {
                 if s.bool(.debugMode) {
                     Button(Copy.Pref.debugShow) {
                         haptic(.press)
-                        NSWorkspace.shared.open(Perf.shared.dir)
+                        ExtensionBridge.revealInFinder(Perf.shared.dir, select: false)
                     }
                 }
             }

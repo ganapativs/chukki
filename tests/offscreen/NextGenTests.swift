@@ -181,6 +181,38 @@ func renderNextGen() {
         at: hostManifestURL, hostScriptPath: "/tmp/chukki-bridge-host.py",
         allowedOrigins: ["chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/"])
     ok("installNativeHostManifest writes valid JSON manifest", (try? manifestResult.get()) != nil)
+    do {
+        ok(
+            "ExtensionBridge stages extension folder outside .app bundle",
+            !ExtensionBridge.stagedExtensionURL.path.contains(".app/"))
+        let srcExt = tmpDir.appendingPathComponent("src-ext", isDirectory: true)
+        let dstExt = tmpDir.appendingPathComponent("dst-ext", isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: srcExt.appendingPathComponent("host", isDirectory: true), withIntermediateDirectories: true)
+        for (rel, body) in [
+            ("manifest.json", "{\"version\":\"1\"}"),
+            ("background.js", "// v1"),
+            ("README.md", "# v1"),
+            ("host/chukki-bridge-host.py", "#!/usr/bin/env python3\n# v1\n"),
+        ] {
+            try? body.data(using: .utf8)?.write(to: srcExt.appendingPathComponent(rel))
+        }
+        _ = ExtensionBridge.prepareExtensionFolder(from: srcExt, to: dstExt)
+        // Update source and verify re-staging overwrites existing files cleanly.
+        try? "// v2".data(using: .utf8)?.write(to: srcExt.appendingPathComponent("background.js"))
+        let staged = ExtensionBridge.prepareExtensionFolder(from: srcExt, to: dstExt)
+        let allCopied = ["manifest.json", "background.js", "README.md", "host/chukki-bridge-host.py"].allSatisfy {
+            FileManager.default.fileExists(atPath: staged.appendingPathComponent($0).path)
+        }
+        let updated =
+            (try? String(contentsOf: staged.appendingPathComponent("background.js"), encoding: .utf8)) == "// v2"
+        let hostAttrs = try? FileManager.default.attributesOfItem(
+            atPath: staged.appendingPathComponent("host/chukki-bridge-host.py").path)
+        let perms = (hostAttrs?[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        ok(
+            "prepareExtensionFolder mirrors extension files, overwrites updates, and sets host executable bit",
+            staged == dstExt && allCopied && updated && (perms & 0o100) != 0)
+    }
     bridge.stop()
     ok("ExtensionBridge cleans up socket on stop", !FileManager.default.fileExists(atPath: sockURL.path))
     ok("ExtensionBridge removes token file on stop", !FileManager.default.fileExists(atPath: bridge.tokenURL.path))

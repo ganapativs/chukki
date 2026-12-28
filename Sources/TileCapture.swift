@@ -1261,7 +1261,7 @@ extension CanvasView {
             }
         }
         card.onReveal = {
-            NSWorkspace.shared.activateFileViewerSelecting([artifact.fileURL])
+            ExtensionBridge.revealInFinder(artifact.fileURL, select: true)
         }
         card.onDiscard = { [weak self] in
             if artifact.isTemporary { try? FileManager.default.removeItem(at: artifact.fileURL) }
