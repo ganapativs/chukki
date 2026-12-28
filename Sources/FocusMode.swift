@@ -393,13 +393,20 @@ extension CanvasView {
     /// A pinch that ends near 100% with one window under the pointer (or center) filling most of the view: it
     /// goes into that window, as a click on its title does.
     func catchPinch(_ c: Camera, at p: CGPoint? = nil) -> Bool {
-        let hit = p.flatMap { tile(at: $0) } ?? tile(at: CGPoint(x: bounds.midX, y: bounds.midY))
+        func tileAt(_ pt: CGPoint) -> Tile? {
+            let w = c.toWorld(pt)
+            let vis = stacked.filter { !isHiddenCard($0) }
+            return frontmost(w, vis.map(\.layer.frame)).map { vis[$0] }
+        }
+        let hit = p.flatMap(tileAt) ?? tileAt(CGPoint(x: bounds.midX, y: bounds.midY))
         guard let t = hit, c.scale * t.zoom >= 0.85, t.staged, t.paused == nil else { return false }
-        let s = c.toView(t.layer.frame).intersection(bounds)
-        guard !s.isNull, bounds.width > 0, bounds.height > 0 else { return false }
+        let fullFrame = c.toView(t.layer.frame)
+        let s = fullFrame.intersection(bounds)
+        guard !s.isNull, bounds.width > 0, bounds.height > 0, fullFrame.width > 0 else { return false }
         let areaShare = (s.width * s.height) / (bounds.width * bounds.height)
         let heightShare = s.height / bounds.height
-        guard areaShare >= 0.55 || heightShare >= 0.80 else { return false }
+        let widthVisible = s.width / fullFrame.width
+        guard areaShare >= 0.55 || (heightShare >= 0.80 && widthVisible >= 0.50) else { return false }
         log("pinch: into window \(t.id)")
         jump(to: t)
         return true

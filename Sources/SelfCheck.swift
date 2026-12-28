@@ -2245,6 +2245,30 @@
                 && pauseKeepTile.song == nil,
             "invalidateStaleMediaForTitleChange clears art, artOf, soundOf, and song on Video A -> Video B")
 
+        // ExtensionIDValidation strictly accepts 32 ASCII lowercase a-p scalars only.
+        let validID = String(repeating: "b", count: 32)
+        assert(ExtensionIDValidation.check("") == .empty)
+        assert(ExtensionIDValidation.check("chrome-extension://\(validID)/") == .valid(id: validID))
+        assert(
+            {
+                if case .invalid = ExtensionIDValidation.check(String(repeating: "a", count: 32)) { return true }
+                return false
+            }(), "placeholder all-a ID rejected")
+        assert(
+            {
+                if case .invalid = ExtensionIDValidation.check(String(repeating: "b", count: 31) + "\u{200B}") {
+                    return true
+                }
+                return false
+            }(), "zero-width space rejected")
+        assert(
+            {
+                if case .invalid = ExtensionIDValidation.check("b\u{0301}" + String(repeating: "b", count: 30)) {
+                    return true
+                }
+                return false
+            }(), "combining mark rejected")
+
         // PlayBar 120 Hz glass shaping throttle emits <= 60 updates/s and always flushes on settle.
         var accum = 0.0
         var shapes = 0

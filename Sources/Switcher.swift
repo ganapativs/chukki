@@ -682,6 +682,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
     var windowItems: [SwitcherItem] = []
     var tabItems: [SwitcherItem] = []
     private(set) var isLoadingTabs = false
+    private(set) var hasLoadedTabs = false
     var byID: [CGWindowID: (name: String, detail: String)] = [:]
     var scope: SwitcherScope
     var shownItems: [SwitcherItem] = []
@@ -827,7 +828,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         guard scope != next else { return }
         scope = next
         scopePill.update(next, animated: true)
-        if next == .tabs && tabItems.isEmpty {
+        if next == .tabs && tabItems.isEmpty && !hasLoadedTabs {
             loadTabs(force: true)
         }
         filter()
@@ -895,9 +896,11 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             }
         guard !targets.isEmpty else {
             isLoadingTabs = false
+            hasLoadedTabs = true
             return
         }
         isLoadingTabs = true
+        hasLoadedTabs = true
         axQueue.async { [weak self] in
             var collected:
                 [(id: CGWindowID, tab: BrowserTab, winName: String, detail: String, text: String, used: Double)] = []

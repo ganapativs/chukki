@@ -34,8 +34,7 @@ enum OnboardingChapter: Int, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .fourDots: Copy.Tour.ch1Body
-        case .fly:
-            "Click a title bar, tap four fingers, or press Option-Tab to zoom in. Clicks inside a tile interact directly unless \"Click inside a window to focus it\" is on."
+        case .fly: Copy.Tour.ch2Body
         case .stackSplit: Copy.Tour.ch3Body
         case .tabsMusic: Copy.Tour.ch4Body
         case .tuned: Copy.Tour.ch5Body
@@ -212,7 +211,9 @@ extension CanvasView {
     func openOnboarding(chapter: OnboardingChapter = .fourDots) {
         SoundFX.warm()
         if AppearancePane.cache.isEmpty {
-            let warm = ["Graphite", "Blueprint", "Dusk", "Ember", "Tide", "Dawn"].compactMap { Theme.find($0) }
+            let warm = ["Chukki", "Graphite", "Blueprint", "Dusk", "Ember", "Tide", "Dawn"].compactMap {
+                Theme.find($0)
+            }
             AppearancePane.draw(
                 warm.isEmpty ? Array(Theme.all.filter { !$0.isDesktop }.prefix(6)) : warm)
         }
@@ -1385,9 +1386,6 @@ private struct TabsAndMusicStageView: View {
                                         top: abs(to.height) > 30 ? to.height < 0 : pipCorner == 0 || pipCorner == 3)
                                 }
                         )
-                        .onChange(of: pipCorner) { _, _ in
-                            if pipDrag != .zero { pipDrag = .zero }
-                        }
                         .onDisappear { pipDrag = .zero }
                         .onTapGesture { nextCorner() }
                         .accessibilityElement(children: .ignore)
@@ -1398,7 +1396,6 @@ private struct TabsAndMusicStageView: View {
                     .frame(width: geo.size.width, height: geo.size.height)
                     .coordinateSpace(name: "pipStage")
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .clipped()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .zIndex(1)
@@ -1534,7 +1531,7 @@ private struct TunedForMacStageView: View {
     @State private var swatches: [String: NSImage] = AppearancePane.cache
 
     private var samplerThemes: [Theme] {
-        let preferred = ["Graphite", "Blueprint", "Dusk", "Ember", "Tide", "Dawn"]
+        let preferred = ["Chukki", "Graphite", "Blueprint", "Dusk", "Ember", "Tide"]
         var picked = preferred.compactMap { name in Theme.all.first { $0.name == name } }
         for t in Theme.all where picked.count < 6 && !picked.contains(where: { $0.name == t.name }) {
             picked.append(t)
@@ -1770,12 +1767,12 @@ private struct MiniStageWindow: View {
             .padding(.vertical, 5)
             .background(Color.primary.opacity(0.05))
             .contentShape(Rectangle())
-            .onTapGesture { onTitleTap?() }
+            .modifier(OptionalTapGesture(action: onTitleTap))
 
             MiniWindowBody(accent: accent, lines: 3)
                 .padding(8)
                 .contentShape(Rectangle())
-                .onTapGesture { onBodyTap?() }
+                .modifier(OptionalTapGesture(action: onBodyTap))
         }
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -1788,6 +1785,18 @@ private struct MiniStageWindow: View {
                     lineWidth: focused ? 1.5 : Tokens.hairline)
         )
         .shadow(color: .black.opacity(light ? 0.12 : 0.34), radius: 8, x: 0, y: 4)
+    }
+}
+
+/// Only installs `.onTapGesture` when a handler is provided so nested tour cards pass taps through to their parent.
+private struct OptionalTapGesture: ViewModifier {
+    let action: (() -> Void)?
+    func body(content: Content) -> some View {
+        if let action {
+            content.onTapGesture(perform: action)
+        } else {
+            content
+        }
     }
 }
 

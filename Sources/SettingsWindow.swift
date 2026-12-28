@@ -171,7 +171,7 @@ struct SettingsHelpButton: View {
                     isPresented || isHovered || isFocused
                         ? Color.primary.opacity(0.88) : Color.secondary.opacity(0.62)
                 )
-                .frame(width: 17, height: 17)
+                .frame(width: 20, height: 20)
                 .contentShape(Circle())
                 .scaleEffect(isPresented && !calm ? 0.94 : 1.0)
                 .animation(calm ? nil : .easeOut(duration: Tokens.press), value: isPresented)
@@ -191,6 +191,12 @@ struct SettingsHelpButton: View {
                 isHovered = over
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            if (note.object as? NSWindow) === SettingsWindow.window { isHovered = false }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            isHovered = false
+        }
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(title)
@@ -205,7 +211,7 @@ struct SettingsHelpButton: View {
             .padding(14)
             .frame(width: 280, alignment: .leading)
         }
-        .help(title)
+        .help("About \(title)")
         .accessibilityLabel("Help: \(title)")
         .accessibilityHint("Shows an explanation for \(title).")
     }
@@ -243,12 +249,14 @@ struct SettingsToggleRow: View {
     var noteColor: Color? = nil
     var helpBody: String? = nil
     let isOn: Binding<Bool>
+    var isDisabled: Bool = false
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .center, spacing: 4) {
                     Text(title)
+                        .foregroundStyle(isDisabled ? .secondary : .primary)
                     if let helpBody {
                         SettingsHelpButton(title: title, body: helpBody)
                     }
@@ -264,8 +272,8 @@ struct SettingsToggleRow: View {
             Toggle("", isOn: isOn)
                 .toggleStyle(.switch)
                 .labelsHidden()
+                .disabled(isDisabled)
                 .accessibilityLabel(title)
-                .accessibilityValue(isOn.wrappedValue ? "On" : "Off")
         }
     }
 }
@@ -291,17 +299,17 @@ enum ExtensionIDValidation {
     static func check(_ raw: String) -> Status {
         let id = normalize(raw)
         if id.isEmpty { return .empty }
-        if id.contains(where: { $0.isWhitespace }) {
+        if id.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) }) {
             return .invalid("Remove spaces from the Extension ID.")
         }
-        if id.contains(where: { ("A"..."Z").contains($0) }) {
-            return .invalid("Use lowercase letters a\u{2013}p only (no uppercase letters).")
+        if id.unicodeScalars.contains(where: { $0.value >= 0x41 && $0.value <= 0x5A }) {
+            return .invalid("Use lowercase letters a to p only (no uppercase letters).")
         }
-        if id.contains(where: { !("a"..."p").contains($0) }) {
-            return .invalid("Extension IDs contain only lowercase letters a\u{2013}p.")
+        if id.unicodeScalars.contains(where: { $0.value < 0x61 || $0.value > 0x70 }) {
+            return .invalid("Extension IDs contain only lowercase letters a to p.")
         }
-        if id.count != 32 {
-            return .invalid("Must be exactly 32 characters (currently \(id.count)).")
+        if id.unicodeScalars.count != 32 {
+            return .invalid("Must be exactly 32 characters (currently \(id.unicodeScalars.count)).")
         }
         if id == placeholder {
             return .invalid("Replace the placeholder ID with your unpacked extension ID from Chrome.")
@@ -812,9 +820,9 @@ struct AppearancePane: View {
                     title: Copy.Pref.depth,
                     note: calm ? Copy.Pref.depthCalm : Copy.Pref.depthNote,
                     helpBody: Copy.Pref.depthHelp,
-                    isOn: calm ? .constant(false) : s.on(.depth)
+                    isOn: calm ? .constant(false) : s.on(.depth),
+                    isDisabled: calm
                 )
-                .disabled(calm)
 
                 if th.supportsRipple {
                     SettingsToggleRow(
@@ -823,9 +831,9 @@ struct AppearancePane: View {
                             ? Copy.Pref.depthCalm
                             : (s.gridStyle == .off ? Copy.Pref.rippleNone : Copy.Pref.rippleNote),
                         helpBody: Copy.Pref.rippleHelp,
-                        isOn: noRipple ? .constant(false) : s.on(.ripple)
+                        isOn: noRipple ? .constant(false) : s.on(.ripple),
+                        isDisabled: noRipple
                     )
-                    .disabled(noRipple)
                 }
             }
         }
@@ -1965,7 +1973,7 @@ struct CanvasPane: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: 8) {
-                    TextField("32-character Extension ID (a\u{2013}p)", text: $bridgeExtID)
+                    TextField("32-character Extension ID (a to p)", text: $bridgeExtID)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 11.5, design: .monospaced))
                         .frame(maxWidth: 300)

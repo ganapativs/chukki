@@ -15,6 +15,8 @@
 - Linked Scroll and Reload for splits: scroll or reload both sides of a split together
 - Filter Lenses (`Control-Option-\`) and smart link opening: apply quick visual filters to the canvas and avoid opening duplicate tabs for the same link
 - Dismissible first-run help pill: shows quick links to Tour, Shortcuts, and the single-card Browser Picker once launch finishes, replacing the automatic full tour on first open
+- New icon-matched default theme (`Chukki`): deep night-plum studio backdrop with a warm raspberry crown, cool seafoam-mint corner glow, and crisp mint dot grid matching the app icon (8 variants, 3 editable colour wells, 0% idle CPU/GPU)
+- Help popovers across all 5 Settings panes: click any `?` icon for plain-English explanations, memory guidance, dynamic shortcut hints, and a guided 3-step optional Chrome extension setup
 - Full mouse and keyboard navigation across the canvas, overlays, menus, and VoiceOver controls without interfering with browser shortcuts or trackpad gestures
 
 ### Changed
@@ -40,6 +42,9 @@
 - Fixed a display-adaptation recursion crash and ensured deferred display updates re-run after returning from another Space
 - Fixed Page Cutout opening animations to scale from the card center instead of the corner
 - Paused browser windows keep their Now Playing card when the browser strips the audio suffix from the window title, and slow hidden sliders retry briefly before giving up
+- Intro Floating PiP card stays clamped and clipped inside its sample box instead of dragging out or passing behind the equalizer card
+- Pinch-to-fill works reliably under the pointer when a window fills most of the viewport height or area, matching the interactive tour
+- Selecting the Tabs filter in Go to Window loads open browser tabs on demand even when background tab indexing is turned off
 
 ## 1.10.0
 

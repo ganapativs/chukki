@@ -371,7 +371,7 @@ enum Copy {
                 "Chukki means four dots. Four fingertips on your trackpad gather every browser onto one canvas."
         static let ch2Title = "Four fingers to fly.",
             ch2Body =
-                "Tap with four fingers or press Option-Tab to fly between the whole desk and one window."
+                "Click a title bar, tap four fingers, or press Option-Tab to zoom in. Clicks inside a window interact directly unless \"Click inside a window to focus it\" is on."
         static let ch3Title = "Stack, split, and snap.",
             ch3Body =
                 "Drag one window onto another to stack, split or swap them, or fan a stack open in place. The shortcuts work here too."
@@ -543,7 +543,7 @@ enum Copy {
             video = "Float playing video in corner",
             videoNote = "Shows a small corner player when you pan away from a playing video.",
             videoHelp =
-                "When a browser video is playing off-screen on the canvas, Chukki floats a compact preview in the corner. Drag it to any corner, pinch to resize, or press \u{2303}\u{2325}C to toggle it.",
+                "When a browser video is playing off-screen on the canvas, Chukki floats a compact preview in the corner. Drag it to any corner, pinch to resize, or press \(Copy.cap(Copy.key("miniVideo"))) to toggle it.",
             newWith = "Profile for new windows", askEachTime = "Ask each time",
             newWithNote = "Choose a default browser profile, or pick each time you open a window.",
             confirmCloseMultiTab = "Confirm before closing windows with multiple tabs",
@@ -570,7 +570,7 @@ enum Copy {
             clickFocusNote =
                 "On: clicking a page zooms it to fill the screen. Off: interact in place; click the title bar to zoom.",
             clickFocusHelp =
-                "When on, clicking anywhere inside a zoomed-out window zooms it to fill the screen.\n\nWhen off (default), clicks interact directly with links, buttons, and fields on the zoomed-out page. Click the window's title bar, press \u{2303}\u{2325}\u{21A9}, or four-finger tap to zoom in."
+                "When on, clicking anywhere inside a zoomed-out window zooms it to fill the screen.\n\nWhen off (default), clicks interact directly with links, buttons, and fields on the zoomed-out page. Click the window's title bar, press \(Copy.cap(Copy.key("focus"))), or four-finger tap to zoom in."
         static let mapOpen = "Keep minimap expanded",
             mapNote = "Always shows the full minimap instead of expanding only on hover.",
             showMap = "Show minimap",
@@ -610,11 +610,11 @@ enum Copy {
             switcherTabsNote =
                 "Include open tabs in the All Switcher view. Off keeps All instant and loads tabs only in Tabs.",
             switcherTabsHelp =
-                "When on, Go to Window (\u{2303}\u{2325}K) searches open browser tabs alongside windows in the All view.\n\nWhen off, All stays instant with zero background tab reading. Picking the Tabs filter inside Go to Window still loads open tabs on demand.",
+                "When on, Go to Window (\(Copy.cap(Copy.key("goto")))) searches open browser tabs alongside windows in the All view.\n\nWhen off, All stays instant with zero background tab reading. Picking the Tabs filter inside Go to Window still loads open tabs on demand.",
             switcherScope = "Default Switcher scope",
             switcherScopeNote = "Which filter opens first in Go to Window.",
             switcherScopeHelp =
-                "Choose the starting view when you open Go to Window (\u{2303}\u{2325}K):\n\u{2022} All: windows (and tabs if enabled above).\n\u{2022} Windows: open browser windows only.\n\u{2022} Tabs: individual tabs across your browsers (loads on demand).",
+                "Choose the starting view when you open Go to Window (\(Copy.cap(Copy.key("goto")))):\n\u{2022} All: windows (and tabs if enabled above).\n\u{2022} Windows: open browser windows only.\n\u{2022} Tabs: individual tabs across your browsers (loads on demand).",
             switcherScopes = ["All", "Windows", "Tabs"],
             smartRules = "Smart rules",
             smartRulesNote =
@@ -639,7 +639,7 @@ enum Copy {
         static let live = "Simultaneous live windows",
             liveNote = "Each live window updates at full speed and uses about 240 MB of memory.",
             liveHelp =
-                "Number of windows streaming at full frame rate simultaneously (about 240 MB of macOS WindowServer memory each):\n\u{2022} 1: lowest memory use (~240 MB).\n\u{2022} 2 (default): smooth split-screen work (~480 MB).\n\u{2022} 4: four live windows at once (~960 MB).\n\nChanging this takes a few seconds to apply."
+                "Number of windows updating live at full speed simultaneously (about 240 MB of system graphics memory each):\n\u{2022} 1: lowest memory use (~240 MB).\n\u{2022} 2 (default): smooth split-screen work (~480 MB).\n\u{2022} 4: four live windows at once (~960 MB).\n\nChanging this takes a few seconds to apply."
         // in the order of Settings.everies
         static let every = "Background refresh",
             everyNote = "How often idle windows capture a fresh thumbnail while paused.",

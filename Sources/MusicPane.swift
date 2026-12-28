@@ -20,20 +20,24 @@ struct MusicPane: View {
                     title: Copy.Pref.equalizer,
                     note: Copy.Pref.eqNote,
                     helpBody: Copy.Pref.eqHelp,
-                    isOn: s.on(.equalizer)
+                    isOn: s.on(.equalizer),
+                    isDisabled: !s.bool(.playBar)
                 )
-                .disabled(!s.bool(.playBar))
-                Picker(selection: s.pick(.eqColours)) {
-                    ForEach(Inks.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
-                } label: {
+                HStack(alignment: .center, spacing: 10) {
                     SettingsRowLabel(
                         title: Copy.Pref.eqColours,
                         note: Copy.Pref.eqColoursNote,
                         helpBody: Copy.Pref.eqColoursHelp
                     )
+                    Spacer(minLength: 8)
+                    Picker("", selection: s.pick(.eqColours)) {
+                        ForEach(Inks.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
+                    }
+                    .labelsHidden()
+                    .choices()
+                    .disabled(!on)
+                    .opacity(on ? 1 : 0.45)
                 }
-                .choices()
-                .disabled(!on)
             }
             Section {
                 HStack(spacing: 10) {
@@ -46,15 +50,16 @@ struct MusicPane: View {
                             s.set(.eqSmall, l.rawValue)
                         }
                     }
-                }.padding(.vertical, 2)
+                }
+                .padding(.vertical, 2)
+                .disabled(!on)
+                .opacity(on ? 1 : 0.4)
             } header: {
                 HStack(spacing: 5) {
                     Text(Copy.Pref.eqSmall)
                     SettingsHelpButton(title: Copy.Pref.eqSmall, body: Copy.Pref.eqSmallHelp)
                 }
             }
-            .disabled(!on)
-            .opacity(on ? 1 : 0.4)
             Section {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
                     ForEach(Look.allCases, id: \.rawValue) { l in
@@ -66,15 +71,16 @@ struct MusicPane: View {
                             s.set(.eqLook, l.rawValue)
                         }
                     }
-                }.padding(.vertical, 2)
+                }
+                .padding(.vertical, 2)
+                .disabled(!on)
+                .opacity(on ? 1 : 0.4)
             } header: {
                 HStack(spacing: 5) {
                     Text(Copy.Pref.eqLook)
                     SettingsHelpButton(title: Copy.Pref.eqLook, body: Copy.Pref.eqLookHelp)
                 }
             }
-            .disabled(!on)
-            .opacity(on ? 1 : 0.4)
         }
     }
 }
