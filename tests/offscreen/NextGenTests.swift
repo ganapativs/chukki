@@ -4552,6 +4552,22 @@ func renderNextGen() {
         ok(
             "4-edge MenuOverflow keeps overflowing Focus-mode context menus on screen and restores camera",
             shiftsOK && shiftedUpOK && clearedBackOK)
+
+        // Involuntary external-window rescue exits keep the focused tile active (`away`) so scrolling never pans.
+        let (ltWin, ltView, ltTiles) = makeCanvas(theme: "Graphite")
+        let lt = ltTiles[0]
+        ltView.hold = .inside(lt)
+        ltView.leaveTile(why: "other window", yours: true)
+        let keptAfterInsideExit = ltView.inside == nil && ltView.away === lt
+        ltView.leaveTile(why: "other window", yours: true)
+        let keptWhileAlreadyAway = ltView.away === lt
+        ltView.leaveTile()
+        let clearedOnExplicitLeave = ltView.inside == nil && ltView.away == nil
+        ltWin.contentView = nil
+        ltWin.close()
+        ok(
+            "leaveTile(yours: true) preserves away tile across external-window rescues while default clears it",
+            keptAfterInsideExit && keptWhileAlreadyAway && clearedOnExplicitLeave)
     }
 
     Backgrounds.clearCache()

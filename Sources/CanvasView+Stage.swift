@@ -3186,7 +3186,7 @@ extension CanvasView {
                             )
                         }
                         if movedAny {
-                            DispatchQueue.main.async { self?.leaveTile(why: "other window") }
+                            DispatchQueue.main.async { self?.leaveTile(why: "other window", yours: true) }
                         }
                     }
                 }
@@ -4375,7 +4375,7 @@ extension CanvasView {
                         let fromStage = stageNow.at(CGPoint(x: curFrame.midX, y: curFrame.midY)) ?? curFrame
                         let home = self.realScreenFrame(visible: true)
                         let dest = homeFrame(curFrame, from: fromStage, to: home)
-                        self.leaveTile(why: "other window")
+                        self.leaveTile(why: "other window", yours: true)
                         let sizeMatches =
                             abs(dest.width - curFrame.width) <= 2 && abs(dest.height - curFrame.height) <= 2
                         self.move(e, to: dest, sizeMatches: sizeMatches) {

@@ -280,10 +280,10 @@ extension CanvasView {
 
     /// The pointer comes back from the hidden display, to the spot where you see it: only your hand moves the
     /// pointer you see.
-    func leaveTile(why: String = #function) {
+    func leaveTile(why: String = #function, yours: Bool = false) {
         topWindowCache = (0, .zero, -99)
         guard let t = inside else {
-            hold = holdStep(hold, .end)
+            if !yours { hold = holdStep(hold, .end) }
             return
             // you asked to leave (a key, a gesture, the overview): moving over the window again does
             // not go in, and no 2 s look takes you back
@@ -293,13 +293,13 @@ extension CanvasView {
             let cancel = Self.resolveOffStageExitWarp(
                 cursor: cur, stageBounds: stageBounds, lastWarp: lastWarp,
                 lastWarpTo: lastWarpTo, lastWarpFrom: lastWarpFrom, now: CACurrentMediaTime())
-            endInside(why: why, to: cancel ?? cur)
+            endInside(why: why, to: cancel ?? cur, yours: yours)
             if let cancel { warp(cancel) }
             seenAt = cur
             return
         }
         let to = cur.flatMap { onCanvas(t, $0) }
-        endInside(why: why, to: to)
+        endInside(why: why, to: to, yours: yours)
         if let to {
             warp(to, from: cur)
             seenAt = to
@@ -1788,7 +1788,7 @@ extension CanvasView {
     /// (CGSSetActiveMenuBarDisplayIdentifier returns 0 and does nothing). So the panel is moved to your screen,
     /// at the same place there, no wider than it.
     func bringHome(_ id: CGWindowID, _ pid: pid_t, _ f: CGRect, _ name: String) {
-        leaveTile(why: "other window")
+        leaveTile(why: "other window", yours: true)
         let s = realScreenFrame(visible: false)
         let to = homeFrame(f, from: stageBounds.at(CGPoint(x: f.midX, y: f.midY)) ?? f, to: s)
         axQueue.async {
@@ -2223,7 +2223,7 @@ extension CanvasView {
                 }
                 if newNCBanner {
                     log("panel: Notification Center appeared on the hidden display, pointer back on the canvas")
-                    return self.leaveTile(why: "other window")
+                    return self.leaveTile(why: "other window", yours: true)
                 }
                 // The pointer past the window's edge with no menu there (pointer() asked this
                 // look), or a menu that held it has closed: out. There is no hold at the edge,

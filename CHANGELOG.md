@@ -26,6 +26,7 @@
 - Fix `Canvas Apps` danger-text contrast polarity, cold-launch handling, browser-setting eviction guard, real sheet detection, and trailing double punctuation in the empty state
 - Keep the 60 Hz battery reading loop idle at 60 Hz instead of polling repeatedly, and guard `switchBrowser`/`tabDrawer` off companion tiles
 - Shift the Focus-mode camera along all four edges when a tall context menu overflows past the bottom, top, left, or right of its tile so every menu item stays visible and clickable
+- Keep the focused tile active when rescuing transient external overlays (such as dictation pills, popups, or Notification Center banners) from the hidden display so scrolling stays inside the tile instead of panning the canvas
 
 ## 1.12.0
 
