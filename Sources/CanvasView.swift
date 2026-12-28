@@ -323,6 +323,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var restreamCoalesceWork: DispatchWorkItem?
     var stageMakePending = false
     var stageMoveDeferred = false
+    var stageLayoutNeeded = false
     var deferredSetLive = false
     var savePlacesPending = false
     var screenSettleNeeded = false
@@ -1812,8 +1813,11 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         if isLockedOrSaver || screenLocked() { return }
         if lidAway {
             nudgeLidBack()
-        } else if n.name == NSWorkspace.sessionDidBecomeActiveNotification, !lidClosed() {
-            scheduleMakeStageWhenQuiet()
+        } else {
+            if n.name == NSWorkspace.sessionDidBecomeActiveNotification, !lidClosed() {
+                scheduleMakeStageWhenQuiet()
+            }
+            ensureStagePlaces()
         }
         guard !wakePending else { return }  // an unlock sends up to 4 of these: one pass
         if n.name.rawValue == "com.apple.screenIsUnlocked" { unlocked() }  // Lid.swift
@@ -1836,6 +1840,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                             "wake: \(n.name.rawValue), deferred until a real display is back (lid=\(lidClosed()))")
                     }
                     if d == 0.0 { self.refresh() }
+                    self.ensureStagePlaces()
                     // Skip redundant restreaming when `restreamStage` already refreshed streams moments ago.
                     if CACurrentMediaTime() - self.lastRestreamStageAt < 1.5 {
                         self.updateLOD(force: true)
@@ -1987,6 +1992,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 stageIsMain: stageIDs.contains(CGMainDisplayID()))
             if window?.isOnActiveSpace != false {
                 if displaysReady {
+                    ensureStagePlaces()
                     updateLOD(force: true)
                     streamsCheckDue = true
                     wake()
@@ -2002,6 +2008,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                             hasRealDisplay(not: self.stageIDs), !self.stageIDs.contains(CGMainDisplayID()),
                             !lidClosed() || outsideScreen()
                         else { return }
+                        self.ensureStagePlaces()
                         self.updateLOD(force: true)
                         self.streamsCheckDue = true
                         self.wake()
@@ -2024,6 +2031,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 NativeMusicBridge.shared.flushPendingArtwork()
                 self.lookMedia(force: true)
                 self.checkState()
+                self.ensureStagePlaces()
                 if self.lookDue || CACurrentMediaTime() - self.lookedAt > 2 { self.refresh() }
                 if self.screenSettleNeeded { self.scheduleScreenSettle(delay: 0.3) }
                 if self.deferredSetLive {

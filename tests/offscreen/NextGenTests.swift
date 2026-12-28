@@ -3761,6 +3761,43 @@ func renderNextGen() {
         syncWin.close()
     }
 
+    // Post-lock / post-sleep stage-layout recovery regression tests.
+    do {
+        // Lid opened behind lock screen keeps deferred layout pending until unlock clears `locked`.
+        let deferredWhileLocked = !CanvasView.shouldRecoverStagePlaces(
+            hasStages: true, placesEmpty: true, stageLayoutNeeded: true,
+            lidAway: false, systemAsleep: false, sessionInactive: false,
+            locked: true, waitingScreens: false, waitingMove: false, quitting: false)
+        let resumesOnUnlock = CanvasView.shouldRecoverStagePlaces(
+            hasStages: true, placesEmpty: true, stageLayoutNeeded: true,
+            lidAway: false, systemAsleep: false, sessionInactive: false,
+            locked: false, waitingScreens: false, waitingMove: false, quitting: false)
+        ok(
+            "post-lock stage layout stays deferred while locked and recovers on unlock",
+            deferredWhileLocked && resumesOnUnlock)
+
+        // Calling focusOn on an unstaged tile with a valid stage place and stale stageAt retries stageIt
+        // (offscreen prepare.py rewrites `t.window != nil` to `t.id > 0`, so this directly exercises the retry path).
+        let (recWin, recView, _) = makeCanvas(theme: "Graphite")
+        recView.places = [CGRect(x: 2000, y: 0, width: 1200, height: 800)]
+        let t = Tile(id: 99123, window: nil, size: CGSize(width: 1200, height: 800), origin: .zero)
+        t.slot = 0
+        t.staged = false
+        t.stageAt = CACurrentMediaTime() - 5
+        t.stageAsk = 1
+        recView.tiles[t.id] = t
+        recView.focusOn(t)
+        let retriedStageIt = t.stageAsk == 2
+        recView.places = []
+        recView.stageLayoutNeeded = true
+        recView.focusOn(t)
+        ok(
+            "focusOn retries stageIt for unstaged tile with stale stageAt and handles empty places",
+            retriedStageIt && recView.places.isEmpty)
+        recWin.contentView = nil
+        recWin.close()
+    }
+
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)

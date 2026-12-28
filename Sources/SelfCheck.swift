@@ -3589,6 +3589,54 @@
                 && shouldSkipOtherDesktopScan(away: false, locked: true)
                 && shouldSkipOtherDesktopScan(away: true, locked: true),
             "shouldSkipOtherDesktopScan skips when out of sight or screen locked")
+        // Post-lock/post-sleep stage-layout recovery retries whenever hidden displays exist without places or a
+        // deferred layout was dropped while locked, asleep, or transitioning.
+        assert(
+            CanvasView.shouldRecoverStagePlaces(
+                hasStages: true, placesEmpty: true, stageLayoutNeeded: false,
+                lidAway: false, systemAsleep: false, sessionInactive: false,
+                locked: false, waitingScreens: false, waitingMove: false, quitting: false)
+                && CanvasView.shouldRecoverStagePlaces(
+                    hasStages: true, placesEmpty: false, stageLayoutNeeded: true,
+                    lidAway: false, systemAsleep: false, sessionInactive: false,
+                    locked: false, waitingScreens: false, waitingMove: false, quitting: false)
+                && !CanvasView.shouldRecoverStagePlaces(
+                    hasStages: true, placesEmpty: false, stageLayoutNeeded: false,
+                    lidAway: false, systemAsleep: false, sessionInactive: false,
+                    locked: false, waitingScreens: false, waitingMove: false, quitting: false)
+                && !CanvasView.shouldRecoverStagePlaces(
+                    hasStages: false, placesEmpty: true, stageLayoutNeeded: true,
+                    lidAway: false, systemAsleep: false, sessionInactive: false,
+                    locked: false, waitingScreens: false, waitingMove: false, quitting: false)
+                && !CanvasView.shouldRecoverStagePlaces(
+                    hasStages: true, placesEmpty: true, stageLayoutNeeded: true,
+                    lidAway: false, systemAsleep: false, sessionInactive: false,
+                    locked: true, waitingScreens: false, waitingMove: false, quitting: false)
+                && !CanvasView.shouldRecoverStagePlaces(
+                    hasStages: true, placesEmpty: true, stageLayoutNeeded: true,
+                    lidAway: true, systemAsleep: false, sessionInactive: false,
+                    locked: false, waitingScreens: false, waitingMove: false, quitting: false)
+                && !CanvasView.shouldRecoverStagePlaces(
+                    hasStages: true, placesEmpty: true, stageLayoutNeeded: true,
+                    lidAway: false, systemAsleep: true, sessionInactive: false,
+                    locked: false, waitingScreens: false, waitingMove: false, quitting: false)
+                && !CanvasView.shouldRecoverStagePlaces(
+                    hasStages: true, placesEmpty: true, stageLayoutNeeded: true,
+                    lidAway: false, systemAsleep: false, sessionInactive: true,
+                    locked: false, waitingScreens: false, waitingMove: false, quitting: false)
+                && !CanvasView.shouldRecoverStagePlaces(
+                    hasStages: true, placesEmpty: true, stageLayoutNeeded: true,
+                    lidAway: false, systemAsleep: false, sessionInactive: false,
+                    locked: false, waitingScreens: true, waitingMove: false, quitting: false)
+                && !CanvasView.shouldRecoverStagePlaces(
+                    hasStages: true, placesEmpty: true, stageLayoutNeeded: true,
+                    lidAway: false, systemAsleep: false, sessionInactive: false,
+                    locked: false, waitingScreens: false, waitingMove: true, quitting: false)
+                && !CanvasView.shouldRecoverStagePlaces(
+                    hasStages: true, placesEmpty: true, stageLayoutNeeded: true,
+                    lidAway: false, systemAsleep: false, sessionInactive: false,
+                    locked: false, waitingScreens: false, waitingMove: false, quitting: true),
+            "shouldRecoverStagePlaces recovers only when awake, unlocked, and stage is ready")
         // Mission Control / App Exposé stage frames shrink windows inside transparent borders: Tile.gap must reject
         // them at exact and LOD-scaled resolutions, even during 5-of-7 unread animation bursts, while passing normal
         // opaque frames with rounded corners.

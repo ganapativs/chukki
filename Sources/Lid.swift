@@ -226,6 +226,8 @@ extension CanvasView {
             gone = nil
             if ready() {
                 log("lid: the hidden display goes now, at \(lid.angle) degrees")
+                self.stageLayoutNeeded = false
+                self.stageMoveDeferred = false
                 self.clearStage()
                 for t in self.tiles.values {
                     t.staged = false
@@ -394,8 +396,11 @@ extension CanvasView {
     /// You unlocked the Mac: the windows that wait go to their places now, not at their next look seconds later, and only
     /// now does the time run for their browsers.
     func unlocked() {
-        guard !lidAway, !places.isEmpty else { return }
-        for t in tiles.values where !t.staged && t.window != nil && t.paused != .minimized { stageIt(t) }
+        guard !lidAway else { return }
+        ensureStagePlaces()
+        if !places.isEmpty {
+            for t in tiles.values where !t.staged && t.window != nil && t.paused != .minimized { stageIt(t) }
+        }
         if picturesKept { untuckLater() }
     }
     /// All windows of the hidden browsers are at their places (reached), or it took too long, or the app quits.
