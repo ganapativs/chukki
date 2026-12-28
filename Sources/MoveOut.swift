@@ -88,6 +88,10 @@ extension CanvasView {
         var exitedFull = false
         for t in go {
             guard let ax = t.ax, let pid = t.pid else { continue }
+            let pulledOnly =
+                CompanionAppStore.shared.isPulled(t.id)
+                && !CompanionAppStore.shared.isOptedIn(t.app?.bundleIdentifier)
+            CompanionAppStore.shared.releasePulledWindow(id: t.id)
             movedOut[t.id] = ax
             if focus === t { focus = nil }  // no jump to the next window: you go with this one
             let size = split(of: t)?.was(t.id) ?? sizeKept(t)  // not the half's
@@ -99,14 +103,20 @@ extension CanvasView {
             let piled = piles.contains { $0.contains(t.id) }
             let seen = calm ? nil : still(t)
             forget(t)
-            let ph = markOut(
-                t.id, at: piled ? freeSpot(near: t.layer.position, among: occupied(), size: own) : t.layer.position,
-                name, size, zoom, t.appIcon ?? t.app?.icon)  // its own spot; beside the pile if it was a card of one
-            if let seen {
-                world.insertSublayer(seen, below: ph.layer)
-                iris(seen, ph.layer.frame.size, opens: false) {
-                    seen.removeFromSuperlayer()
-                    seen.contents = nil
+            if pulledOnly {
+                seen?.removeFromSuperlayer()
+                seen?.contents = nil
+            } else {
+                // Its own spot; beside the pile if it was a card of one.
+                let ph = markOut(
+                    t.id, at: piled ? freeSpot(near: t.layer.position, among: occupied(), size: own) : t.layer.position,
+                    name, size, zoom, t.appIcon ?? t.app?.icon)
+                if let seen {
+                    world.insertSublayer(seen, below: ph.layer)
+                    iris(seen, ph.layer.frame.size, opens: false) {
+                        seen.removeFromSuperlayer()
+                        seen.contents = nil
+                    }
                 }
             }
             if full?.id == t.id {
@@ -154,6 +164,10 @@ extension CanvasView {
                                 }
                             }
                             dropHome(id)
+                            if !self.loaders.contains(where: { $0.expect == id }) {
+                                self.movedOut[id] = nil
+                                self.outNames[id] = nil
+                            }
                             log("moved out: window \(id) to \(to) after \(n) looks")
                             if front {
                                 self.focusSuppressor.mark(pid: pid, tileID: id, duration: 0.85)

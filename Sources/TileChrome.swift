@@ -963,15 +963,20 @@ extension CanvasView {
             item(pinTitle, "pinLive", #selector(pinLiveItem(_:)))
             m.items.last?.isEnabled = pinned || canPinLive(t)
             m.items.last?.state = pinned ? .on : .off
-            let tabsItem = m.addItem(withTitle: "Tabs\u{2026}", action: #selector(tabDrawerItem(_:)), keyEquivalent: "")
-            tabsItem.image = NSImage(systemSymbolName: "square.on.square", accessibilityDescription: nil)
-            tabsItem.target = self
-            tabsItem.tag = Int(t.id)
-            if let bm = switchBrowserMenu(for: t) {
-                let bi = NSMenuItem(title: bm.title, action: nil, keyEquivalent: "")
-                bi.submenu = bm
-                bi.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: bm.title)
-                m.addItem(bi)
+            let isCompanion = isCompanionTile(t)
+            if !isCompanion {
+                let tabsItem = m.addItem(
+                    withTitle: "Tabs\u{2026}", action: #selector(tabDrawerItem(_:)), keyEquivalent: "")
+                tabsItem.image = NSImage(systemSymbolName: "square.on.square", accessibilityDescription: nil)
+                tabsItem.target = self
+                tabsItem.tag = Int(t.id)
+                if let bm = switchBrowserMenu(for: t) {
+                    let bi = NSMenuItem(title: bm.title, action: nil, keyEquivalent: "")
+                    bi.submenu = bm
+                    bi.image = NSImage(
+                        systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: bm.title)
+                    m.addItem(bi)
+                }
             }
             if !isConcealed(t) {
                 item(Copy.key("screenshot").title, "screenshot", #selector(screenshotMenuItem(_:)), keyId: "screenshot")
@@ -1041,11 +1046,17 @@ extension CanvasView {
         item(
             hidden ? Copy.Strip.reveal : Copy.Strip.conceal, hidden ? "reveal" : "conceal", #selector(concealItem(_:)),
             keyId: "conceal")
+        let isCompanion = n == 1 && isCompanionTile(t)
+        let isPulledOnly = n == 1 && isPulledCompanionTile(t)
+        if !isCompanion {
+            m.addItem(.separator())
+            item(Copy.Strip.copyLink(n), "copyLink", #selector(copyLinkItem(_:)), keyId: "copyLink")  // Links.swift
+            item(Copy.Strip.share, "share", #selector(shareItem(_:)), keyId: "share")
+        }
         m.addItem(.separator())
-        item(Copy.Strip.copyLink(n), "copyLink", #selector(copyLinkItem(_:)), keyId: "copyLink")  // Links.swift
-        item(Copy.Strip.share, "share", #selector(shareItem(_:)), keyId: "share")
-        m.addItem(.separator())
-        item(Copy.Strip.moveOut(n), "moveOut", #selector(moveOutItem(_:)), keyId: "moveOut")  // MoveOut.swift
+        item(
+            isPulledOnly ? Copy.Companion.sendBack : Copy.Strip.moveOut(n),
+            "moveOut", #selector(moveOutItem(_:)), keyId: "moveOut")  // MoveOut.swift
         item(Copy.Strip.close(n), "closeWindow", #selector(closeItem(_:)), keyId: n == 1 ? "closeWindow" : nil)
         return m
     }

@@ -805,6 +805,18 @@ enum SettingsSearchIndex {
             shortcutKeyID: "fullScreen"
         ),
         SettingsSearchEntry(
+            id: "general.canvasApps",
+            title: Copy.Companion.sectionTitle,
+            subtitle: Copy.Companion.sectionNote,
+            paneIndex: 4,
+            section: Copy.Companion.sectionTitle,
+            keywords: [
+                "companion", "apps", "canvas apps", "claude", "antigravity", "zed", "rex", "cursor",
+                "ghostty", "terminal", "iterm", "editor", "ide", "pull", "split", "desktop", "opt-in",
+                "linear", "notion", "todoist", "obsidian", "slack", "figma", "vscode",
+            ]
+        ),
+        SettingsSearchEntry(
             id: "general.haptics",
             title: Copy.Pref.haptics,
             subtitle: Copy.Pref.hapticsNote,
@@ -3659,6 +3671,8 @@ struct GeneralPane: View {
                 .settingsSearchAnchor("general.fullScreen")
             }
 
+            CanvasAppsSection()
+
             Section(Copy.Pref.feedback) {
                 Picker(
                     selection: Binding(
@@ -3891,6 +3905,182 @@ struct GeneralPane: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             s.readLogin()
         }
+    }
+}
+
+struct CanvasAppsSection: View {
+    @ObservedObject var s = Settings.shared
+    @State private var items: [CompanionAppItem] = []
+    @State private var hoveredID: String?
+    @State private var addError: String = ""
+
+    private var hasOptedIn: Bool {
+        !CompanionAppStore.shared.optedInList.isEmpty
+    }
+
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 6) {
+                    Text(Copy.Companion.sectionNote)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    SettingsHelpButton(title: Copy.Companion.sectionTitle, body: Copy.Companion.sectionHelp)
+                }
+
+                if !hasOptedIn {
+                    Text(Copy.Companion.emptyState)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous)
+                                .fill(Color.primary.opacity(0.04))
+                        )
+                }
+
+                if !items.isEmpty {
+                    VStack(spacing: 2) {
+                        ForEach(items) { item in
+                            CanvasAppRow(
+                                item: item,
+                                isHovered: hoveredID == item.id,
+                                onToggle: { enabled in
+                                    haptic(.press)
+                                    CompanionAppStore.shared.setOptedIn(item.bundleID, enabled: enabled)
+                                    addError = ""
+                                    reload()
+                                }
+                            )
+                            .onHover { over in
+                                withAnimation(calm ? nil : .easeOut(duration: over ? Tokens.hoverIn : Tokens.hoverOut))
+                                {
+                                    hoveredID = over ? item.id : (hoveredID == item.id ? nil : hoveredID)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Button {
+                        haptic(.press)
+                        pickApp()
+                    } label: {
+                        Label(Copy.Companion.addApp, systemImage: "plus")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .controlSize(.small)
+
+                    if !addError.isEmpty {
+                        Text(addError)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.red)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 2)
+            }
+            .padding(.vertical, 2)
+            .settingsSearchAnchor("general.canvasApps")
+        } header: {
+            Text(Copy.Companion.sectionTitle)
+        }
+        .onAppear { reload() }
+        .onChange(of: s.string(.canvasApps)) { _, _ in reload() }
+    }
+
+    private func reload() {
+        items = CompanionAppStore.shared.discoverableApps()
+        Panes.refit()
+    }
+
+    private func pickApp() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.title = Copy.Companion.addPanelTitle
+        panel.prompt = Copy.Companion.addPanelPrompt
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let res = CompanionAppStore.shared.addApp(url: url)
+        if res.added {
+            addError = ""
+            reload()
+        } else {
+            addError = res.error ?? Copy.Companion.refusedSystem
+        }
+    }
+}
+
+private struct CanvasAppRow: View {
+    let item: CompanionAppItem
+    let isHovered: Bool
+    let onToggle: (Bool) -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(nsImage: item.icon)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 20, height: 20)
+                .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                .opacity(item.isInstalled ? 1.0 : 0.6)
+
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 6) {
+                    Text(item.displayName)
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if !item.isInstalled {
+                        Text(Copy.Companion.notInstalled)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(Color.primary.opacity(0.08))
+                            )
+                    }
+                }
+                Text(item.bundleID)
+                    .font(.system(size: 11, weight: .regular))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 8)
+
+            Toggle(
+                "",
+                isOn: Binding(
+                    get: { item.isOptedIn },
+                    set: { onToggle($0) }
+                )
+            )
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .accessibilityLabel("\(item.displayName) on canvas")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous)
+                .fill(isHovered ? Color.primary.opacity(0.05) : Color.clear)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous))
     }
 }
 

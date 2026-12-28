@@ -2005,6 +2005,8 @@ extension CanvasView {
             guard id != inside?.id, let t = tiles[id], let r = place(t) else { return nil }
             return (id, r)
         }
+        let optedInSnapshot = CompanionAppStore.shared.optedInBundleIDs
+        let pulledSnapshot = CompanionAppStore.shared.pulledWindowIDs
         let refreshStart = nowRefresh
         // Off the main thread: it stalled it 15 to 70 ms (measured). Runs at `.utility` when not `pollFast`
         // so background discovery never competes with 120 FPS capture/setup threads.
@@ -2030,7 +2032,22 @@ extension CanvasView {
                     // your real screen). Every Chromium-family process counts: Chrome, other
                     // browsers, and each web app (own process; X: app_mode_loader, measured).
                     // The window's process comes from Accessibility.
-                    let apps = NSWorkspace.shared.runningApplications.filter(isChromiumApp)
+                    let browserApps = NSWorkspace.shared.runningApplications.filter(isChromiumApp)
+                    let browserPIDs = Set(browserApps.map(\.processIdentifier))
+                    let pulledPIDs: Set<pid_t> =
+                        pulledSnapshot.isEmpty
+                        ? []
+                        : Set(
+                            (content?.windows ?? []).compactMap { w in
+                                pulledSnapshot.contains(w.windowID) ? w.owningApplication?.processID : nil
+                            })
+                    let companionApps = NSWorkspace.shared.runningApplications.filter { a in
+                        !browserPIDs.contains(a.processIdentifier)
+                            && CompanionAppStore.shared.shouldDiscover(
+                                app: a, optedIn: optedInSnapshot, pulledPIDs: pulledPIDs)
+                    }
+                    let companionPIDs = Set(companionApps.map(\.processIdentifier))
+                    let apps = browserApps + companionApps
                     var appByPID: [pid_t: NSRunningApplication] = Dictionary(minimumCapacity: apps.count)
                     var bidByPID: [pid_t: String] = Dictionary(minimumCapacity: apps.count)
                     var iconByPID: [pid_t: CachedAppIcon] = Dictionary(minimumCapacity: apps.count)
@@ -2275,6 +2292,14 @@ extension CanvasView {
                         info = out
                     }
                     let known = ax.filter { info[$0.key] != nil }
+                    let modalIDs: Set<CGWindowID> =
+                        companionPIDs.isEmpty
+                        ? []
+                        : Set(
+                            known.compactMap { id, el in
+                                guard let pid = owner[id], companionPIDs.contains(pid) else { return nil }
+                                return axBool(el, kAXModalAttribute) ? id : nil
+                            })
                     let frames = info.compactMapValues { axRect($0[1], $0[2]) }
                     let full = Set(info.filter { $0.value[3] as? Bool == true }.keys)
                     // A minimized window keeps its frame, so the place check passes
@@ -2287,9 +2312,15 @@ extension CanvasView {
                     var profileByID: [CGWindowID: String] = [:]
                     var isPrivateByID: [CGWindowID: Bool] = Dictionary(minimumCapacity: known.count)
                     var marksPrivByPID: [pid_t: Bool] = Dictionary(minimumCapacity: pids.count)
-                    for p in pids { marksPrivByPID[p] = BrowserRegistry.shared.marksPrivateInTitle(for: bidByPID[p]) }
+                    for p in pids where !companionPIDs.contains(p) {
+                        marksPrivByPID[p] = BrowserRegistry.shared.marksPrivateInTitle(for: bidByPID[p])
+                    }
                     for id in known.keys {
                         let pid = owner[id] ?? -1
+                        if companionPIDs.contains(pid) {
+                            isBrowserByID[id] = false
+                            continue
+                        }
                         let bid = bidByPID[pid]
                         let t = titles[id]
                         isBrowserByID[id] = isBrowserWindow(t, bundleID: bid)
@@ -2434,6 +2465,7 @@ extension CanvasView {
                         self.movedOut = self.movedOut.filter { there.contains($0.key) }
                         // one you closed on the desktop
                         self.comingBack = self.comingBack.filter { there.contains($0.key) }
+                        CompanionAppStore.shared.prunePulled(keeping: there)
                         let activeTilePID = (self.inside ?? self.focus)?.pid
                         let leftMouseDown = (NSEvent.pressedMouseButtons & 1) != 0
                         let wins = chromeWins.filter { w in
@@ -2461,6 +2493,15 @@ extension CanvasView {
                                 known[w.windowID] != nil
                             else {
                                 return false
+                            }
+                            if let pid = owner[w.windowID], companionPIDs.contains(pid) {
+                                let bid = w.owningApplication?.bundleIdentifier ?? bidByPID[pid]
+                                let sub = info[w.windowID]?[0] as? String
+                                let frame = frames[w.windowID] ?? w.frame
+                                return CompanionAppStore.isEligibleCompanionWindow(
+                                    bundleID: bid, subrole: sub, layer: w.windowLayer, frame: frame,
+                                    isSheet: false, isModal: modalIDs.contains(w.windowID),
+                                    windowID: w.windowID, optedIn: optedInSnapshot, pulled: pulledSnapshot)
                             }
                             let isWeb = owner[w.windowID].map(shims.contains) == true
                             if w.windowID != asked, self.comingBack[w.windowID] == nil, !onStage(w.windowID),
@@ -2799,15 +2840,20 @@ extension CanvasView {
                             self.launchIDs.remove(String(w.windowID))  // seen: from now on it is a tile like any other
                             let pid = owner[w.windowID] ?? -1
                             let newBid = bidByPID[pid]
+                            let isCompanionWin = companionPIDs.contains(pid)
                             t.profile =
-                                profileByID[w.windowID] ?? profileIn(w.title, bundleID: newBid)
-                                ?? (mine ? self.pendingProfile : nil)
+                                isCompanionWin
+                                ? nil
+                                : (profileByID[w.windowID] ?? profileIn(w.title, bundleID: newBid)
+                                    ?? (mine ? self.pendingProfile : nil))
                             t.incognito =
-                                mine
-                                ? self.pendingIncognito
-                                : (isPrivateByID[w.windowID]
-                                    ?? BrowserRegistry.shared.isPrivateWindow(
-                                        title: titles[w.windowID] ?? w.title, bundleID: newBid))
+                                isCompanionWin
+                                ? false
+                                : (mine
+                                    ? self.pendingIncognito
+                                    : (isPrivateByID[w.windowID]
+                                        ?? BrowserRegistry.shared.isPrivateWindow(
+                                            title: titles[w.windowID] ?? w.title, bundleID: newBid)))
                             t.ownerPid = pid > 0 ? pid : 0
                             if let a = appByPID[pid] {
                                 if pid != cpid { t.appName = a.localizedName }

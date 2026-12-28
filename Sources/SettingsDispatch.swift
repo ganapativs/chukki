@@ -156,6 +156,31 @@ extension CanvasView {
             browserProfilesAt = 0
             askAllBrowserProfiles()
             refresh()
+        case .canvasApps:
+            let opted = CompanionAppStore.shared.optedInBundleIDs
+            let pulled = CompanionAppStore.shared.pulledWindowIDs
+            let drop = tiles.values.filter { t in
+                guard let bid = t.app?.bundleIdentifier,
+                    BrowserRegistry.shared.anyAdapter(for: bid) == nil
+                else { return false }
+                return !opted.contains(bid) && !pulled.contains(t.id)
+            }
+            if !drop.isEmpty {
+                let home = canvasScreen().map { flipY($0.visibleFrame) }
+                for (i, t) in drop.enumerated() {
+                    if t.staged, let ax = t.ax, let home {
+                        let offset = CGFloat(i % 8) * 24
+                        let spot = CGPoint(x: home.minX + 60 + offset, y: home.minY + 60 + offset)
+                        axQueue.async { axSet(ax, at: spot) }
+                    }
+                    if full?.id == t.id { endFull() }
+                    if focus === t { focus = nil }
+                    chosen.remove(t.id)
+                    forget(t)
+                }
+            }
+            lookDue = true
+            refresh()
         case .miniVideo:
             if s.bool(.miniVideo) { miniClosed.removeAll() }
             syncMediaTracking()

@@ -571,7 +571,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 .autoStackDomain, .autoColorProfile,
                 .introSeen, .firstRunHintSeen, .soundFX, .soundVolume, .bgParallax, .bgVariant, .bgLightAngle,
                 .autoRescueDRM, .lastLayout,
-                .captureFolder, .captureCopyClipboard, .captureVideoFPS, .captureIncludePointer:
+                .captureFolder, .captureCopyClipboard, .captureVideoFPS, .captureIncludePointer, .canvasApps:
                 break
             }
         }
