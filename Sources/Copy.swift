@@ -72,6 +72,7 @@ enum Copy {
         k("conceal", Strip.conceal, "h", .hot, windows),
         k("screenshot", "Screenshot Window", "4", .hotShift, windows),
         k("recordVideo", "Record Window Video", "5", .hotShift, windows),
+        k("ocrWindow", "Copy Text from Window", "o", .hotShift, windows),
         k("moveOut", Strip.moveOut(1), "o", .hot, windows), k("bringBack", Strip.bringBack(1), "b", .hot, windows),
         // the hot key: it works also in a tile, where Command-? is Chrome's Help
         k("shortcuts", "Keyboard Shortcuts", "/", .hot, app),
@@ -169,6 +170,7 @@ enum Copy {
         "size.0": "desktopcomputer", "size.1": "laptopcomputer", "size.2": "ipad", "size.3": "iphone",
         "size.custom": "slider.horizontal.3", "size.reset": "arrow.counterclockwise",
         "reportIssue": "ladybug", "screenshot": "camera", "recordVideo": "record.circle",
+        "ocrWindow": "text.viewfinder",
     ]
     static func icon(_ id: String) -> NSImage? {
         icons[id].flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
@@ -852,6 +854,22 @@ enum Copy {
         static let refusedBrowser = "Browsers are managed in Canvas > Browsers."
         static let refusedSystem = "Launchers and system panels cannot join the canvas."
         static let refusedBundle = "Could not read a bundle identifier from that app."
+    }
+    enum Context {
+        static func sent(to app: String) -> String { "Sent to \(app)" }
+        static func ocrCopied(_ lines: Int) -> String { lines == 1 ? "Copied 1 line" : "Copied \(lines) lines" }
+        static let ocrEmpty = "No text found"
+        static let ocrNoWindow = "Select or hover a window first."
+        static let ocrHiddenBlocked = "Show this window before copying text."
+        static let ocrFailed = "Could not read text from this window."
+        static let ocrNoAccess = "Accessibility permission is needed to paste automatically."
+        static let copyText = "Copy Text"
+        static let dragContextTip = "Drop on a window to send"
+        static let dropNoLink = "No link found to send from this window."
+        static func ocrVoiceCopied(_ lines: Int) -> String {
+            lines == 1 ? "Copied 1 line of text to clipboard." : "Copied \(lines) lines of text to clipboard."
+        }
+        static let ocrVoiceEmpty = "No text found in this window."
     }
 }
 

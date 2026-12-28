@@ -300,7 +300,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             [
                 it("minimize", #selector(NSWindow.performMiniaturize(_:))),
                 it("zoom", #selector(NSWindow.performZoom(_:))), nil, sizes, it("conceal", #selector(concealThis)),
-                it("screenshot", #selector(screenshotWindow)), it("recordVideo", #selector(toggleRecordWindow)), nil,
+                it("screenshot", #selector(screenshotWindow)), it("recordVideo", #selector(toggleRecordWindow)),
+                it("ocrWindow", #selector(ocrWindowMenuItem)), nil,
                 it("moveOut", #selector(moveOut)),
                 it("bringBack", #selector(bringBack(_:))), nil,
             ])
@@ -1269,6 +1270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 (kVK_ANSI_R, both | shiftKey, 46),
                 (kVK_ANSI_4, both | shiftKey, 47),
                 (kVK_ANSI_5, both | shiftKey, 48),
+                (kVK_ANSI_O, both | shiftKey, 49),
             ]
             + [
                 (kVK_ANSI_LeftBracket, both, 50), (kVK_ANSI_RightBracket, both, 51), (kVK_ANSI_K, both, 52),
@@ -1293,6 +1295,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc func concealThis() { canvas?.toggleConcealed(subjects) }
     @objc func screenshotWindow() { canvas?.captureWindowScreenshot(for: subjects.first) }
     @objc func toggleRecordWindow() { canvas?.toggleWindowRecording(for: subjects.first) }
+    @objc func ocrWindowMenuItem() { canvas?.ocrWindowText(for: subjects.first) }
     @objc func shareLink() {
         if let v = canvas {
             let s = subjects
@@ -1379,6 +1382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             return !subjects.isEmpty
         case #selector(shareLink): return !subjects.isEmpty
         case #selector(screenshotWindow): return canvas?.targetForCapture(explicit: subjects.first) != nil
+        case #selector(ocrWindowMenuItem): return canvas?.targetForCapture(explicit: subjects.first) != nil
         case #selector(toggleRecordWindow):
             let recording = canvas?.isRecordingWindow == true
             i.title = recording ? Copy.Capture.stopRecording : Copy.key("recordVideo").title

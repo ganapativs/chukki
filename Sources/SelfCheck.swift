@@ -3602,8 +3602,36 @@
                 && Copy.cap(Copy.key("screenshot"), command: false) == "\u{2303}\u{2325}\u{21E7}4"
                 && Copy.cap(Copy.key("screenshot"), command: true) == "\u{2303}\u{2325}\u{21E7}\u{2318}4"
                 && Copy.cap(Copy.key("recordVideo"), command: false) == "\u{2303}\u{2325}\u{21E7}5"
-                && Copy.cap(Copy.key("recordVideo"), command: true) == "\u{2303}\u{2325}\u{21E7}\u{2318}5",
+                && Copy.cap(Copy.key("recordVideo"), command: true) == "\u{2303}\u{2325}\u{21E7}\u{2318}5"
+                && Copy.cap(Copy.key("ocrWindow"), command: false) == "\u{2303}\u{2325}\u{21E7}O"
+                && Copy.cap(Copy.key("ocrWindow"), command: true) == "\u{2303}\u{2325}\u{21E7}\u{2318}O",
             "CaptureNaming, duration format, and .hotShift shortcuts behave cleanly")
+        assert(
+            ContextDropFormatter.markdownLink(title: "Release [Notes]\nDraft", url: "https://example.com/a\n")
+                == "[Release Notes Draft](https://example.com/a)"
+                && ContextDropFormatter.markdownLink(title: "", url: "https://example.com") == "https://example.com"
+                && ContextDropFormatter.markdownLink(title: "Standalone Title", url: "") == "Standalone Title"
+                && ContextDropFormatter.markdownLink(title: "[]", url: "") == "",
+            "ContextDropFormatter builds safe Markdown links and fallbacks")
+        let joinedOCR = ContextDropOCR.joinLines(observations: [
+            ContextDropTextBox(text: "world", rect: CGRect(x: 0.45, y: 0.80, width: 0.20, height: 0.06)),
+            ContextDropTextBox(text: "Second line", rect: CGRect(x: 0.10, y: 0.40, width: 0.40, height: 0.06)),
+            ContextDropTextBox(text: "Hello", rect: CGRect(x: 0.10, y: 0.80, width: 0.20, height: 0.06)),
+            ContextDropTextBox(text: "   ", rect: CGRect(x: 0.10, y: 0.20, width: 0.10, height: 0.05)),
+        ])
+        assert(
+            joinedOCR.lineCount == 2 && joinedOCR.text == "Hello world\nSecond line",
+            "ContextDropOCR.joinLines orders segments top-to-bottom and left-to-right")
+        let contextCopySamples = [
+            Copy.Context.sent(to: "Editor"), Copy.Context.ocrCopied(1), Copy.Context.ocrCopied(14),
+            Copy.Context.ocrEmpty, Copy.Context.ocrNoWindow, Copy.Context.ocrHiddenBlocked,
+            Copy.Context.ocrFailed, Copy.Context.ocrNoAccess, Copy.Context.copyText,
+            Copy.Context.dragContextTip, Copy.Context.dropNoLink,
+            Copy.Context.ocrVoiceCopied(1), Copy.Context.ocrVoiceCopied(4), Copy.Context.ocrVoiceEmpty,
+        ]
+        assert(
+            contextCopySamples.allSatisfy { !$0.contains("\u{2014}") && !$0.contains("\u{2013}") },
+            "ContextDrop copy stays free of em and en dashes")
         let capSuite = "chukki.selfcheck.capture.\(getpid())"
         UserDefaults().removePersistentDomain(forName: capSuite)
         let capSt = Settings(UserDefaults(suiteName: capSuite)!)
