@@ -1019,7 +1019,7 @@ func renderColours() {
     let without = Set(["Dusk", "Desktop", "Void"])
     ok(
         "themes with colours: \(with.map(\.name))",
-        with.count == 9 && with.allSatisfy { !$0.colours.isEmpty }
+        with.count == 10 && with.allSatisfy { !$0.colours.isEmpty }
             && !with.contains { without.contains($0.name) }
             && Theme.all.filter { !$0.supportsColourWells }.allSatisfy { without.contains($0.name) })
     for t in with {

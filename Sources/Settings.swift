@@ -26,7 +26,7 @@ final class Settings: ObservableObject {
     // browserEngines defaults to "All" so Chrome, Safari, Firefox, and every installed supported browser work out of
     // the box while Chrome stays the primary default launcher choice.
     static let defaults: [String: Any] = [
-        "theme": "Graphite", "gradient": Gradient.dusk.text, "gridStyle": "", "depth": true, "motion": true,
+        "theme": "Chukki", "gradient": Gradient.dusk.text, "gridStyle": "", "depth": true, "motion": true,
         "snapGrid": true, "guides": true, "miniVideo": true,
         "newWindowProfile": "", "confirmCloseMultiTab": true, "fullScreen": true,
         "hotKeyMods": NSWorkspace.shared.isVoiceOverEnabled ? "Control-Option-Command" : "Control-Option",

@@ -1,4 +1,4 @@
-// Themes: 12 built-in studio canvases across Minimal, Craft, and Light categories, plus user-imported custom images
+// Themes: 13 built-in studio canvases across Minimal, Craft, and Light categories, plus user-imported custom images
 // (`ThemeCategory.custom`). Each theme exposes an explicit capability truth table so Settings never shows controls
 // that do not apply to the active canvas.
 import AppKit
@@ -249,7 +249,7 @@ struct Theme {
         return nil
     }
 
-    /// True only for `.mesh` (`Ember`, `Tide`, `Dawn`).
+    /// True only for `.mesh` (`Chukki`, `Ember`, `Tide`, `Dawn`).
     var supportsVariants: Bool {
         if case .mesh = backdrop { return true }
         return false
@@ -378,8 +378,17 @@ struct Theme {
             edge: 0.12, light: light)
     }
 
-    /// 12 built-in studio themes. Removed worlds migrate cleanly to Graphite via `renamed`.
+    /// 13 built-in studio themes. Removed worlds migrate cleanly to Graphite via `renamed`.
     static let all: [Theme] = [
+        // Default signature studio canvas echoing the Chukki app icon: deep night-plum ground, warm raspberry-plum
+        // crown, subtle cool seafoam-mint corner accent, and crisp seafoam-tinted spatial dot grid.
+        Theme(
+            name: "Chukki", category: .minimal, base: hex(0x0C070B),
+            backdrop: .mesh(
+                [
+                    Blob(0xC93A6B, 0.34, 1.04, 0.68), Blob(0x9A2350, 0.12, 0.74, 0.48),
+                    Blob(0x64D6C4, 0.90, 0.10, 0.44),
+                ], 0.22), ink: white, gridColor: hex(0xBFF0E6), minor: 0.12, major: 0.28, grid: .dots, edge: 0.09),
         Theme(
             name: "Graphite", category: .minimal, base: hex(0x0D0E10),
             backdrop: .radial(hex(0x24262B), start: CGPoint(x: 0.5, y: 1.08), end: CGPoint(x: 1.3, y: 0.05)),

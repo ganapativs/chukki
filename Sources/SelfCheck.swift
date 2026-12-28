@@ -540,7 +540,7 @@
                 && st.halftoneAt == CGPoint(x: 1, y: 0) && st.apply(line: "ripple=true") && st.bool(.ripple),
             "ripple and halftoneAt go through settings.request; garbage is refused")
         assert(
-            st.theme.name == "Graphite" && st.gridStyle == .dots && st.bool(.depth) && st.bool(.snapGrid)
+            st.theme.name == "Chukki" && st.gridStyle == .dots && st.bool(.depth) && st.bool(.snapGrid)
                 && st.bool(.guides) && st.bool(.fullScreen) && st.bool(.batterySaver)
                 && !st.bool(.openAtLogin) && st.string(.newWindowProfile).isEmpty
                 && st.withCommand == NSWorkspace.shared.isVoiceOverEnabled && st.gradient == .dusk,
@@ -584,8 +584,8 @@
                 && dusk.0.y > 0.5, "90 degrees runs left to right; Dusk's 135 runs from the top left")
         assert(
             Set(Theme.all.map(\.name)).count == Theme.all.count && Theme.named("VOID").gridStyle("Dots") == .off
-                && Theme.named("nope").name == "Graphite",
-            "theme names are unique; Void has no grid; an unknown name is Graphite")
+                && Theme.named("nope").name == "Chukki",
+            "theme names are unique; Void has no grid; an unknown name is the default theme")
         // Themes that went still load: Drafting as Blueprint, Aurora as Dusk, in any case, from a saved
         // value and from a request. Every survivor loads as itself.
         let old = UserDefaults(suiteName: suite)!
@@ -637,9 +637,9 @@
             "a texture is a faint tile over the light; a mesh is a quarter of the window")
         assert(
             Theme.all.filter(\.light).map(\.name) == ["Dawn", "Paper"]
-                && Theme.all.count == 12
+                && Theme.all.count == 13
                 && Set(Theme.all.map(\.name)).count == Theme.all.count,
-            "the 12 built-in themes and 2 light themes; no name twice")
+            "the 13 built-in themes and 2 light themes; no name twice")
         worldsCheck()
         roundOneRegressionCheck()
         UserDefaults().removePersistentDomain(forName: suite)
@@ -2478,9 +2478,10 @@
     }
 
     private func roundOneRegressionCheck() {
-        // 1. Complete 17-theme capability truth table (all 7 flags verified per built-in theme).
+        // 1. Complete 13-theme capability truth table (all 7 flags verified per built-in theme).
         typealias Caps = (v: Bool, p: Bool, l: Bool, c: Bool, g: Bool, r: Bool, h: Bool)
         let table: [String: Caps] = [
+            "Chukki": (true, false, false, true, true, true, true),
             "Graphite": (false, false, false, true, true, true, true),
             "Blueprint": (false, false, false, true, true, true, true),
             "Topo": (false, false, false, true, true, true, true),
@@ -2494,7 +2495,7 @@
             "Desktop": (false, false, false, false, true, true, true),
             "Void": (false, false, false, false, false, false, false),
         ]
-        assert(table.count == Theme.all.count, "capability truth table covers all 12 built-in themes")
+        assert(table.count == Theme.all.count, "capability truth table covers all 13 built-in themes")
         for th in Theme.all {
             guard let want = table[th.name] else {
                 assertionFailure("missing truth table row for \(th.name)")

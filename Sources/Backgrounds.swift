@@ -911,7 +911,7 @@ enum Backgrounds {
                 c.interpolationQuality = th.name == "Halftone" ? .none : .high
                 c.draw(pic, in: all)
             } else {
-                if th.bitmap { th = Theme.all[0] }
+                if th.bitmap { th = Theme.named("Graphite") }
                 c.setFillColor(th.base.cgColor)
                 c.fill(all)
                 light(c, th, all, gradient)
@@ -3023,13 +3023,13 @@ func wallDue(seen: URL?, now: URL?, age: Double) -> Bool { now != seen || age > 
 
 #if HOOKS
     func worldsCheck() {
-        // 1. All 12 built-in themes, removed worlds migrating to Graphite, categories, and capability truth table.
-        assert(Theme.all.count == 12, "12 built-in themes: got \(Theme.all.count)")
+        // 1. All 13 built-in themes, removed worlds migrating to Graphite, categories, and capability truth table.
+        assert(Theme.all.count == 13, "13 built-in themes: got \(Theme.all.count)")
         let expectedNames = [
-            "Graphite", "Blueprint", "Dusk", "Ember", "Tide", "Dawn",
+            "Chukki", "Graphite", "Blueprint", "Dusk", "Ember", "Tide", "Dawn",
             "Topo", "Wave", "Halftone", "Void", "Paper", "Desktop",
         ]
-        assert(Theme.all.map(\.name) == expectedNames, "all 12 built-in themes present in canonical order")
+        assert(Theme.all.map(\.name) == expectedNames, "all 13 built-in themes present in canonical order")
         for (legacy, modern) in [
             ("drafting", "Blueprint"), ("aurora", "Dusk"),
             ("thar", "Graphite"), ("taj", "Graphite"), ("borealis", "Graphite"),
@@ -3054,21 +3054,29 @@ func wallDue(seen: URL?, now: URL?, age: Double) -> Bool { now != seen || age > 
             Theme.all.filter(\.light).map(\.name) == ["Dawn", "Paper"],
             "built-in light themes are Dawn and Paper")
 
-        for meshName in ["Ember", "Tide", "Dawn"] {
+        for meshName in ["Chukki", "Ember", "Tide", "Dawn"] {
             let m = Theme.named(meshName)
             assert(
                 m.supportsVariants && !m.supportsParallax && !m.supportsLightAngle && m.supportsColourWells,
                 "\(meshName) mesh capability truth table")
         }
+        let chukki = Theme.named("Chukki")
+        assert(
+            Theme.all[0].name == "Chukki" && chukki.grid == .dots && chukki.colours.count == 3
+                && hexText(chukki.gridColor) == "#BFF0E6"
+                && (0...7).allSatisfy { v in
+                    Backgrounds.backdrop(chukki, size: CGSize(width: 160, height: 100), scale: 1, variant: v) != nil
+                },
+            "Chukki default theme exposes icon-matched mint dots, 3 colour wells, and 8 valid mesh variants")
         assert(
             !Theme.named("Void").supportsGrid && !Theme.named("Void").supportsRipple, "Void disables grid and ripple")
         assert(
             Theme.named("Halftone").supportsGrid && !Theme.named("Halftone").supportsRipple,
             "Halftone disables ripple")
 
-        // 2. Custom tint WCAG AA >= 4.5:1 enforcement across all 9 colourable themes.
+        // 2. Custom tint WCAG AA >= 4.5:1 enforcement across all 10 colourable themes.
         let colourable = Theme.all.filter(\.supportsColourWells)
-        assert(colourable.count == 9, "9 built-in themes expose colour wells: got \(colourable.count)")
+        assert(colourable.count == 10, "10 built-in themes expose colour wells: got \(colourable.count)")
         for th in colourable {
             for probe in [hex(0xFFFFFF), hex(0x000000), hex(0xFFE600), hex(0x0033FF)] {
                 let tinted = th.wearing(Array(repeating: probe, count: th.colours.count))
@@ -3080,7 +3088,7 @@ func wallDue(seen: URL?, now: URL?, age: Double) -> Bool { now != seen || age > 
             }
         }
 
-        // 3. All 12 built-in themes render crisp 2x swatches without populating activeWorld.
+        // 3. All 13 built-in themes render crisp 2x swatches without populating activeWorld.
         Backgrounds.clearCache()
         for th in Theme.all {
             let sw = Backgrounds.swatch(
@@ -3163,8 +3171,8 @@ func wallDue(seen: URL?, now: URL?, age: Double) -> Bool { now != seen || age > 
             assert(!CustomWallStore.list().isEmpty, "CustomWallStore recovers from corrupt index.json via .bak")
             assert(CustomWallStore.remove(id: darkEntry.id), "CustomWallStore.remove deletes entry")
             assert(
-                Theme.find(darkKey) == nil && Theme.named(darkKey).name == "Graphite",
-                "deleted custom theme falls back to Graphite")
+                Theme.find(darkKey) == nil && Theme.named(darkKey).name == "Chukki",
+                "deleted custom theme falls back to default theme Chukki")
         }
 
         // 5. Regression checks for Themes, Energy, SystemPressure, and SolidStageWindow.
