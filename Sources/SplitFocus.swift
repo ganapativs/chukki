@@ -637,6 +637,38 @@ private func splitLookupEntry(for view: CanvasView) -> SplitLookupEntry {
     return fresh
 }
 
+/// Lightweight value snapshot used to select a Split-with-Last partner without touching live AppKit state.
+struct SplitCandidate: Equatable {
+    let id: CGWindowID
+    let closing: Bool
+    let concealed: Bool
+    let hasWindow: Bool
+    let used: Double
+    let inSameSplit: Bool
+}
+
+/// Pure selector for One-Tap Split-with-Last (`⌃⌥⇧D`). Picks the most recently focused eligible tile from
+/// `history` (falling back to highest `used` timestamp if history has no eligible match).
+func pickLastSplitPartner(
+    current: CGWindowID?,
+    history: [CGWindowID],
+    tiles: [SplitCandidate]
+) -> CGWindowID? {
+    var eligibleByID: [CGWindowID: SplitCandidate] = [:]
+    eligibleByID.reserveCapacity(tiles.count)
+    for t in tiles {
+        guard t.id != current, !t.closing, !t.concealed, t.hasWindow, !t.inSameSplit else { continue }
+        eligibleByID[t.id] = t
+    }
+    guard !eligibleByID.isEmpty else { return nil }
+    for id in history.reversed() where eligibleByID[id] != nil {
+        return id
+    }
+    return eligibleByID.values.min { a, b in
+        a.used != b.used ? a.used > b.used : a.id < b.id
+    }?.id
+}
+
 extension CanvasView {
     /// Whether proportional linked scrolling is active for the open split pair.
     var linkedScrollEnabled: Bool {
@@ -1048,6 +1080,46 @@ extension CanvasView {
         guard page == nil else { return showToast(Copy.Toast.pageStays) }
         guard splitHasRoom() else { return }
         if let p = makeSplit(a, b, ratio, mid: a.layer.position) { openSplit(p, on: a) }
+    }
+    /// One-Tap Split-with-Last (`⌃⌥⇧D`): exits cleanly if inside a split, else immediately pairs `current`
+    /// (`inside ?? pointed() ?? focus`) with the most recently focused eligible tile into a 50/50 Split.
+    func toggleSplitWithLast() {
+        if splitPair != nil {
+            endSplitPair()
+            return
+        }
+        let current =
+            inside ?? pointed() ?? focus
+            ?? ordered.filter { !$0.closing && !isConcealed($0) && $0.window != nil }.max(by: { $0.used < $1.used })
+        guard let current else {
+            showToast(Copy.Toast.splitLastNeedsWindow)
+            return
+        }
+        let currentSplit = split(of: current)
+        let candidates = ordered.map { t in
+            SplitCandidate(
+                id: t.id,
+                closing: t.closing,
+                concealed: isConcealed(t),
+                hasWindow: t.window != nil,
+                used: t.used,
+                inSameSplit: currentSplit?.has(t.id) == true)
+        }
+        guard let partnerID = pickLastSplitPartner(current: current.id, history: history.list, tiles: candidates),
+            let partner = tiles[partnerID]
+        else {
+            showToast(Copy.Toast.splitLastNeedsWindow)
+            return
+        }
+        guard page == nil else {
+            showToast(Copy.Toast.pageStays)
+            return
+        }
+        guard splitHasRoom() else { return }
+        leaveTile()
+        if let p = makeSplit(current, partner, .even, mid: current.layer.position) {
+            openSplit(p, on: current)
+        }
     }
     /// The view flies to a split on the canvas, and its halves fill the screen. t: the half that gets the keyboard.
     func openSplit(_ p: SplitPair, on t: Tile) {

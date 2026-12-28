@@ -51,7 +51,9 @@ enum Copy {
         k("forward", "Forward", "]", .hot, jump), k("all", "All Windows", "\t", .cmd(.option), move),
         k("zoomIn", "Zoom In", "=", .cmd(.command), move), k("zoomOut", "Zoom Out", "-", .cmd(.command), move),
         k("fit", "Fit This Window", "0", .cmd(.command), move), k("focus", "Focus This Window", "\r", .hot, move),
-        k("splitFocus", "Open Split", "d", .hot, move), k("swapSplit", "Swap Sides", "x", .hot, move),
+        k("splitFocus", "Open Split", "d", .hot, move),
+        k("splitLast", "Split with Last Window", "d", .hotShift, windows),
+        k("swapSplit", "Swap Sides", "x", .hot, move),
         k("zen", "Zen Mode", "z", .hot, move),
         k("grid", "Show Grid", "'", .cmd(.command), move),
         k("snap", "Snap to Grid", "'", .cmd([.command, .shift]), arrange),
@@ -153,7 +155,8 @@ enum Copy {
         "lock": "lock", "unlock": "lock.open", "lock.view": "hand.draw", "lock.pan": "hand.draw",
         "lock.zoom": "arrow.up.left.and.down.right.magnifyingglass", "lock.positions": "macwindow",
         "lock.sizes": "aspectratio", "lock.arrange": "wand.and.rays", "eqLook": "waveform",
-        "scenes": "bookmark", "splitFocus": "rectangle.split.2x1.fill", "swapSplit": "arrow.left.arrow.right",
+        "scenes": "bookmark", "splitFocus": "rectangle.split.2x1.fill", "splitLast": "square.split.2x1",
+        "swapSplit": "arrow.left.arrow.right",
         "pinLive": "bolt.circle.fill", "zen": "eye.slash", "conceal": "eye.slash.fill", "reveal": "eye.fill",
         "eqSmall": "chart.bar", "goto": "magnifyingglass", "all": "rectangle.3.group", "shortcuts": "keyboard",
         "settings": "gearshape", "update": "arrow.down.circle", "meter": "speedometer", "miniVideo": "pip",
@@ -322,6 +325,7 @@ enum Copy {
         }
         static let leftOut = "The window stays on your desktop. To bring it back, right-click Chukki in the Dock."
         static let splitNeedsWindows = "A split needs two open windows.",
+            splitLastNeedsWindow = "Open a second window to split.",
             noSplit = "Point at a split to swap its sides."
         static let notReady = "Chukki is still starting up. Try again in a moment."
         static let chromeDidntStart = "Browser didn't start. Check that it's installed in Applications."
@@ -391,10 +395,24 @@ enum Copy {
                 "Pick a world, try trackpad and sound feedback, and start with every shortcut ready under Control-Option."
     }
     enum Switcher {
-        static let placeholder = "Search windows or tabs"
+        static let placeholder = "Search windows, tabs, or > actions"
         // over 7 windows: the pick's place in the list, as there are more than show
         static func position(_ i: Int, _ n: Int) -> String { "\(i) of \(n)" }
         static func noMatch(_ q: String) -> String { "No window matches \"\(q)\"." }
+    }
+    enum CommandBar {
+        static let actionsSection = "ACTIONS"
+        static let windowsSection = "WINDOWS"
+        static let tabsSection = "TABS"
+        static let workbenchMenu = "Workbench"
+        static let noActionMatch = "No matching action."
+        static let hint =
+            "\u{21A9} Open \u{00B7} \u{2325}\u{21A9} Split \u{00B7} \u{21E7}\u{21A9} Private \u{00B7} > Actions \u{00B7} \u{21E5} Filter"
+        static let muteNeedsBridge = "Connect the Chrome extension bridge to mute individual tabs."
+        static let noTargetWindow = "Select or open a window first."
+        static let noWipePair = "Open a second window to compare."
+        static let watching = "Watching for changes."
+        static let stoppedWatching = "Stopped watching for changes."
     }
     enum Sheet { static let title = "Keyboard Shortcuts" }
     /// The frame-rate box (Meter.swift): new pictures in the last second at each step; the lowest of the last
@@ -850,6 +868,7 @@ enum Copy {
         static let addPanelPrompt = "Add"
         static let sendBack = "Send Back to Desktop"
         static let pullHere = "Pull Window Here"
+        static let noPullable = "No eligible desktop windows to pull."
         static let notInstalled = "Not installed"
         static let refusedBrowser = "Browsers are managed in Canvas > Browsers."
         static let refusedSystem = "Launchers and system panels cannot join the canvas."

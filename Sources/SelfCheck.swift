@@ -1771,6 +1771,51 @@
         )
         for id in 10..<70 as Range<CGWindowID> { h.push(id) }
         assert(h.list.count == 50 && h.list.last == 69 && h.at == 49, "capped at 50, newest kept")
+        // Split-with-Last MRU selector (SplitFocus.swift)
+        let splitCands: [SplitCandidate] = [
+            SplitCandidate(id: 10, closing: false, concealed: false, hasWindow: true, used: 100, inSameSplit: false),
+            SplitCandidate(id: 20, closing: false, concealed: true, hasWindow: true, used: 95, inSameSplit: false),
+            SplitCandidate(id: 30, closing: true, concealed: false, hasWindow: true, used: 90, inSameSplit: false),
+            SplitCandidate(id: 40, closing: false, concealed: false, hasWindow: false, used: 85, inSameSplit: false),
+            SplitCandidate(id: 50, closing: false, concealed: false, hasWindow: true, used: 60, inSameSplit: true),
+            SplitCandidate(id: 60, closing: false, concealed: false, hasWindow: true, used: 40, inSameSplit: false),
+            SplitCandidate(id: 70, closing: false, concealed: false, hasWindow: true, used: 70, inSameSplit: false),
+        ]
+        assert(
+            pickLastSplitPartner(current: 10, history: [70, 20, 30, 40, 50, 60, 10], tiles: splitCands) == 60,
+            "pickLastSplitPartner selects MRU eligible history entry, skipping current/concealed/closing/windowless/sameSplit"
+        )
+        assert(
+            pickLastSplitPartner(current: 10, history: [], tiles: splitCands) == 70,
+            "pickLastSplitPartner falls back to highest used eligible tile when history is empty"
+        )
+        assert(
+            pickLastSplitPartner(
+                current: 10, history: [10, 20, 30], tiles: Array(splitCands.prefix(5))) == nil,
+            "pickLastSplitPartner returns nil when no eligible partner exists"
+        )
+        // Unified Command Bar fuzzy verb ranking (Switcher.swift)
+        let cmds: [SwitcherCommand] = [
+            SwitcherCommand(
+                id: "splitLast", title: "Split with Last", subtitle: "50/50 side-by-side",
+                symbol: "rectangle.split.2x1.fill", shortcutCap: "⌃⌥⇧D", keywords: "pair mru", targetLabel: nil),
+            SwitcherCommand(
+                id: "ocr", title: "Copy Text (OCR)", subtitle: "Recognize text",
+                symbol: "doc.text.viewfinder", shortcutCap: nil, keywords: "read scan extract", targetLabel: nil),
+            SwitcherCommand(
+                id: "filterLenses", title: "Filter Lenses", subtitle: "Filter canvas",
+                symbol: "line.3.horizontal.decrease.circle", shortcutCap: "⌃⌥\\", keywords: "browser profile dim",
+                targetLabel: nil),
+            SwitcherCommand(
+                id: "wipeCompare", title: "Wipe Compare", subtitle: "Overlay divider",
+                symbol: "rectangle.split.2x1", shortcutCap: nil, keywords: "diff slider split", targetLabel: nil),
+        ]
+        assert(commandBarOrder(cmds, ">") == [0, 1, 2, 3], "empty > query keeps curated order")
+        assert(commandBarOrder(cmds, ">split").first == 0, "prefix match ranks Split with Last first")
+        assert(commandBarOrder(cmds, ">ocr") == [1], "whole-word match finds Copy Text (OCR)")
+        assert(commandBarOrder(cmds, "scan") == [1], "keyword match finds OCR")
+        assert(commandBarOrder(cmds, "flns") == [2], "subsequence match finds Filter Lenses")
+        assert(commandBarOrder(cmds, ">zzzz").isEmpty, "unknown command yields empty list")
     }
 
     // VideoPart.swift

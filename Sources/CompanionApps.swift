@@ -390,4 +390,45 @@ extension CanvasView {
         refresh()
         return true
     }
+
+    @objc private func pullCompanionMenuItem(_ sender: NSMenuItem) {
+        let id = CGWindowID(sender.tag)
+        if id != 0 { pullCompanionWindow(id) }
+    }
+
+    /// Presents a native menu of eligible desktop windows (or restores moved-out windows) for Command Bar `Pull Window Here`.
+    func showPullWindowMenu() {
+        let candidates = pullableWindows().filter { !$0.isPulled }
+        if candidates.isEmpty {
+            if !movedOut.isEmpty {
+                bringBackFront()
+            } else {
+                showToast(Copy.Companion.noPullable)
+            }
+            return
+        }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        if !movedOut.isEmpty {
+            let restore = NSMenuItem(
+                title: Copy.key("bringBack").title, action: #selector(bringBackItem), keyEquivalent: "")
+            restore.target = self
+            restore.image = Copy.icon("arrow.down.backward.square")
+            menu.addItem(restore)
+            menu.addItem(.separator())
+        }
+        let apps = CompanionAppStore.shared
+        for w in candidates.prefix(20) {
+            let label = w.title.isEmpty ? w.appName : "\(w.appName) \u{00B7} \(w.title)"
+            let item = NSMenuItem(title: label, action: #selector(pullCompanionMenuItem(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = Int(w.id)
+            let icon = apps.icon(for: w.bundleID).copy() as? NSImage
+            icon?.size = NSSize(width: 16, height: 16)
+            item.image = icon
+            menu.addItem(item)
+        }
+        let pt = NSPoint(x: bounds.midX - 120, y: bounds.midY + 60)
+        menu.popUp(positioning: nil, at: pt, in: self)
+    }
 }
