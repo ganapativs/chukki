@@ -4502,6 +4502,41 @@ func renderNextGen() {
         ok(
             "systemSheetOver preserves aside/menuPast across screenshot exit and clears once closed",
             keptWhileSheetOpen && clearedAfterSheetCloses)
+
+        // 4-edge MenuOverflow shifts Focus-mode camera so tall context menus stay visible and clickable.
+        let viewBounds = CGSize(width: 1440, height: 900)
+        let fullRect = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let downShift = menuAsideShift(
+            tileViewRect: fullRect, overflow: MenuOverflow(bottom: 52), scale: 1, bounds: viewBounds)
+        let rightShift = menuAsideShift(
+            tileViewRect: fullRect, overflow: MenuOverflow(right: 40), scale: 1, bounds: viewBounds)
+        let leftShift = menuAsideShift(
+            tileViewRect: fullRect, overflow: MenuOverflow(left: 30), scale: 1, bounds: viewBounds)
+        let topShift = menuAsideShift(
+            tileViewRect: fullRect, overflow: MenuOverflow(top: 24), scale: 1, bounds: viewBounds)
+        let shiftsOK =
+            downShift == CGPoint(x: 0, y: 60)
+            && rightShift == CGPoint(x: -48, y: 0)
+            && leftShift == CGPoint(x: 38, y: 0)
+            && topShift == CGPoint(x: 0, y: -32)
+
+        let (mWin, mView, mTiles) = makeCanvas(theme: "Graphite")
+        let mt = mTiles[0]
+        mt.size = mView.bounds.size
+        mt.layer.bounds = CGRect(origin: .zero, size: mView.bounds.size)
+        mView.full = (mt.id, mt.size)
+        mView.hold = .inside(mt)
+        let baseCam = mView.tileView(mt)
+        mView.cam = baseCam
+        mView.setAside(mt, MenuOverflow(bottom: 52))
+        let shiftedUpOK = (mView.aside?.offset.y ?? baseCam.offset.y) > baseCam.offset.y
+        mView.setAside(mt, .zero)
+        let clearedBackOK = mView.aside == nil && mView.menuOverflow == .zero
+        mWin.contentView = nil
+        mWin.close()
+        ok(
+            "4-edge MenuOverflow keeps overflowing Focus-mode context menus on screen and restores camera",
+            shiftsOK && shiftedUpOK && clearedBackOK)
     }
 
     Backgrounds.clearCache()

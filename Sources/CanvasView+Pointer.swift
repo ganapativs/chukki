@@ -1952,14 +1952,20 @@ extension CanvasView {
     func handHolds() -> Bool { CGEventSource.buttonState(.hidSystemState, button: .left) }
     /// The button that drags is down.
     var dragHeld: Bool { NSEvent.pressedMouseButtons & 1 == 1 || drag?.carried == true && handHolds() }
-    /// Chrome's menus reach `past` points past the window's right edge: the view you work in moves aside as far as it
-    /// must to show them (tileView), and back when they close.
-    func setAside(_ t: Tile, _ past: CGFloat) {
-        guard abs(past - menuPast) > 1 else { return }
+    /// Chrome's menus reach past any edge of the window: the view you work in moves aside as far as it
+    /// must to keep them on screen (tileView), and back when they close.
+    func setAside(_ t: Tile, _ overflow: MenuOverflow) {
+        let changed =
+            abs(overflow.left - menuOverflow.left) > 1
+            || abs(overflow.right - menuOverflow.right) > 1
+            || abs(overflow.top - menuOverflow.top) > 1
+            || abs(overflow.bottom - menuOverflow.bottom) > 1
+        guard changed else { return }
         let there = (fly?.to ?? cam).near(tileView(t))
-        menuPast = there ? past : 0  // you look at the canvas, not at this window: its menu shows there as it is
+        // When looking at the canvas instead of this window, leave its menu where it is.
+        menuOverflow = there ? overflow : .zero
         let to = tileView(t)
-        aside = menuPast > 0 ? to : nil
+        aside = menuOverflow.isNonZero ? to : nil
         if there, !(fly?.to ?? cam).near(to) { glide(to: to) }
     }
     /// Chrome's full-screen top toolbar (layer 0, <= 120 pt) and Esc toast (layer 999) belong inside the video's
@@ -2102,9 +2108,15 @@ extension CanvasView {
                 ? menuReach(
                     place: r, popups: shapedMine.map(\.frame), stage: stage,
                     ahead: browserPopups.filter { $0.layer == 101 && $0.frame.intersects(r) }.map(\.frame)) : nil
-            let past = g.map { g in
-                (shapedMine.filter { $0.frame.intersects(g) }.map(\.frame.maxX).max() ?? r.maxX) - r.maxX
-            }
+            let overflow: MenuOverflow =
+                g.map { g in
+                    let visible = shapedMine.compactMap { $0.frame.intersects(g) ? $0.frame.intersection(g) : nil }
+                    return MenuOverflow(
+                        left: max(0, r.minX - (visible.map(\.minX).min() ?? r.minX)),
+                        right: max(0, (visible.map(\.maxX).max() ?? r.maxX) - r.maxX),
+                        top: max(0, r.minY - (visible.map(\.minY).min() ?? r.minY)),
+                        bottom: max(0, (visible.map(\.maxY).max() ?? r.maxY) - r.maxY))
+                } ?? .zero
             let foreign = alien
             let ncOnStage = Set(
                 list.compactMap { w -> CGWindowID? in
@@ -2186,7 +2198,7 @@ extension CanvasView {
                 guard self.inside === t else { return }
                 self.popups = mine  // pointer() reads this, not a window list of its own on every move
                 self.followFrame(t, real, r, menus: !mine.isEmpty)
-                self.setAside(t, max(0, past ?? 0))
+                self.setAside(t, overflow)
                 // Command-W in a tile; the tile goes within 0.3 s, not at the next 2 s
                 // look
                 if gone { self.pollFast = max(self.pollFast, CACurrentMediaTime() + 1) }

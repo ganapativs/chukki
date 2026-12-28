@@ -718,6 +718,33 @@ func stageCut(_ b: CGRect, _ n: Int, _ grid: (across: Int, down: Int)) -> [CGRec
 /// screen. The window's own display ends there only for the last part (stageCut); at any other macOS sees no edge and
 /// opens the menu to the right. at: the menu's right end on the canvas, room: the canvas's width.
 func menuAside(_ at: CGFloat, room: CGFloat) -> CGFloat { max(0, at + 8 - room) }
+/// How far an open popup or context menu extends past each edge of its window on the stage (in stage points).
+struct MenuOverflow: Equatable {
+    var left: CGFloat = 0, right: CGFloat = 0, top: CGFloat = 0, bottom: CGFloat = 0
+    static let zero = MenuOverflow()
+    var isNonZero: Bool { left > 0 || right > 0 || top > 0 || bottom > 0 }
+}
+/// Computes the canvas camera offset shift `(dx, dy)` needed so a popup/context menu overflowing any edge of its
+/// tile stays fully inside the viewport (AppKit y increases upward: bottom is 0, top is `bounds.height`).
+func menuAsideShift(
+    tileViewRect v: CGRect, overflow: MenuOverflow, scale k: CGFloat, bounds: CGSize, pad: CGFloat = 8
+) -> CGPoint {
+    var dx: CGFloat = 0
+    var dy: CGFloat = 0
+    if overflow.right > 0 {
+        dx -= menuAside(v.maxX + overflow.right * k, room: bounds.width)
+    }
+    if overflow.left > 0 {
+        dx += max(0, pad - (v.minX - overflow.left * k))
+    }
+    if overflow.bottom > 0 {
+        dy += max(0, pad - (v.minY - overflow.bottom * k))
+    }
+    if overflow.top > 0 {
+        dy -= max(0, (v.maxY + overflow.top * k) + pad - bounds.height)
+    }
+    return CGPoint(x: dx, y: dy)
+}
 /// The hidden display.
 struct Area {
     var each: [CGRect] = []

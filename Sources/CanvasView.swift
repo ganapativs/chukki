@@ -487,7 +487,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             if old !== inside {
                 popups = []  // the 0.2 s look's list is of the tile you were in
                 if let a = aside, let o = old, !systemSheetOver.contains(o.id) {
-                    (menuPast, aside) = (0, nil)
+                    (menuOverflow, aside) = (.zero, nil)
                     if (fly?.to ?? cam).near(a) { glide(to: tileView(o)) }
                 }
             }
@@ -711,8 +711,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var topWindowFetching = false
     // one observer per Chromium-family process; closeWatched: tiles whose window tells us when it goes
     var watchers: [pid_t: AXObserver] = [:], closeWatched: Set<CGWindowID> = []
-    // Chrome's windows that are not tiles, from the 0.2 s look while the pointer is in a tile
-    var popups: [(frame: CGRect, layer: Int)] = [], menuPast: CGFloat = 0, aside: Camera?  // the last two: setAside
+    // Chrome's windows that are not tiles, from the 0.2 s look while the pointer is in a tile; last two: setAside.
+    var popups: [(frame: CGRect, layer: Int)] = [], menuOverflow = MenuOverflow(), aside: Camera?
+    var menuPast: CGFloat {
+        get { menuOverflow.right }
+        set { menuOverflow.right = newValue }
+    }
     // you clicked a window on its way to its place, with the view as it was
     var goInSoon: (id: CGWindowID, u: CGFloat, v: CGFloat, at: Double, cam: Camera)?
     var displaysSeen: [CGDirectDisplayID: CGRect] = [:]  // at the last notice (noteDisplays)

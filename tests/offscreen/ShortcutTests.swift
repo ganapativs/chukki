@@ -2432,15 +2432,15 @@ private func sharedStage(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Voi
     v.fly = nil
     v.cam = v.tileView(a)
     let edge = v.cam.toView(a.layer.frame).maxX
-    v.setAside(a, 250)
+    v.setAside(a, MenuOverflow(right: 250))
     let to = v.fly?.to ?? v.cam
     let k = to.scale * a.zoom
     let end = to.toView(a.layer.frame).maxX + 250 * k
     ok("a menu past the screen's edge: the view moves aside until all of it shows", end <= v.bounds.width && end > edge)
     ok("and stays the view of that window", to.near(v.tileView(a)))
-    v.setAside(a, 0)
+    v.setAside(a, .zero)
     ok("the menu closes: the view goes back", abs((v.fly?.to ?? v.cam).toView(a.layer.frame).maxX - edge) < 1)
-    v.setAside(a, 250)
+    v.setAside(a, MenuOverflow(right: 250))
     v.hold = holdStep(v.hold, .end)
     ok(
         "the pointer leaves with the menu open: the view goes back at once",
@@ -2450,7 +2450,7 @@ private func sharedStage(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Voi
     v.cam.scale /= 3
     let far = v.cam
     v.hold = holdStep(v.hold, .enter(a))
-    v.setAside(a, 250)
+    v.setAside(a, MenuOverflow(right: 250))
     v.hold = holdStep(v.hold, .end)
     ok("a menu of a window you see small: the view stays where it is", v.fly == nil && v.cam.near(far))
 }

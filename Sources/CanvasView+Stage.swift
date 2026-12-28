@@ -2989,7 +2989,7 @@ extension CanvasView {
                                 if t.reach != nil { self.setReach(t, nil) }
                                 self.setWide(t, false)
                                 if let a = self.aside {
-                                    (self.menuPast, self.aside) = (0, nil)
+                                    (self.menuOverflow, self.aside) = (.zero, nil)
                                     if (self.fly?.to ?? self.cam).near(a) { self.glide(to: self.tileView(t)) }
                                 }
                             }

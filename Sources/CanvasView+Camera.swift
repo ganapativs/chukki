@@ -721,8 +721,11 @@ extension CanvasView {
             c.scale = k > 0.99 * most ? most : k
             c.offset = CGPoint(x: room.midX - f.midX * c.scale, y: room.midY - f.midY * c.scale)
         }
-        if t === inside, menuPast > 0 {  // setAside
-            c.offset.x -= menuAside(c.toView(f).maxX + menuPast * c.scale * t.zoom, room: bounds.width)
+        if t === inside, menuOverflow.isNonZero {  // setAside
+            let shift = menuAsideShift(
+                tileViewRect: c.toView(f), overflow: menuOverflow, scale: c.scale * t.zoom, bounds: bounds.size)
+            c.offset.x += shift.x
+            c.offset.y += shift.y
         }
         c.pin(f)  // The tile's edge on a whole point
         return c
