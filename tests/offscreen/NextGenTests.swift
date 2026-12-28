@@ -3615,6 +3615,14 @@ func renderNextGen() {
             }
         }
         ok("clampedTourPipDrag keeps PiP strictly inside rounded stage for all corners", allClamped)
+
+        let prevLastLayout = UserDefaults.standard.object(forKey: "lastLayout")
+        UserDefaults.standard.removeObject(forKey: "lastLayout")
+        let freshWandCanvas = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+        ok("fresh install defaults Arrange wand (lastLayout) to Fill Screen", freshWandCanvas.lastLayout == .fill)
+        if let prevLastLayout {
+            UserDefaults.standard.set(prevLastLayout, forKey: "lastLayout")
+        }
     }
 
     Backgrounds.clearCache()

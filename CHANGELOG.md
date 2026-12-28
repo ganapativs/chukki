@@ -21,7 +21,7 @@
 
 ### Changed
 
-- Lighter defaults for new installs: Equalizer, tab counts in the switcher, sound effects, ripple, and clock default to off; Focus backdrop defaults to Dim; the idle saver runs after 60 seconds
+- Lighter defaults for new installs: Equalizer, tab counts in the switcher, sound effects, ripple, and clock default to off; Focus backdrop defaults to Dim; the idle saver runs after 60 seconds; the Arrange toolbar wand defaults to Fill Screen
 - Removed the 4 bundled photo worlds and the Citadel 3D shader to cut app size and idle graphics work while keeping themes, custom backgrounds, finishes, and grids
 - Opening a new window (`Command-N`) works immediately across supported browsers, Switcher supports `Option-Return` to open in Split with stable sorting, and Split dividers show window names on hover
 - Close confirmation scales more cleanly across multi-tab windows and standalone apps
