@@ -247,6 +247,10 @@ final class CompanionAppStore: ObservableObject {
         return (ok, bid, ok ? nil : Copy.Companion.refusedSystem)
     }
 
+    func icon(for bundleID: String) -> NSImage {
+        cachedIcon(for: NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID), key: bundleID)
+    }
+
     private func cachedIcon(for url: URL?, key: String) -> NSImage {
         lock.lock()
         if let hit = iconCache[key] {
