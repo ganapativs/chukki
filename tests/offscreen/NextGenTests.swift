@@ -4007,6 +4007,107 @@ func renderNextGen() {
         pbAttrs.removeAll()
     }
 
+    // MARK: Pillar C: One-Tap Split-with-Last + 0 ms Unified Command Bar + Distilled Workbench Menu
+    do {
+        let prevCmdHandler = Switcher.testCommandHandler
+        defer { Switcher.testCommandHandler = prevCmdHandler }
+
+        let (cbWin, cbView, cbTiles) = makeCanvas(theme: "Graphite")
+        cbView.concealed = []
+        cbView.history = History()
+        cbView.history.push(cbTiles[2].id)
+        cbView.history.push(cbTiles[0].id)
+        cbView.focus = cbTiles[0]
+
+        // 0 ms frame-0 instant open on Command Bar
+        cbView.openSwitcher(">")
+        let instantOK =
+            cbView.modal?.kind == .switcher
+            && cbView.modal?.backdrop.alphaValue == 1
+            && cbView.modal?.panel.alphaValue == 1
+        var actionModeOK = false
+        var ocrFilterOK = false
+        var distilledOK = false
+        var executedCmdID: String?
+        if let sw = cbView.switcher {
+            actionModeOK =
+                sw.isCommandMode
+                && sw.shownItems.isEmpty
+                && !sw.shownCommands.isEmpty
+                && !sw.commandCard.isHidden
+                && sw.previewWrap.isHidden
+            snap(cbView, "\(dir)/commandbar-actions-dark.png")
+            let ids = Set(sw.shownCommands.map(\.id))
+            distilledOK = [
+                "splitLast", "screenshot", "recordVideo", "ocr", "toggleConceal", "rename", "muteTab",
+                "parkWorkspace", "switchBrowser", "tabDrawer", "filterLenses", "wipeCompare", "canvasZones",
+                "pageCutout", "pageWatch", "scenes",
+            ].allSatisfy(ids.contains)
+            sw.field.stringValue = ">ocr"
+            sw.filter()
+            ocrFilterOK = sw.shownCommands.count == 1 && sw.shownCommands[0].id == "ocr"
+            Switcher.testCommandHandler = { executedCmdID = $0 }
+            sw.go()
+            Switcher.testCommandHandler = nil
+        }
+        ok("Unified Command Bar opens at frame-0 with alpha 1 and zero fade", instantOK)
+        ok("Command Bar > mode renders action cards and hides window preview", actionModeOK)
+        ok("Command Bar > includes every core and distilled 1.11.0 workbench action", distilledOK)
+        ok("Command Bar >ocr filters cleanly and executes on Return", ocrFilterOK && executedCmdID == "ocr")
+
+        // Inline ACTIONS section appears below matching windows during normal search
+        cbView.openSwitcher("split")
+        let inlineActionsOK =
+            cbView.switcher.map {
+                !$0.isCommandMode && $0.shownCommands.contains(where: { $0.id == "splitLast" })
+            } ?? false
+        snap(cbView, "\(dir)/commandbar-inline-dark.png")
+        cbView.closeModal(animated: false)
+        ok("Command Bar normal search shows inline ACTIONS section", inlineActionsOK)
+
+        // Light mode Command Bar PNG for contrast review
+        let (cbLWin, cbLView, _) = makeCanvas(theme: "Paper")
+        cbLView.openSwitcher(">")
+        snap(cbLView, "\(dir)/commandbar-actions-light.png")
+        cbLView.closeModal(animated: false)
+        cbLWin.contentView = nil
+
+        // toggleSplitWithLast pairs current with MRU partner into 50/50 Split, and exits on repeat
+        cbView.toggleSplitWithLast()
+        let gotPair = cbView.splitPair
+        let splitMadeOK =
+            gotPair != nil
+            && gotPair?.ratio == .even
+            && gotPair?.has(cbTiles[0].id) == true
+            && gotPair?.has(cbTiles[2].id) == true
+        cbView.toggleSplitWithLast()
+        let splitExitOK = cbView.splitPair == nil
+        ok(
+            "toggleSplitWithLast pairs MRU partner into 50/50 Split and exits cleanly",
+            splitMadeOK && splitExitOK)
+        // Concealed MRU partner is skipped in favor of the next eligible tile
+        cbView.concealed = [String(cbTiles[2].id)]
+        cbView.toggleSplitWithLast()
+        let skipConcealedOK =
+            cbView.splitPair?.has(cbTiles[0].id) == true && cbView.splitPair?.has(cbTiles[1].id) == true
+        cbView.toggleSplitWithLast()
+        cbView.concealed = []
+        ok("toggleSplitWithLast skips concealed MRU partner", skipConcealedOK && cbView.splitPair == nil)
+        cbWin.contentView = nil
+        cbWin.close()
+
+        // Single-window canvas shows concise toast instead of crashing or creating a broken split
+        let (oneWin, oneView, _) = makeCanvas(theme: "Graphite")
+        oneView.concealed = []
+        for extra in oneView.ordered.dropFirst() { oneView.forget(extra) }
+        oneView.focus = oneView.ordered.first
+        oneView.toggleSplitWithLast()
+        let toastOK = oneView.splitPair == nil && oneView.toast != nil
+        oneWin.contentView = nil
+        oneWin.close()
+        ok("toggleSplitWithLast shows toast when no second window exists", toastOK)
+    }
+
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)

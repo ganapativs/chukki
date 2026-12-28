@@ -177,6 +177,31 @@ extension CanvasView {
         let scenes = Copy.menuItem("scenes", #selector(AppDelegate.showScenes))
         scenes.target = NSApp.delegate
         m.addItem(scenes)
+        let workbench = NSMenuItem(title: Copy.CommandBar.workbenchMenu, action: nil, keyEquivalent: "")
+        workbench.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)
+        let wbMenu = NSMenu(title: Copy.CommandBar.workbenchMenu)
+        wbMenu.autoenablesItems = false
+        let hasTile = !ordered.isEmpty
+        let hasUnconcealed = ordered.contains { !isConcealed($0) }
+        func wbItem(_ title: String, _ symbol: String, _ action: Selector, enabled: Bool = true, cap: String? = nil) {
+            let item = wbMenu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            item.isEnabled = enabled
+            if let cap { item.title = "\(title)  \(cap)" }
+        }
+        wbItem("Tab Drawer\u{2026}", "square.on.square", #selector(wbTabDrawerItem), enabled: hasTile)
+        let lensCap = Copy.cap(
+            Copy.Key(id: "filterLenses", title: "Filter Lenses", key: "\\", mods: .hot, group: nil, symbol: nil))
+        wbItem("Filter Lenses", "line.3.horizontal.decrease.circle", #selector(wbFilterLensesItem), cap: lensCap)
+        wbItem(
+            "Wipe Compare\u{2026}", "rectangle.split.2x1", #selector(wbWipeCompareItem),
+            enabled: ordered.filter { !isConcealed($0) }.count >= 2 || splitPair != nil)
+        wbItem("New Zone from Window\u{2026}", "rectangle.dashed", #selector(wbNewZoneItem), enabled: hasTile)
+        wbItem("Pin Live Cutout\u{2026}", "crop", #selector(wbPageCutoutItem), enabled: hasUnconcealed)
+        wbItem("Watch for Changes", "eye", #selector(wbToggleWatchItem), enabled: hasUnconcealed)
+        workbench.submenu = wbMenu
+        m.addItem(workbench)
         m.addItem(.separator())
         let mapToggle = m.addItem(
             withTitle: Copy.Pref.showMap, action: #selector(toggleShowMapItem), keyEquivalent: "")
@@ -213,6 +238,57 @@ extension CanvasView {
     @objc func fitAllItem() { fitAll() }
     @objc func toggleShowMapItem() {
         Settings.shared.set(.showMap, !Settings.shared.bool(.showMap))
+    }
+    private func workbenchTargetTile() -> Tile? {
+        inside ?? pointed() ?? focus ?? ordered.first
+    }
+    @objc func wbTabDrawerItem() {
+        guard let t = workbenchTargetTile() else { return showToast(Copy.CommandBar.noTargetWindow) }
+        toggleTabDrawer(for: t)
+    }
+    @objc func wbFilterLensesItem() {
+        toggleFilterLensBar()
+    }
+    @objc func wbWipeCompareItem() {
+        if splitPair != nil {
+            startWipeCompareFromSplit()
+            return
+        }
+        let eligible = ordered.filter { !$0.closing && !isConcealed($0) && $0.window != nil }
+        guard let left = eligible.first(where: { $0 === workbenchTargetTile() }) ?? eligible.first else {
+            return showToast(Copy.CommandBar.noWipePair)
+        }
+        let candidates = eligible.map {
+            SplitCandidate(
+                id: $0.id, closing: $0.closing, concealed: false, hasWindow: true, used: $0.used, inSameSplit: false)
+        }
+        guard let rightID = pickLastSplitPartner(current: left.id, history: history.list, tiles: candidates),
+            let right = tiles[rightID]
+        else {
+            return showToast(Copy.CommandBar.noWipePair)
+        }
+        startWipeCompare(left: left, right: right)
+    }
+    @objc func wbNewZoneItem() {
+        let members = chosen.isEmpty ? (workbenchTargetTile().map { [$0] } ?? []) : picks
+        guard !members.isEmpty else { return showToast(Copy.CommandBar.noTargetWindow) }
+        let idx = canvasZones.count + 1
+        _ = createZone(
+            named: "Zone \(idx)", colorIndex: canvasZones.count % CanvasZone.paletteNames.count, around: members)
+    }
+    @objc func wbPageCutoutItem() {
+        guard let t = workbenchTargetTile(), !isConcealed(t) else { return showToast(Copy.CommandBar.noTargetWindow) }
+        startCutoutCrop(for: t)
+    }
+    @objc func wbToggleWatchItem() {
+        guard let t = workbenchTargetTile(), !isConcealed(t) else { return showToast(Copy.CommandBar.noTargetWindow) }
+        if pageWatchMode(for: t.id) != nil {
+            clearPageWatch(for: t.id)
+            showToast(Copy.CommandBar.stoppedWatching)
+        } else {
+            togglePageWatch(for: t, mode: .untilStill)
+            showToast(Copy.CommandBar.watching)
+        }
     }
     /// Right-click on the Arrange button or menu fallback: the layouts.
     func layoutMenu() {

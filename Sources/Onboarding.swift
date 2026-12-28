@@ -65,6 +65,7 @@ extension TourInput {
             [
                 40: "Fan out a stack", 41: "Split", 42: "Swap the split", 43: "Scenes",
                 44: "Filter lenses", 45: "Linked scroll", 46: "Reload both windows",
+                39: "Split with last window",
                 47: "Screenshot window", 48: "Record window video",
                 50: "Back", 51: "Forward",
                 52: "Search", 53: "All shortcuts", 54: "Last window", 56: "The playing video", 57: "Focus",

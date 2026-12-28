@@ -74,6 +74,7 @@ extension CanvasView {
             // nearest the middle), again: gather
         }
         if id == 41 { return focusSplitPair() }
+        if id == 39 { return toggleSplitWithLast() }
         if id == 42 { return swapSplitPair() }
         if id == 44 { return toggleFilterLensBar() }
         if id == 45 {
