@@ -109,6 +109,17 @@ async function handleCommand(msg) {
         schedulePush();
         return;
       }
+      case "discardTab": {
+        const tabId = parseTabId(msg.tabId);
+        if (tabId === null) {
+          port?.postMessage({ type: "ack", id, ok: false, error: "invalid_tab_id" });
+          return;
+        }
+        const discarded = await chrome.tabs.discard(tabId);
+        port?.postMessage({ type: "ack", id, ok: Boolean(discarded) });
+        schedulePush();
+        return;
+      }
       case "toggleMute": {
         const tabId = parseTabId(msg.tabId);
         if (tabId === null) {

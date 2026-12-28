@@ -400,14 +400,22 @@ extension CanvasView {
                 // title on disk
             })
         var meta = Dictionary(
-            uniqueKeysWithValues: tiles.values.filter { $0.window != nil }.map {
-                (
-                    String($0.id),
+            uniqueKeysWithValues: tiles.values.filter { $0.window != nil }.map { t in
+                let rawTitle = t.incognito ? "" : (t.tabTitle ?? t.window?.title ?? "")
+                let dom =
+                    t.incognito
+                    ? nil : (normalizedDomain(from: rawTitle) ?? t.appName.flatMap(normalizedDomain(from:)))
+                let toks = t.incognito ? nil : titleTokens(from: rawTitle)
+                return (
+                    String(t.id),
                     LaunchMeta(
-                        bundleID: $0.app?.bundleIdentifier,
-                        profile: $0.incognito ? nil : $0.profile,
-                        incognito: $0.incognito,
-                        number: $0.number)
+                        bundleID: t.app?.bundleIdentifier,
+                        profile: t.incognito ? nil : t.profile,
+                        incognito: t.incognito,
+                        number: t.number,
+                        domain: dom,
+                        titleTokens: toks?.isEmpty == true ? nil : toks,
+                        appName: t.appName)
                 )
             })
         // A window of the last run that is not back yet keeps its saved place, name and colour until it is

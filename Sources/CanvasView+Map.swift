@@ -230,10 +230,19 @@ extension CanvasView {
         let h = super.hitTest(p)
         if let m = modal, let h, h.isDescendant(of: m.backdrop) || h.isDescendant(of: m.panel) { return h }
         // The mini player's keys, line, rows and right click all get a press, not only its keys.
-        if let h,
-            [mini, playBar, zenPill, splitSeam, newWindowPopover].contains(where: { $0.map(h.isDescendant) == true })
-        {
-            return h
+        // Workbench overlays, floating cutouts, and watch badges also own their own clicks and drags.
+        if let h {
+            if [
+                mini, playBar, zenPill, splitSeam, newWindowPopover, tabDrawerPopover, filterLensBar,
+                cutoutCropOverlay(), wipeCompareOverlay, quickPeekOverlay,
+            ].contains(where: { $0.map(h.isDescendant) == true }) {
+                return h
+            }
+            var cur: NSView? = h
+            while let v = cur, v !== self {
+                if v is PageCutoutView || v is PageWatchBadge { return h }
+                cur = v.superview
+            }
         }
         return h is NSButton || h is NSText || (h != nil && h === renaming) ? h : h == nil ? nil : self
     }
@@ -243,8 +252,16 @@ extension CanvasView {
     func onBars(_ p: CGPoint) -> Bool {
         headZone?.contains(p) == true
             || splitSeam.map { !$0.isHidden && $0.alphaValue > 0 && $0.takes($0.convert(p, from: self)) } == true
-            || [toolbar, playBar, toast, coach, pickBar, fpsBox, zenPill, newWindowPopover].contains {
+            || [
+                toolbar, playBar, toast, coach, pickBar, fpsBox, zenPill, newWindowPopover, tabDrawerPopover,
+                filterLensBar, firstRunHint, cutoutCropOverlay(), wipeCompareOverlay, quickPeekOverlay,
+            ]
+            .contains {
                 $0.map { !$0.isHidden && $0.alphaValue > 0 && $0.frame.contains(p) } ?? false
+            }
+            || subviews.contains {
+                ($0 is PageCutoutView || $0 is PageWatchBadge) && !$0.isHidden && $0.alphaValue > 0
+                    && $0.frame.contains(p)
             }
     }
 
@@ -271,26 +288,34 @@ extension CanvasView {
         )
     }
     /// The glass and all that is on it, in one commit: no layer eases on its own (the words and the ring ran
-    /// 0.25 s behind the glass), and the glass lays itself out now, not a frame later.
-    func shapeMap() {
+    /// 0.25 s behind the glass). Snaps size to whole points and corner radius to 0.5 pt steps; skips synchronous
+    /// `layoutSubtreeIfNeeded()` mid-spring so 120 Hz animations avoid Liquid Glass relayout storms.
+    func shapeMap(settled: Bool = true) {
         guard let map else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         let o = min(max(mapPart, 0), 1)
-        let f = mapFrame(o)
+        let raw = mapFrame(o)
+        let f = CGRect(
+            x: raw.minX.rounded(), y: raw.minY.rounded(),
+            width: raw.width.rounded(), height: raw.height.rounded())
+        let qRadius = (mapRadius * 2).rounded() / 2
         let p = CanvasView.mapParts(o)
-        map.frame = f
-        layoutShelf()
+        if map.frame != f {
+            map.frame = f
+            layoutShelf()
+        }
         func fill(_ c: NSView?) {
-            c?.frame = CGRect(origin: .zero, size: f.size)
-            c?.layer?.cornerRadius = mapRadius
+            let sz = CGRect(origin: .zero, size: f.size)
+            if c?.frame != sz { c?.frame = sz }
+            if c?.layer?.cornerRadius != qRadius { c?.layer?.cornerRadius = qRadius }
         }
         if #available(macOS 26.0, *), let g = map as? NSGlassEffectView {
-            g.cornerRadius = mapRadius
+            if g.cornerRadius != qRadius { g.cornerRadius = qRadius }
             fill(g.contentView)
         } else if let c = map.subviews.first {
-            map.layer?.cornerRadius = mapRadius
+            if map.layer?.cornerRadius != qRadius { map.layer?.cornerRadius = qRadius }
             fill(c)
             machine(c, Settings.shared.theme)
         }  // its rim is drawn for one size
@@ -302,7 +327,7 @@ extension CanvasView {
         mapRing.borderWidth = 1 + 0.5 * o
         // open: the focus ring's weight; at rest nothing in the pill asks for your eye
         mapRing.opacity = Float(0.5 + 0.5 * o)
-        map.layoutSubtreeIfNeeded()
+        if settled { map.layoutSubtreeIfNeeded() }
         if immersed { placeMeter() }
     }
     /// The pointer is at view point p, or not on the canvas (nil). On the map: it opens after 50 ms, so a hand
@@ -364,8 +389,13 @@ extension CanvasView {
             }  // what the screen shows against what was set
         #endif
         springStep(&mapPart, &mapSpeed, to: mapWant, dt)  // PlayBar.swift
-        shapeMap()
-        if mapPart == mapWant {
+        mapShapeAccum += dt
+        let mapSettled = mapPart == mapWant
+        if mapSettled || mapShapeAccum >= (1.0 / 65.0) {
+            mapShapeAccum = 0
+            shapeMap(settled: mapSettled)
+        }
+        if mapSettled {
             Self.mapMorphCache = nil
             layoutMap()
         } else if let cache = Self.mapMorphCache, cache.owner == ObjectIdentifier(self), HotSettings.shared.showMap,
@@ -536,6 +566,12 @@ extension CanvasView {
     override func accessibilityChildren() -> [Any]? {
         // what lies behind the blur is out of reach, as for the pointer
         if let m = modal { return NSAccessibility.unignoredChildren(from: [m.panel]) }
+        if let pop = newWindowPopover { return NSAccessibility.unignoredChildren(from: [pop]) }
+        if let pop = tabDrawerPopover { return NSAccessibility.unignoredChildren(from: [pop]) }
+        if isCutoutCropActive {
+            return NSAccessibility.unignoredChildren(from: subviews.filter { $0 is CutoutCropOverlay })
+        }
+        if let wipe = wipeCompareOverlay { return NSAccessibility.unignoredChildren(from: [wipe]) }
         for id in axItems.keys where tiles[id] == nil { axItems[id] = nil }
         let items = ordered.filter { !isHiddenCard($0) }.map { t -> AXItem in
             let e =
@@ -626,7 +662,7 @@ extension CanvasView {
             ])
             return e
         }
-        return (super.accessibilityChildren() ?? []) + items + out
+        return (super.accessibilityChildren() ?? []) + zoneAccessibilityElements() + items + out
     }
 
     /// The canvas point under the pointer when the pointer is on the map.

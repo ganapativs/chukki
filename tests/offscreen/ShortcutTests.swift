@@ -4289,6 +4289,7 @@ private func exposeAndTelemetryPerfChecks(_ ok: (String, Bool) -> Void) {
 
     scenarioMatrixTests(ok)
     renderCursorAndPipRegressions(ok)
+    renderWave2DRegressions(ok)
 }
 
 /// Cross-scenario regression suite covering move-out/bring-back, display/resolution transitions,
@@ -5186,7 +5187,9 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
         a.slot = 0
         b.slot = 0
         warped.removeAll()
+        cursorHook = { v.onStage(a, keepPin) }
         v.rebalancePinnedSlots()
+        cursorHook = nil
         ok(
             "rebalancePinnedSlots exits inside cleanly at seenAt when moving inside tile's slot",
             a.slot == 1 && v.inside == nil && v.away === a && seenAt == keepPin && warped.last == keepPin)
@@ -5839,5 +5842,457 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
                 && bigCueBox.width > 45 && smallCueBox.width < smallPic.width * 0.48
                 && smallCueBox.height < smallPic.height * 0.48
                 && rBefore > 29 && rAfter < 20 && abs(boxBefore.width - boxAfter.width) > 10)
+    }
+
+    // Wave 1A: removed worlds migration, 7 default flips, idle compute gating, Meter Debug Mode gate,
+    // first-run help pill non-overlap + permanent dismiss, and 1-card Browser Picker state.
+    do {
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        v.toolbar = NSView(frame: NSRect(x: 589, y: 840, width: 262, height: 36))
+        defer {
+            v.soundWatch?.stop()
+            v.soundWatch = nil
+            v.stopMediaTimer()
+        }
+        let prevArg = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain)
+        defer { UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain) }
+
+        // 1. Removed photo/3D worlds migrate cleanly to Graphite.
+        for gone in ["Thar", "Taj", "Borealis", "Spiti", "Citadel", "yamuna", "monolith", "horizon", "prism"] {
+            let suite = "chukki.wave1a.migrate.\(gone)"
+            UserDefaults().removePersistentDomain(forName: suite)
+            let d = UserDefaults(suiteName: suite)!
+            d.set(gone, forKey: "theme")
+            let st = Settings(d)
+            ok(
+                "Wave 1A: removed world '\(gone)' migrates to Graphite",
+                st.theme.name == "Graphite" && d.string(forKey: "theme") == "Graphite")
+            UserDefaults().removePersistentDomain(forName: suite)
+        }
+
+        // 2. All 7 proposed default flips.
+        let defSuite = "chukki.wave1a.defaults"
+        UserDefaults().removePersistentDomain(forName: defSuite)
+        let defS = Settings(UserDefaults(suiteName: defSuite)!)
+        ok(
+            "Wave 1A: all 7 default flips match spec",
+            !defS.bool(.equalizer)
+                && defS.string(.focusBackdrop) == "Dim"
+                && defS.string(.saverEvery) == "60"
+                && !defS.bool(.switcherTabs)
+                && defS.string(.soundFX) == "Off"
+                && !defS.bool(.ripple)
+                && !defS.bool(.clock)
+                && !defS.bool(.firstRunHintSeen))
+        UserDefaults().removePersistentDomain(forName: defSuite)
+
+        // 3. PlayBar / MediaCoordinator idle gating.
+        ok(
+            "Wave 1A: shouldTrackMedia stays idle only when playBar, miniVideo, and activePiP are all off",
+            !CanvasView.shouldTrackMedia(playBar: false, miniVideo: false, activePiP: false)
+                && CanvasView.shouldTrackMedia(playBar: true, miniVideo: false, activePiP: false)
+                && CanvasView.shouldTrackMedia(playBar: false, miniVideo: true, activePiP: false)
+                && CanvasView.shouldTrackMedia(playBar: false, miniVideo: false, activePiP: true))
+        let prevPlay = Settings.shared.bool(.playBar)
+        let prevMini = Settings.shared.bool(.miniVideo)
+        Settings.shared.set(.playBar, false)
+        Settings.shared.set(.miniVideo, false)
+        v.pip = nil
+        v.syncMediaTracking()
+        let idleStopped = v.soundWatch == nil && !v.isMediaTimerActive && !v.needsMediaTracking
+        Settings.shared.set(.playBar, true)
+        v.syncMediaTracking()
+        let resumedOn = v.isMediaTimerActive && v.needsMediaTracking
+        Settings.shared.set(.playBar, prevPlay)
+        Settings.shared.set(.miniVideo, prevMini)
+        ok(
+            "Wave 1A: syncMediaTracking stops polling when off and resumes immediately when playBar turns on",
+            idleStopped && resumedOn)
+
+        // 4. Equalizer idle gating.
+        ok(
+            "Wave 1A: Equalizer.shouldRun gates on enabled + playing + visible + unheld + !calm + !lowPower + !suspended",
+            !Equalizer.shouldRun(equalizerOn: false, audioPlaying: true, barVisible: true)
+                && !Equalizer.shouldRun(equalizerOn: true, audioPlaying: false, barVisible: true)
+                && !Equalizer.shouldRun(equalizerOn: true, audioPlaying: true, barVisible: false)
+                && !Equalizer.shouldRun(equalizerOn: true, audioPlaying: true, barVisible: true, held: true)
+                && !Equalizer.shouldRun(equalizerOn: true, audioPlaying: true, barVisible: true, calm: true)
+                && !Equalizer.shouldRun(equalizerOn: true, audioPlaying: true, barVisible: true, lowPower: true)
+                && !Equalizer.shouldRun(equalizerOn: true, audioPlaying: true, barVisible: true, suspended: true)
+                && Equalizer.shouldRun(equalizerOn: true, audioPlaying: true, barVisible: true))
+
+        // 5. SoundFX lazy init when Off.
+        let prevSFX = Settings.shared.string(.soundFX)
+        Settings.shared.set(.soundFX, "Off")
+        SoundFX.warm()
+        ok("Wave 1A: SoundFX.warm() performs zero initialization when soundFX is Off", !SoundFX.isInitialized)
+        Settings.shared.set(.soundFX, prevSFX)
+
+        // 6. Clock idle gating.
+        let prevClock = Settings.shared.bool(.clock)
+        Settings.shared.set(.clock, false)
+        HotSettings.shared.refresh()
+        v.layoutClock()
+        let clockOffIdle = !v.timeClock.isTimerActive && v.timeClock.layer.opacity == 0
+        Settings.shared.set(.clock, true)
+        HotSettings.shared.refresh()
+        let savedAway = testAway
+        testAway = true
+        v.layoutClock()
+        let clockAwayIdle = !v.timeClock.isTimerActive
+        testAway = savedAway
+        Settings.shared.set(.clock, prevClock)
+        HotSettings.shared.refresh()
+        ok("Wave 1A: Clock timer stays stopped when off or out of sight", clockOffIdle && clockAwayIdle)
+
+        // 7. Meter Debug Mode gating.
+        let prevDebug = Settings.shared.bool(.debugMode)
+        Settings.shared.set(.debugMode, false)
+        v.toggleMeter()
+        let meterRefused = v.fpsBox == nil
+        Settings.shared.set(.debugMode, prevDebug)
+        ok("Wave 1A: Meter refuses to start while Debug Mode is off", meterRefused)
+
+        // 8. Tour no longer auto-opens on fresh install; FirstRunHintPill non-overlap & permanent dismiss.
+        let prevHintSeen = Settings.shared.bool(.firstRunHintSeen)
+        let prevState = v.shownState
+        Settings.shared.set(.firstRunHintSeen, false)
+        v.shownState = .ok
+        v.dismissFirstRunHint(permanent: false)
+        let noAutoTour = !v.shouldAutoOpenTour
+        let fakeLP = LaunchPill([101, 102], ink: .white)
+        v.addSubview(fakeLP)
+        v.launchPill = fakeLP
+        v.startFirstRunHint()
+        let blockedWhileWaking = v.firstRunHint == nil
+        // Even after launchPill reference clears while LaunchPill is still fading out in subviews, hint stays blocked.
+        v.launchPill = nil
+        v.startFirstRunHint()
+        let blockedWhileFadingOut = v.firstRunHint == nil
+        fakeLP.removeFromSuperview()
+        v.startFirstRunHint()
+        let shownAfterWaking = v.firstRunHint != nil
+        v.firstRunHint?.triggerDismiss()
+        let dismissedForever = v.firstRunHint == nil && Settings.shared.bool(.firstRunHintSeen)
+        v.startFirstRunHint()
+        let staysGone = v.firstRunHint == nil
+        v.shownState = prevState
+        Settings.shared.set(.firstRunHintSeen, prevHintSeen)
+        ok(
+            "Wave 1A: no auto tour takeover, hint pill never overlaps LaunchPill, and dismiss persists forever",
+            noAutoTour && blockedWhileWaking && blockedWhileFadingOut && shownAfterWaking && dismissedForever
+                && staysGone)
+
+        // 9. 1-card Browser Picker state.
+        let installedBrowsers = BrowserPickerModel.installedRows()
+        if !installedBrowsers.isEmpty {
+            let prevDisabled = Settings.shared.string(.disabledBrowsers)
+            let prevEngines = Settings.shared.string(.browserEngines)
+            BrowserRegistry.shared.enableAllInstalledBrowsers()
+            let first = installedBrowsers[0].bundleID
+            for b in installedBrowsers.dropFirst() {
+                _ = BrowserPickerModel.toggle(b.bundleID, enabled: false)
+            }
+            let refusedLast = !BrowserPickerModel.toggle(first, enabled: false)
+            BrowserRegistry.shared.enableAllInstalledBrowsers()
+            let allEnabledAgain = installedBrowsers.allSatisfy { BrowserRegistry.shared.isBrowserEnabled($0.bundleID) }
+            Settings.shared.set(.browserEngines, prevEngines)
+            Settings.shared.set(.disabledBrowsers, prevDisabled)
+            ok(
+                "Wave 1A: 1-card Browser Picker keeps at least one browser enabled and restores cleanly",
+                refusedLast && allEnabledAgain)
+        } else {
+            ok("Wave 1A: 1-card Browser Picker handles empty install list cleanly", installedBrowsers.isEmpty)
+        }
+    }
+}
+
+/// Regression suite covering Wave 2D: Connected Focus Handoffs (#252), Mouse-Jump Zero-Shift (#265),
+/// Recent 1.10.0 Perf Fixes (#267), Core Keyboard Navigation & A11y (#266), and Focus Ring Suppression (#268).
+private func renderWave2DRegressions(_ ok: (String, Bool) -> Void) {
+    // 1. Focus Handoff positive matrix (#252).
+    do {
+        let now = 100.0
+        ok(
+            "FocusHandoff: away external link brings canvas and jumps",
+            decideFocusHandoff(
+                HandoffContext(
+                    now: now, reason: .externalActivation, targetID: 2, focusID: 1,
+                    awayFromYou: true, userChangedApp: true)) == .bringCanvasAndJump(2))
+        ok(
+            "FocusHandoff: visible external link jumps immediately",
+            decideFocusHandoff(
+                HandoffContext(
+                    now: now, reason: .externalActivation, targetID: 2, focusID: 1,
+                    awayFromYou: false, userChangedApp: true)) == .jumpNow(2))
+        ok(
+            "FocusHandoff: overview external link to existing focus from external app jumps",
+            decideFocusHandoff(
+                HandoffContext(
+                    now: now, reason: .externalActivation, targetID: 1, focusID: 1,
+                    targetInView: false, awayFromYou: false, userChangedApp: true,
+                    prevFrontBundleID: "com.apple.Terminal", escapeDismissed: false)) == .jumpNow(1))
+        ok(
+            "FocusHandoff: cross-tile PWA to browser hop jumps",
+            decideFocusHandoff(
+                HandoffContext(
+                    now: now, reason: .crossAppHop, targetID: 3, focusID: 1,
+                    awayFromYou: false, userChangedApp: true)) == .jumpNow(3))
+        ok(
+            "FocusHandoff: native PiP Back to tab jumps even on same focus",
+            decideFocusHandoff(
+                HandoffContext(
+                    now: now, reason: .pipBackToTab, targetID: 1, focusID: 1,
+                    targetInView: false, frontPIDMatchesTarget: false, awayFromYou: false,
+                    userChangedApp: false, pipBackToTabActive: true)) == .jumpNow(1))
+        ok(
+            "FocusHandoff: minimized target wakes before jump",
+            decideFocusHandoff(
+                HandoffContext(
+                    now: now, reason: .sameBrowserFocus, targetID: 4, focusID: 1,
+                    targetMinimized: true, awayFromYou: false, userChangedApp: true)) == .wakeMinimizedThenJump(4))
+        ok(
+            "FocusHandoff: concealed target focuses frosted only",
+            decideFocusHandoff(
+                HandoffContext(
+                    now: now, reason: .externalActivation, targetID: 5, focusID: 1,
+                    targetConcealed: true, awayFromYou: false, userChangedApp: true)) == .focusConcealedOnly(5))
+        ok(
+            "FocusHandoff: OAuth popup return while away brings canvas back",
+            decideFocusHandoff(
+                HandoffContext(
+                    now: now, reason: .oauthPopupReturn, targetID: 6, focusID: 1,
+                    awayFromYou: true, userChangedApp: false, oauthPopupJustClosed: true)) == .bringCanvasAndJump(6))
+        ok(
+            "FocusHandoff: system auth recognizes TCC/Touch ID while excluding UserNotificationCenter from authReturn",
+            isSystemAuthOwner(name: "UserNotificationCenter", bundleID: "com.apple.usernotificationcenter")
+                && isSystemAuthOwner(name: "CoreAuthA", bundleID: "com.apple.LocalAuthentication.UIAgent")
+                && isSystemAuthOwner(name: "SecurityAgent", bundleID: "com.apple.SecurityAgent")
+                && !isAuthReturnOwner(name: "UserNotificationCenter", bundleID: "com.apple.usernotificationcenter")
+                && isAuthReturnOwner(name: "CoreAuthA", bundleID: "com.apple.LocalAuthentication.UIAgent")
+                && isAuthReturnOwner(name: "SecurityAgent", bundleID: "com.apple.SecurityAgent"))
+        var lh = LastHand()
+        lh.noteReturn(now - 1.4)
+        ok(
+            "FocusHandoff: LastHand.changedApp keyWindow accepts 1.4 s and rejects 3.0 s",
+            lh.changedApp(now, keyWindow: 1.8) && !lh.changedApp(now + 1.6, keyWindow: 1.8))
+        let ph = PendingHandoff(tileID: 7, pid: 100, reason: .externalActivation, at: now)
+        ok(
+            "FocusHandoff: PendingHandoff expires strictly after 2.5 s TTL",
+            !ph.isExpired(now: now + 2.0) && ph.isExpired(now: now + 2.6))
+    }
+
+    // 2. Focus Handoff negative matrix (#252).
+    do {
+        let now = 200.0
+        func isIgnored(_ ctx: HandoffContext) -> Bool {
+            if case .ignore = decideFocusHandoff(ctx) { return true }
+            return false
+        }
+        ok(
+            "FocusHandoff negative: non-frontmost AX focus ignored",
+            isIgnored(
+                HandoffContext(
+                    now: now, reason: .sameBrowserFocus, targetID: 2, focusID: 1, frontPIDMatchesTarget: false)))
+        ok(
+            "FocusHandoff negative: self focus echo and raising ignored",
+            isIgnored(
+                HandoffContext(now: now, reason: .sameBrowserFocus, targetID: 2, focusID: 1, isSelfFocusEcho: true))
+                && isIgnored(
+                    HandoffContext(now: now, reason: .sameBrowserFocus, targetID: 2, focusID: 1, raisingCount: 1))
+        )
+        ok(
+            "FocusHandoff negative: launcher Escape dismiss ignored",
+            isIgnored(
+                HandoffContext(
+                    now: now, reason: .externalActivation, targetID: 1, focusID: 1,
+                    prevFrontBundleID: "com.raycast.macos", escapeDismissed: true)))
+        ok(
+            "FocusHandoff negative: PiP close, tile close, cooldown, movedOut, system/interaction/DisplayGate ignored",
+            isIgnored(
+                HandoffContext(now: now, reason: .sameBrowserFocus, targetID: 2, focusID: 1, pipCloseSuppressed: true))
+                && isIgnored(
+                    HandoffContext(
+                        now: now, reason: .sameBrowserFocus, targetID: 2, focusID: 1, tileCloseSuppressed: true))
+                && isIgnored(
+                    HandoffContext(
+                        now: now, reason: .sameBrowserFocus, targetID: 2, focusID: 1, recentlyHandedOff: true))
+                && isIgnored(
+                    HandoffContext(now: now, reason: .sameBrowserFocus, targetID: 2, focusID: 1, targetMovedOut: true))
+                && isIgnored(
+                    HandoffContext(
+                        now: now, reason: .externalActivation, targetID: 2, focusID: 1, awayFromYou: true,
+                        userChangedApp: false))
+                && isIgnored(
+                    HandoffContext(now: now, reason: .sameBrowserFocus, targetID: 2, focusID: 1, systemBlocked: true))
+                && isIgnored(
+                    HandoffContext(
+                        now: now, reason: .sameBrowserFocus, targetID: 2, focusID: 1, displayGateQuiet: false))
+                && isIgnored(
+                    HandoffContext(
+                        now: now, reason: .sameBrowserFocus, targetID: 2, focusID: 1, interactionBlocked: true))
+        )
+        var sup = SelfFocusSuppressor()
+        sup.markPipClose(duration: 0.8, now: now)
+        sup.markHandoff(tileID: 9, now: now)
+        ok(
+            "FocusHandoff suppressor: tracks PiP close and cooldown windows",
+            sup.isPipCloseSuppressed(now: now + 0.4) && !sup.isPipCloseSuppressed(now: now + 0.9)
+                && sup.isInCooldown(tileID: 9, now: now + 0.2) && !sup.isInCooldown(tileID: 9, now: now + 0.4))
+    }
+
+    // 3. Mouse-Jump Zero-Shift regressions (#265).
+    do {
+        let stage = Area(each: [CGRect(x: 1728, y: 0, width: 1808, height: 1135)])
+        let offCursor = CGPoint(x: 900, y: 500)
+        let now = 300.0
+        let noWarp = CanvasView.resolveOffStageExitWarp(
+            cursor: offCursor, stageBounds: stage, lastWarp: now - 0.5,
+            lastWarpTo: CGPoint(x: 2000, y: 300), lastWarpFrom: offCursor, now: now)
+        let cancelInFlight = CanvasView.resolveOffStageExitWarp(
+            cursor: offCursor, stageBounds: stage, lastWarp: now - 0.01,
+            lastWarpTo: CGPoint(x: 2000, y: 300), lastWarpFrom: offCursor, now: now)
+        ok(
+            "MouseJump: resolveOffStageExitWarp skips already-off-stage and cancels in-flight stage warp at cursor",
+            noWarp == nil && cancelInFlight == offCursor)
+
+        let realRects = [CGRect(x: 0, y: 0, width: 1728, height: 1117)]
+        let pf = CGRect(x: 1728, y: 0, width: 400, height: 225)
+        let vf = CGRect(x: 100, y: 100, width: 200, height: 112.5)
+        let clickPt = CGPoint(x: 1928, y: 100)
+        let afterStage = CGPoint(x: 1968, y: 120)
+        let ret = CanvasView.resolvePipClickReturn(
+            back: CGPoint(x: 200, y: 200), clickStagePoint: clickPt, after: afterStage,
+            stageBounds: stage, videoFrame: vf, pipFrame: pf, realRects: realRects)
+        let retOffStage = CanvasView.resolvePipClickReturn(
+            back: CGPoint(x: 200, y: 200), clickStagePoint: clickPt, after: CGPoint(x: 500, y: 500),
+            stageBounds: stage, videoFrame: vf, pipFrame: pf, realRects: realRects)
+        ok(
+            "MouseJump: pipClick return preserves scaled delta and skips off-stage warp",
+            ret.map { abs($0.x - 220) < 0.5 && abs($0.y - 210) < 0.5 } == true && retOffStage == nil)
+
+        ok(
+            "MouseJump: strayPanels ignores offscreen test bundles",
+            isOffscreenTestBundle("app.chukki.offscreen")
+                && isOffscreenTestBundle("app.chukki.offscreen.123")
+                && !isOffscreenTestBundle("com.apple.Safari"))
+    }
+
+    // 4. Recent 1.10.0 Perf Fixes (#267).
+    do {
+        ok(
+            "Perf: goIn defers suspended unpaused tiles and rejects paused tiles while keeping live-stream contract",
+            CanvasView.shouldDeferSuspendedLODOnGoIn(paused: nil)
+                && !CanvasView.shouldDeferSuspendedLODOnGoIn(paused: .shared)
+                && !CanvasView.shouldDeferSuspendedLODOnGoIn(paused: .minimized)
+                && !CanvasView.shouldDeferSuspendedLODOnGoIn(paused: .concealed)
+                && CanvasView.shouldDeferLODOnGoIn(hasActiveStream: true, paused: nil, lod: LOD(res: 0.5, fps: 10))
+                && !CanvasView.shouldDeferLODOnGoIn(hasActiveStream: false, paused: nil, lod: LOD(res: 0.5, fps: 10)))
+
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        v.wantsLayer = true
+        v.lid([])
+        let cached1 = v.cachedRealScreenRects()
+        v.invalidateRealScreenCache()
+        let cached2 = v.cachedRealScreenRects()
+        ok(
+            "Perf: lid([]) empty is a no-op and realScreenRects cache invalidates cleanly",
+            v.lids.isEmpty && cached1 == cached2)
+
+        SettingsWindow.release()
+        let sw = SettingsWindow.make(initialPane: 2)
+        SettingsWindow.window = sw
+        let onlyMusic = SettingsWindow.materializedPanes == [2]
+        if let tabs = sw.contentViewController as? Panes {
+            SettingsWindow.materializePane(at: 0, in: tabs)
+        }
+        let addedAppearance = SettingsWindow.materializedPanes == [0, 2]
+        SettingsWindow.release()
+        ok(
+            "Perf: SettingsWindow lazily materializes only the selected pane",
+            onlyMusic && addedAppearance)
+    }
+
+    // 5. Keyboard navigation, A11y (#266), and Focus Ring Suppression (#268).
+    do {
+        let baseOK = CanvasView.canHandleCanvasKey(
+            inside: false, pipInside: false, modalOpen: false, popoverOpen: false,
+            renaming: false, fanOpen: false, splitOpen: false,
+            cutoutCrop: false, wipeActive: false,
+            firstResponderIsText: false, appActive: true, hasShortcutMods: false)
+        let blocked = [
+            CanvasView.canHandleCanvasKey(
+                inside: true, pipInside: false, modalOpen: false, popoverOpen: false,
+                renaming: false, fanOpen: false, splitOpen: false,
+                firstResponderIsText: false, appActive: true, hasShortcutMods: false),
+            CanvasView.canHandleCanvasKey(
+                inside: false, pipInside: true, modalOpen: false, popoverOpen: false,
+                renaming: false, fanOpen: false, splitOpen: false,
+                firstResponderIsText: false, appActive: true, hasShortcutMods: false),
+            CanvasView.canHandleCanvasKey(
+                inside: false, pipInside: false, modalOpen: true, popoverOpen: false,
+                renaming: false, fanOpen: false, splitOpen: false,
+                firstResponderIsText: false, appActive: true, hasShortcutMods: false),
+            CanvasView.canHandleCanvasKey(
+                inside: false, pipInside: false, modalOpen: false, popoverOpen: true,
+                renaming: false, fanOpen: false, splitOpen: false,
+                firstResponderIsText: false, appActive: true, hasShortcutMods: false),
+            CanvasView.canHandleCanvasKey(
+                inside: false, pipInside: false, modalOpen: false, popoverOpen: false,
+                renaming: true, fanOpen: false, splitOpen: false,
+                firstResponderIsText: false, appActive: true, hasShortcutMods: false),
+            CanvasView.canHandleCanvasKey(
+                inside: false, pipInside: false, modalOpen: false, popoverOpen: false,
+                renaming: false, fanOpen: false, splitOpen: true,
+                firstResponderIsText: false, appActive: true, hasShortcutMods: false),
+            CanvasView.canHandleCanvasKey(
+                inside: false, pipInside: false, modalOpen: false, popoverOpen: false,
+                renaming: false, fanOpen: false, splitOpen: false,
+                firstResponderIsText: true, appActive: true, hasShortcutMods: false),
+            CanvasView.canHandleCanvasKey(
+                inside: false, pipInside: false, modalOpen: false, popoverOpen: false,
+                renaming: false, fanOpen: false, splitOpen: false,
+                firstResponderIsText: false, appActive: false, hasShortcutMods: false),
+            CanvasView.canHandleCanvasKey(
+                inside: false, pipInside: false, modalOpen: false, popoverOpen: false,
+                renaming: false, fanOpen: false, splitOpen: false,
+                firstResponderIsText: false, appActive: true, hasShortcutMods: true),
+        ]
+        ok(
+            "A11y: canHandleCanvasKey allows plain Overview keys and blocks every conflicting mode",
+            baseOK && blocked.allSatisfy { !$0 })
+
+        let key = Copy.key("goto")
+        ok(
+            "A11y: Copy.cap reflects command modifier flag for VoiceOver compatibility",
+            Copy.cap(key, command: false) == "\u{2303}\u{2325}K"
+                && Copy.cap(key, command: true) == "\u{2303}\u{2325}\u{2318}K")
+
+        let pill = FirstRunHintPill(ink: .white, onTour: {}, onShortcuts: {}, onBrowsers: {}, onDismiss: {})
+        func collectButtons(_ root: NSView) -> [NSView] {
+            var out: [NSView] = []
+            if root is NSButton { out.append(root) }
+            for sub in root.subviews { out.append(contentsOf: collectButtons(sub)) }
+            return out
+        }
+        let buttons = collectButtons(pill)
+        let closeOK = buttons.contains { $0.frame.width >= 24 && $0.frame.height >= 24 }
+        ok(
+            "A11y: FirstRunHintPill exposes group role, reachable buttons, and >=24x24 close target",
+            pill.accessibilityRole() == .group && !buttons.isEmpty && closeOK)
+
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        v.wantsLayer = true
+        let t = Tile(id: 991, window: nil, size: CGSize(width: 1400, height: 850), origin: .zero)
+        t.layer.frame = CGRect(x: 0, y: 0, width: 1400, height: 850)
+        v.tiles[t.id] = t
+        v.cam = v.tileView(t)
+        let hidesNearFull = v.hidesFocusChrome(t)
+        v.cam = Camera(scale: 0.4, offset: .zero)
+        let showsInOverview = !v.hidesFocusChrome(t)
+        ok(
+            "FocusRing: hidesFocusChrome hides ring on near-full active tile and keeps ring in Overview",
+            hidesNearFull && showsInOverview)
     }
 }

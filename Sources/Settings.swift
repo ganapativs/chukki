@@ -15,8 +15,8 @@ enum SettingKey: String, CaseIterable {
     case halftoneAt, halftoneCell, playBar, equalizer, eqLook, eqSmall, eqColours, saverEvery, toolbarPlace
     case browserEngines, disabledBrowsers, extensionBridge, switcherScope, switcherTabs
     case autoStackMedia, autoStackDomain, autoColorProfile
-    case introSeen, soundFX, soundVolume, bgParallax, bgVariant, bgLightAngle, autoRescueDRM
-    case debugMode
+    case introSeen, firstRunHintSeen, soundFX, soundVolume, bgParallax, bgVariant, bgLightAngle, autoRescueDRM
+    case debugMode, lastLayout
 }
 
 final class Settings: ObservableObject {
@@ -26,27 +26,28 @@ final class Settings: ObservableObject {
     // browserEngines defaults to "All" so Chrome, Safari, Firefox, and every installed supported browser work out of
     // the box while Chrome stays the primary default launcher choice.
     static let defaults: [String: Any] = [
-        "theme": "Graphite", "gradient": Gradient.dusk.text, "gridStyle": "", "depth": true, "motion": true,
+        "theme": "Chukki", "gradient": Gradient.dusk.text, "gridStyle": "", "depth": true, "motion": true,
         "snapGrid": true, "guides": true, "miniVideo": true,
         "newWindowProfile": "", "confirmCloseMultiTab": true, "fullScreen": true,
         "hotKeyMods": NSWorkspace.shared.isVoiceOverEnabled ? "Control-Option-Command" : "Control-Option",
         // VoiceOver owns Control-Option. register(defaults:) fills only unset keys, so a choice made in
         // Settings stays.
-        "batterySaver": true, "openAtLogin": false, "updates": true,
-        "haptics": "Snaps", "soundFX": "Snaps", "soundVolume": "70",
-        "liveWindows": "2", "clock": true, "showMap": false, "mapOpen": false, "clickFocus": false,
-        "focusBackdrop": "Blur", "finish": Finish.sharp.rawValue, "glassStrength": "50", "glassTint": "0",
-        "seeThrough": false, "ripple": true,
+        "batterySaver": "Auto", "openAtLogin": false, "updates": true,
+        "haptics": "Snaps", "soundFX": "Off", "soundVolume": "70",
+        "liveWindows": "2", "clock": false, "showMap": false, "mapOpen": false, "clickFocus": false,
+        "focusBackdrop": "Dim", "finish": Finish.sharp.rawValue, "glassStrength": "50", "glassTint": "0",
+        "seeThrough": false, "ripple": false,
         "bgParallax": "60", "bgVariant": "0", "bgLightAngle": "",
         "halftoneAt": "0,0", "halftoneCell": "Small",
-        "playBar": true, "equalizer": true, "eqLook": Look.mirror.rawValue, "eqSmall": SmallLook.bars.rawValue,
-        "eqColours": Inks.cover.rawValue, "saverEvery": "30", "toolbarPlace": "Top", "browserEngines": "All",
+        "playBar": true, "equalizer": false, "eqLook": Look.mirror.rawValue, "eqSmall": SmallLook.bars.rawValue,
+        "eqColours": Inks.cover.rawValue, "saverEvery": "60", "toolbarPlace": "Top", "browserEngines": "All",
         "disabledBrowsers": "",
-        "extensionBridge": false, "switcherScope": "All", "switcherTabs": true,
+        "extensionBridge": false, "switcherScope": "All", "switcherTabs": false,
         "autoStackMedia": false, "autoStackDomain": false, "autoColorProfile": false,
-        "autoRescueDRM": false, "introSeen": false, "debugMode": false,
-            // PlayBar.swift, Equalizer.swift, Saver.swift. halftoneAt: Halftone's light, "x,y" in 0...1 of the
-            // view from its top left (no control: a click sets it)
+        "autoRescueDRM": false, "introSeen": false, "firstRunHintSeen": false, "debugMode": false,
+        "lastLayout": Layout.fill.rawValue,
+        // PlayBar.swift, Equalizer.swift, Saver.swift. halftoneAt: Halftone's light, "x,y" in 0...1 of the
+        // view from its top left (no control: a click sets it)
     ]
     /// Your own colours of a theme, "#1C070C,#3E101A,#F0B08C" (Theme.colours); "" = the theme's. One key per
     /// theme, so each keeps its own.
@@ -58,6 +59,7 @@ final class Settings: ObservableObject {
     // (setLive)
     static let lives = ["1", "2", "4"]
     static let everies = ["15", "30", "60"]  // saverEvery: seconds
+    static let batterySaverModes = ["Auto", "On Battery", "Off"]
     static let toolbarPlaces = ["Top", "Left"]  // Top stays clear of the macOS Dock and vertical tabs
     static let focusBackdrops = ["Blur", "Dim", "Canvas"]
     static let browserEngineOptions = ["Chromium", "Chromium+Safari", "All"]
@@ -71,7 +73,8 @@ final class Settings: ObservableObject {
         "soundFX": feels, "haptics": feels, "toolbarPlace": toolbarPlaces, "focusBackdrop": focusBackdrops,
         "finish": Finish.allCases.map(\.rawValue),
         "browserEngines": browserEngineOptions, "switcherScope": switcherScopes, "liveWindows": lives,
-        "saverEvery": everies, "hotKeyMods": mods,
+        "saverEvery": everies, "hotKeyMods": mods, "batterySaver": batterySaverModes,
+        "lastLayout": Layout.allCases.map(\.rawValue),
     ]
     let d: UserDefaults
     @Published var loginError = ""  // the system's answer when Open at login could not be set; shown under the control
@@ -85,6 +88,19 @@ final class Settings: ObservableObject {
             if string(.gridStyle).isEmpty { d.set(GridStyle.dots.rawValue, forKey: "gridStyle") }
             d.set(Finish.frosted.rawValue, forKey: "finish")
             d.set("Desktop", forKey: "theme")
+        }
+        // Removed photo/3D worlds migrate cleanly to Graphite on load.
+        if let rawTheme = d.string(forKey: "theme")?.lowercased(),
+            let survivor = Theme.renamed[rawTheme], rawTheme != "glass"
+        {
+            d.set(survivor, forKey: "theme")
+        }
+        // Legacy boolean batterySaver migrates to "Auto" (was on) or "Off" (was explicitly off).
+        if let rawBattery = d.object(forKey: "batterySaver"),
+            CFGetTypeID(rawBattery as CFTypeRef) == CFBooleanGetTypeID(),
+            let legacyOn = rawBattery as? Bool
+        {
+            d.set(legacyOn ? "Auto" : "Off", forKey: "batterySaver")
         }
     }
     // theme is read from main and background queues: guard worn cache against concurrent mutation
@@ -148,6 +164,13 @@ final class Settings: ObservableObject {
     func bool(_ k: String) -> Bool { d.bool(forKey: k) }
     func bool(_ k: SettingKey) -> Bool { bool(k.rawValue) }
     func string(_ k: String) -> String {
+        // Volatile test domains (such as UserDefaults.argumentDomain) may still supply legacy booleans.
+        if k == "batterySaver", let rawObj = d.object(forKey: k),
+            CFGetTypeID(rawObj as CFTypeRef) == CFBooleanGetTypeID(),
+            let legacyOn = rawObj as? Bool
+        {
+            return legacyOn ? "On Battery" : "Off"
+        }
         let raw = d.string(forKey: k) ?? ""
         let s = k == "toolbarPlace" && raw == "Center" ? "Top" : raw
         switch k {
@@ -198,7 +221,9 @@ final class Settings: ObservableObject {
                 (key == "soundVolume" || key == "bgParallax" || key == "glassStrength" || key == "glassTint"
                     || key == "bgVariant" || key == "bgLightAngle")
                 ? (value as? Int).map(String.init) : nil
-            guard let s = text ?? numericText else { return refuse(key, value) }
+            let legacyBatteryText: String? =
+                key == "batterySaver" ? (value as? Bool).map { $0 ? "On Battery" : "Off" } : nil
+            guard let s = text ?? legacyBatteryText ?? numericText else { return refuse(key, value) }
             switch key {
             case "theme":
                 // Accepts built-in names, legacy aliases, and existing `"custom:<id>"` keys via `Theme.find`.
@@ -239,11 +264,22 @@ final class Settings: ObservableObject {
                     return refuse(key, value)
                 }
                 v = sc
-            case "eqLook", "eqSmall", "eqColours", "halftoneCell", "finish":
+            case "eqLook", "eqSmall", "eqColours", "halftoneCell", "finish", "lastLayout":
                 guard let l = Settings.looks[key]?.first(where: { $0.lowercased() == s.lowercased() }) else {
                     return refuse(key, value)
                 }
                 v = l
+            case "batterySaver":
+                if let m = Settings.batterySaverModes.first(where: { $0.lowercased() == s.lowercased() }) {
+                    v = m
+                } else if let b = [
+                    "true": true, "on": true, "1": true, "yes": true,
+                    "false": false, "off": false, "0": false, "no": false,
+                ][s.lowercased()] {
+                    v = b ? "On Battery" : "Off"
+                } else {
+                    return refuse(key, value)
+                }
             case "liveWindows":
                 guard Settings.lives.contains(s) else { return refuse(key, value) }
                 v = s
@@ -398,4 +434,49 @@ func onBattery() -> Bool {
         let type = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue()
     else { return false }
     return type as String == kIOPMBatteryPowerKey
+}
+
+/// Pure decision for Smart Battery Saver:
+/// - "Off": always full speed.
+/// - "On Battery": saves power whenever unplugged.
+/// - "Auto" (default): saves power in Low Power Mode or at 20% battery and below while unplugged.
+func batterySaverActive(mode: String, onBattery: Bool, batteryPercent: Int?, lowPowerMode: Bool) -> Bool {
+    switch mode.lowercased() {
+    case "off":
+        return false
+    case "on battery":
+        return onBattery
+    default:
+        return lowPowerMode || (onBattery && (batteryPercent.map { $0 <= 20 } ?? false))
+    }
+}
+
+/// Current internal battery percentage (0...100), or nil on desktops / when unavailable.
+/// Read only when Smart Battery Saver is in "Auto" mode on battery, never per frame.
+func batteryPercent() -> Int? {
+    guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+        let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef]
+    else { return nil }
+    for src in list {
+        guard let desc = IOPSGetPowerSourceDescription(info, src)?.takeUnretainedValue() as? [String: Any],
+            let cur = desc[kIOPSCurrentCapacityKey] as? Int,
+            let maxCap = desc[kIOPSMaxCapacityKey] as? Int,
+            maxCap > 0
+        else { continue }
+        return min(max(Int((Double(cur) * 100.0 / Double(maxCap)).rounded()), 0), 100)
+    }
+    return nil
+}
+
+/// Whether Smart Battery Saver should throttle idle windows right now.
+/// Reads battery percentage only when mode is "Auto" and the Mac is unplugged.
+func isBatterySaverActive(_ settings: Settings = .shared) -> Bool {
+    let mode = settings.string(.batterySaver)
+    if mode == "Off" { return false }
+    let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    if mode == "Auto", lowPower { return true }
+    let unplugged = onBattery()
+    if mode == "On Battery" { return unplugged }
+    guard unplugged else { return false }
+    return batterySaverActive(mode: mode, onBattery: true, batteryPercent: batteryPercent(), lowPowerMode: false)
 }

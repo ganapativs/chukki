@@ -319,7 +319,7 @@ enum IssueReporter {
             ("bgParallax", s.string(.bgParallax)),
             ("liveWindows", s.string(.liveWindows)),
             ("saverEvery", s.string(.saverEvery)),
-            ("batterySaver", s.bool(.batterySaver)),
+            ("batterySaver", s.string(.batterySaver)),
             ("fullScreen", s.bool(.fullScreen)),
             ("motion", s.bool(.motion)),
             ("haptics", s.string(.haptics)),
@@ -612,7 +612,8 @@ enum IssueReporter {
             assert(zip.range(of: eocd) != nil, "PKZIP EOCD record present")
 
             // 3. Collect bundle + verify guaranteed cleanup.
-            let snap = CanvasDiagSnapshot(tileCount: 2, liveTileCount: 1, stackCount: 0, zoomPct: 100, themeName: "Taj")
+            let snap = CanvasDiagSnapshot(
+                tileCount: 2, liveTileCount: 1, stackCount: 0, zoomPct: 100, themeName: "Graphite")
             guard let bundle = collectBundle(note: "test note", redact: true, canvasSnap: snap) else {
                 assertionFailure("collectBundle returned nil")
                 return
@@ -1154,7 +1155,7 @@ extension IssueReporter {
     static func renderPreview(dark: Bool = true, size: CGSize = CGSize(width: 640, height: 500)) -> NSImage? {
         let snap = CanvasDiagSnapshot(
             tileCount: 8, liveTileCount: 2, stackCount: 2, zoomPct: 74,
-            themeName: "Taj", worldVariant: 0, cachedWorldMB: 36.2, cachedWorldCount: 1)
+            themeName: "Graphite", worldVariant: 0, cachedWorldMB: 0, cachedWorldCount: 0)
         let session = IssueReportSession(canvasSnap: snap)
         let deadline = Date().addingTimeInterval(2.0)
         while session.preparing && Date() < deadline {

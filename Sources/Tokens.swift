@@ -93,6 +93,25 @@ enum Tokens {
     static var tileColours: [(name: String, color: NSColor?)] {
         Settings.shared.theme.light ? paperColours : darkColours
     }
+    static func tileColour(named name: String) -> NSColor? {
+        tileColours.first { $0.name == name }?.color
+    }
+    /// WCAG AA (>= 4.5:1) semantic text ink for tinted pills/badges on Graphite and Paper glass.
+    static func semanticText(named name: String, light: Bool) -> NSColor {
+        if light {
+            switch name {
+            case "Orange": return hex(0x7D3A00)
+            case "Green": return hex(0x075C2E)
+            case "Blue": return hex(0x05547A)
+            default: return paperColours.first { $0.name == name }?.color ?? accent
+            }
+        }
+        return darkColours.first { $0.name == name }?.color ?? accent
+    }
+    /// Floating HUD surface fill (Split seam pills, Wipe Compare pills, Quick Peek strip, Cutout bar, Watch badge).
+    static func hudFill(light: Bool, alphaLight: CGFloat = 0.94, alphaDark: CGFloat = 0.92) -> NSColor {
+        solidMaterials ? solid(light: light) : (light ? hex(0xFAFAF8, alphaLight) : hex(0x1C1C1F, alphaDark))
+    }
     static let darkColours = palette([0xF65A5C, 0xFA9A1E, 0xF7E05A, 0x2CC76F, 0x7DF0E0, 0x7FB5FF, 0xBC69F2, 0xFF8CC8]),
         paperColours = palette([0xC01A3A, 0xB85A08, 0x9A8600, 0x12934F, 0x0B7068, 0x0A86B8, 0x6A2BC4, 0xDE3F95])
     private static func palette(_ c: [UInt32]) -> [(name: String, color: NSColor?)] {

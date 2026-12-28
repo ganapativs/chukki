@@ -79,12 +79,14 @@ swap("scripts/build.sh", r"app\.chukki\.mac", mine)
 swap_all(sources, r"\"Chukki/", f'"{mine}/', min_count=5)
 swap("scripts/build.sh", r"<key>NSHighResolutionCapable</key><true/>", r"\g<0><key>LSUIElement</key><true/>")
 swap_all(sources, r"makeKeyAndOrderFront\(nil\)", "displayIfNeeded()", min_count=15)
+swap_all(sources, r"orderFront\(nil\)", "displayIfNeeded()", min_count=2)
 swap_all(sources, r"NSApp\.activate\(ignoringOtherApps: true\)", "()", min_count=17)
 swap("Sources/AppStates.swift", r"\(\)\n\s*window\?\.displayIfNeeded\(\)\n\s*window\?\.makeFirstResponder\(self\)\n", "\n")
 # Glass needs the screen, so it is drawn in its solid look.
 swap("Sources/Tokens.swift", r"NSWorkspace\.shared\.accessibilityDisplayShouldReduceTransparency \}", "drawSolid }")
 # A hidden display that is not there, for see-through glass.
 swap("Sources/Backgrounds.swift", r"stage: !stages\.isEmpty\)", "stage: testStage)")
+swap("Sources/CanvasView+Stage.swift", r"let hasStage = !stages\.isEmpty", "let hasStage = !stages.isEmpty || testStage")
 swap("Sources/CanvasView.swift", r"var glassOn = false", "var testStage = false, glassOn = false")
 # The main screen is the one you work on, and it changes under a test when you go to another one.
 swap("Sources/Backgrounds.swift", r"\(window\?\.screen \?\? NSScreen\.main\)\?\.frame \?\? bounds", "testScreen ?? bounds")
@@ -103,6 +105,6 @@ swap_all(["Sources/Shelf.swift"], r"(?:win|window\?)\.screen(?=\s*(?:,|else))", 
 swap_all(sources, r"NSWorkspace\.shared\.accessibilityDisplayShouldReduceMotion", "false", min_count=3)
 swap(
     "Sources/CanvasView.swift",
-    r"(static let tileSize: CGSize = \{\n)(\s+)guard let s = canvasScreen\(\) else \{ return CGSize\(width: 1440, height: 900\) \}\n.*\n",
+    r"(private static var _tileSize: CGSize = \{\n)(\s+)guard let s = canvasScreen\(\) else \{ return CGSize\(width: 1440, height: 900\) \}\n.*\n",
     r"\1\2CGSize(width: 1728, height: 1085)\n",
 )

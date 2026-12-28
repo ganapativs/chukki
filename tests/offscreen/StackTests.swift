@@ -1016,7 +1016,7 @@ func renderColours() {
     defer { UserDefaults().removePersistentDomain(forName: suite) }
     let s = Settings(UserDefaults(suiteName: suite)!)
     let with = Theme.all.filter(\.supportsColourWells)
-    let without = Set(["Dusk", "Desktop", "Void", "Thar", "Taj", "Borealis", "Spiti"])
+    let without = Set(["Dusk", "Desktop", "Void"])
     ok(
         "themes with colours: \(with.map(\.name))",
         with.count == 10 && with.allSatisfy { !$0.colours.isEmpty }
@@ -2047,6 +2047,542 @@ func renderLayoutAndDisplayFixes() {
             ok(
                 "fresh tiles preserve PageFull and fan anchor/lookout while Smart Rules protect active Split Focus and rebalance pinned slots",
                 pageIntact && fanClean && splitProtected && pinsDistinct)
+        }
+
+        // Live Page Cutouts, Watch for Changes, Live Wipe Compare, and Option-Hover Quick Peek.
+        do {
+            let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+            let th = Settings.shared.theme
+            v.ink = th.ink
+            v.wantsLayer = true
+            let makeTestImg: (NSColor) -> CGImage = { col in
+                let ctx = CGContext(
+                    data: nil, width: 64, height: 48, bitsPerComponent: 8, bytesPerRow: 0,
+                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                ctx.setFillColor(col.cgColor)
+                ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
+                return ctx.makeImage()!
+            }
+            let imgA = makeTestImg(.systemBlue)
+            let imgB = makeTestImg(.systemGreen)
+            let ta = v.add(
+                id: 9101, window: nil2(), size: CGSize(width: 1200, height: 800),
+                centre: CGPoint(x: 0, y: 0), appearing: false)
+            let tb = v.add(
+                id: 9102, window: nil2(), size: CGSize(width: 1200, height: 800),
+                centre: CGPoint(x: 1400, y: 0), appearing: false)
+            ta.tabTitle = "First Window"
+            tb.tabTitle = "Second Window"
+            ta.layer.contents = imgA
+            tb.layer.contents = imgB
+            ta.layer.contentsRect = CGRect(x: 0.0, y: 0.1, width: 0.8, height: 0.8)
+            ta.staged = true
+            tb.staged = true
+
+            // 1. Live Page Cutouts: crop normalization, contentsRect composition, zero-stream reuse, persistence, conceal/close hiding.
+            let container = CGRect(x: 100, y: 100, width: 400, height: 200)
+            let tooSmall = PageCutout.normalizeCropRect(CGRect(x: 120, y: 120, width: 40, height: 30), in: container)
+            let norm = PageCutout.normalizeCropRect(CGRect(x: 200, y: 200, width: 100, height: 100), in: container)
+            // y-up [200..300] inside [100..300] is top half -> y-down minY == 0.0, height == 0.5, x == 0.25, width == 0.25.
+            let normOK =
+                tooSmall == nil && norm != nil
+                && abs(norm!.minX - 0.25) < 0.001 && abs(norm!.minY - 0.0) < 0.001
+                && abs(norm!.width - 0.25) < 0.001 && abs(norm!.height - 0.5) < 0.001
+            let clamped = PageCutout.clampNormRect(CGRect(x: -0.4, y: 0.8, width: 2.0, height: 1.5))
+            let clampOK =
+                clamped.minX >= 0 && clamped.minY >= 0 && clamped.maxX <= 1.0001 && clamped.maxY <= 1.0001
+            let composed = PageCutout.contentsRect(for: norm!, tileContentsRect: ta.layer.contentsRect)
+            let expectedComposed = miniContentsRect(videoPart: norm!, tileContentsRect: ta.layer.contentsRect)
+            let composeOK = composed == expectedComposed
+
+            let suiteName = "chukki.cutout.test.\(UUID().uuidString)"
+            let testDefaults = UserDefaults(suiteName: suiteName)!
+            defer { testDefaults.removePersistentDomain(forName: suiteName) }
+            let cutoutStore = PageCutoutStore(defaults: testDefaults)
+            let added = v.addPageCutout(tileID: ta.id, normRect: norm!, title: "Sample Cutout")!
+            cutoutStore.save([added])
+            let loaded = cutoutStore.load()
+            let cv = v.pageCutoutView(id: added.id)!
+            let reusesContents = (cv.picture.contents as AnyObject?) === (ta.layer.contents as AnyObject?)
+            let rectsMatch = cv.picture.contentsRect == composed
+            let visibleAtRest = !cv.isHidden
+
+            // Concealing source tile auto-hides cutout cleanly.
+            ta.paused = .concealed
+            v.syncPageCutouts()
+            let hiddenWhenConcealed = cv.isHidden
+            ta.paused = nil
+            v.syncPageCutouts()
+            let shownAfterReveal = !cv.isHidden
+
+            // Closing/removing source tile auto-hides cutout cleanly.
+            ta.closing = true
+            v.syncPageCutouts()
+            let hiddenWhenClosing = cv.isHidden
+            ta.closing = false
+            v.removePageCutout(added.id)
+            let removedOK = v.pageCutoutsCount() == 0 && v.pageCutoutView(id: added.id) == nil
+
+            // Crop overlay dimension badge updates and Esc/Cancel clears overlay.
+            v.cam = Camera(scale: 0.8, offset: CGPoint(x: 400, y: 400))
+            v.apply()
+            v.startCutoutCrop(for: ta)
+            let cropActive = v.isCutoutCropActive
+            v.cutoutCropOverlay()?.setSelectionForTest(CGRect(x: 200, y: 200, width: 160, height: 120))
+            let badgeOK = v.cutoutCropOverlay()?.testBadgeString.contains("160") == true
+            v.cancelCutoutCrop()
+            let cropCleared = !v.isCutoutCropActive
+            ok(
+                "page cutout normalizes y-down crops, reuses tile IOSurface contentsRect with zero streams, persists, and hides on conceal/close",
+                normOK && clampOK && composeOK && loaded == [added] && reusesContents && rectsMatch
+                    && visibleAtRest && hiddenWhenConcealed && shownAfterReveal && hiddenWhenClosing
+                    && removedOK && cropActive && badgeOK && cropCleared)
+
+            // 2. Watch for Changes: .anyChange, .untilStill, auto-disarm, 256->64 band folding, zero-work when unarmed.
+            var engine = PageWatchEngine()
+            let base64 = [UInt64](repeating: 11, count: 64)
+            let same64 = base64
+            var diff1 = base64
+            diff1[0] = 99
+            var diff3 = base64
+            diff3[0] = 99
+            diff3[10] = 88
+            diff3[20] = 77
+            let unarmedEvent = engine.evaluate(tileID: 9101, digest: diff3, at: 1.0)
+            let unarmedTickEmpty = engine.tick(at: 10.0).isEmpty
+
+            engine.arm(tileID: 9101, mode: .anyChange, baseline: base64, at: 1.0)
+            let ignoreNoise = engine.evaluate(tileID: 9101, digest: diff1, at: 1.5) == .none
+            let anyFired = engine.evaluate(tileID: 9101, digest: diff3, at: 2.0) == .changed
+            let disarmedAfterAny = engine.isEmpty
+
+            engine.arm(tileID: 9102, mode: .untilStill, baseline: base64, at: 10.0)
+            let stillNoChange = engine.evaluate(tileID: 9102, digest: same64, at: 15.0) == .none
+            let sawMotion = engine.evaluate(tileID: 9102, digest: diff3, at: 16.0) == .none
+            let tooEarlyTick = engine.tick(at: 17.5).isEmpty
+            let settledTick = engine.tick(at: 18.1)
+            let settledOK =
+                settledTick.count == 1 && settledTick[0].tileID == 9102 && settledTick[0].event == .settled
+            let disarmedAfterSettle = engine.isEmpty
+            let folded256 = PageWatchEngine.foldTo64Bands((0..<256).map { UInt64($0) })
+            let foldOK = folded256.count == 64
+
+            // CanvasView integration: arm, evaluate frame change -> auto-disarm, clear on conceal.
+            v.togglePageWatch(for: ta, mode: .anyChange)
+            let armedOnCanvas = v.isWatchingPage(ta.id) && v.armedPageWatchCount == 1
+            v.evaluatePageWatchFrame(tile: ta, digest: base64, at: 1.0)
+            let stillArmedOnBase = v.isWatchingPage(ta.id)
+            v.evaluatePageWatchFrame(tile: ta, digest: diff3, at: 1.5)
+            let autoDisarmedOnCanvas = !v.isWatchingPage(ta.id) && v.armedPageWatchCount == 0
+            v.togglePageWatch(for: tb, mode: .untilStill)
+            tb.paused = .concealed
+            v.handlePageWatchTick(at: 2.0)
+            let clearedOnConceal = !v.isWatchingPage(tb.id)
+            tb.paused = nil
+            ok(
+                "page watch enforces zero-work when unarmed, handles anyChange/untilStill transitions with 256->64 folding, and auto-disarms on fire/conceal",
+                unarmedEvent == .none && unarmedTickEmpty && ignoreNoise && anyFired && disarmedAfterAny
+                    && stillNoChange && sawMotion && tooEarlyTick && settledOK && disarmedAfterSettle
+                    && foldOK && armedOnCanvas && stillArmedOnBase && autoDisarmedOnCanvas && clearedOnConceal)
+
+            // 3. Live Wipe Compare: ratio clamping, 50% magnetic detent, arrow key nudge ±5%, zero-stream reuse.
+            var wipe = WipeCompareState(leftID: ta.id, rightID: tb.id, ratio: 0.50)
+            let clampedLow = WipeCompareState.clampRatio(-0.5)
+            let clampedHigh = WipeCompareState.clampRatio(1.4)
+            let snappedMid = WipeCompareState.ratio(forX: 503, inWidth: 1000, snap: true)
+            let freeMid = WipeCompareState.ratio(forX: 503, inWidth: 1000, snap: false)
+            wipe.nudge(by: WipeCompareState.arrowStep)
+            let nudgedRight = abs(wipe.ratio - 0.55) < 0.001
+            wipe.swap()
+            let swappedOK = wipe.leftID == tb.id && wipe.rightID == ta.id
+
+            v.startWipeCompare(left: ta, right: tb)
+            let overlay = v.wipeCompareOverlay
+            let leftArrow = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 123)!
+            let rightArrow = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 124)!
+            let escKey = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 53)!
+            _ = overlay?.handleKey(rightArrow)
+            let keyRightOK = abs((overlay?.testRatio ?? 0) - 0.55) < 0.001 && overlay?.testPctText == "55%"
+            _ = overlay?.handleKey(leftArrow)
+            let keyLeftOK = abs((overlay?.testRatio ?? 0) - 0.50) < 0.001
+            let escHandled = v.handleWipeCompareKey(escKey)
+            let wipeDismissed = v.wipeCompareOverlay == nil
+            ok(
+                "wipe compare clamps divider, applies magnetic 50% detent, nudges +/-5% with arrows, swaps cleanly, and exits on Escape",
+                clampedLow == WipeCompareState.minRatio && clampedHigh == WipeCompareState.maxRatio
+                    && snappedMid.snapped && snappedMid.ratio == 0.50 && !freeMid.snapped
+                    && nudgedRight && swappedOK && keyRightOK && keyLeftOK && escHandled && wipeDismissed)
+
+            // 4. Option-Hover Quick Peek: Overview zoom < 0.65 gate, inside/mini/modal/drag exclusions, viewport clamping.
+            let okOverview = QuickPeekPolicy.isEligible(
+                optionHeld: true, camScale: 0.45, insideActive: false, overMini: false, dragging: false,
+                modalOpen: false, renaming: false, wipeActive: false, cutoutCropActive: false,
+                tileExists: true, tileConcealed: false)
+            let blockedZoom = !QuickPeekPolicy.isEligible(
+                optionHeld: true, camScale: 0.65, insideActive: false, overMini: false, dragging: false,
+                modalOpen: false, renaming: false, wipeActive: false, cutoutCropActive: false,
+                tileExists: true, tileConcealed: false)
+            let blockedInside = !QuickPeekPolicy.isEligible(
+                optionHeld: true, camScale: 0.45, insideActive: true, overMini: false, dragging: false,
+                modalOpen: false, renaming: false, wipeActive: false, cutoutCropActive: false,
+                tileExists: true, tileConcealed: false)
+            let blockedMini = !QuickPeekPolicy.isEligible(
+                optionHeld: true, camScale: 0.45, insideActive: false, overMini: true, dragging: false,
+                modalOpen: false, renaming: false, wipeActive: false, cutoutCropActive: false,
+                tileExists: true, tileConcealed: false)
+            let blockedNoOption = !QuickPeekPolicy.isEligible(
+                optionHeld: false, camScale: 0.45, insideActive: false, overMini: false, dragging: false,
+                modalOpen: false, renaming: false, wipeActive: false, cutoutCropActive: false,
+                tileExists: true, tileConcealed: false)
+            let clampedPeek = QuickPeekPolicy.previewFrame(
+                for: CGRect(x: 10, y: 10, width: 120, height: 80), tileAspect: 1.5,
+                in: CGRect(x: 0, y: 0, width: 1440, height: 900))
+            let peekInBounds =
+                clampedPeek.minX >= 24 && clampedPeek.minY >= 24
+                && clampedPeek.maxX <= 1416 && clampedPeek.maxY <= 872
+
+            v.cam = Camera(scale: 0.40, offset: CGPoint(x: 600, y: 500))
+            v.apply()
+            let tileRect = v.cam.toView(ta.layer.frame)
+            let tileCenter = CGPoint(x: tileRect.midX, y: tileRect.midY)
+            // Verify 90 ms hold gate: zero flash at 0 ms, opens after >= 90 ms, dismisses on release.
+            v.updateQuickPeek(at: tileCenter, optionHeld: true)
+            let noInstantFlash = v.quickPeekOverlay == nil
+            RunLoop.main.run(until: Date().addingTimeInterval(0.13))
+            let peekShown = v.quickPeekOverlay?.tileID == ta.id
+            v.updateQuickPeek(at: tileCenter, optionHeld: false)
+            let peekDismissed = v.quickPeekOverlay == nil
+            ok(
+                "quick peek enforces Overview zoom < 0.65, 90ms hold gate, excludes inside/PiP Option-drag/optionless states, clamps to viewport, and dismisses on release",
+                okOverview && blockedZoom && blockedInside && blockedMini && blockedNoOption
+                    && peekInBounds && noInstantFlash && peekShown && peekDismissed)
+
+            // 5. Wave 2B: Cross-Browser Switch In Place (geometry preservation, stack/split slot, timeout rollback).
+            let swA = v.add(
+                id: 9501, window: nil2(), size: CGSize(width: 1120, height: 760),
+                centre: CGPoint(x: 420, y: -260), appearing: false)
+            let swB = v.add(
+                id: 9502, window: nil2(), size: CGSize(width: 900, height: 760),
+                centre: CGPoint(x: 1500, y: -260), appearing: false)
+            let swC = v.add(
+                id: 9503, window: nil2(), size: CGSize(width: 1120, height: 760),
+                centre: CGPoint(x: 2600, y: -260), appearing: false)
+            swA.zoom = 0.75
+            swA.tabTitle = "Example Page"
+            v.tileColours[String(swA.id)] = "Blue"
+            v.tileNames[String(swA.id)] = "Docs"
+            v.piles = [[swA.id, swB.id]]
+            let origSplit = SplitPair(
+                left: swA.id, right: swB.id, leftWas: swA.size, rightWas: swB.size,
+                leftZoom: 0.75, rightZoom: 1, ratio: .wideLeft)
+            v.splits = [origSplit]
+            let fakeBrowser = BrowserDescriptor(
+                bundleID: "com.apple.Safari", shortName: "Safari", fullName: "Safari",
+                engine: .webkit, privateLabel: "Private",
+                url: URL(fileURLWithPath: "/Applications/Safari.app"), isRunning: false, pid: nil)
+            let swapURL = URL(string: "https://example.org/guide")!
+            let webHidden = !CrossBrowserPolicy.canOfferSwitch(isWeb: true, isConcealed: false)
+            let concealedHidden = !CrossBrowserPolicy.canOfferSwitch(isWeb: false, isConcealed: true)
+            let validURL = CrossBrowserPolicy.validatedSwitchURL("example.org/docs") != nil
+            let badJSURL = CrossBrowserPolicy.validatedSwitchURL("javascript:alert(1)") == nil
+            v.testBeginPendingSwap(tile: swA, target: fakeBrowser, url: swapURL, timeout: 0.08)
+            let overlayMounted = v.testOverlayCount(for: swA.id) == 1
+            let pendingCaptured = v.pendingBrowserSwap(for: swA.id)
+            let swapCompleted = v.completeBrowserSwap(sourceID: swA.id, arrivedTile: swC, closeSource: false)
+            let geoPreserved =
+                abs(swC.layer.position.x - 420) < 1 && abs(swC.layer.position.y + 260) < 1
+                && abs(swC.size.width - 1120) < 1 && abs(swC.size.height - 760) < 1
+                && abs(swC.zoom - 0.75) < 0.001
+                && v.tileColours[String(swC.id)] == "Blue"
+                && v.tileNames[String(swC.id)] == "Docs"
+                && v.piles == [[swC.id, swB.id]]
+                && v.splits.first?.left == swC.id && v.splits.first?.ratio == .wideLeft
+                && v.pendingBrowserSwap(for: swA.id) == nil
+            // Timeout rollback restores old tile cleanly without removing it.
+            swA.layer.opacity = 0.4
+            v.testBeginPendingSwap(tile: swA, target: fakeBrowser, url: swapURL, timeout: 0.05)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.14))
+            let rolledBack =
+                v.pendingBrowserSwap(for: swA.id) == nil
+                && v.testOverlayCount(for: swA.id) == 0
+                && abs(swA.layer.opacity - 1.0) < 0.001
+                && v.tiles[swA.id] === swA
+            ok(
+                "switch browser preserves exact geometry/zoom/colour/name/stack/split, validates URLs, and rolls back on timeout",
+                webHidden && concealedHidden && validURL && badJSURL && overlayMounted
+                    && pendingCaptured != nil && swapCompleted && geoPreserved && rolledBack)
+
+            // 6. Wave 2B: Proportional linked scroll scaling, loop guard, and SplitSeamView a11y + zero polling timer.
+            let lsA = v.add(
+                id: 9601, window: nil2(), size: CGSize(width: 800, height: 600), centre: .zero, appearing: false)
+            let lsB = v.add(
+                id: 9602, window: nil2(), size: CGSize(width: 800, height: 1200), centre: .zero, appearing: false)
+            v.piles = [[lsA.id, lsB.id]]
+            v.splits = [
+                SplitPair(
+                    left: lsA.id, right: lsB.id, leftWas: lsA.size, rightWas: lsB.size,
+                    leftZoom: 1, rightZoom: 1, ratio: .even)
+            ]
+            let scaleUp = CanvasView.scaledLinkedScrollDelta(deltaY: 100, fromHeight: 600, toHeight: 1200)
+            let scaleZero = CanvasView.scaledLinkedScrollDelta(deltaY: 100, fromHeight: 0, toHeight: 1200)
+            var forwardedEvents: [(CGWindowID, CGFloat)] = []
+            var reentryAttempt = false
+            v.setLinkedScrollHook { tid, dy in
+                forwardedEvents.append((tid, dy))
+                if !reentryAttempt {
+                    reentryAttempt = true
+                    _ = v.forwardLinkedScroll(deltaY: dy, from: lsB)
+                }
+            }
+            let offIgnored = v.forwardLinkedScroll(deltaY: 50, from: lsA) == 0
+            let toggledOn = v.toggleLinkedScroll()
+            let fwdDelta = v.forwardLinkedScroll(deltaY: 100, from: lsA)
+            let loopGuarded = forwardedEvents.count == 1 && forwardedEvents[0].0 == lsB.id && abs(fwdDelta - 200) < 0.01
+            _ = v.toggleLinkedScroll()
+            v.setLinkedScrollHook(nil)
+            let seam = SplitSeamView(frame: NSRect(x: 0, y: 0, width: SplitSeamView.viewWidth, height: 900))
+            seam.setTitles(left: "Left Doc", right: "Right Doc")
+            seam.setLinkedScroll(true)
+            let a11yOK =
+                seam.testPill.accessibilityRole() == .group
+                && seam.testPill.accessibilityLabel() == "Split controls"
+                && seam.testLeftTitlePill.accessibilityRole() == .group
+                && seam.testRightTitlePill.accessibilityRole() == .group
+                && seam.testLeftCloseBtn.accessibilityRole() == .button
+                && seam.testLeftCloseBtn.accessibilityLabel()?.contains("Left Doc") == true
+                && seam.testRightCloseBtn.accessibilityLabel()?.contains("Right Doc") == true
+                && seam.testLinkedScrollBtn.accessibilityRole() == .checkBox
+                && (seam.testLinkedScrollBtn.accessibilityValue() as? Int) == 1
+                && seam.testReloadBtn.accessibilityRole() == .button
+                && !seam.testHasPollingTimer
+            ok(
+                "linked scroll scales proportionally with re-entrancy guard and SplitSeamView exposes full VO metadata with zero polling timer",
+                abs(scaleUp - 200) < 0.01 && scaleZero == 0 && offIgnored && toggledOn && loopGuarded && a11yOK)
+
+            // 7. Wave 2B: FilterLens matching/dimming, dimmed click clears lens, SmartLinkOpening dedup.
+            let fl1 = v.add(
+                id: 9701, window: nil2(), size: CGSize(width: 800, height: 600), centre: CGPoint(x: 0, y: 0),
+                appearing: false)
+            let fl2 = v.add(
+                id: 9702, window: nil2(), size: CGSize(width: 800, height: 600), centre: CGPoint(x: 1200, y: 0),
+                appearing: false)
+            fl1.profile = "Work"
+            fl1.incognito = false
+            fl2.profile = "Personal"
+            fl2.incognito = true
+            let lenses = FilterLens.availableLenses(for: [
+                (bundleID: "com.google.Chrome", profile: "Work", isPrivate: false),
+                (bundleID: "com.google.Chrome", profile: "Personal", isPrivate: false),
+                (bundleID: "com.apple.Safari", profile: nil, isPrivate: true),
+            ])
+            let lensesOK =
+                lenses.first == .all
+                && lenses.contains(.browser("com.google.Chrome"))
+                && lenses.contains(.browser("com.apple.Safari"))
+                && lenses.contains(.profile("Work"))
+                && lenses.contains(.profile("Personal"))
+                && lenses.contains(.privateOnly)
+            let hcDimOK =
+                abs(FilterLens.dimOpacity(matches: true, highContrast: false) - 1.0) < 0.001
+                && abs(FilterLens.dimOpacity(matches: false, highContrast: false) - 0.22) < 0.001
+                && abs(FilterLens.dimOpacity(matches: false, highContrast: true) - 0.15) < 0.001
+            v.setFilterLens(.privateOnly, announce: false)
+            let dimmedApplied =
+                abs(fl1.layer.opacity - FilterLens.dimOpacity(matches: false)) < 0.01
+                && abs(fl2.layer.opacity - 1.0) < 0.01
+            let clearedByClick = v.handleDimmedTileClick(fl1)
+            let restoredOpacity = v.activeFilterLens == .all && abs(fl1.layer.opacity - 1.0) < 0.01
+            let cands = [
+                OpenTabCandidate(
+                    tileID: fl1.id, tabIndex: 2, url: "https://www.example.com/docs/?a=1#section", title: "Docs"),
+                OpenTabCandidate(tileID: fl2.id, tabIndex: 0, url: "https://example.org/", title: "Home"),
+            ]
+            let dedupHit1 = SmartLinkOpening.findOpenTabMatch(
+                for: URL(string: "https://example.com/docs?a=1")!, in: cands)
+            let dedupHit2 = SmartLinkOpening.findOpenTabMatch(
+                for: URL(string: "HTTPS://EXAMPLE.ORG:443#top")!, in: cands)
+            let dedupMiss = SmartLinkOpening.findOpenTabMatch(
+                for: URL(string: "https://example.com/other")!, in: cands)
+            var openedNew = false
+            let focusHit = v.openOrFocusURL(
+                URL(string: "https://example.com/docs?a=1#intro")!, candidates: cands
+            ) { _ in openedNew = true }
+            var openedMiss = false
+            _ = v.openOrFocusURL(URL(string: "https://example.net/new")!, candidates: cands) { _ in openedMiss = true }
+            ok(
+                "filter lenses apply CALayer.opacity dimming, clicking a dimmed tile clears the lens, and SmartLinkOpening deduplicates normalized URLs",
+                lensesOK && hcDimOK && dimmedApplied && clearedByClick && restoredOpacity
+                    && dedupHit1?.tileID == fl1.id && dedupHit1?.tabIndex == 2
+                    && dedupHit2?.tileID == fl2.id && dedupMiss == nil
+                    && focusHit?.tileID == fl1.id && !openedNew && openedMiss)
+
+            // 8. Wave 3 review P0 regressions: real hitTest/onBars on 5 overlays, FocusHandoff wakeMinimized->stage
+            // round-trip & prevBundleID, CanvasZones shadow/strip sync, FilterLens hidden stack cards, SplitSeamView
+            // non-clipping stacked title pills, parsePastedURLs order+balanced parens, savedPlaceCompatible domains.
+            v.cam = Camera(scale: 0.50, offset: CGPoint(x: 400, y: 400))
+            v.apply()
+            let cutAdded = v.addPageCutout(
+                tileID: ta.id, normRect: CGRect(x: 0.1, y: 0.1, width: 0.4, height: 0.4), title: "Hit Cutout")!
+            let cutView = v.pageCutoutView(id: cutAdded.id)!
+            let cutPt = CGPoint(x: cutView.frame.midX, y: cutView.frame.midY)
+            let hitCutout =
+                (v.hitTest(cutPt) === cutView || v.hitTest(cutPt)?.isDescendant(of: cutView) == true)
+                && v.onBars(cutPt)
+            v.removePageCutout(cutAdded.id)
+
+            v.startCutoutCrop(for: ta)
+            let cropOv = v.cutoutCropOverlay()!
+            let cropPt = CGPoint(x: cropOv.frame.midX, y: cropOv.frame.midY)
+            let hitCrop =
+                (v.hitTest(cropPt) === cropOv || v.hitTest(cropPt)?.isDescendant(of: cropOv) == true)
+                && v.onBars(cropPt)
+            v.cancelCutoutCrop()
+
+            v.startWipeCompare(left: ta, right: tb)
+            let wipeOv = v.wipeCompareOverlay!
+            let wipePt = CGPoint(x: wipeOv.frame.midX, y: wipeOv.frame.midY)
+            let hitWipe =
+                (v.hitTest(wipePt) === wipeOv || v.hitTest(wipePt)?.isDescendant(of: wipeOv) == true)
+                && v.onBars(wipePt)
+            v.dismissWipeCompare()
+
+            v.togglePageWatch(for: ta, mode: .anyChange)
+            v.syncPageWatchBadges()
+            let watchBadge = v.pageWatchBadge(for: ta.id)!
+            let watchPt = CGPoint(x: watchBadge.frame.midX, y: watchBadge.frame.midY)
+            let hitWatch =
+                !watchBadge.isHidden
+                && (v.hitTest(watchPt) === watchBadge || v.hitTest(watchPt)?.isDescendant(of: watchBadge) == true)
+                && v.onBars(watchPt)
+                && v.stateMarkKey(ta) == "watch"
+            v.clearPageWatch(for: ta.id)
+
+            v.cam = Camera(scale: 0.40, offset: CGPoint(x: 600, y: 500))
+            v.apply()
+            let qpRect = v.cam.toView(ta.layer.frame)
+            v.updateQuickPeek(at: CGPoint(x: qpRect.midX, y: qpRect.midY), optionHeld: true, holdDelay: 0)
+            let qpOv = v.quickPeekOverlay!
+            let qpPt = CGPoint(x: qpOv.frame.midX, y: qpOv.frame.midY)
+            let hitPeek =
+                (v.hitTest(qpPt) === qpOv || v.hitTest(qpPt)?.isDescendant(of: qpOv) == true)
+                && v.onBars(qpPt)
+            v.dismissQuickPeek()
+            ok(
+                "review P0 #1: CanvasView.hitTest and onBars accept CutoutCropOverlay, PageCutoutView, WipeCompareOverlay, QuickPeekOverlay, and PageWatchBadge",
+                hitCutout && hitCrop && hitWipe && hitWatch && hitPeek)
+
+            // FocusHandoff: wakeMinimizedThenJump does not burn cooldown before stage completes,
+            // consumePendingHandoff retains unexpired handoff while tile hasn't arrived yet, and prevFrontBundleIDOverride works.
+            let minTile = v.add(
+                id: 9701, window: nil2(), size: CGSize(width: 900, height: 600),
+                centre: CGPoint(x: 3200, y: 0), appearing: false)
+            minTile.paused = .minimized
+            minTile.staged = false
+            let nowT = CACurrentMediaTime()
+            v.applyHandoffDecision(
+                .wakeMinimizedThenJump(minTile.id), pid: nil, reason: .externalActivation, now: nowT)
+            let noPrematureCooldown = !v.focusSuppressor.isInCooldown(tileID: minTile.id, now: nowT + 0.05)
+            minTile.paused = nil
+            minTile.staged = true
+            v.consumePendingStageHandoff(for: minTile)
+            let jumpedAfterStage = v.focusSuppressor.isInCooldown(tileID: minTile.id, now: CACurrentMediaTime())
+            v.pendingHandoff = PendingHandoff(
+                tileID: 99_999, pid: nil, reason: .externalNewWindow, at: CACurrentMediaTime())
+            v.consumePendingHandoff()
+            let retainedMissingPending = v.pendingHandoff?.tileID == 99_999
+            v.pendingHandoff = nil
+            let launcherCtx = v.handoffContext(
+                for: ta.id, targetPID: nil, reason: .externalActivation, awayFromYou: false, userChangedApp: false,
+                prevFrontBundleIDOverride: "com.apple.Spotlight")
+            let prevBidPassed = launcherCtx.prevFrontBundleID == "com.apple.Spotlight"
+            ok(
+                "review P0 #2/#3: FocusHandoff preserves wakeMinimized->stage jump, retains pendingHandoff for arriving tiles, and passes prevBundleID",
+                noPrematureCooldown && jumpedAfterStage && retainedMissingPending && prevBidPassed)
+
+            // CanvasZones move syncs shadow/strip with layer.position.
+            let zSuite = "chukki.zone.sync.\(UUID().uuidString)"
+            let zDefaults = UserDefaults(suiteName: zSuite)!
+            defer { zDefaults.removePersistentDomain(forName: zSuite) }
+            v.setZoneStore(CanvasZoneStore(defaults: zDefaults))
+            let zTile = v.add(
+                id: 9702, window: nil2(), size: CGSize(width: 600, height: 400),
+                centre: CGPoint(x: 5000, y: 1000), appearing: false)
+            let zone = v.createZone(named: "SyncZone", colorIndex: 0, around: [zTile])
+            _ = v.moveZone(id: zone.id, by: CGPoint(x: 150, y: -80), undoable: false)
+            let zoneShadowSynced =
+                abs(zTile.layer.position.x - 5150) < 0.5 && abs(zTile.layer.position.y - 920) < 0.5
+                && abs(zTile.shadow.position.x - zTile.layer.position.x) < 0.5
+                && abs(zTile.shadow.position.y - zTile.layer.position.y) < 0.5
+            ok(
+                "review P0 #6: CanvasZones moveZone syncs tile shadow and strip positions with tile layer",
+                zoneShadowSynced)
+
+            // FilterLens skips hidden stack cards (`isHiddenCard`).
+            let stTop = v.add(
+                id: 9703, window: nil2(), size: CGSize(width: 600, height: 400),
+                centre: CGPoint(x: 6200, y: 0), appearing: false)
+            let stBuried = v.add(
+                id: 9704, window: nil2(), size: CGSize(width: 600, height: 400),
+                centre: CGPoint(x: 6200, y: 0), appearing: false)
+            v.piles = [[stTop.id, stBuried.id]]
+            v.layPiles()
+            stBuried.layer.opacity = 0
+            stBuried.strip.opacity = 0
+            v.setFilterLens(.all, announce: false)
+            let buriedKeptHidden = stBuried.layer.opacity == 0 && stBuried.strip.opacity == 0
+            v.piles = []
+            ok(
+                "review P1: FilterLens never exposes buried stack cards when updating lens opacity",
+                buriedKeptHidden)
+
+            // SplitSeamView title pills stack above pill strictly inside 0...524 bounds.
+            let seamCheck = SplitSeamView(frame: NSRect(x: 0, y: 0, width: SplitSeamView.viewWidth, height: 800))
+            seamCheck.setTitles(left: "Long Documentation Page Title", right: "Another Very Long Page Title")
+            seamCheck.testSetShown(true)
+            seamCheck.relayout()
+            let lpF = seamCheck.testLeftTitlePill.frame
+            let rpF = seamCheck.testRightTitlePill.frame
+            let pillF = seamCheck.testPill.frame
+            let seamNoClip =
+                lpF.minX >= 0 && rpF.maxX <= SplitSeamView.viewWidth
+                && lpF.maxX < rpF.minX
+                && lpF.minY >= pillF.maxY + 5 && rpF.minY >= pillF.maxY + 5
+            ok(
+                "review UI P0 #1: SplitSeamView title pills stack above control pill with zero horizontal clipping",
+                seamNoClip)
+
+            // parsePastedURLs preserves mixed order and balanced parentheses in Markdown Wikipedia links.
+            let mixed =
+                "https://first.example.com and [Wiki](https://en.wikipedia.org/wiki/Swift_(programming_language)) then https://third.example.org"
+            let parsedMixed = parsePastedURLs(from: mixed)
+            let parseOrderOK =
+                parsedMixed.count == 3
+                && parsedMixed[0].absoluteString == "https://first.example.com"
+                && parsedMixed[1].absoluteString == "https://en.wikipedia.org/wiki/Swift_(programming_language)"
+                && parsedMixed[2].absoluteString == "https://third.example.org"
+            ok(
+                "review P1 #12: parsePastedURLs preserves order on mixed plain+Markdown text and balanced parens in URLs",
+                parseOrderOK)
+
+            // savedPlaceCompatible rejects same-browser domain mismatch after reboot.
+            v.savedPlaces["777"] = [100, 100, 1.0, 0, 900, 600]
+            v.launchMeta["777"] = LaunchMeta(
+                bundleID: "com.google.Chrome", profile: nil, incognito: false, number: 1,
+                domain: "github.com", titleTokens: ["github", "reference"], appName: "Google Chrome")
+            let domMatch = v.savedPlaceCompatible(
+                key: "777", bundleID: "com.google.Chrome", incognito: false, title: "GitHub — Pull Requests")
+            let domMismatch = !v.savedPlaceCompatible(
+                key: "777", bundleID: "com.google.Chrome", incognito: false, title: "Figma — Design System")
+            ok(
+                "review P1: savedPlaceCompatible rejects same-browser domain swaps across reboots",
+                domMatch && domMismatch)
         }
     }
     Camera.maxScale = 1

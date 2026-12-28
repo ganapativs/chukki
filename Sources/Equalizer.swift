@@ -548,6 +548,15 @@ final class Equalizer: NSObject {
     // lamp: from one to the next, 3 lit; age: from one ridge to the next, in seconds
     static let width: CGFloat = 229, height: CGFloat = 36, pitch: CGFloat = 7, lamp: CGFloat = 4, age: CGFloat = 0.1
     static var isOn: Bool { Settings.shared.bool(.equalizer) }
+    /// Pure gate for equalizer audio capture and 30–60 Hz animation loop: runs only when enabled, actively playing,
+    /// visible, un-suspended, and neither held, calm, nor in Low Power Mode.
+    static func shouldRun(
+        equalizerOn: Bool, audioPlaying: Bool, barVisible: Bool, held: Bool = false, calm: Bool = false,
+        lowPower: Bool = false, suspended: Bool = false
+    ) -> Bool {
+        equalizerOn && audioPlaying && barVisible && !held && !calm && !lowPower && !suspended
+    }
+    var isRunning: Bool { goes || link != nil }
     // rail: the thin line of a song that does not sound now
     let card = CALayer(), mini = CALayer(), hole = CALayer(), rail = CALayer()
     private let ears = Ears(), spectrum = Spectrum(), disc: CALayer, inkColour: NSColor
@@ -847,7 +856,7 @@ final class Equalizer: NSObject {
     /// on: it plays and you can see it. The capture goes 3 s after the last need: a jump that hides the bar for
     /// a moment does not start a new one.
     func set(_ on: Bool, _ apps: Set<String>) {
-        if on, suspend() {
+        if !Equalizer.isOn || (on && suspend()) {
             end()
             return
         }

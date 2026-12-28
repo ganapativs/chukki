@@ -60,7 +60,7 @@ Breaking one of these costs frames or stability, so measure before you change th
 - Remove the hidden display rarely and at rest. See [Hidden displays can freeze the Mac](development.md#hidden-displays-can-freeze-the-mac).
 - `SettingsDispatch.swift` is the single owner for canvas setting notifications; `AppDelegate.swift` handles app-level keys (`fullScreen`, `hotKeyMods`, `extensionBridge`).
 - At launch the windows become tiles once the hidden display has its place (about 3 s: `DisplayGate` keeps its 2.6 s quiet time after the full screen change). Until then each saved tile shows one screenshot of its window (`sneakPictures`). With Stage Manager on at the start, a window is a thumbnail in perspective for a moment after Chukki turns it off: its screenshot waits until the window is drawn at its own size (`drawnSmall`). Live pictures of a window at its desktop size were tried and looked stretched.
-- Photo worlds (`Thar`, `Taj`, `Borealis`, `Spiti`) bake as single-plane 1:1 Retina bitmaps (`<= 40 MB`, zero persistent VRAM after one-shot MetalFX upscaling); `Citadel` stays a 3-stratum procedural world under the 96 MB cache cap. `CustomWallStore` manages up to 50 user images with 304x202 swatch thumbnails, Rec.709 polarity detection, and `.bak` recovery.
+- The 12 built-in themes draw lightweight gradients, meshes, textures, halftone, solid Void, or the user's Desktop picture. `CustomWallStore` manages up to 50 user images with 304x202 swatch thumbnails, Rec.709 polarity detection, and `.bak` recovery.
 
 ## Pressing a player's buttons
 

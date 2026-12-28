@@ -1216,10 +1216,11 @@ func renderNextGen() {
         let seam = v.splitSeam!
         func buttons() -> [Press] { seam.subviews.flatMap(\.subviews).compactMap { $0 as? Press } }
         func button(_ tip: String) -> Press? { buttons().first { $0.toolTip == tip } }
+        func inSeam(_ b: Press) -> NSRect { b.convert(b.bounds, to: seam) }
         ok(
             "\(tag): each button on the bar says what it does",
-            buttons().count == 5 && buttons().allSatisfy { !($0.toolTip ?? "").isEmpty }
-                && buttons().allSatisfy { b in buttons().allSatisfy { $0 === b || !$0.frame.intersects(b.frame) } })
+            buttons().count == 9 && buttons().allSatisfy { !($0.toolTip ?? "").isEmpty }
+                && buttons().allSatisfy { b in buttons().allSatisfy { $0 === b || !inSeam(b).intersects(inSeam($0)) } })
         let (left, right) = (button("Hide the left window")!, button("Hide the right window")!)
         let bar = left.superview!
         ok(
@@ -2002,50 +2003,6 @@ func renderNextGen() {
         }
         BrowserRegistry.shared.enableAllInstalledBrowsers()
     }
-    // Single-plane 1:1 Retina photo worlds + 3-stratum unaligned full-bleed Citadel stride check.
-    Backgrounds.clearCache()
-    let photoSize = CGSize(width: 1728, height: 1117)
-    for name in ["Thar", "Taj", "Borealis", "Spiti"] {
-        let planes = Backgrounds.planes(.named(name), size: photoSize, variant: 0, lightAngle: 0, scale: 2)
-        ok(
-            "\(name) renders single-plane 1:1 3456x2234 Retina photo under 40 MB",
-            planes.count == 1 && planes[0].image.width == 3456 && planes[0].image.height == 2234
-                && Backgrounds.cachedBytes <= 40 * 1024 * 1024)
-    }
-    let realSize = CGSize(width: 1874, height: 1230)
-    let citadelPlanes = Backgrounds.planes(.named("Citadel"), size: realSize, variant: 0, lightAngle: 0, scale: 2)
-    ok(
-        "Citadel 3748x2460 Retina world uses 3 strata and aligned row stride > 3748*4 (got \(citadelPlanes.first?.image.bytesPerRow ?? 0))",
-        citadelPlanes.count == 3 && citadelPlanes[0].image.width == 3748 && citadelPlanes[0].image.height == 2460
-            && citadelPlanes[0].image.bytesPerRow > 3748 * 4 && citadelPlanes[0].image.bytesPerRow % 32 == 0)
-    if citadelPlanes.count == 3 {
-        let aligned = Backgrounds.planes(
-            .named("Citadel"), size: CGSize(width: 1880, height: 1230), variant: 0, lightAngle: 0, scale: 2)
-        if aligned.count == 3, let uData = citadelPlanes[1].image.dataProvider?.data as Data?,
-            let aData = aligned[1].image.dataProvider?.data as Data?
-        {
-            let uBPR = citadelPlanes[1].image.bytesPerRow
-            let aBPR = aligned[1].image.bytesPerRow
-            var maxMeanDiff = 0.0
-            for row in [800, 1400, 2100] {
-                var sum = 0.0
-                var count = 0
-                for x in stride(from: 40, to: 3700, by: 16) {
-                    let ax = x * 3760 / 3748
-                    let uOff = row * uBPR + x * 4
-                    let aOff = row * aBPR + ax * 4
-                    sum += abs(Double(uData[uOff]) - Double(aData[aOff]))
-                    sum += abs(Double(uData[uOff + 1]) - Double(aData[aOff + 1]))
-                    sum += abs(Double(uData[uOff + 2]) - Double(aData[aOff + 2]))
-                    count += 3
-                }
-                maxMeanDiff = max(maxMeanDiff, sum / Double(max(count, 1)))
-            }
-            ok(
-                "Citadel 3748x2460 matches 3760x2460 without diagonal stride shear (maxMeanDiff=\(Int(maxMeanDiff)))",
-                maxMeanDiff < 12.0)
-        }
-    }
     Backgrounds.clearCache()
 
     // MARK: Regression checks for deep audit fixes
@@ -2152,21 +2109,7 @@ func renderNextGen() {
         swTabView.closeModal(animated: false)
         swTabWin.close()
 
-        // 6. Single-plane photo worlds and Citadel 3-plane strata keep full bounds without clipping seams.
-        let tharP = Backgrounds.planes(.named("Thar"), size: CGSize(width: 640, height: 400), variant: 0, scale: 1)
-        let tajP = Backgrounds.planes(.named("Taj"), size: CGSize(width: 640, height: 400), variant: 0, scale: 1)
-        let spitiP = Backgrounds.planes(.named("Spiti"), size: CGSize(width: 640, height: 400), variant: 0, scale: 1)
-        let borealisP = Backgrounds.planes(
-            .named("Borealis"), size: CGSize(width: 640, height: 400), variant: 0, scale: 1)
-        let citadelP = Backgrounds.planes(
-            .named("Citadel"), size: CGSize(width: 640, height: 400), variant: 0, scale: 1)
-        ok(
-            "photo worlds render 1 plane and Citadel renders 3 ordered depth strata",
-            tharP.count == 1 && tajP.count == 1 && spitiP.count == 1 && borealisP.count == 1
-                && citadelP.count == 3 && citadelP[0].depth < citadelP[1].depth && citadelP[1].depth < citadelP[2].depth
-        )
-
-        // 7. Wave Seigaiha texture has continuous top/bottom tile edge luminance (no 16 px tear).
+        // 6. Wave Seigaiha texture has continuous top/bottom tile edge luminance (no 16 px tear).
         if let wave = Backgrounds.tile(.waves, .white),
             let data = wave.dataProvider?.data as Data?
         {
@@ -2322,14 +2265,11 @@ func renderNextGen() {
             AppearancePane.clearDrawGenerations()
         }
         ok(
-            "appearance-taj-dark.png renders",
-            renderAppearanceShot(file: "appearance-taj-dark.png", theme: "Taj", dark: true))
+            "appearance-graphite-dark.png renders",
+            renderAppearanceShot(file: "appearance-graphite-dark.png", theme: "Graphite", dark: true))
         ok(
-            "appearance-taj-light.png renders",
-            renderAppearanceShot(file: "appearance-taj-light.png", theme: "Taj", dark: false))
-        ok(
-            "appearance-citadel-dark.png renders",
-            renderAppearanceShot(file: "appearance-citadel-dark.png", theme: "Citadel", dark: true))
+            "appearance-paper-light.png renders",
+            renderAppearanceShot(file: "appearance-paper-light.png", theme: "Paper", dark: false))
         ok(
             "appearance-void-dark.png renders",
             renderAppearanceShot(file: "appearance-void-dark.png", theme: "Void", dark: true))
@@ -2804,14 +2744,12 @@ func renderNextGen() {
                     && msView.pickBar != nil && msTiles.prefix(3).allSatisfy { !$0.closing })
             msView.choose([])
 
-            // Unknown fallback (e.g. Firefox without AXManualAccessibility).
+            // Unknown tab count (e.g. single-tab Firefox, Zen, or collapsed Arc sidebar) must NOT trigger a false prompt.
             msView.requestClose(msTiles[3])
             ok(
-                "CloseConfirm unknown tab count opens honest Firefox fallback sheet",
-                msView.modal?.kind == .closeConfirm
-                    && msView.closeConfirm?.model.headline == "Close this Firefox window?"
-                    && msView.closeConfirm?.model.subtitle.contains(Copy.CloseConfirm.unknownSubtitle) == true)
-            msView.closeModal(animated: false)
+                "CloseConfirm skips false confirmation sheet for unknown single-tab Firefox window",
+                msView.modal == nil && msTiles[3].closing)
+            msTiles[3].closing = false
 
             // Switcher closeCurrent: multi-tab opens confirmation sheet (replaces Switcher); 1-tab prunes immediately.
             msView.openSwitcher()
@@ -2908,6 +2846,919 @@ func renderNextGen() {
             ltWin.contentView = nil
             ltWin.close()
         }
+    }
+
+    // MARK: 8. Wave 1B Core Upgrades (reboot layout, instant ⌘N, Switcher split/stability, CloseConfirm, Split hover pills, live display adapt)
+    do {
+        // 8.1 Keep layout across Mac restarts (LaunchMeta backwards-compat + rebootHeirMap 1-to-1 + rekey)
+        let oldMetaJSON = Data(#"{"bundleID":"com.google.Chrome","profile":"Work","incognito":false,"number":1}"#.utf8)
+        let oldMeta = try? JSONDecoder().decode(LaunchMeta.self, from: oldMetaJSON)
+        ok(
+            "LaunchMeta decodes legacy JSON without domain/titleTokens/appName",
+            oldMeta?.bundleID == "com.google.Chrome" && oldMeta?.profile == "Work" && oldMeta?.domain == nil)
+
+        let (rbWin, rbView, rbTiles) = makeCanvas(theme: "Graphite")
+        rbView.savedPlaces = [
+            "101": [100, 200, 50, 0.85, 1100, 720],
+            "102": [1400, 200, 40, 1.0, 1100, 720],
+            "103": [2600, 200, 30, 0.9, 900, 700],
+        ]
+        rbView.tileTitles = [
+            "101": "Pull Requests - github.com",
+            "102": "Documentation - docs.example.com",
+            "103": "Reference - developer.apple.com",
+        ]
+        rbView.launchMeta = [
+            "101": LaunchMeta(
+                bundleID: "com.google.Chrome", profile: "Work", incognito: false, number: 1,
+                domain: "github.com", titleTokens: ["pull", "requests", "github"]),
+            "102": LaunchMeta(
+                bundleID: "com.google.Chrome", profile: "Personal", incognito: false, number: 2,
+                domain: "docs.example.com", titleTokens: ["documentation", "docs", "example"]),
+            "103": LaunchMeta(
+                bundleID: "com.apple.Safari", profile: nil, incognito: false, number: 3,
+                domain: "developer.apple.com", titleTokens: ["reference", "developer", "apple"]),
+        ]
+        rbView.launchIDs = ["101", "102", "103"]
+        rbView.savedAt = Date()
+        rbView.piles = [[101, 102]]
+        rbView.splits = [
+            SplitPair(
+                left: 101, right: 102, leftWas: CGSize(width: 1100, height: 720),
+                rightWas: CGSize(width: 1100, height: 720), leftZoom: 0.85, rightZoom: 1.0, ratio: .even)
+        ]
+        let heirs = rbView.rebootHeirMap(
+            candidates: [
+                (
+                    id: 5001, bundleID: "com.google.Chrome", appName: nil, profile: "Work", incognito: false,
+                    title: "Pull Requests - github.com"
+                ),
+                (
+                    id: 5002, bundleID: "com.google.Chrome", appName: nil, profile: "Personal", incognito: false,
+                    title: "Documentation - docs.example.com"
+                ),
+                (
+                    id: 5003, bundleID: "com.apple.Safari", appName: "Safari", profile: nil, incognito: false,
+                    title: "Reference - developer.apple.com"
+                ),
+            ],
+            excludingLiveIDs: [])
+        ok(
+            "rebootHeirMap matches all 3 rebooted windows 1-to-1 with zero duplicate slots",
+            heirs[5001] == "101" && heirs[5002] == "102" && heirs[5003] == "103" && Set(heirs.values).count == 3)
+        ok(
+            "savedPlaceCompatible rejects reused CGWindowID from different browser or incognito state",
+            rbView.savedPlaceCompatible(key: "101", bundleID: "com.google.Chrome", incognito: false)
+                && !rbView.savedPlaceCompatible(key: "101", bundleID: "com.apple.Safari", incognito: false)
+                && !rbView.savedPlaceCompatible(key: "101", bundleID: "com.google.Chrome", incognito: true))
+        rbView.rekey("101", to: "5001")
+        rbView.rekey("102", to: "5002")
+        ok(
+            "rekey carries saved place, launchMeta, stack membership, and split pair across reboot",
+            rbView.savedPlaces["5001"] != nil && rbView.launchMeta["5001"]?.domain == "github.com"
+                && rbView.piles == [[5001, 5002]] && rbView.splits.first?.left == 5001
+                && rbView.splits.first?.right == 5002)
+        rbWin.contentView = nil
+        rbWin.close()
+        _ = rbTiles
+
+        // 8.2 Instant ⌘N for every browser (remembers lastBrowserBundleID & lastBrowserProfile safely)
+        let suiteName = "app.chukki.test.lastbrowser.\(UUID().uuidString)"
+        let testDefaults = UserDefaults(suiteName: suiteName)!
+        defer { testDefaults.removePersistentDomain(forName: suiteName) }
+        let dummyURL = URL(fileURLWithPath: "/Applications")
+        let allBrowsers = [
+            BrowserDescriptor(
+                bundleID: "com.google.Chrome", shortName: "Chrome", fullName: "Google Chrome",
+                engine: .chromium, privateLabel: "Incognito", url: dummyURL, isRunning: true, pid: 100),
+            BrowserDescriptor(
+                bundleID: "com.apple.Safari", shortName: "Safari", fullName: "Safari",
+                engine: .webkit, privateLabel: "Private", url: dummyURL, isRunning: true, pid: 101),
+            BrowserDescriptor(
+                bundleID: "org.mozilla.firefox", shortName: "Firefox", fullName: "Firefox",
+                engine: .gecko, privateLabel: "Private", url: dummyURL, isRunning: true, pid: 102),
+            BrowserDescriptor(
+                bundleID: "com.brave.Browser", shortName: "Brave", fullName: "Brave Browser",
+                engine: .chromium, privateLabel: "Private", url: dummyURL, isRunning: false, pid: nil),
+            BrowserDescriptor(
+                bundleID: "com.microsoft.edgemac", shortName: "Edge", fullName: "Microsoft Edge",
+                engine: .chromium, privateLabel: "InPrivate", url: dummyURL, isRunning: false, pid: nil),
+            BrowserDescriptor(
+                bundleID: "company.thebrowser.Browser", shortName: "Arc", fullName: "Arc",
+                engine: .chromium, privateLabel: "Incognito", url: dummyURL, isRunning: true, pid: 105),
+            BrowserDescriptor(
+                bundleID: "company.thebrowser.dia", shortName: "Dia", fullName: "Dia",
+                engine: .chromium, privateLabel: "Incognito", url: dummyURL, isRunning: true, pid: 106),
+        ]
+        NewWindowPopoverView.rememberBrowser(bundleID: "com.google.Chrome", profile: "Work", defaults: testDefaults)
+        let chromeTarget = NewWindowPopoverView.resolveNewWindowTarget(
+            browsers: allBrowsers,
+            savedBrowserID: testDefaults.string(forKey: NewWindowPopoverView.lastBrowserKey),
+            savedProfile: testDefaults.string(forKey: NewWindowPopoverView.lastBrowserProfileKey))
+        ok(
+            "Instant ⌘N remembers Chrome + Work profile",
+            chromeTarget?.bundleID == "com.google.Chrome" && chromeTarget?.profile == "Work")
+        NewWindowPopoverView.rememberBrowser(bundleID: "org.mozilla.firefox", profile: nil, defaults: testDefaults)
+        let firefoxTarget = NewWindowPopoverView.resolveNewWindowTarget(
+            browsers: allBrowsers,
+            savedBrowserID: testDefaults.string(forKey: NewWindowPopoverView.lastBrowserKey),
+            savedProfile: testDefaults.string(forKey: NewWindowPopoverView.lastBrowserProfileKey))
+        ok(
+            "Switching last browser to Firefox clears stale Chrome profile and resolves Firefox",
+            firefoxTarget?.bundleID == "org.mozilla.firefox" && firefoxTarget?.profile == nil)
+        let allResolved = allBrowsers.allSatisfy { b in
+            NewWindowPopoverView.rememberBrowser(bundleID: b.bundleID, profile: nil, defaults: testDefaults)
+            return NewWindowPopoverView.resolveNewWindowTarget(
+                browsers: allBrowsers,
+                savedBrowserID: testDefaults.string(forKey: NewWindowPopoverView.lastBrowserKey),
+                savedProfile: testDefaults.string(forKey: NewWindowPopoverView.lastBrowserProfileKey))?.bundleID
+                == b.bundleID
+        }
+        ok("Instant ⌘N resolves every supported browser (Chrome/Safari/Firefox/Brave/Edge/Arc/Dia)", allResolved)
+
+        // 8.3 Switcher ⌥↩ Open in Split + stable live refresh filtering
+        let prevTabsProvider = Switcher.testTabsProvider
+        Switcher.testTabsProvider = nil
+        defer { Switcher.testTabsProvider = prevTabsProvider }
+        let (swsWin, swsView, swsTiles) = makeCanvas(theme: "Graphite")
+        for t in swsTiles { t.region = CGRect(origin: CGPoint(x: 4000, y: 0), size: t.size) }
+        swsView.focus = swsTiles[0]
+        swsView.openSwitcher()
+        if let sw = swsView.switcher {
+            ok("Switcher footer shows ⌥↩ Split hint", sw.hintBar.stringValue.contains("Split"))
+            // Verify live refresh preserves row order and keeps selected row pinned under cursor.
+            let winRowsBefore = sw.shownItems.map { $0.tile.id }
+            let pickedIDBefore = sw.currentItem?.tile.id
+            let lateTab = BrowserTab(
+                id: "late-1", windowID: swsTiles[3].id, index: 0, title: "Docs Late Arrival",
+                url: "https://example.com/late", active: true)
+            sw.tabItems.append(
+                .tab(
+                    tile: swsTiles[3], tab: lateTab, windowName: "Spotify", detail: "Tab",
+                    text: "Docs Late Arrival", used: 999_999))
+            sw.filter(isLiveRefresh: true)
+            ok(
+                "Switcher live refresh preserves existing row order and selected item",
+                sw.shownItems.count == winRowsBefore.count + 1
+                    && sw.shownItems.prefix(winRowsBefore.count).map { $0.tile.id } == winRowsBefore
+                    && sw.currentItem?.tile.id == pickedIDBefore)
+            // Select tile 1 and open side-by-side in Split with focused tile 0 via ⌥↩ flow.
+            if let idx = sw.shownItems.firstIndex(where: { $0.tile.id == swsTiles[1].id && $0.browserTab == nil }) {
+                sw.pick = idx
+                sw.openInSplit()
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+            ok(
+                "Switcher openInSplit opens active + selected windows side-by-side in Split",
+                swsView.splitPair?.has(swsTiles[0].id) == true && swsView.splitPair?.has(swsTiles[1].id) == true
+                    && swsView.splitSeam != nil)
+        } else {
+            ok("Switcher openInSplit setup", false)
+        }
+        swsView.endSplitPair(animated: false)
+        swsWin.contentView = nil
+        swsWin.close()
+
+        // 8.4 Smarter multi-tab close prompt unit checks
+        ok(
+            "TabCountResult only requires confirmation when count is confirmed > 1",
+            !TabCountResult.unknown.requiresConfirmation
+                && !TabCountResult.exact(0).requiresConfirmation
+                && !TabCountResult.exact(1).requiresConfirmation
+                && TabCountResult.exact(2).requiresConfirmation
+                && TabCountResult.atLeast(2).requiresConfirmation)
+        let mixedMulti = CloseConfirmModel(targets: [
+            CloseTargetSummary(
+                id: 1, displayName: "Work", browserName: "Chrome", bundleID: chromeID,
+                isWebApp: false, incognito: false, concealed: false, tabCount: .exact(4), appIcon: nil),
+            CloseTargetSummary(
+                id: 2, displayName: "Docs", browserName: "Firefox", bundleID: "org.mozilla.firefox",
+                isWebApp: false, incognito: false, concealed: false, tabCount: .unknown, appIcon: nil),
+        ])
+        ok(
+            "Mixed multi-window close with confirmed > 1 still prompts and includes unknown detail",
+            mixedMulti.needsConfirmation && mixedMulti.subtitle.contains("4"))
+
+        // 8.5 Split divider hover labels (Graphite + Paper, quick-close callbacks, resetForReuse)
+        for theme in ["Graphite", "Paper"] {
+            UserDefaults.standard.setVolatileDomain(["theme": theme], forName: UserDefaults.argumentDomain)
+            let seam = SplitSeamView(frame: NSRect(x: 0, y: 0, width: SplitSeamView.viewWidth, height: 700))
+            seam.setTitles(left: "Left Research Window", right: "Right Editor Window")
+            seam.paintTheme()
+            var closedSides: [Bool] = []
+            seam.onCloseSide = { closedSides.append($0) }
+            seam.testSetShown(true)
+            seam.testLeftCloseBtn.fire()
+            seam.testRightCloseBtn.fire()
+            let shownOK =
+                !seam.testLeftTitlePill.isHidden && !seam.testRightTitlePill.isHidden
+                && seam.testLeftTitle == "Left Research Window"
+                && seam.testRightTitle == "Right Editor Window"
+                && closedSides == [true, false]
+                && seam.takes(NSPoint(x: seam.testLeftTitlePill.frame.midX, y: seam.testLeftTitlePill.frame.midY))
+                && !seam.takes(NSPoint(x: 10, y: 10))
+            seam.resetForReuse()
+            ok(
+                "SplitSeamView hover title pills & quick-close work in \(theme) and reset cleanly",
+                shownOK && seam.testLeftTitlePill.isHidden && seam.testRightTitlePill.isHidden && !seam.shown)
+        }
+        UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+
+        // 8.6 Live display sizing & refresh adaptation (Retina <-> 4K + DisplayGate guard)
+        let to4K = planDisplayAdaptation(
+            screenSize: CGSize(width: 3840, height: 2160), safeAreaTop: 0, screenMaxHz: 60, stageHzCap: 120,
+            allRealScreens: [(width: 3840, backing: 1)], currentTileSize: CGSize(width: 1728, height: 1080),
+            currentStageScale: 2, currentActiveHz: 120)
+        ok(
+            "planDisplayAdaptation adapts 1728@120Hz -> 3840x2160@60Hz (1x stage, rate & swap flagged)",
+            to4K.tileSize == CGSize(width: 3840, height: 2160) && to4K.pixelScale == 1 && to4K.maxHz == 60
+                && to4K.needsStageSwap && to4K.needsRateUpdate)
+        let toRetina = planDisplayAdaptation(
+            screenSize: CGSize(width: 1728, height: 1117), safeAreaTop: 37, screenMaxHz: 120, stageHzCap: 120,
+            allRealScreens: [(width: 1728, backing: 2)], currentTileSize: CGSize(width: 3840, height: 2160),
+            currentStageScale: 1, currentActiveHz: 60)
+        ok(
+            "planDisplayAdaptation adapts 4K@60Hz -> notched Retina 1728x1080@120Hz (2x stage)",
+            toRetina.tileSize == CGSize(width: 1728, height: 1080) && toRetina.pixelScale == 2 && toRetina.maxHz == 120
+                && toRetina.needsStageSwap && toRetina.needsRateUpdate)
+        let jitter = planDisplayAdaptation(
+            screenSize: CGSize(width: 1728.4, height: 1080.2), safeAreaTop: 0, screenMaxHz: 120, stageHzCap: 120,
+            allRealScreens: [(width: 1728, backing: 2)], currentTileSize: CGSize(width: 1728, height: 1080),
+            currentStageScale: 2, currentActiveHz: 120)
+        ok("planDisplayAdaptation ignores sub-2pt jitter", !jitter.needsStageSwap && !jitter.needsRateUpdate)
+        ok(
+            "canAdaptDisplayStage blocks swaps when DisplayGate is busy or another swap is dying",
+            canAdaptDisplayStage(
+                displayQuiet: true, dyingEmpty: true, growing: false, hasStage: true, lidClosed: false,
+                systemAsleep: false, sessionInactive: false, pageUp: false, inInteraction: false)
+                && !canAdaptDisplayStage(
+                    displayQuiet: false, dyingEmpty: true, growing: false, hasStage: true, lidClosed: false,
+                    systemAsleep: false, sessionInactive: false, pageUp: false, inInteraction: false)
+                && !canAdaptDisplayStage(
+                    displayQuiet: true, dyingEmpty: false, growing: false, hasStage: true, lidClosed: false,
+                    systemAsleep: false, sessionInactive: false, pageUp: false, inInteraction: false)
+        )
+        let prevTileSize = CanvasView.tileSize
+        defer { CanvasView.setTileSize(prevTileSize) }
+        CanvasView.setTileSize(CGSize(width: 2560, height: 1440))
+        ok(
+            "CanvasView.setTileSize updates both tileSize and workSize live",
+            CanvasView.tileSize == CGSize(width: 2560, height: 1440)
+                && CanvasView.workSize.width == 2560 - 2 * CanvasView.margin)
+        // Regression: adaptToCurrentDisplay must not recurse synchronously when DisplayGate is quiet and an
+        // interaction/growing flag blocks adaptation; it must mark deferredSetLive = true and retry async.
+        if let scr = canvasScreen() {
+            let prevLastChange = DisplayGate.lastChange
+            let prevHz = Tile.activeMaxHz
+            let prevAdaptTileSize = CanvasView.tileSize
+            let (_, adaptView, _) = makeCanvas(theme: "Graphite")
+            defer {
+                adaptView.deferredSetLive = false
+                adaptView.growing = false
+                adaptView.testStage = false
+                Tile.activeMaxHz = prevHz
+                CanvasView.setTileSize(prevAdaptTileSize)
+                DisplayGate.lastChange = prevLastChange
+            }
+            DisplayGate.lastChange = CACurrentMediaTime() - DisplayGate.quietSeconds - 1
+            CanvasView.setTileSize(CGSize(width: 900, height: 600))
+            adaptView.testStage = true
+            adaptView.growing = true
+            adaptView.deferredSetLive = false
+            adaptView.adaptToCurrentDisplay(screen: scr)
+            ok(
+                "adaptToCurrentDisplay defers asynchronously without recursion when DisplayGate is quiet and blocked",
+                adaptView.deferredSetLive)
+        }
+
+        // MARK: 9. Wave 2A Workbench — Park & Wake, Quick Open + Paste Links, Tab Drawer, Canvas Zones
+        // 9.1 Park & Wake Workspaces + ScenesPanel a11y
+        let parkStoreURL = tmpDir.appendingPathComponent("park-scenes.json")
+        let parkStore = SceneStore(url: parkStoreURL)
+        let (pwWin, pwView, pwTiles) = makeCanvas(theme: "Graphite")
+        pwTiles[0].layer.position = CGPoint(x: 120, y: 240)
+        pwTiles[1].layer.position = CGPoint(x: 820, y: 240)
+        pwTiles[2].incognito = true  // Private window: MUST be strictly skipped
+        pwView.concealed.insert(String(pwTiles[3].id))  // Concealed window: MUST be strictly skipped
+        pwView.piles = [[pwTiles[0].id, pwTiles[1].id]]
+        pwView.tileColours[String(pwTiles[0].id)] = "Blue"
+        pwView.tileNames[String(pwTiles[0].id)] = "Repo Docs"
+        let (eligiblePark, skippedPark) = parkableTiles(
+            from: pwTiles, isConcealed: { pwView.isConcealed($0) })
+        ok(
+            "parkableTiles strictly skips Private/Incognito and Concealed windows",
+            eligiblePark.count == 2 && skippedPark == 2
+                && !eligiblePark.contains { $0.id == pwTiles[2].id || $0.id == pwTiles[3].id })
+        let subFact = parkedSceneSubtitle(windowCount: 2, splitCount: 1, skippedCount: 2)
+        ok(
+            "parkedSceneSubtitle reports factual window count with zero fake RAM estimates",
+            subFact.contains("2 windows") && subFact.contains("Parked") && subFact.contains("1 split")
+                && !subFact.localizedCaseInsensitiveContains("mb")
+                && !subFact.localizedCaseInsensitiveContains("gb")
+                && !subFact.localizedCaseInsensitiveContains("ram"))
+        var parkedResult: CanvasScene?
+        pwView.parkScene(
+            named: "Sprint Alpha",
+            store: parkStore,
+            urlsByID: [
+                pwTiles[0].id: URL(string: "https://example.org/docs")!,
+                pwTiles[1].id: URL(string: "https://example.net/board")!,
+            ],
+            closeWindows: false
+        ) { parkedResult = $0 }
+        let reloadedParkStore = SceneStore(url: parkStoreURL)
+        ok(
+            "parkScene persists parked workspace with URLs, stacks, metadata, and skipped count",
+            parkedResult?.parked == true && parkedResult?.tiles.count == 2
+                && parkedResult?.skippedPrivateOrHidden == 2
+                && reloadedParkStore.scenes.first?.parked == true
+                && reloadedParkStore.scenes.first?.tiles.first?.url == "https://example.org/docs"
+                && reloadedParkStore.scenes.first?.tiles.first?.stackGroup == 0)
+        var wokenURLs: [(URL, String?, String?)] = []
+        if let ps = parkedResult {
+            let wakeCount = pwView.wakeScene(ps) { u, b, p in wokenURLs.append((u, b, p)) }
+            ok(
+                "wakeScene reopens saved URLs in original browsers and arms PendingWakePlan",
+                wakeCount == 2 && wokenURLs.count == 2
+                    && wokenURLs[0].0.absoluteString == "https://example.org/docs"
+                    && pwView.activePendingWakePlan?.remaining.count == 2)
+            // Verify arriving windows land right back in place and rebuild stack.
+            let arrivingA = Tile(id: 99_001, window: nil, size: CGSize(width: 900, height: 600), origin: .zero)
+            arrivingA.tabTitle = "example.org"
+            let arrivingB = Tile(id: 99_002, window: nil, size: CGSize(width: 900, height: 600), origin: .zero)
+            arrivingB.tabTitle = "example.net"
+            pwView.tiles[arrivingA.id] = arrivingA
+            pwView.tiles[arrivingB.id] = arrivingB
+            pwView.piles = []
+            let landedA = pwView.applyPendingWakeIfNeeded(for: arrivingA, urlHint: "https://example.org/docs")
+            let landedB = pwView.applyPendingWakeIfNeeded(for: arrivingB, urlHint: "https://example.net/board")
+            ok(
+                "applyPendingWakeIfNeeded restores exact coordinates, custom name, colour, and stack",
+                landedA && landedB
+                    && abs(arrivingA.layer.position.x - 120) <= 1
+                    && abs(arrivingA.layer.position.y - 240) <= 1
+                    && arrivingB.layer.position != .zero
+                    && pwView.tileNames[String(arrivingA.id)] == "Repo Docs"
+                    && pwView.tileColours[String(arrivingA.id)] == "Blue"
+                    && pwView.piles.contains { Set($0) == Set([arrivingA.id, arrivingB.id]) }
+                    && pwView.activePendingWakePlan == nil)
+        } else {
+            ok("parkScene produced CanvasScene", false)
+        }
+        // ScenesPanel a11y: .sheet role, row .button + selected + label, Tab focus loop
+        pwView.openScenes(parkStore)
+        if let sp = pwView.scenesPanel {
+            let row0 = sp.rows.subviews.first
+            sp.cycleFocus(reverse: false)
+            let afterTab1 = sp.focusStop
+            sp.cycleFocus(reverse: false)
+            let afterTab2 = sp.focusStop
+            sp.cycleFocus(reverse: false)
+            let afterTab3 = sp.focusStop
+            sp.cycleFocus(reverse: false)
+            let wrappedBack = sp.focusStop
+            ok(
+                "ScenesPanel exposes .sheet role, row .button VO label, and Tab focus loop",
+                sp.panel.accessibilityRole() == .sheet
+                    && sp.panel.accessibilityLabel() == "Scenes"
+                    && row0?.accessibilityRole() == .button
+                    && row0?.isAccessibilitySelected() == true
+                    && (row0?.accessibilityLabel()?.contains("Parked") == true)
+                    && afterTab1 == .rows && afterTab2 == .park && afterTab3 == .save
+                    && wrappedBack == .field)
+        } else {
+            ok("ScenesPanel created for a11y test", false)
+        }
+        pwView.closeModal(animated: false)
+        pwWin.contentView = nil
+        pwWin.close()
+
+        // 9.2 Quick Open Bar in Switcher + Shift-Tab reverse scope + Responder restore + 80 ms LOD cancel + Paste Links
+        ok(
+            "classifyQuickOpenQuery recognizes bare domains, https URLs, localhost, and fallback search",
+            {
+                let a = classifyQuickOpenQuery("github.com/org/repo")
+                let b = classifyQuickOpenQuery("https://example.com/path")
+                let c = classifyQuickOpenQuery("localhost:3000/api")
+                let d = classifyQuickOpenQuery("swift concurrency guide")
+                let e = classifyQuickOpenQuery("   ")
+                if case .url(let u1, _) = a, case .url(let u2, _) = b, case .url(let u3, _) = c,
+                    case .search(let q4, let u4) = d
+                {
+                    return u1.absoluteString == "https://github.com/org/repo"
+                        && u2.absoluteString == "https://example.com/path"
+                        && u3.absoluteString == "http://localhost:3000/api"
+                        && q4 == "swift concurrency guide"
+                        && u4.absoluteString.contains("swift%20concurrency%20guide")
+                        && e == nil
+                }
+                return false
+            }())
+
+        let parsedLinks = parsePastedURLs(
+            from: """
+                Check [Docs](https://example.org/docs) and <https://example.net/app>.
+                Also github.com/org/repo, https://example.org/docs, not-a-link, javascript:alert(1)
+                """)
+        ok(
+            "parsePastedURLs extracts deduplicated http/https URLs from plain, angle, and Markdown text",
+            parsedLinks.map(\.absoluteString) == [
+                "https://example.org/docs",
+                "https://example.net/app",
+                "https://github.com/org/repo",
+            ])
+        let twoPlan = planPastedLinksLayout(count: 2, origin: CGPoint(x: 500, y: 400))
+        let threePlan = planPastedLinksLayout(count: 3, origin: CGPoint(x: 500, y: 400))
+        ok(
+            "planPastedLinksLayout places 1-2 links side-by-side and groups 3+ links into a stack",
+            !twoPlan.shouldStack && twoPlan.spots.count == 2 && twoPlan.spots[0].x < twoPlan.spots[1].x
+                && threePlan.shouldStack && threePlan.spots.count == 3)
+
+        let (qoWin, qoView, qoTiles) = makeCanvas(theme: "Graphite")
+        let priorField = NSTextField(frame: NSRect(x: 0, y: 0, width: 80, height: 22))
+        qoView.addSubview(priorField)
+        qoWin.makeFirstResponder(priorField)
+        qoView.openSwitcher()
+        let hadPendingLOD = qoView.hasPendingSwitcherLODWork
+        if let sw = qoView.switcher {
+            // Shift-Tab reverse scope cycle
+            sw.setScope(.all)
+            let reverseHandled = sw.control(
+                sw.field, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertBacktab(_:)))
+            let afterBacktab = sw.scope
+            // Quick Open URL row & preview card + ↩ / ⌥↩ / ⇧↩ actions
+            var qoCalls: [(url: String, incognito: Bool, hasSplitAnchor: Bool)] = []
+            let prevQOHandler = Switcher.testQuickOpenHandler
+            Switcher.testQuickOpenHandler = { url, _, inc, anchor in
+                qoCalls.append((url.absoluteString, inc, anchor != nil))
+            }
+            defer { Switcher.testQuickOpenHandler = prevQOHandler }
+            sw.field.stringValue = "example.org/guide"
+            sw.filter()
+            let urlRowReady = sw.quickOpenItem?.isURL == true && sw.isQuickOpenSelected && !sw.quickOpenCard.isHidden
+            sw.go(focusMode: false)  // ↩ new window
+            qoView.openSwitcher("example.org/private")
+            qoView.switcher?.go(focusMode: true)  // ⇧↩ private window
+            qoView.openSwitcher("example.org/split")
+            qoView.focus = qoTiles[0]
+            qoView.switcher?.openInSplit()  // ⌥↩ split
+            ok(
+                "Switcher Quick Open supports URL row, preview card, Shift-Tab reverse scope, and ↩/⇧↩/⌥↩",
+                reverseHandled && afterBacktab == .tabs && urlRowReady && qoCalls.count == 3
+                    && qoCalls[0].url == "https://example.org/guide" && !qoCalls[0].incognito
+                    && !qoCalls[0].hasSplitAnchor
+                    && qoCalls[1].url == "https://example.org/private" && qoCalls[1].incognito
+                    && qoCalls[2].url == "https://example.org/split" && qoCalls[2].hasSplitAnchor)
+        } else {
+            ok("Switcher Quick Open created", false)
+        }
+        // Verify 80 ms deferred updateLOD cancels cleanly on immediate close + restores prior firstResponder
+        qoWin.makeFirstResponder(priorField)
+        qoView.openSwitcher()
+        let armedOnOpen = qoView.hasPendingSwitcherLODWork
+        qoView.closeModal(animated: false)
+        let restoredPriorField =
+            qoWin.firstResponder === priorField
+            || ((qoWin.firstResponder as? NSTextView)?.delegate as? AnyObject === priorField)
+        ok(
+            "Switcher cancels 80 ms deferred updateLOD on immediate close and restores prior firstResponder",
+            hadPendingLOD && armedOnOpen && !qoView.hasPendingSwitcherLODWork && restoredPriorField)
+        var pastedCalls: [URL] = []
+        let pasteOK = qoView.pasteLinksToCanvas(parsedLinks) { url, _, _ in pastedCalls.append(url) }
+        ok(
+            "pasteLinksToCanvas opens 3+ links with stack expectation and toast",
+            pasteOK && pastedCalls.count == 3
+                && qoView.pendingLinkExpectations.count == 3
+                && qoView.pendingLinkExpectations.allSatisfy { $0.stackGroupKey != nil })
+        qoView.clearPendingLinks()
+        qoWin.contentView = nil
+        qoWin.close()
+
+        // 9.3 Tile Tab Drawer & Cleanup
+        let sampleTabs = [
+            BrowserTab(
+                id: "ext:1", windowID: 1, index: 0, title: "Docs",
+                url: "https://www.example.org/docs/?utm_source=test#top", active: false),
+            BrowserTab(
+                id: "ext:2", windowID: 1, index: 1, title: "Docs",
+                url: "https://example.org/docs", active: true),
+            BrowserTab(
+                id: "ext:3", windowID: 1, index: 2, title: "Video",
+                url: "https://example.net/watch", active: false, audible: true),
+            BrowserTab(
+                id: "ext:4", windowID: 1, index: 3, title: "Notes",
+                url: "", active: false),
+            BrowserTab(
+                id: "ext:5", windowID: 1, index: 4, title: "notes",
+                url: "", active: false),
+        ]
+        let dupes = findDuplicateTabIDs(in: sampleTabs)
+        ok(
+            "TabDrawer dupe detection normalizes URLs/tracking params, preserves active tab, and dedupes AX-only titles",
+            dupes == Set(["ext:1", "ext:5"]) && !dupes.contains("ext:2"))
+        let idleIDs = findIdleTabIDs(in: sampleTabs)
+        ok(
+            "TabDrawer idle tab finder excludes active and audible tabs",
+            idleIDs == ["ext:1", "ext:4", "ext:5"])
+        let clamped = clampedTabDrawerOrigin(
+            anchor: CGRect(x: 1200, y: 40, width: 40, height: 28),
+            size: CGSize(width: 276, height: 220),
+            in: CGRect(x: 0, y: 0, width: 1280, height: 800))
+        ok(
+            "TabDrawer popover clamps inside viewport and flips above strip near bottom edge",
+            clamped.flippedAbove && clamped.origin.x >= 12 && clamped.origin.x + 276 <= 1268
+                && clamped.origin.y >= 12)
+        let (tdWin, tdView, tdTiles) = makeCanvas(theme: "Graphite")
+        let prevTDProvider = CanvasView.testTabDrawerProvider
+        CanvasView.testTabDrawerProvider = { _ in sampleTabs }
+        defer { CanvasView.testTabDrawerProvider = prevTDProvider }
+        tdWin.makeFirstResponder(tdView)
+        tdView.openTabDrawer(for: tdTiles[0])
+        if let pop = tdView.tabDrawerPopover {
+            let isInCanvasNotWorld = pop.superview === tdView && pop.layer?.superlayer !== tdView.world
+            let voRoleOK = pop.accessibilityRole() == .popover
+            pop.moveSelection(1)
+            let movedTo1 = pop.selectedIndex == 1
+            pop.cycleFocus(reverse: false)
+            let focusedDupes = pop.focusZone == .closeDupes
+            var poppedTab: BrowserTab?
+            pop.onPopOutTab = { poppedTab = $0 }
+            pop.cycleFocus(reverse: true)
+            let cmdReturn = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0,
+                context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false,
+                keyCode: UInt16(kVK_Return))!
+            _ = pop.handleKeyEvent(cmdReturn)
+            let escEvt = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false,
+                keyCode: UInt16(kVK_Escape))!
+            _ = pop.handleKeyEvent(escEvt)
+            ok(
+                "TabDrawer mounts in CanvasView (never world), handles ↑/↓/Tab/⌘↩/Esc, restores focus, and exposes VO .popover",
+                isInCanvasNotWorld && voRoleOK && movedTo1 && focusedDupes
+                    && poppedTab?.id == "ext:2"
+                    && !tdView.isTabDrawerOpen && tdWin.firstResponder === tdView)
+        } else {
+            ok("TabDrawer popover opened", false)
+        }
+        tdWin.contentView = nil
+        tdWin.close()
+
+        // 9.4 Canvas Zones + Auto-Hide on Screen Share
+        let zoneSuite = "app.chukki.test.zones.\(UUID().uuidString)"
+        let zoneDefaults = UserDefaults(suiteName: zoneSuite)!
+        defer { UserDefaults.standard.removePersistentDomain(forName: zoneSuite) }
+        let zStore = CanvasZoneStore(defaults: zoneDefaults)
+        let (zWin, zView, zTiles) = makeCanvas(theme: "Graphite")
+        zView.setZoneStore(zStore)
+        zTiles[0].layer.position = CGPoint(x: 200, y: 200)
+        zTiles[1].layer.position = CGPoint(x: 500, y: 200)
+        zTiles[2].layer.position = CGPoint(x: 2400, y: 200)  // outside zone
+        let personalZone = zView.createZone(
+            named: "Personal", colorIndex: 0, around: [zTiles[0], zTiles[1]], autoHideOnShare: true)
+        let worldHasNoGlassOrBlur =
+            (zView.world.sublayers ?? []).allSatisfy { layer in
+                !(layer is CanvasZoneLayer) || layer.zPosition < 0
+            } && !zView.subviews.contains { $0 is NSVisualEffectView }
+        let z0Before = zTiles[0].layer.position
+        let z2Before = zTiles[2].layer.position
+        let movedIDs = zView.moveZone(id: personalZone.id, by: CGPoint(x: 150, y: -80))
+        ok(
+            "CanvasZone renders flat behind tiles (0 blur in world) and moves enclosed tiles together",
+            worldHasNoGlassOrBlur && Set(movedIDs) == Set([zTiles[0].id, zTiles[1].id])
+                && abs(zTiles[0].layer.position.x - (z0Before.x + 150)) < 0.5
+                && abs(zTiles[0].layer.position.y - (z0Before.y - 80)) < 0.5
+                && zTiles[2].layer.position == z2Before)
+        // Auto-Hide on Screen Share: hides marked zone when sharing starts, restores when sharing stops,
+        // while preserving manually concealed zones.
+        let manualZone = zView.createZone(
+            named: "Archive", colorIndex: 2, around: [zTiles[2]], autoHideOnShare: false)
+        zView.toggleZoneConceal(id: manualZone.id)
+        let shareOn = zView.syncZonesWithScreenShare(isSharing: true)
+        let hiddenDuringShare =
+            shareOn.hidden == [personalZone.id]
+            && zView.isConcealed(zTiles[0]) && zView.isConcealed(zTiles[1])
+            && zView.isConcealed(zTiles[2])
+        let shareOff = zView.syncZonesWithScreenShare(isSharing: false)
+        let restoredAfterShare =
+            shareOff.shown == [personalZone.id]
+            && !zView.isConcealed(zTiles[0]) && !zView.isConcealed(zTiles[1])
+            && zView.isConcealed(zTiles[2])  // manually hidden zone remains hidden
+        let voZones = zView.zoneAccessibilityElements()
+        let voZoneOK =
+            voZones.count == 2
+            && voZones.first?.accessibilityRole() == .group
+            && (voZones.first?.accessibilityCustomActions()?.count ?? 0) >= 3
+        let reloadedZones = CanvasZoneStore(defaults: zoneDefaults).zones
+        ok(
+            "CanvasZone Auto-Hide on Screen Share conceals/restores protected zones, persists JSON, and exposes VO group/actions",
+            hiddenDuringShare && restoredAfterShare && voZoneOK && reloadedZones.count == 2)
+        zWin.contentView = nil
+        zWin.close()
+    }
+
+    // MARK: On-demand Switcher tab loading, catchPinch, and clamped intro PiP drag
+    do {
+        let wasTabs = Settings.shared.bool(.switcherTabs)
+        let wasScope = Settings.shared.string(.switcherScope)
+        let prevTabs = Switcher.testTabsProvider
+        let prevAsync = Switcher.testAsyncTabsLoader
+        defer {
+            Settings.shared.set(.switcherTabs, wasTabs)
+            Settings.shared.set(.switcherScope, wasScope)
+            Switcher.testTabsProvider = prevTabs
+            Switcher.testAsyncTabsLoader = prevAsync
+        }
+        Settings.shared.set(.switcherTabs, false)
+        Settings.shared.set(.switcherScope, "All")
+        Switcher.testTabsProvider = nil
+
+        let lock = NSLock()
+        var asyncCalls = 0
+        var gate = DispatchSemaphore(value: 0)
+        var returnTabs: [BrowserTab] = []
+        Switcher.testAsyncTabsLoader = { wid in
+            lock.lock()
+            asyncCalls += 1
+            let g = gate
+            let tabs = returnTabs.filter { $0.windowID == wid }
+            lock.unlock()
+            _ = g.wait(timeout: .now() + 2)
+            return tabs
+        }
+
+        let (otWin, otView, otTiles) = makeCanvas(theme: "Graphite")
+        otTiles[0].ax = AXUIElementCreateApplication(getpid())
+        otTiles[0].ownerPid = getpid()
+
+        // 1. All scope with switcherTabs == false performs zero background AX work.
+        otView.openSwitcher()
+        if let sw = otView.switcher {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            lock.lock()
+            let callsOnAll = asyncCalls
+            lock.unlock()
+            ok(
+                "Switcher All scope skips background tab load when switcherTabs is off",
+                callsOnAll == 0 && !sw.isLoadingTabs && sw.tabItems.isEmpty)
+
+            // 2. Switching to Tabs forces on-demand load and shows Loading tabs… until completion.
+            lock.lock()
+            returnTabs = [
+                BrowserTab(
+                    id: "od-1", windowID: otTiles[0].id, index: 0, title: "On-Demand Tab",
+                    url: "https://example.com/ondemand", active: true)
+            ]
+            lock.unlock()
+            sw.setScope(.tabs)
+            let loadingRightAway = sw.isLoadingTabs && sw.empty.stringValue == "Loading tabs\u{2026}"
+            gate.signal()
+            let deadline = Date().addingTimeInterval(2)
+            while sw.isLoadingTabs && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            lock.lock()
+            let callsAfterTabs = asyncCalls
+            lock.unlock()
+            ok(
+                "Switcher Tabs scope loads on demand even when switcherTabs is off",
+                loadingRightAway && callsAfterTabs >= 1 && !sw.isLoadingTabs
+                    && sw.shownItems.count == 1 && sw.shownItems[0].name == "On-Demand Tab"
+                    && sw.empty.stringValue.isEmpty)
+        } else {
+            ok("Switcher on-demand load setup", false)
+        }
+        otView.closeModal(animated: false)
+
+        // 3. When on-demand load genuinely finds 0 tabs, empty label reads "No open browser tabs."
+        lock.lock()
+        gate = DispatchSemaphore(value: 0)
+        returnTabs = []
+        lock.unlock()
+        otView.openSwitcher()
+        if let sw = otView.switcher {
+            sw.setScope(.tabs)
+            let sawLoading = sw.isLoadingTabs && sw.empty.stringValue == "Loading tabs\u{2026}"
+            gate.signal()
+            let deadline = Date().addingTimeInterval(2)
+            while sw.isLoadingTabs && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            ok(
+                "Switcher Tabs scope shows No open browser tabs after empty on-demand load",
+                sawLoading && !sw.isLoadingTabs && sw.empty.stringValue == "No open browser tabs.")
+        } else {
+            ok("Switcher empty tabs setup", false)
+        }
+        otView.closeModal(animated: false)
+        otWin.contentView = nil
+        otWin.close()
+
+        // 4. catchPinch(_:at:) prefers pointer hit and fills on >= 55% area OR >= 80% height at >= 85% scale.
+        let (cpWin, cpView, cpTiles) = makeCanvas(theme: "Graphite")
+        for t in cpTiles {
+            t.staged = true
+            t.paused = nil
+        }
+        // Narrow tall tile: ~34% area (500/1440 * 800/900 = 0.308) but 88.9% height (>= 0.80).
+        cpTiles[0].layer.frame = CGRect(x: 100, y: 50, width: 500, height: 800)
+        cpTiles[0].zoom = 1.0
+        cpTiles[1].layer.frame = CGRect(x: 700, y: 200, width: 300, height: 300)
+        cpTiles[1].zoom = 1.0
+        cpTiles[2].layer.isHidden = true
+        cpTiles[3].layer.isHidden = true
+        cpView.cam = Camera(scale: 1.0, offset: .zero)
+        let pointerOnTall = CGPoint(x: 250, y: 450)
+        let didFillTall = cpView.catchPinch(cpView.cam, at: pointerOnTall)
+        ok(
+            "catchPinch fills narrow tall tile at pointer when height share >= 80% even below 55% area",
+            didFillTall)
+        cpView.fly = nil
+        let didRejectSmall = cpView.catchPinch(cpView.cam, at: CGPoint(x: 850, y: 350))
+        ok("catchPinch does not fill small tile below 55% area and 80% height", !didRejectSmall)
+        let didRejectZoomOut = cpView.catchPinch(Camera(scale: 0.80, offset: .zero), at: pointerOnTall)
+        ok("catchPinch does not fill when effective scale is below 85%", !didRejectZoomOut)
+        // Area >= 55% but height < 80% (1200/1440 * 650/900 = 0.602 area, 0.722 height).
+        cpTiles[0].layer.frame = CGRect(x: 100, y: 120, width: 1200, height: 650)
+        let didFillWide = cpView.catchPinch(cpView.cam, at: CGPoint(x: 700, y: 440))
+        ok("catchPinch fills wide tile when area share >= 55% even below 80% height", didFillWide)
+        cpWin.contentView = nil
+        cpWin.close()
+
+        // 5. clampedTourPipDrag keeps mini Floating PiP strictly inside stage bounds across all 4 corners.
+        let stage = CGSize(width: 300, height: 180)
+        let card = CGSize(width: 126, height: 68)
+        let inset: CGFloat = 8
+        let maxOver: CGFloat = 5
+        var allClamped = true
+        for corner in 0..<4 {
+            for raw in [
+                CGSize(width: -10_000, height: -10_000),
+                CGSize(width: 10_000, height: 10_000),
+                CGSize(width: -10_000, height: 10_000),
+                CGSize(width: 10_000, height: -10_000),
+            ] {
+                let d = clampedTourPipDrag(
+                    raw, corner: corner, stageSize: stage, cardSize: card, inset: inset, maxOvershoot: maxOver)
+                let isRight = corner == 0 || corner == 1
+                let isTop = corner == 0 || corner == 3
+                let baseX = isRight ? stage.width - inset - card.width : inset
+                let baseY = isTop ? inset : stage.height - inset - card.height
+                let x = baseX + d.width
+                let y = baseY + d.height
+                if x < inset - maxOver || x + card.width > stage.width - inset + maxOver
+                    || y < inset - maxOver || y + card.height > stage.height - inset + maxOver
+                {
+                    allClamped = false
+                }
+            }
+        }
+        ok("clampedTourPipDrag keeps PiP strictly inside rounded stage for all corners", allClamped)
+
+        let prevLastLayout = UserDefaults.standard.object(forKey: "lastLayout")
+        UserDefaults.standard.removeObject(forKey: "lastLayout")
+        let freshWandCanvas = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+        ok("fresh install defaults Arrange wand (lastLayout) to Fill Screen", freshWandCanvas.lastLayout == .fill)
+        if let prevLastLayout {
+            UserDefaults.standard.set(prevLastLayout, forKey: "lastLayout")
+        }
+    }
+
+    // MARK: Smart Battery Saver, Settings Search, LazyPaneContainer Jump, and Arrange Wand Two-Way Sync
+    do {
+        // 1. Smart Battery Saver pure logic across all modes and battery percentages.
+        let batMatrixOK =
+            !batterySaverActive(mode: "Auto", onBattery: false, batteryPercent: 100, lowPowerMode: false)
+            && !batterySaverActive(mode: "Auto", onBattery: false, batteryPercent: 15, lowPowerMode: false)
+            && batterySaverActive(mode: "Auto", onBattery: false, batteryPercent: 85, lowPowerMode: true)
+            && !batterySaverActive(mode: "Auto", onBattery: true, batteryPercent: 85, lowPowerMode: false)
+            && !batterySaverActive(mode: "Auto", onBattery: true, batteryPercent: 21, lowPowerMode: false)
+            && batterySaverActive(mode: "Auto", onBattery: true, batteryPercent: 20, lowPowerMode: false)
+            && batterySaverActive(mode: "Auto", onBattery: true, batteryPercent: 12, lowPowerMode: false)
+            && batterySaverActive(mode: "Auto", onBattery: true, batteryPercent: 85, lowPowerMode: true)
+            && batterySaverActive(mode: "On Battery", onBattery: true, batteryPercent: 95, lowPowerMode: false)
+            && !batterySaverActive(mode: "On Battery", onBattery: false, batteryPercent: 10, lowPowerMode: true)
+            && !batterySaverActive(mode: "Off", onBattery: true, batteryPercent: 5, lowPowerMode: true)
+        ok(
+            "Smart Battery Saver decision matrix covers plugged in, 85%, 21%, 20%, 12%, Low Power, On Battery, Off",
+            batMatrixOK)
+
+        // Legacy Bool migration and apply compatibility (including volatile argumentDomain false).
+        let batSuiteA = "chukki.nextgen.bata.\(getpid())"
+        let batSuiteB = "chukki.nextgen.batb.\(getpid())"
+        UserDefaults().removePersistentDomain(forName: batSuiteA)
+        UserDefaults().removePersistentDomain(forName: batSuiteB)
+        let udA = UserDefaults(suiteName: batSuiteA)!
+        udA.set(true, forKey: "batterySaver")
+        let udB = UserDefaults(suiteName: batSuiteB)!
+        udB.set(false, forKey: "batterySaver")
+        let stA = Settings(udA)
+        let stB = Settings(udB)
+        let legacyApplyOK =
+            stA.string(.batterySaver) == "Auto"
+            && stB.string(.batterySaver) == "Off"
+            && stA.apply(line: "batterySaver=true") && stA.string(.batterySaver) == "On Battery"
+            && stA.apply(line: "batterySaver=false") && stA.string(.batterySaver) == "Off"
+            && stA.apply(line: "batterySaver=auto") && stA.string(.batterySaver) == "Auto"
+            && stA.set(.batterySaver, false) && stA.string(.batterySaver) == "Off"
+            && stA.set(.batterySaver, true) && stA.string(.batterySaver) == "On Battery"
+        UserDefaults().removePersistentDomain(forName: batSuiteA)
+        UserDefaults().removePersistentDomain(forName: batSuiteB)
+
+        let prevVol = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        UserDefaults.standard.setVolatileDomain(
+            prevVol.merging(["batterySaver": false]) { _, new in new },
+            forName: UserDefaults.argumentDomain)
+        let volatileBoolOffOK = Settings.shared.string(.batterySaver) == "Off" && !isBatterySaverActive()
+        UserDefaults.standard.setVolatileDomain(prevVol, forName: UserDefaults.argumentDomain)
+        ok(
+            "Smart Battery Saver migrates legacy Bool UserDefaults and honors legacy apply/volatile bools",
+            legacyApplyOK && volatileBoolOffOK)
+
+        // 2. SettingsSearchIndex natural synonym coverage.
+        let searchHitsOK =
+            SettingsSearchIndex.search("autofill").contains(where: { $0.id == "canvas.lastLayout" })
+            && SettingsSearchIndex.search("magic fit").contains(where: { $0.id == "canvas.lastLayout" })
+            && SettingsSearchIndex.search("battery").first?.id == "canvas.batterySaver"
+            && SettingsSearchIndex.search("20%").first?.id == "canvas.batterySaver"
+            && SettingsSearchIndex.search("extension").first?.id == "canvas.extensionBridge"
+            && SettingsSearchIndex.search("drm").first?.id == "canvas.autoRescueDRM"
+            && SettingsSearchIndex.search("memory").contains(where: { $0.id == "canvas.liveWindows" })
+            && SettingsSearchIndex.search("equalizer").first?.id == "music.equalizer"
+            && SettingsSearchIndex.search("chukki").first?.id == "appearance.theme"
+            && SettingsSearchIndex.search("voiceover").first?.id == "shortcuts.hotKeyMods"
+        ok("SettingsSearchIndex resolves all required natural synonyms", searchHitsOK)
+
+        // 3. LazyPaneContainer stays lazy while searching, and jumping to a collapsed Canvas item materializes
+        // only the target pane and sets requestedExpandSection + highlightedID.
+        SettingsWindow.release()
+        let sw = SettingsWindow.make(initialPane: 0)
+        SettingsWindow.window = sw
+        let tabs = sw.contentViewController as? Panes
+        let lazyBeforeSearch = SettingsWindow.materializedPanes == [0]
+        SettingsSearchState.shared.query = "battery"
+        let lazyDuringSearch =
+            SettingsWindow.materializedPanes == [0]
+            && SettingsSearchState.shared.results.first?.id == "canvas.batterySaver"
+        let jumped = SettingsSearchState.shared.jumpToSelected()
+        let jumpedPerfOK =
+            jumped
+            && SettingsSearchState.shared.query.isEmpty
+            && SettingsSearchState.shared.highlightedID == "canvas.batterySaver"
+            && SettingsSearchState.shared.requestedExpandSection == "performance"
+            && tabs?.selectedTabViewItemIndex == 1
+            && SettingsWindow.materializedPanes == [0, 1]
+        // Also verify bridge and smartRules expand sections on jump.
+        if let bridgeEntry = SettingsSearchIndex.search("extension").first,
+            let rulesEntry = SettingsSearchIndex.search("smart rules").first
+        {
+            SettingsSearchState.shared.jump(to: bridgeEntry)
+            let bridgeOK =
+                SettingsSearchState.shared.highlightedID == "canvas.extensionBridge"
+                && SettingsSearchState.shared.requestedExpandSection == "bridge"
+            SettingsSearchState.shared.jump(to: rulesEntry)
+            let rulesOK =
+                SettingsSearchState.shared.highlightedID == "canvas.smartRules"
+                && SettingsSearchState.shared.requestedExpandSection == "smartRules"
+            ok(
+                "Settings search stays lazy until jump and sets requestedExpandSection + highlightedID on collapsed Canvas items",
+                lazyBeforeSearch && lazyDuringSearch && jumpedPerfOK && bridgeOK && rulesOK)
+        } else {
+            ok("Settings search collapsed Canvas items setup", false)
+        }
+        SettingsWindow.release()
+
+        // 4. Arrange wand style two-way sync between Settings and CanvasView.lastLayout.
+        let prevWand = Settings.shared.string(.lastLayout)
+        defer { Settings.shared.set(.lastLayout, prevWand) }
+        Settings.shared.set(.lastLayout, Layout.fill.rawValue)
+        let (syncWin, syncView, _) = makeCanvas(theme: "Graphite")
+        syncView.lastLayout = .fill
+        // Direction A: Settings -> CanvasView.lastLayout + toolbar tooltip.
+        Settings.shared.set(.lastLayout, Layout.grid.rawValue)
+        syncView.settingChanged(.lastLayout)
+        let tipAfterGrid = syncView.toolButtons.count > 2 ? (syncView.toolButtons[2].toolTip ?? "") : ""
+        let settingsToCanvasOK =
+            syncView.lastLayout == .grid
+            && tipAfterGrid == Copy.tip(Copy.Tip.arrange, "layout.grid")
+        // Direction B: CanvasView.arrange(...) -> Settings (.lastLayout) + legacy UserDefaults key.
+        syncView.arrange(.recent)
+        let canvasToSettingsOK =
+            syncView.lastLayout == .recent
+            && Settings.shared.string(.lastLayout) == Layout.recent.rawValue
+            && UserDefaults.standard.string(forKey: "lastLayout") == Layout.recent.rawValue
+        // And Fill Screen path in Sizes.swift also syncs back to Settings.
+        syncView.arrange(.fill)
+        let fillSyncOK =
+            syncView.lastLayout == .fill
+            && Settings.shared.string(.lastLayout) == Layout.fill.rawValue
+            && UserDefaults.standard.string(forKey: "lastLayout") == Layout.fill.rawValue
+        ok(
+            "Arrange wand style syncs two-way between Settings and CanvasView.lastLayout",
+            settingsToCanvasOK && canvasToSettingsOK && fillSyncOK)
+        syncWin.contentView = nil
+        syncWin.close()
     }
 
     Backgrounds.clearCache()

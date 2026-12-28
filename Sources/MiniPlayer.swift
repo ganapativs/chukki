@@ -288,6 +288,19 @@ final class MiniPlayer: NSView {
     }
     required init?(coder: NSCoder) { nil }
 
+    override func accessibilityChildren() -> [Any]? {
+        var items: [Any] = []
+        if !controls.isHidden {
+            for sub in controls.subviews {
+                items += sub.subviews.filter { $0 is NSButton && !$0.isHidden }
+            }
+        }
+        if isPip {
+            items += pipBar.subviews.filter { $0 is NSButton && !$0.isHidden }
+        }
+        return items.isEmpty ? nil : items
+    }
+
     override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
         var actions: [NSAccessibilityCustomAction] = []
         if !isPip || canvas?.pipSourceTile() != nil {
@@ -1159,6 +1172,30 @@ func miniContentsRect(videoPart r: CGRect, tileContentsRect cr: CGRect) -> CGRec
     )
 }
 
+/// Pure gate for auto-popping MiniPlayer when a window plays audio off-view.
+/// Always allows floating PiP; suppresses decorative sidebar Canvas loops & card grids on dedicated music players
+/// (`hasSongCover == true`), and rejects edge-pinned narrow portrait panels on general pages while keeping centered
+/// Shorts/Reels/TikTok working.
+func shouldAllowAutoMini(hasSongCover: Bool, isPip: Bool, videoPart: CGRect, tileSize: CGSize) -> Bool {
+    if isPip { return true }
+    let tw = max(tileSize.width, 1)
+    let th = max(tileSize.height, 1)
+    let r = videoPart
+    let hasBox = !r.isNull && r.width > 0 && r.height > 0
+    let w = r.width * tw
+    let h = r.height * th
+    let aspect = hasBox ? w / max(h, 1) : 0
+    let area = hasBox ? r.width * r.height : 0
+    if hasSongCover {
+        return hasBox && w >= 240 && h >= 135 && aspect >= 1.15 && r.width >= 0.45 && area >= 0.25
+    }
+    if hasBox {
+        if w < 240 || h < 135 { return false }
+        if aspect < 0.7 && (r.minX > 0.55 || r.maxX < 0.45) && r.width < 0.42 { return false }
+    }
+    return true
+}
+
 extension CanvasView {
     /// The part of the tile that is in the view, 0...1: at the landing when the view flies.
     private func inView(_ t: Tile) -> CGFloat {
@@ -1179,10 +1216,19 @@ extension CanvasView {
             let title = t.tabTitle ?? t.window?.title ?? ""
             let offView = away || inView(t) < 0.35
             var meta = t.videoWatchMeta
-            let contentChanged = !away && (meta.map { $0.title != title || $0.size != t.size } ?? false)
+            let sizeChanged = !away && (meta.map { $0.size != t.size } ?? false)
+            let titleChanged = !away && (meta.map { $0.title != title } ?? false)
+            let contentChanged = sizeChanged || titleChanged
             if !away, contentChanged || meta == nil {
                 meta = (title: title, size: t.size, offViewRetried: false)
                 t.videoWatchMeta = meta
+            }
+            if titleChanged {
+                invalidateStaleMediaForTitleChange(t, newPage: title)
+            }
+            if sizeChanged {
+                t.videoPart = .null
+                t.videoAt = 0
             }
             Tile.lock.lock()
             if away {
@@ -1224,10 +1270,14 @@ extension CanvasView {
             }
             if t.videoPart != v.part {
                 t.videoPart = v.part
-                log(
-                    String(
-                        format: "mini: the video of window %d is at %.3f,%.3f %.3fx%.3f", t.id, v.part.minX,
-                        v.part.minY, v.part.width, v.part.height))
+                if v.part.isNull {
+                    log("mini: the video of window \(t.id) is none")
+                } else {
+                    log(
+                        String(
+                            format: "mini: the video of window %d is at %.3f,%.3f %.3fx%.3f", t.id, v.part.minX,
+                            v.part.minY, v.part.width, v.part.height))
+                }
                 playBar?.newPicture(of: t.id)
                 if t === mini?.tile { settled = false }
             }
@@ -1251,6 +1301,8 @@ extension CanvasView {
                 && (t.media == .audio
                     || (curMini != nil && t === curMini?.tile && (curMini!.pausedHere || now - t.quietAt < 10)))
                 && (t.media != .recording || !t.videoPart.isNull)
+                && shouldAllowAutoMini(
+                    hasSongCover: t.song?.cover != nil, isPip: t === pip, videoPart: t.videoPart, tileSize: t.size)
                 && !miniClosed.contains(t.id) && t.window != nil && t.staged && !t.closing && t.paused == nil
                 && inView(t) < 0.35
         }
@@ -1279,9 +1331,9 @@ extension CanvasView {
             mini!.showState()
         }
         let m = mini!
-        // Compose the window-normalized video crop with the tile's own contentsRect when showing uncropped tile
-        // surfaces; cropped off-screen MiniPlayer streams already match the video sub-rect directly.
-        if fresh || (t.miniCrop == nil && (m.picture.contents as AnyObject?) === (t.layer.contents as AnyObject?)) {
+        // Compose the window-normalized video crop with the tile's own contentsRect whenever m.picture is still
+        // showing the uncropped tile surface (including while a fresh cropped MiniPlayer frame is pending).
+        if fresh || (m.picture.contents as AnyObject?) === (t.layer.contents as AnyObject?) {
             m.picture.contentsRect = miniContentsRect(videoPart: r, tileContentsRect: t.layer.contentsRect)
         }
         let f = miniFrame(m)

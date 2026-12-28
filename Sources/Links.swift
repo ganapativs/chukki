@@ -1,4 +1,5 @@
-// Links: the address of a window's page, to copy or to share with the Mac's own share menu, and Chrome's Reopen.
+// Links: the address of a window's page, to copy or to share with the Mac's own share menu, Chrome's Reopen,
+// Quick Open URL launching across supported browsers, and guarded ⌘V Paste Links onto the empty canvas.
 import AppKit
 
 /// The address as a link: Chrome's field leaves https:// out. nil: an empty tab, or words you are typing.
@@ -17,10 +18,318 @@ func pageLink(_ s: String?) -> URL? {
     return URL(string: (host.hasPrefix("localhost") || host.hasPrefix("127.") ? "http://" : "https://") + s)
 }
 
+/// Extracts valid, deduplicated `http`/`https` URLs from pasted clipboard text (plain lines, whitespace-separated,
+/// angle-bracketed `<https://...>`, or Markdown `[label](https://...)`), preserving order up to `maxCount`.
+func parsePastedURLs(from text: String, maxCount: Int = 12) -> [URL] {
+    guard maxCount > 0, !text.isEmpty else { return [] }
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return [] }
+
+    // Split by whitespace/newlines preserving original order; the token trimmer handles Markdown `[label](url)`
+    // (including multi-word labels and balanced parentheses such as Wikipedia URLs) cleanly in one pass.
+    let rawCandidates = trimmed.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
+
+    var seen = Set<String>()
+    var out: [URL] = []
+    let leadingTrim = CharacterSet(charactersIn: "<([\"'")
+    let trailingTrim = CharacterSet(charactersIn: ">)]\"'.,;!?")
+
+    for raw in rawCandidates {
+        var token = raw
+        // If this token is part of a markdown link like `[docs](https://example.com)`, strip up to `](`.
+        if let idx = token.range(of: "](") {
+            token = String(token[idx.upperBound...])
+        }
+        while let first = token.unicodeScalars.first, leadingTrim.contains(first) {
+            token.unicodeScalars.removeFirst()
+        }
+        while let last = token.unicodeScalars.last, trailingTrim.contains(last) {
+            // Preserve balanced closing parenthesis inside URLs such as Wikipedia links.
+            if last == ")" {
+                let opens = token.filter { $0 == "(" }.count
+                let closes = token.filter { $0 == ")" }.count
+                if opens >= closes { break }
+            }
+            token.unicodeScalars.removeLast()
+        }
+        guard !token.isEmpty, let url = pageLink(token),
+            let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+            let host = url.host, !host.isEmpty
+        else { continue }
+        // Require a real dot in host (or localhost) so bare punctuation-free words never pass.
+        guard host.contains(".") || host.lowercased() == "localhost" else { continue }
+        let key = url.absoluteString
+        if seen.insert(key).inserted {
+            out.append(url)
+            if out.count >= maxCount { break }
+        }
+    }
+    return out
+}
+
+/// Computes target canvas centres for pasted links: 1-2 links sit cleanly side-by-side; 3+ links group into a stack.
+func planPastedLinksLayout(
+    count: Int, origin: CGPoint, tileSize: CGSize = CanvasView.workSize, gap: CGFloat = Tokens.fillGap
+) -> (spots: [CGPoint], shouldStack: Bool) {
+    guard count > 0 else { return ([], false) }
+    if count == 1 {
+        return ([origin], false)
+    }
+    if count == 2 {
+        let halfStep = (tileSize.width + gap) / 2
+        return ([CGPoint(x: origin.x - halfStep, y: origin.y), CGPoint(x: origin.x + halfStep, y: origin.y)], false)
+    }
+    return (Array(repeating: origin, count: count), true)
+}
+
+/// Tracks expected spots/split/stack grouping for URLs recently launched from Quick Open or Paste Links.
+struct PendingLinkExpectation {
+    let url: URL
+    let domain: String?
+    let bundleID: String
+    let spot: CGPoint
+    let stackGroupKey: String?
+    let splitAnchorID: CGWindowID?
+    let createdAt: Double
+    let expiresAt: Double
+}
+
+private final class PendingLinkBox {
+    weak var owner: CanvasView?
+    var queue: [PendingLinkExpectation] = []
+    var stackedIDsByGroup: [String: [CGWindowID]] = [:]
+    init(owner: CanvasView) { self.owner = owner }
+}
+
+private var pendingLinkBoxes: [ObjectIdentifier: PendingLinkBox] = [:]
+
 // a test never writes over what you copied
 let linkBoard = hooks ? NSPasteboard(name: .init("app.chukki.test")) : .general
 
 extension CanvasView {
+    private func pendingLinksBox() -> PendingLinkBox {
+        pendingLinkBoxes = pendingLinkBoxes.filter { $0.value.owner != nil }
+        let key = ObjectIdentifier(self)
+        if let box = pendingLinkBoxes[key] { return box }
+        let box = PendingLinkBox(owner: self)
+        pendingLinkBoxes[key] = box
+        return box
+    }
+
+    /// Pending link expectations currently waiting to land (used by offscreen tests & arrival hook).
+    var pendingLinkExpectations: [PendingLinkExpectation] {
+        let now = CACurrentMediaTime()
+        let box = pendingLinksBox()
+        box.queue.removeAll { $0.expiresAt < now }
+        return box.queue
+    }
+
+    /// Clears pending link expectations (e.g. test cleanup).
+    func clearPendingLinks() {
+        let box = pendingLinksBox()
+        box.queue.removeAll()
+        box.stackedIDsByGroup.removeAll()
+    }
+
+    /// Resolves the best enabled browser bundle ID for Quick Open / Paste Links across all supported browsers.
+    func preferredBrowserForURL(explicit: String? = nil) -> String {
+        if let explicit, !explicit.isEmpty, BrowserRegistry.shared.isBrowserEnabled(explicit) {
+            return explicit
+        }
+        return NewWindowPopoverView.resolvedBrowserID(
+            browsers: BrowserRegistry.shared.installedBrowsers(),
+            focusBrowserID: focus?.app?.bundleIdentifier) ?? chromeID
+    }
+
+    /// Opens a URL as a new window/tile in the chosen (or active/remembered) browser across Chrome, Safari,
+    /// Firefox, Brave, Edge, Arc, and Dia. Supports side-by-side Split and Private window modes.
+    func openURLInBrowser(
+        _ url: URL,
+        browserID: String? = nil,
+        incognito: Bool = false,
+        splitWith anchor: Tile? = nil,
+        at spot: CGPoint? = nil,
+        stackGroupKey: String? = nil,
+        openHandler: ((URL, String, Bool) -> Void)? = nil
+    ) {
+        let targetBundle = preferredBrowserForURL(explicit: browserID)
+        let targetSpot =
+            spot
+            ?? freeSpot(
+                near: cam.toWorld(CGPoint(x: bounds.midX, y: bounds.midY)),
+                among: ordered.map(\.layer.position), size: CanvasView.workSize)
+        let now = CACurrentMediaTime()
+        let exp = PendingLinkExpectation(
+            url: url,
+            domain: normalizedDomain(from: url.absoluteString),
+            bundleID: targetBundle,
+            spot: targetSpot,
+            stackGroupKey: stackGroupKey,
+            splitAnchorID: anchor?.id,
+            createdAt: now,
+            expiresAt: now + 20.0)
+        let box = pendingLinksBox()
+        box.queue.removeAll { $0.expiresAt < now }
+        box.queue.append(exp)
+        pendingSpot = targetSpot
+        pendingIncognito = incognito
+        pollFast = max(pollFast, now + 10)
+
+        if let openHandler {
+            openHandler(url, targetBundle, incognito)
+            return
+        }
+        guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: targetBundle) else {
+            NSWorkspace.shared.open(url)
+            return
+        }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = false
+        let adapter = BrowserRegistry.shared.anyAdapter(for: targetBundle)
+        if incognito {
+            let coldArgs = adapter?.coldStartArguments(incognito: true, bundleID: targetBundle) ?? []
+            if !coldArgs.isEmpty {
+                // Chromium/Gecko browsers accept private-window + URL launch arguments cleanly.
+                cfg.arguments = coldArgs + [url.absoluteString]
+                cfg.createsNewApplicationInstance = false
+                NSWorkspace.shared.openApplication(at: appURL, configuration: cfg) { _, err in
+                    if err != nil {
+                        DispatchQueue.main.async {
+                            NSWorkspace.shared.open(
+                                [url], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration())
+                        }
+                    }
+                }
+                return
+            }
+            // Browsers without a private-URL CLI flag (e.g. Safari/Dia): open URL in the browser cleanly.
+            NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: cfg)
+            return
+        }
+        NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: cfg)
+    }
+
+    /// Integration hook called when a newly arrived tile is adopted: places it at its expected Quick Open / Paste
+    /// Links position and groups into a stack or split when requested.
+    @discardableResult func applyPendingLinkIfNeeded(for tile: Tile, urlHint: String? = nil) -> Bool {
+        let now = CACurrentMediaTime()
+        let box = pendingLinksBox()
+        box.queue.removeAll { $0.expiresAt < now }
+        guard !box.queue.isEmpty else { return false }
+        let tileBundle = tile.app?.bundleIdentifier
+        let tileTitle = tile.tabTitle ?? tile.window?.title ?? ""
+        let tileDomain = urlHint.flatMap(normalizedDomain(from:)) ?? normalizedDomain(from: tileTitle)
+        let idx =
+            box.queue.firstIndex { e in
+                (tileBundle == nil || e.bundleID == tileBundle)
+                    && (tileDomain != nil && e.domain == tileDomain)
+            }
+            ?? box.queue.firstIndex { e in tileBundle == nil || e.bundleID == tileBundle }
+            ?? 0
+        let exp = box.queue.remove(at: idx)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        tile.layer.position = exp.spot
+        CATransaction.commit()
+        if let anchorID = exp.splitAnchorID, let anchor = tiles[anchorID], anchor !== tile,
+            page == nil, splitHasRoom(),
+            let pair = makeSplit(anchor, tile, .even, mid: anchor.layer.position)
+        {
+            openSplit(pair, on: tile)
+        } else if let groupKey = exp.stackGroupKey {
+            var members = box.stackedIDsByGroup[groupKey, default: []]
+            if !members.contains(tile.id) { members.append(tile.id) }
+            box.stackedIDsByGroup[groupKey] = members
+            if members.count >= 2 {
+                // Keep all arrived tiles for this paste batch grouped in one stack.
+                let memberSet = Set(members)
+                piles.removeAll { !Set($0).isDisjoint(with: memberSet) }
+                piles.append(members)
+                settlePiles(Tokens.arrange)
+            }
+        }
+        savePlaces()
+        layoutMap()
+        return true
+    }
+
+    /// Opens pasted URLs onto the canvas: 1-2 links land as neat side-by-side tiles; 3+ links group into a stack
+    /// (overridable via `forceStack`). Strictly invoked only from guarded empty-canvas `⌘V` or its confirmation pill.
+    @discardableResult func pasteLinksToCanvas(
+        _ urls: [URL],
+        at spot: CGPoint? = nil,
+        browserID: String? = nil,
+        forceStack: Bool? = nil,
+        openHandler: ((URL, String, Bool) -> Void)? = nil
+    ) -> Bool {
+        let capped = Array(urls.prefix(12))
+        guard !capped.isEmpty else { return false }
+        let anchor =
+            spot
+            ?? freeSpot(
+                near: cam.toWorld(CGPoint(x: bounds.midX, y: bounds.midY)),
+                among: ordered.map(\.layer.position), size: CanvasView.workSize)
+        let plan = planPastedLinksLayout(count: capped.count, origin: anchor, tileSize: CanvasView.workSize)
+        let shouldStack = forceStack ?? plan.shouldStack
+        let spots: [CGPoint]
+        if shouldStack {
+            spots = Array(repeating: anchor, count: capped.count)
+        } else if capped.count > 2 {
+            let step = CanvasView.workSize.width + Tokens.fillGap
+            let startX = anchor.x - step * CGFloat(capped.count - 1) / 2
+            spots = (0..<capped.count).map { CGPoint(x: startX + CGFloat($0) * step, y: anchor.y) }
+        } else {
+            spots = plan.spots
+        }
+        let groupKey = shouldStack ? "paste-\(UUID().uuidString)" : nil
+        let targetBundle = preferredBrowserForURL(explicit: browserID)
+        for (i, url) in capped.enumerated() {
+            let tileSpot = spots.indices.contains(i) ? spots[i] : anchor
+            openURLInBrowser(
+                url, browserID: targetBundle, incognito: false, splitWith: nil,
+                at: tileSpot, stackGroupKey: groupKey, openHandler: openHandler)
+        }
+        haptic(.snap)
+        let msg = "Opened \(capped.count) link\(capped.count == 1 ? "" : "s")"
+        showToast(msg)
+        log("links: pasted \(capped.count) link(s)\(shouldStack ? " as stack" : "")")
+        return true
+    }
+
+    /// Reads the pasteboard and opens a single URL immediately, or prompts with an actionable confirmation pill
+    /// (`"Open N copied links?"` with `"As Stack"` / `"Side by Side"`) when 2+ URLs are pasted so accidental `⌘V`
+    /// never launches a burst of windows unexpectedly.
+    @discardableResult func pasteLinksFromClipboard(
+        pasteboard: NSPasteboard = linkBoard,
+        at spot: CGPoint? = nil,
+        openHandler: ((URL, String, Bool) -> Void)? = nil
+    ) -> Bool {
+        guard let text = pasteboard.string(forType: .string) else { return false }
+        let urls = parsePastedURLs(from: text)
+        guard !urls.isEmpty else { return false }
+        if urls.count == 1 {
+            return pasteLinksToCanvas(urls, at: spot, openHandler: openHandler)
+        }
+        haptic(.change)
+        showToast(
+            "Open \(urls.count) copied links?",
+            actions: [
+                (
+                    "As Stack",
+                    { [weak self] in
+                        self?.pasteLinksToCanvas(urls, at: spot, forceStack: true, openHandler: openHandler)
+                    }
+                ),
+                (
+                    "Side by Side",
+                    { [weak self] in
+                        self?.pasteLinksToCanvas(urls, at: spot, forceStack: false, openHandler: openHandler)
+                    }
+                ),
+            ])
+        return true
+    }
+
     /// The windows' links, in their order. Chrome answers off the main thread. ponytail: a page that fills the
     /// screen has no address field and gives none.
     private func links(_ ts: [Tile], _ then: @escaping ([URL]) -> Void) {
@@ -73,7 +382,10 @@ extension CanvasView {
     /// File > Reopen Last Closed: Chrome's own, so a window comes back with its tabs. ponytail: Chrome asks the
     /// profile it used last.
     @objc func reopenClosed() {
-        let bid = BrowserRegistry.shared.hostBrowser(of: focus?.app?.bundleIdentifier) ?? chromeID
+        let bid =
+            NewWindowPopoverView.resolvedBrowserID(
+                browsers: BrowserRegistry.shared.installedBrowsers(),
+                focusBrowserID: focus?.app?.bundleIdentifier) ?? chromeID
         guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: bid).first?.processIdentifier
         else { return }
         axQueue.async { [weak self] in

@@ -285,6 +285,73 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
     static let popoverWidth: CGFloat = 408
     static let maxHeight: CGFloat = 580
     static let lastBrowserKey = "lastNewWindowBrowser"
+    static let lastBrowserProfileKey = "lastNewWindowProfile"
+
+    static var lastBrowserBundleID: String? {
+        let s = UserDefaults.standard.string(forKey: lastBrowserKey)
+        return s?.isEmpty == false ? s : nil
+    }
+    static var lastBrowserProfile: String? {
+        let s = UserDefaults.standard.string(forKey: lastBrowserProfileKey)
+        return s?.isEmpty == false ? s : nil
+    }
+
+    /// Remembers the user's most recently focused or opened enabled browser (and optional non-empty profile).
+    /// Clears the stored profile when switching browsers so a Chrome profile name is never passed to Safari or Firefox.
+    static func rememberBrowser(
+        bundleID: String?, profile: String?, defaults: UserDefaults = .standard
+    ) {
+        guard let raw = bundleID, !raw.isEmpty else { return }
+        let host = BrowserRegistry.shared.hostBrowser(of: raw) ?? raw
+        guard BrowserRegistry.shared.anyAdapter(for: host) != nil else { return }
+        let prev = defaults.string(forKey: lastBrowserKey)
+        defaults.set(host, forKey: lastBrowserKey)
+        if let profile, !profile.isEmpty {
+            defaults.set(profile, forKey: lastBrowserProfileKey)
+        } else if prev != host {
+            defaults.removeObject(forKey: lastBrowserProfileKey)
+        }
+    }
+
+    /// Pure browser resolver across all enabled browsers (Chrome, Safari, Firefox, Brave, Edge, Arc, Dia).
+    static func resolveNewWindowTarget(
+        browsers: [BrowserDescriptor],
+        savedBrowserID: String? = lastBrowserBundleID,
+        savedProfile: String? = lastBrowserProfile,
+        focusBrowserID: String? = nil,
+        focusProfile: String? = nil,
+        fixedProfile: String = ""
+    ) -> (bundleID: String, profile: String?)? {
+        guard !browsers.isEmpty else { return nil }
+        let focusHost = focusBrowserID.flatMap { BrowserRegistry.shared.hostBrowser(of: $0) ?? $0 }
+        let savedHost = savedBrowserID.flatMap { BrowserRegistry.shared.hostBrowser(of: $0) ?? $0 }
+        let chosen: BrowserDescriptor =
+            browsers.first(where: { $0.bundleID == savedHost })
+            ?? browsers.first(where: { $0.bundleID == focusHost })
+            ?? browsers[0]
+        if !fixedProfile.isEmpty, chosen.bundleID == chromeID {
+            return (chosen.bundleID, fixedProfile)
+        }
+        if chosen.bundleID == savedHost, let savedProfile, !savedProfile.isEmpty {
+            return (chosen.bundleID, savedProfile)
+        }
+        if chosen.bundleID == focusHost, let focusProfile, !focusProfile.isEmpty {
+            return (chosen.bundleID, focusProfile)
+        }
+        return (chosen.bundleID, nil)
+    }
+
+    static func resolvedBrowserID(
+        browsers: [BrowserDescriptor],
+        focusBrowserID: String? = nil
+    ) -> String? {
+        resolveNewWindowTarget(
+            browsers: browsers,
+            savedBrowserID: lastBrowserBundleID,
+            savedProfile: lastBrowserProfile,
+            focusBrowserID: focusBrowserID
+        )?.bundleID
+    }
 
     private static let sharedIconCache: NSCache<NSString, NSImage> = {
         let c = NSCache<NSString, NSImage>()
@@ -309,7 +376,8 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             view.addSubview(nameLabel)
             dot.wantsLayer = true
             dot.layer!.cornerRadius = 2
-            dot.layer!.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.9).cgColor
+            dot.layer!.backgroundColor =
+                (Tokens.tileColour(named: "Green") ?? hex(0x2CC76F)).withAlphaComponent(0.9).cgColor
             view.addSubview(dot)
         }
     }
@@ -385,7 +453,8 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             view.addSubview(label)
             dot.wantsLayer = true
             dot.layer!.cornerRadius = 2.5
-            dot.layer!.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.9).cgColor
+            dot.layer!.backgroundColor =
+                (Tokens.tileColour(named: "Green") ?? hex(0x2CC76F)).withAlphaComponent(0.9).cgColor
             view.addSubview(dot)
         }
     }
@@ -509,15 +578,21 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         lensIcon.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
         bodyContainer.addSubview(lensIcon)
 
-        let divColor = ink.withAlphaComponent(0.10).cgColor
+        let divColor = ink.withAlphaComponent(highContrast ? 0.45 : 0.10).cgColor
         for d in [topDivider, dockDivider, chipsDivider, footerDivider] {
             d.wantsLayer = true
             d.layer!.backgroundColor = divColor
             bodyContainer.addSubview(d)
         }
+        if highContrast || solidMaterials {
+            layer?.borderWidth = highContrast ? 1 : 0.5
+            layer?.borderColor = ink.withAlphaComponent(highContrast ? 0.50 : 0.16).cgColor
+            layer?.cornerRadius = Tokens.Radius.switcher
+        }
         statusDot.wantsLayer = true
         statusDot.layer!.cornerRadius = 2.5
-        statusDot.layer!.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.9).cgColor
+        statusDot.layer!.backgroundColor =
+            (Tokens.tileColour(named: "Green") ?? hex(0x2CC76F)).withAlphaComponent(0.9).cgColor
         for v in [sectionHead, statusLabel, statusDot, emptyLabel, chipsHead, footerHint] as [NSView] {
             bodyContainer.addSubview(v)
         }
@@ -543,7 +618,7 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             return
         }
         model.selectedBrowserID = bundleID
-        UserDefaults.standard.set(bundleID, forKey: Self.lastBrowserKey)
+        Self.rememberBrowser(bundleID: bundleID, profile: nil)
         pickIndex = 0
         haptic(.change)
         rebuildBody()
@@ -650,6 +725,7 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
                 : ink.withAlphaComponent(light ? 0.08 : 0.13).cgColor
             slot.row.restingFill = picked ? pickFill : nil
             slot.row.layer!.backgroundColor = slot.row.restingFill
+            slot.row.setAccessibilitySelected(picked)
             if slot.hasAltButton {
                 slot.altButton.restingFill =
                     ink.withAlphaComponent(picked ? (light ? 0.11 : 0.11) : (light ? 0.06 : 0.07)).cgColor
@@ -943,6 +1019,7 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
                 slot.row.setAccessibilityElement(true)
                 slot.row.setAccessibilityRole(.button)
                 slot.row.setAccessibilityLabel("\(entry.title), \(entry.subtitle)")
+                slot.row.setAccessibilitySelected(slot.entryIndex == pickIndex)
                 slot.row.onClick = { [weak self] mods in
                     guard let self else { return }
                     let forcePriv = mods.contains(.option)
@@ -1075,6 +1152,28 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             let next = (cur + step + model.browsers.count) % model.browsers.count
             selectBrowser(model.browsers[next].bundleID)
             say(model.browsers[next].fullName)
+            return true
+        case #selector(NSResponder.insertTab(_:)):
+            if !visibleEntries.isEmpty {
+                pickIndex = (pickIndex + 1) % visibleEntries.count
+                if max(0, pickIndex - visibleMaxRows + 1) == visibleTop {
+                    updateSelectionHighlights()
+                } else {
+                    rebuildBody()
+                }
+                sayPick()
+            }
+            return true
+        case #selector(NSResponder.insertBacktab(_:)):
+            if !visibleEntries.isEmpty {
+                pickIndex = (pickIndex - 1 + visibleEntries.count) % visibleEntries.count
+                if max(0, pickIndex - visibleMaxRows + 1) == visibleTop {
+                    updateSelectionHighlights()
+                } else {
+                    rebuildBody()
+                }
+                sayPick()
+            }
             return true
         case #selector(NSResponder.insertNewline(_:)),
             #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):

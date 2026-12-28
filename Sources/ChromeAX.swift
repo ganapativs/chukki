@@ -16,6 +16,11 @@ func isChromium(_ bundleID: String?, exe: String?) -> Bool {
 func isWebApp(_ bundleID: String?, exe: String?) -> Bool {
     BrowserRegistry.shared.isWebApp(bundleID: bundleID, executable: exe)
 }
+/// True for offscreen test runner bundles so they never trigger `foreignOver` or `strayPanels` against a live Chukki.
+func isOffscreenTestBundle(_ bundleID: String?) -> Bool {
+    guard let bid = bundleID else { return false }
+    return bid.hasPrefix("app.chukki.offscreen")
+}
 /// Another app's window over point p of window id (screen points), from the windows above it: its owner's name, or
 /// nil. The window's own app (its menus), this app, and the system's own layers (the cursor, the menu bar) do not
 /// count.
@@ -31,6 +36,7 @@ func foreignOver(_ id: CGWindowID, pid: pid_t?, at p: CGPoint) -> String? {
             (w[kCGWindowOwnerName as String] as? String) != "Window Server",
             let b = wsFrame(w), b.contains(p)
         else { continue }
+        if let o, isOffscreenTestBundle(NSRunningApplication(processIdentifier: o)?.bundleIdentifier) { continue }
         return
             "\(w[kCGWindowOwnerName as String] as? String ?? "another app")'s window \(w[kCGWindowNumber as String] as? Int ?? 0)"
     }
@@ -50,6 +56,20 @@ func isSystemAuthOwner(name: String?, bundleID: String?) -> Bool {
     let low = name?.lowercased() ?? ""
     return low.contains("coreautha") || low.contains("securityagent") || low.contains("localauthentication")
         || low.contains("authenticationservicesagent") || low.contains("usernotificationcenter")
+}
+/// True for macOS authentication prompts that warrant `authReturn` snapback (excludes `UserNotificationCenter` so
+/// clicking a web notification banner never snaps focus back to the previous tile).
+func isAuthReturnOwner(name: String?, bundleID: String?) -> Bool {
+    let bid = bundleID?.lowercased() ?? ""
+    if bid == "com.apple.usernotificationcenter" { return false }
+    let low = name?.lowercased() ?? ""
+    if low == "usernotificationcenter" { return false }
+    return isSystemAuthOwner(name: name, bundleID: bundleID)
+}
+func isAuthReturnApp(_ app: NSRunningApplication?) -> Bool {
+    guard let app else { return false }
+    return isAuthReturnOwner(name: app.localizedName, bundleID: app.bundleIdentifier)
+        || app.executableURL?.lastPathComponent.lowercased() == "coreautha"
 }
 func isSystemAuthApp(_ app: NSRunningApplication?) -> Bool {
     guard let app else { return false }

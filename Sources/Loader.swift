@@ -1083,6 +1083,81 @@ extension CanvasView {
         return p.count > 5 ? CGSize(width: min(p[4], cap.width), height: min(p[5], cap.height)) : CanvasView.workSize
     }
 
+    /// True when an incoming window with the same numeric `CGWindowID` is compatible with the saved metadata.
+    /// After a Mac reboot, window numbers reset and a completely different browser, incognito state, or same-browser
+    /// domain/title window can reuse an old ID; rejecting mismatches routes them through `rebootHeirMap`.
+    func savedPlaceCompatible(key: String, bundleID: String?, incognito: Bool, title: String? = nil) -> Bool {
+        guard savedPlaces[key] != nil else { return false }
+        guard let meta = launchMeta[key] else { return true }
+        if meta.incognito != incognito { return false }
+        if let sb = meta.bundleID, !sb.isEmpty, let lb = bundleID, !lb.isEmpty, sb != lb { return false }
+        if !incognito, let raw = title, !raw.isEmpty {
+            let savedDom = meta.domain ?? normalizedDomain(from: tileTitles[key] ?? "")
+            let incomingDom = normalizedDomain(from: raw)
+            if let sd = savedDom, let id = incomingDom, sd != id {
+                return false
+            }
+            if savedDom == nil || incomingDom == nil {
+                let savedToks = Set(meta.titleTokens ?? titleTokens(from: tileTitles[key] ?? ""))
+                let incomingToks = Set(titleTokens(from: raw))
+                if savedToks.count >= 2 && incomingToks.count >= 2 && savedToks.isDisjoint(with: incomingToks) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    /// Deterministically matches returning windows whose `CGWindowID` changed across a Mac restart to saved
+    /// layout keys using `(bundleID, profile, normalized domain/title)` fingerprints from `Scenes.swift`.
+    /// Each saved slot is assigned at most once, preventing duplicate slots after reboot.
+    func rebootHeirMap(
+        candidates: [(
+            id: CGWindowID, bundleID: String?, appName: String?, profile: String?, incognito: Bool,
+            title: String
+        )],
+        excludingLiveIDs liveIDs: Set<CGWindowID>
+    ) -> [CGWindowID: String] {
+        guard !candidates.isEmpty else { return [:] }
+        let waiting = launchWaiting().sorted()
+        guard !waiting.isEmpty else { return [:] }
+        let saved: [(key: String, fingerprint: TileFingerprint)] = waiting.compactMap { k in
+            guard savedPlaces[k] != nil, CGWindowID(k).map({ !liveIDs.contains($0) }) != false else { return nil }
+            let meta = launchMeta[k]
+            let isPriv = meta?.incognito == true
+            let rawTitle = isPriv ? "" : (tileTitles[k] ?? "")
+            let dom = isPriv ? nil : (meta?.domain ?? normalizedDomain(from: rawTitle))
+            let toks = isPriv ? [] : (meta?.titleTokens ?? titleTokens(from: rawTitle))
+            let fp = TileFingerprint(
+                lastWindowID: CGWindowID(k) ?? 0,
+                appName: meta?.appName,
+                profile: isPriv ? nil : meta?.profile,
+                domain: dom,
+                customName: tileNames[k],
+                titleTokens: toks,
+                incognito: isPriv,
+                bundleID: meta?.bundleID)
+            return (key: k, fingerprint: fp)
+        }
+        guard !saved.isEmpty else { return [:] }
+        let incoming: [(id: CGWindowID, fingerprint: TileFingerprint)] = candidates.map { c in
+            let rawTitle = c.incognito ? "" : c.title
+            let dom =
+                c.incognito ? nil : (normalizedDomain(from: rawTitle) ?? c.appName.flatMap(normalizedDomain(from:)))
+            let fp = TileFingerprint(
+                lastWindowID: c.id,
+                appName: c.appName,
+                profile: c.incognito ? nil : c.profile,
+                domain: dom,
+                customName: nil,
+                titleTokens: c.incognito ? [] : titleTokens(from: rawTitle),
+                incognito: c.incognito,
+                bundleID: c.bundleID)
+            return (id: c.id, fingerprint: fp)
+        }
+        return matchSavedWindowKeys(saved: saved, incoming: incoming, minScore: 35)
+    }
+
     /// Launch: every saved tile shows at once as a placeholder at its exact saved geometry, colour, stack/split
     /// layout, and strip metadata with a single unified 160 ms launch reveal and calm waking state. 8 s with no
     /// window: "No longer open" (Copy.Strip.notFound), then it fades after 2 s.

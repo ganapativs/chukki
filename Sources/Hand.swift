@@ -276,6 +276,7 @@ final class Hand: NSObject {
         defer { lock.unlock() }
         guard let m = map, m.k > 1, m.holds(p), moves != nil, var c = pace else { return p }
         if putting || CACurrentMediaTime() - sentAt < 0.0015 { return c.at }
+        if p == lastStage && lastAdd != (0, 0) { return c.at }
         c.take(p, m.k)
         return c.at
     }
@@ -287,6 +288,7 @@ final class Hand: NSObject {
         // calling take() on the warped coordinates.
         if putting || CACurrentMediaTime() - sentAt < 0.0015, let at { return at }
         guard let p = stagePoint ?? CGEvent(source: nil)?.location, m.holds(p) else { return at }
+        if p == lastStage && lastAdd != (0, 0), let at { return at }
         var c = pace ?? Pace(p)
         if moves == nil { c = Pace(p) } else { c.take(p, m.k) }
         return m.onGlass(m.drawn(c.at))
@@ -368,7 +370,13 @@ final class Hand: NSObject {
             let token = self.activePutToken
             let k = self.map?.k ?? 1
             let now = CACurrentMediaTime()
-            if self.pace != nil, let q = CGEvent(source: nil)?.location { self.pace!.take(q, k) }
+            if let q = CGEvent(source: nil)?.location {
+                if self.pace == nil {
+                    self.pace = Pace(q)
+                } else {
+                    self.pace!.take(q, k)
+                }
+            }
             self.quiet = now + 0.06
             post()
             self.lock.unlock()
@@ -395,7 +403,13 @@ final class Hand: NSObject {
         let token = activePutToken
         let k = map?.k ?? 1
         let now = CACurrentMediaTime()
-        if pace != nil, let q = CGEvent(source: nil)?.location { pace!.take(q, k) }
+        if let q = CGEvent(source: nil)?.location {
+            if pace == nil {
+                pace = Pace(q)
+            } else {
+                pace!.take(q, k)
+            }
+        }
         quiet = now + 0.06
         post()
         if !hasMap {
@@ -479,7 +493,10 @@ final class Hand: NSObject {
         // NX_OMOUSEDRAGGED with the button's number if somebody misses it
         let stageMoved = p != lastStage
         lastStage = p
-        if abs(m.k - 1) < 0.01 || moves == nil || CGEventSource.buttonState(.combinedSessionState, button: .center) {
+        let paceOffsetPending = abs(c.at.x - c.due.x) >= 1 || abs(c.at.y - c.due.y) >= 1
+        if (abs(m.k - 1) < 0.01 && !paceOffsetPending) || moves == nil
+            || CGEventSource.buttonState(.combinedSessionState, button: .center)
+        {
             c = Pace(p)
             lastAdd = (0, 0)
         } else if !stageMoved, lastAdd != (0, 0) {

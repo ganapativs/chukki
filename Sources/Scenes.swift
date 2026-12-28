@@ -5,12 +5,27 @@ import AppKit
 
 struct TileFingerprint: Codable, Equatable {
     let lastWindowID: UInt32
+    let bundleID: String?
     let appName: String?
     let profile: String?
     let domain: String?
     let customName: String?
     let titleTokens: [String]
     let incognito: Bool
+
+    init(
+        lastWindowID: UInt32, appName: String?, profile: String?, domain: String?, customName: String?,
+        titleTokens: [String], incognito: Bool, bundleID: String? = nil
+    ) {
+        self.lastWindowID = lastWindowID
+        self.bundleID = bundleID
+        self.appName = appName
+        self.profile = profile
+        self.domain = domain
+        self.customName = customName
+        self.titleTokens = titleTokens
+        self.incognito = incognito
+    }
 }
 
 struct SceneTile: Codable, Equatable {
@@ -24,6 +39,34 @@ struct SceneTile: Codable, Equatable {
     let customName: String?
     let pinnedLive: Bool
     let stackGroup: Int?
+    let url: String?
+    let splitGroup: Int?
+    let splitSide: Int?
+    let splitRatio: Double?
+    let zoneID: String?
+
+    init(
+        fingerprint: TileFingerprint, x: Double, y: Double, zoom: Double, width: Double, height: Double,
+        colour: String?, customName: String?, pinnedLive: Bool, stackGroup: Int?,
+        url: String? = nil, splitGroup: Int? = nil, splitSide: Int? = nil, splitRatio: Double? = nil,
+        zoneID: String? = nil
+    ) {
+        self.fingerprint = fingerprint
+        self.x = x
+        self.y = y
+        self.zoom = zoom
+        self.width = width
+        self.height = height
+        self.colour = colour
+        self.customName = customName
+        self.pinnedLive = pinnedLive
+        self.stackGroup = stackGroup
+        self.url = url
+        self.splitGroup = splitGroup
+        self.splitSide = splitSide
+        self.splitRatio = splitRatio
+        self.zoneID = zoneID
+    }
 }
 
 struct SavedCamera: Codable, Equatable {
@@ -39,7 +82,116 @@ struct CanvasScene: Codable, Identifiable, Equatable {
     var updatedAt: Double
     var camera: SavedCamera
     var tiles: [SceneTile]
+    var parked: Bool
+    var skippedPrivateOrHidden: Int
+
+    init(
+        id: String, name: String, icon: String, updatedAt: Double, camera: SavedCamera, tiles: [SceneTile],
+        parked: Bool = false, skippedPrivateOrHidden: Int = 0
+    ) {
+        self.id = id
+        self.name = name
+        self.icon = icon
+        self.updatedAt = updatedAt
+        self.camera = camera
+        self.tiles = tiles
+        self.parked = parked
+        self.skippedPrivateOrHidden = skippedPrivateOrHidden
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, icon, updatedAt, camera, tiles, parked, skippedPrivateOrHidden
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        icon = try c.decode(String.self, forKey: .icon)
+        updatedAt = try c.decode(Double.self, forKey: .updatedAt)
+        camera = try c.decode(SavedCamera.self, forKey: .camera)
+        tiles = try c.decode([SceneTile].self, forKey: .tiles)
+        parked = try c.decodeIfPresent(Bool.self, forKey: .parked) ?? false
+        skippedPrivateOrHidden = try c.decodeIfPresent(Int.self, forKey: .skippedPrivateOrHidden) ?? 0
+    }
 }
+
+/// Strictly excludes Private/Incognito, Concealed, and closing windows when parking a workspace so sensitive pages
+/// are never persisted to disk.
+func parkableTiles(from tiles: [Tile], isConcealed: (Tile) -> Bool) -> (eligible: [Tile], skippedCount: Int) {
+    var eligible: [Tile] = []
+    var skipped = 0
+    for t in tiles {
+        if t.closing { continue }
+        if t.incognito || isConcealed(t) || t.paused == .concealed {
+            skipped += 1
+            continue
+        }
+        eligible.append(t)
+    }
+    return (eligible, skipped)
+}
+
+/// Factual subtitle for a Parked Workspace card (zero invented memory/RAM telemetry).
+func parkedSceneSubtitle(windowCount: Int, splitCount: Int, skippedCount: Int) -> String {
+    var parts = ["\(windowCount) window\(windowCount == 1 ? "" : "s")", "Parked"]
+    if splitCount > 0 {
+        parts.append("\(splitCount) split\(splitCount == 1 ? "" : "s")")
+    }
+    if skippedCount > 0 {
+        parts.append("Private & hidden skipped")
+    }
+    return parts.joined(separator: " \u{00B7} ")
+}
+
+/// Expected geometry/grouping for one arriving window during `wakeScene(_:)`. Zero timers when parked.
+struct PendingWakePlan {
+    let sceneID: String
+    let sceneName: String
+    var remaining: [SceneTile]
+    var arrivedStackIDs: [Int: [CGWindowID]] = [:]
+    var arrivedSplitIDs: [Int: (left: CGWindowID?, right: CGWindowID?, ratio: Double)] = [:]
+    let createdAt: Double
+    let expiresAt: Double
+}
+
+/// Matches an arriving window against remaining tiles in a `PendingWakePlan` using bundleID, URL/domain, and title.
+func matchWakingTileIndex(
+    bundleID: String?, domain: String?, title: String, in plan: PendingWakePlan
+) -> Int? {
+    guard !plan.remaining.isEmpty else { return nil }
+    let normDom = domain?.lowercased()
+    let incomingTokens = Set(titleTokens(from: title))
+    var bestIdx: Int?
+    var bestScore = -1
+    for (i, st) in plan.remaining.enumerated() {
+        let sb = st.fingerprint.bundleID
+        if let sb, !sb.isEmpty, let lb = bundleID, !lb.isEmpty, sb != lb { continue }
+        var score = 10
+        if let sb, sb == bundleID { score += 20 }
+        let savedDom = st.url.flatMap(normalizedDomain(from:)) ?? st.fingerprint.domain
+        if let nd = normDom, !nd.isEmpty, let sd = savedDom?.lowercased(), nd == sd {
+            score += 60
+        }
+        if !incomingTokens.isEmpty && !st.fingerprint.titleTokens.isEmpty {
+            let inter = incomingTokens.intersection(st.fingerprint.titleTokens).count
+            score += inter * 10
+        }
+        if score > bestScore {
+            bestScore = score
+            bestIdx = i
+        }
+    }
+    return bestIdx
+}
+
+private final class PendingWakeBox {
+    weak var owner: CanvasView?
+    var plan: PendingWakePlan?
+    init(owner: CanvasView) { self.owner = owner }
+}
+
+private var pendingWakeBoxes: [ObjectIdentifier: PendingWakeBox] = [:]
 
 /// Tokenizes a window title into normalized lowercase alphanumeric words (dropping short stop words) for matching.
 func titleTokens(from title: String) -> [String] {
@@ -58,7 +210,117 @@ func makeFingerprint(for t: Tile, customName: String?, domainHint: String? = nil
     let dom = domainHint ?? normalizedDomain(from: rawTitle) ?? t.appName.flatMap(normalizedDomain(from:))
     return TileFingerprint(
         lastWindowID: t.id, appName: t.appName, profile: t.profile, domain: dom, customName: customName,
-        titleTokens: titleTokens(from: rawTitle), incognito: t.incognito)
+        titleTokens: titleTokens(from: rawTitle), incognito: t.incognito, bundleID: t.app?.bundleIdentifier)
+}
+
+/// Shared identity score for both Scene restore and reboot layout matching.
+/// Higher scores indicate stronger `(bundleID, appName, profile, domain, customName, titleTokens)` agreement.
+/// A reused `CGWindowID` alone never beats missing identity.
+func fingerprintMatchScore(_ sf: TileFingerprint, _ lf: TileFingerprint) -> Int {
+    guard sf.incognito == lf.incognito else { return 0 }
+    // Different known browser bundleIDs must never steal each other's saved slot after a reboot.
+    if let sb = sf.bundleID, !sb.isEmpty, let lb = lf.bundleID, !lb.isEmpty, sb != lb {
+        return 0
+    }
+    var score = 0
+    var hasIdentity = false
+    if let sb = sf.bundleID, !sb.isEmpty, sb == lf.bundleID {
+        let profileMatches = sf.profile == lf.profile
+        let domainMatches = sf.domain != nil && !sf.domain!.isEmpty && sf.domain == lf.domain
+        let customMatches = sf.customName != nil && !sf.customName!.isEmpty && sf.customName == lf.customName
+        var tokenScore = 0
+        if !sf.titleTokens.isEmpty && !lf.titleTokens.isEmpty {
+            let sSet = Set(sf.titleTokens)
+            let lSet = Set(lf.titleTokens)
+            let inter = sSet.intersection(lSet).count
+            let union = sSet.union(lSet).count
+            if union > 0 { tokenScore = Int((Double(inter) / Double(union)) * 50.0) }
+        }
+        // When both windows share the same browser bundleID, distinguish windows by profile, domain, custom name,
+        // and title tokens rather than treating every Chrome window as identical.
+        if domainMatches {
+            score = profileMatches ? 95 : 75
+            hasIdentity = true
+        } else if customMatches {
+            score = profileMatches ? 90 : 70
+            hasIdentity = true
+        } else if tokenScore > 0 {
+            score = (profileMatches ? 50 : 30) + tokenScore
+            hasIdentity = true
+        } else if let sa = sf.appName, !sa.isEmpty, sa == lf.appName {
+            score = profileMatches ? 85 : 65
+            hasIdentity = true
+        } else if profileMatches && (sf.profile?.isEmpty == false) {
+            score = 60
+            hasIdentity = true
+        } else if sf.incognito && lf.incognito {
+            score = 45
+            hasIdentity = true
+        } else if sf.domain == nil && sf.titleTokens.isEmpty && lf.titleTokens.isEmpty {
+            score = 40
+            hasIdentity = true
+        } else {
+            score = 20
+        }
+    } else if let sa = sf.appName, !sa.isEmpty, sa == lf.appName {
+        score = (sf.profile == lf.profile) ? 85 : 65
+        hasIdentity = true
+    } else if let sd = sf.domain, !sd.isEmpty, sd == lf.domain {
+        score = (sf.profile == lf.profile) ? 75 : 55
+        hasIdentity = true
+    } else if let sc = sf.customName, !sc.isEmpty, sc == lf.customName {
+        score = 70
+        hasIdentity = true
+    } else if !sf.titleTokens.isEmpty && !lf.titleTokens.isEmpty {
+        let sSet = Set(sf.titleTokens)
+        let lSet = Set(lf.titleTokens)
+        let inter = sSet.intersection(lSet).count
+        let union = sSet.union(lSet).count
+        if union > 0 {
+            score = Int((Double(inter) / Double(union)) * 50.0)
+            hasIdentity = inter > 0
+        }
+    }
+    let savedIsEmpty =
+        (sf.appName ?? "").isEmpty && (sf.domain ?? "").isEmpty && (sf.customName ?? "").isEmpty
+        && sf.titleTokens.isEmpty && (sf.bundleID ?? "").isEmpty
+    // A reused CGWindowID after reboot must never beat app/domain/title identity on its own.
+    if sf.lastWindowID > 0 && sf.lastWindowID == lf.lastWindowID && (hasIdentity || savedIsEmpty) {
+        score += 25
+    }
+    return score
+}
+
+/// Deterministic 1-to-1 best-score matcher between saved window keys (from `layout.json` / `UserDefaults`)
+/// and incoming windows after a Mac reboot when `CGWindowID`s have reset. Reuses `fingerprintMatchScore`.
+func matchSavedWindowKeys(
+    saved: [(key: String, fingerprint: TileFingerprint)],
+    incoming: [(id: CGWindowID, fingerprint: TileFingerprint)],
+    minScore: Int = 35
+) -> [CGWindowID: String] {
+    var candidates: [(score: Int, si: Int, li: Int)] = []
+    for (si, s) in saved.enumerated() {
+        for (li, inc) in incoming.enumerated() {
+            let score = fingerprintMatchScore(s.fingerprint, inc.fingerprint)
+            if score >= minScore { candidates.append((score, si, li)) }
+        }
+    }
+    candidates.sort { a, b in
+        if a.score != b.score { return a.score > b.score }
+        if saved[a.si].key != saved[b.si].key { return saved[a.si].key < saved[b.si].key }
+        return incoming[a.li].id < incoming[b.li].id
+    }
+    var usedSaved = Set<Int>()
+    var usedIncoming = Set<CGWindowID>()
+    var matched: [CGWindowID: String] = [:]
+    for c in candidates {
+        let wid = incoming[c.li].id
+        guard !usedSaved.contains(c.si), !usedIncoming.contains(wid) else { continue }
+        usedSaved.insert(c.si)
+        usedIncoming.insert(wid)
+        matched[wid] = saved[c.si].key
+    }
+    return matched
 }
 
 /// Deterministic 1-to-1 best-score matcher between saved Scene fingerprints and currently open tiles.
@@ -68,37 +330,9 @@ func matchSceneTiles(
 ) -> [(SceneTile, Tile)] {
     var candidates: [(score: Int, si: Int, li: Int)] = []
     for (si, st) in saved.enumerated() {
-        let sf = st.fingerprint
         for (li, lt) in live.enumerated() {
-            guard let lf = fingerprints[lt.id], sf.incognito == lf.incognito else { continue }
-            var score = 0
-            var hasIdentity = false
-            if let sa = sf.appName, !sa.isEmpty, sa == lf.appName {
-                score = (sf.profile == lf.profile) ? 85 : 65
-                hasIdentity = true
-            } else if let sd = sf.domain, !sd.isEmpty, sd == lf.domain {
-                score = (sf.profile == lf.profile) ? 75 : 55
-                hasIdentity = true
-            } else if let sc = sf.customName, !sc.isEmpty, sc == lf.customName {
-                score = 70
-                hasIdentity = true
-            } else if !sf.titleTokens.isEmpty && !lf.titleTokens.isEmpty {
-                let sSet = Set(sf.titleTokens)
-                let lSet = Set(lf.titleTokens)
-                let inter = sSet.intersection(lSet).count
-                let union = sSet.union(lSet).count
-                if union > 0 {
-                    score = Int((Double(inter) / Double(union)) * 50.0)
-                    hasIdentity = inter > 0
-                }
-            }
-            let savedIsEmpty =
-                (sf.appName ?? "").isEmpty && (sf.domain ?? "").isEmpty && (sf.customName ?? "").isEmpty
-                && sf.titleTokens.isEmpty
-            // A reused CGWindowID after reboot must never beat app/domain/title identity on its own.
-            if sf.lastWindowID > 0 && sf.lastWindowID == lf.lastWindowID && (hasIdentity || savedIsEmpty) {
-                score += 25
-            }
+            guard let lf = fingerprints[lt.id] else { continue }
+            let score = fingerprintMatchScore(st.fingerprint, lf)
             if score >= minScore { candidates.append((score, si, li)) }
         }
     }
@@ -145,14 +379,17 @@ final class SceneStore {
                 st.width > 0, st.height > 0
             else { return nil }
             let clampedZoom = min(max(st.zoom, 0.1), 2.0)
+            let safeRatio = st.splitRatio.flatMap { $0.isFinite ? min(max($0, 0.25), 0.75) : nil }
             return SceneTile(
                 fingerprint: st.fingerprint, x: st.x, y: st.y, zoom: clampedZoom, width: st.width,
                 height: st.height, colour: st.colour, customName: st.customName, pinnedLive: st.pinnedLive,
-                stackGroup: st.stackGroup)
+                stackGroup: st.stackGroup, url: st.url, splitGroup: st.splitGroup, splitSide: st.splitSide,
+                splitRatio: safeRatio, zoneID: st.zoneID)
         }
         return CanvasScene(
             id: scene.id, name: scene.name, icon: scene.icon, updatedAt: safeUpdated,
-            camera: SavedCamera(scale: camScale, offsetX: camX, offsetY: camY), tiles: safeTiles)
+            camera: SavedCamera(scale: camScale, offsetX: camX, offsetY: camY), tiles: safeTiles,
+            parked: scene.parked, skippedPrivateOrHidden: max(0, scene.skippedPrivateOrHidden))
     }
 
     func load() {
@@ -210,6 +447,8 @@ final class SceneMiniMapView: NSView {
     let scene: CanvasScene
     let ink: NSColor
     let selected: Bool
+    private let dashedBorder = CAShapeLayer()
+
     init(frame: NSRect, scene: CanvasScene, ink: NSColor, selected: Bool = false) {
         self.scene = scene
         self.ink = ink
@@ -220,8 +459,24 @@ final class SceneMiniMapView: NSView {
         layer!.cornerCurve = .continuous
         layer!.backgroundColor =
             (selected ? NSColor.white.withAlphaComponent(0.16) : ink.withAlphaComponent(0.06)).cgColor
-        layer!.borderWidth = Tokens.hairline
-        layer!.borderColor = (selected ? NSColor.white.withAlphaComponent(0.28) : ink.withAlphaComponent(0.12)).cgColor
+        if scene.parked && !highContrast {
+            layer!.borderWidth = 0
+            dashedBorder.frame = bounds
+            dashedBorder.fillColor = nil
+            dashedBorder.lineWidth = 1
+            dashedBorder.lineDashPattern = [3, 3]
+            dashedBorder.strokeColor =
+                (selected ? NSColor.white.withAlphaComponent(0.45) : ink.withAlphaComponent(0.24)).cgColor
+            dashedBorder.path = CGPath(
+                roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 6, cornerHeight: 6, transform: nil)
+            layer!.addSublayer(dashedBorder)
+        } else {
+            layer!.borderWidth = highContrast ? 1 : Tokens.hairline
+            layer!.borderColor =
+                (selected
+                ? NSColor.white.withAlphaComponent(highContrast ? 0.65 : 0.28)
+                : ink.withAlphaComponent(highContrast ? 0.50 : 0.12)).cgColor
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -254,13 +509,14 @@ final class SceneMiniMapView: NSView {
             let rh = max(3, CGFloat(st.height * st.zoom) * k)
             let r = NSRect(
                 x: ox + CGFloat(st.x) * k - rw / 2, y: oy + CGFloat(st.y) * k - rh / 2, width: rw, height: rh)
+            let parkedMul: CGFloat = scene.parked ? 0.45 : 1.0
             let fill: NSColor
             if selected {
-                fill = NSColor.white.withAlphaComponent(st.pinnedLive ? 0.96 : 0.72)
+                fill = NSColor.white.withAlphaComponent((st.pinnedLive ? 0.96 : 0.72) * parkedMul)
             } else if let cname = st.colour, let c = tileColourPalette(cname) {
-                fill = c.withAlphaComponent(0.88)
+                fill = c.withAlphaComponent(0.88 * parkedMul)
             } else {
-                fill = ink.withAlphaComponent(st.pinnedLive ? 0.65 : 0.36)
+                fill = ink.withAlphaComponent((st.pinnedLive ? 0.65 : 0.36) * parkedMul)
             }
             fill.setFill()
             NSBezierPath(roundedRect: r, xRadius: 1.5, yRadius: 1.5).fill()
@@ -273,18 +529,28 @@ private func tileColourPalette(_ name: String) -> NSColor? {
     return table.first { $0.name == name }?.color
 }
 
-/// Spotlight-style glass gallery modal for saving, previewing, updating, and restoring Scenes (`⌃⌥J`).
+/// Spotlight-style glass gallery modal for saving, parking, waking, updating, and restoring Scenes (`⌃⌥J`).
 final class ScenesPanel: NSObject, NSTextFieldDelegate {
+    enum FocusStop: Equatable, CaseIterable {
+        case field
+        case rows
+        case park
+        case save
+    }
+
     static let iconChoices = [
         "sparkles", "chevron.left.forwardslash.chevron.right", "book", "music.note", "briefcase",
     ]
     unowned let v: CanvasView
     let store: SceneStore
     let panel: NSView, field = NSTextField(), rows: SwitcherRows, empty: NSView, hintBar: NSTextField
+    let parkBtn: Press
+    let saveBtn: Press
     private let iconThumb = CALayer()
     private var iconButtons: [Press] = []
     private var selectedIcon = "sparkles"
     private(set) var pick = 0
+    private(set) var focusStop: FocusStop = .field
     private var rowHeight: CGFloat = 58
 
     init(_ v: CanvasView, store: SceneStore = .shared) {
@@ -295,6 +561,8 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         let (p, content) = glass(NSSize(width: 640, height: H), radius: Tokens.Radius.switcher)
         let ink = v.ink
         panel = p
+        panel.setAccessibilityRole(.sheet)
+        panel.setAccessibilityLabel("Scenes")
         rows = SwitcherRows(frame: NSRect(x: 12, y: 34, width: 616, height: 58 * n))
         let emptyWrap = NSView(frame: NSRect(x: 40, y: 34, width: 560, height: 58 * n))
         let emptyIcon = NSImageView(frame: NSRect(x: (560 - 28) / 2, y: (58 * n) / 2 + 12, width: 28, height: 28))
@@ -305,7 +573,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
             "No scenes saved yet", (14, .semibold, -0.1), ink.withAlphaComponent(Tokens.inkPrimary), align: .center)
         emptyTitle.frame = NSRect(x: 0, y: (58 * n) / 2 - 12, width: 560, height: 19)
         let emptySub = textLabel(
-            "Name your layout above and press Save.", Tokens.caption,
+            "Name your layout above and press Save or Park.", Tokens.caption,
             ink.withAlphaComponent(Tokens.inkSecondary), align: .center)
         emptySub.frame = NSRect(x: 0, y: (58 * n) / 2 - 30, width: 560, height: 15)
         emptyWrap.addSubview(emptyIcon)
@@ -313,10 +581,18 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         emptyWrap.addSubview(emptySub)
         empty = emptyWrap
         hintBar = textLabel(
-            "\u{21A9} Restore   \u{2318}\u{232B} Delete   \u{238B} Dismiss",
+            "\u{21A9} Restore / Wake   \u{21E5} Cycle Controls   \u{2318}\u{232B} Delete   \u{238B} Dismiss",
             Tokens.caption, ink.withAlphaComponent(Tokens.inkTertiary))
         hintBar.alignment = .center
+
+        var parkAction: (() -> Void)?
+        var saveAction: (() -> Void)?
+        parkBtn = Press(title: "Park\u{2026}") { parkAction?() }
+        saveBtn = Press(title: "Save") { saveAction?() }
+
         super.init()
+        parkAction = { [weak self] in self?.parkFromField() }
+        saveAction = { [weak self] in self?.createFromField() }
         rows.onStep = { [weak self] d in self?.move(d) }
 
         let icon = NSImageView(frame: NSRect(x: 18, y: H - 42, width: 20, height: 20))
@@ -329,20 +605,21 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
 
         configureCenteredInput(
             field, font: Tokens.font(Tokens.switcherField), textColor: ink.withAlphaComponent(Tokens.inkPrimary),
-            placeholder: "Save current layout as a Scene\u{2026}",
+            placeholder: "Save or park workspace\u{2026}",
             placeholderColor: ink.withAlphaComponent(Tokens.inkTertiary), tracking: Tokens.switcherField.tracking)
         field.delegate = self
-        field.frame = NSRect(x: 44, y: H - 54, width: 326, height: 44)
+        field.setAccessibilityLabel("Workspace name")
+        field.frame = NSRect(x: 44, y: H - 54, width: 274, height: 44)
         content.addSubview(field)
 
         // Unified continuous capsule tray holding 5 circular SF Symbol icon choices with a sliding accent thumb.
-        let iconTray = NSView(frame: NSRect(x: 388, y: H - 46, width: 144, height: 28))
+        let iconTray = NSView(frame: NSRect(x: 326, y: H - 46, width: 144, height: 28))
         iconTray.wantsLayer = true
         iconTray.layer!.cornerRadius = 14
         iconTray.layer!.cornerCurve = .continuous
-        iconTray.layer!.backgroundColor = ink.withAlphaComponent(0.07).cgColor
-        iconTray.layer!.borderWidth = Tokens.hairline
-        iconTray.layer!.borderColor = ink.withAlphaComponent(0.12).cgColor
+        iconTray.layer!.backgroundColor = ink.withAlphaComponent(highContrast ? Tokens.keyCapFill : 0.07).cgColor
+        iconTray.layer!.borderWidth = highContrast ? 1 : Tokens.hairline
+        iconTray.layer!.borderColor = ink.withAlphaComponent(highContrast ? 0.50 : 0.12).cgColor
         iconThumb.frame = CGRect(x: 2, y: 2, width: 24, height: 24)
         iconThumb.cornerRadius = 12
         iconThumb.cornerCurve = .continuous
@@ -373,8 +650,26 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
 
         let accentBG = NSColor(cgColor: Tokens.accentFill(v)) ?? .selectedContentBackgroundColor
         let onAccent = NSColor(cgColor: Tokens.onAccent(v)) ?? .white
-        let saveBtn = Press(title: "Save") { [weak self] in self?.createFromField() }
-        saveBtn.frame = NSRect(x: 544, y: H - 46, width: 78, height: 28)
+
+        parkBtn.frame = NSRect(x: 478, y: H - 46, width: 70, height: 28)
+        parkBtn.isBordered = false
+        parkBtn.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        parkBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
+        parkBtn.attributedTitle = NSAttributedString(
+            string: "Park\u{2026}",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+                .foregroundColor: ink.withAlphaComponent(Tokens.inkPrimary),
+            ])
+        parkBtn.press = true
+        parkBtn.hoverInk = ink
+        parkBtn.wantsLayer = true
+        parkBtn.ground = ink.withAlphaComponent(highContrast ? Tokens.keyCapFill : 0.10)
+        parkBtn.toolTip = "Save layout and close windows"
+        parkBtn.setAccessibilityLabel("Park workspace")
+        content.addSubview(parkBtn)
+
+        saveBtn.frame = NSRect(x: 554, y: H - 46, width: 68, height: 28)
         saveBtn.isBordered = false
         saveBtn.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
         saveBtn.contentTintColor = onAccent
@@ -385,14 +680,25 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         saveBtn.hoverInk = onAccent
         saveBtn.wantsLayer = true
         saveBtn.ground = accentBG
+        saveBtn.setAccessibilityLabel("Save scene")
         content.addSubview(saveBtn)
 
         let across = NSBox(frame: NSRect(x: 0, y: H - 64, width: 640, height: 1))
         across.boxType = .separator
+        if highContrast {
+            across.boxType = .custom
+            across.borderWidth = 0
+            across.fillColor = ink.withAlphaComponent(0.50)
+        }
         content.addSubview(across)
 
         let bottomLine = NSBox(frame: NSRect(x: 0, y: 28, width: 640, height: 1))
         bottomLine.boxType = .separator
+        if highContrast {
+            bottomLine.boxType = .custom
+            bottomLine.borderWidth = 0
+            bottomLine.fillColor = ink.withAlphaComponent(0.50)
+        }
         content.addSubview(bottomLine)
 
         hintBar.frame = NSRect(x: 16, y: 7, width: 608, height: 16)
@@ -407,7 +713,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         let idx = ScenesPanel.iconChoices.firstIndex(of: selectedIcon) ?? 0
         CATransaction.begin()
         CATransaction.setDisableActions(!animated || calm)
-        CATransaction.setAnimationDuration(0.16)
+        CATransaction.setAnimationDuration(Tokens.time(0.16))
         CATransaction.setAnimationTimingFunction(easeOut)
         iconThumb.frame = CGRect(x: 2 + CGFloat(idx) * 29, y: 2, width: 24, height: 24)
         CATransaction.commit()
@@ -419,27 +725,91 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         }
     }
 
+    private func announce(_ text: String, priority: NSAccessibilityPriorityLevel = .high) {
+        NSAccessibility.post(
+            element: panel, notification: .announcementRequested,
+            userInfo: [.announcement: text, .priority: priority.rawValue])
+    }
+
+    func cycleFocus(reverse: Bool = false) {
+        let stops: [FocusStop] = store.scenes.isEmpty ? [.field, .park, .save] : FocusStop.allCases
+        guard let idx = stops.firstIndex(of: focusStop) else {
+            focusStop = .field
+            syncFocusRings()
+            return
+        }
+        let nextIdx = reverse ? (idx - 1 + stops.count) % stops.count : (idx + 1) % stops.count
+        focusStop = stops[nextIdx]
+        syncFocusRings()
+        switch focusStop {
+        case .field: announce("Workspace name field")
+        case .rows:
+            if store.scenes.indices.contains(pick) {
+                let s = store.scenes[pick]
+                announce(s.parked ? "\(s.name), Parked, \(s.tiles.count) windows" : s.name)
+            }
+        case .park: announce("Park workspace button")
+        case .save: announce("Save scene button")
+        }
+    }
+
+    private func syncFocusRings() {
+        let ink = v.ink
+        let ringW = Tokens.focusRing
+        parkBtn.layer?.borderWidth = focusStop == .park ? ringW : (highContrast ? 1 : 0)
+        parkBtn.layer?.borderColor =
+            focusStop == .park ? Tokens.accent.cgColor : ink.withAlphaComponent(0.50).cgColor
+        saveBtn.layer?.borderWidth = focusStop == .save ? ringW : (highContrast ? 1 : 0)
+        saveBtn.layer?.borderColor =
+            focusStop == .save ? Tokens.accent.cgColor : ink.withAlphaComponent(0.50).cgColor
+    }
+
     private func createFromField() {
         let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalName = name.isEmpty ? "Scene \(store.scenes.count + 1)" : name
         v.saveScene(named: finalName, icon: selectedIcon, store: store)
         field.stringValue = ""
         pick = 0
+        focusStop = .field
         show()
+        announce("Saved scene \(finalName)")
+    }
+
+    private func parkFromField() {
+        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = name.isEmpty ? "Parked \(store.scenes.count + 1)" : name
+        field.stringValue = ""
+        v.parkScene(named: finalName, icon: selectedIcon, store: store) { [weak self] parkedScene in
+            guard let self, let parkedScene else { return }
+            self.pick = 0
+            self.focusStop = .field
+            self.show()
+            self.announce("Parked \(parkedScene.name), \(parkedScene.tiles.count) windows")
+        }
     }
 
     func move(_ d: Int) {
         guard !store.scenes.isEmpty else { return }
         let was = pick
         pick = min(max(pick + d, 0), store.scenes.count - 1)
+        focusStop = .rows
         show()
-        if pick != was { haptic(.pass) }
+        if pick != was {
+            haptic(.pass)
+            let s = store.scenes[pick]
+            let label =
+                s.parked
+                ? "\(s.name), Parked, \(s.tiles.count) windows. Press Return to wake."
+                : "\(s.name), \(s.tiles.count) windows"
+            announce(label)
+        }
     }
 
     func show() {
         rows.subviews.forEach { $0.removeFromSuperview() }
         let list = store.scenes
         empty.isHidden = !list.isEmpty
+        syncFocusRings()
         guard !list.isEmpty else { return }
         pick = min(max(pick, 0), list.count - 1)
         let fit = max(1, Int(rows.bounds.height / rowHeight))
@@ -447,19 +817,31 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         let liveTiles = Array(v.tiles.values)
         let fps = v.currentFingerprints()
         let ink = v.ink
+        let light = Settings.shared.theme.light
+        let infoBlue =
+            (light ? Tokens.paperColours : Tokens.darkColours).first { $0.name == "Blue" }?.color ?? Tokens.accent
 
         let onAccent = NSColor(cgColor: Tokens.onAccent(v)) ?? .white
         for (i, scene) in list.enumerated().dropFirst(start).prefix(fit) {
             let on = i == pick
             let fg = on ? onAccent : ink
-            let matchedCount = matchSceneTiles(scene.tiles, to: liveTiles, fingerprints: fps).count
+            let matchedCount = scene.parked ? 0 : matchSceneTiles(scene.tiles, to: liveTiles, fingerprints: fps).count
             let stackCount = Set(scene.tiles.compactMap(\.stackGroup)).count
+            let splitCount = Set(scene.tiles.compactMap(\.splitGroup)).count
             let pinCount = scene.tiles.filter(\.pinnedLive).count
-            let metaParts = [
-                "\(matchedCount) of \(scene.tiles.count) open",
-                stackCount > 0 ? "\(stackCount) stack\(stackCount == 1 ? "" : "s")" : "",
-                pinCount > 0 ? "\(pinCount) live" : "",
-            ].filter { !$0.isEmpty }
+            let subtitleText: String
+            if scene.parked {
+                subtitleText = parkedSceneSubtitle(
+                    windowCount: scene.tiles.count, splitCount: splitCount,
+                    skippedCount: scene.skippedPrivateOrHidden)
+            } else {
+                let metaParts = [
+                    "\(matchedCount) of \(scene.tiles.count) open",
+                    stackCount > 0 ? "\(stackCount) stack\(stackCount == 1 ? "" : "s")" : "",
+                    pinCount > 0 ? "\(pinCount) live" : "",
+                ].filter { !$0.isEmpty }
+                subtitleText = metaParts.joined(separator: " \u{00B7} ")
+            }
 
             let row = SwitcherRow(
                 frame: NSRect(
@@ -469,8 +851,22 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
             row.layer!.cornerRadius = 10
             row.layer!.cornerCurve = .continuous
             row.layer!.backgroundColor = on ? Tokens.accentFill(v) : ink.withAlphaComponent(0.03).cgColor
+            if highContrast {
+                row.layer!.borderWidth = on ? Tokens.focusRing : 1
+                row.layer!.borderColor = on ? Tokens.accent.cgColor : ink.withAlphaComponent(0.45).cgColor
+            } else {
+                row.layer!.borderWidth = (on && focusStop == .rows) ? Tokens.focusRing : 0
+                row.layer!.borderColor = Tokens.accent.cgColor
+            }
             row.ink = fg
             row.picked = on
+            row.setAccessibilityElement(true)
+            row.setAccessibilityRole(.button)
+            row.setAccessibilitySelected(on)
+            row.setAccessibilityLabel(
+                scene.parked
+                    ? "\(scene.name), Parked, \(scene.tiles.count) windows. Press Return to wake."
+                    : "\(scene.name), \(subtitleText)")
             row.onClick = { [weak self] in
                 guard let self else { return }
                 withExtendedLifetime(self) {
@@ -491,41 +887,81 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
             badge.contentTintColor = on ? fg : Tokens.accent
             row.addSubview(badge)
 
+            let titleW: CGFloat = scene.parked ? 240 : 320
             let title = textLabel(scene.name, (14, .semibold, -0.1), fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary))
-            title.frame = NSRect(x: 112, y: 25, width: 320, height: 19)
+            title.frame = NSRect(x: 112, y: 25, width: titleW, height: 19)
             row.addSubview(title)
 
+            if scene.parked {
+                let measured = min(
+                    titleW,
+                    ceil(
+                        (scene.name as NSString).size(withAttributes: [.font: Tokens.font((14, .semibold, -0.1))]).width
+                    )
+                        + 6)
+                let parkedPill = textLabel(
+                    "Parked", (10, .semibold, 0), on ? onAccent : infoBlue, align: .center)
+                parkedPill.frame = NSRect(x: 112 + measured + 4, y: 26, width: 48, height: 18)
+                parkedPill.wantsLayer = true
+                parkedPill.layer!.cornerRadius = 9
+                parkedPill.layer!.cornerCurve = .continuous
+                parkedPill.layer!.backgroundColor =
+                    (on ? NSColor.white.withAlphaComponent(0.22) : infoBlue.withAlphaComponent(0.15)).cgColor
+                row.addSubview(parkedPill)
+            }
+
             let sub = textLabel(
-                metaParts.joined(separator: " \u{00B7} "), Tokens.caption,
+                subtitleText, Tokens.caption,
                 fg.withAlphaComponent(on ? 0.85 : Tokens.inkSecondary))
-            sub.frame = NSRect(x: 90, y: 8, width: 360, height: 15)
+            sub.frame = NSRect(x: 90, y: 8, width: 386, height: 15)
             row.addSubview(sub)
 
-            let updateBtn = Press(title: "Update") { [weak self] in
+            let actionTitle = scene.parked ? "Wake" : "Update"
+            let actionBtn = Press(title: actionTitle) { [weak self] in
                 guard let self else { return }
-                self.v.saveScene(named: scene.name, icon: scene.icon, id: scene.id, store: self.store)
-                self.show()
+                if scene.parked {
+                    let canvas = self.v
+                    canvas.closeModal()
+                    canvas.wakeScene(scene)
+                } else {
+                    self.v.saveScene(named: scene.name, icon: scene.icon, id: scene.id, store: self.store)
+                    self.show()
+                }
             }
-            updateBtn.frame = NSRect(x: 492, y: 15, width: 62, height: 24)
-            updateBtn.isBordered = false
-            updateBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
-            updateBtn.contentTintColor = on ? fg : ink.withAlphaComponent(Tokens.inkPrimary)
-            updateBtn.attributedTitle = NSAttributedString(
-                string: "Update",
+            actionBtn.frame = NSRect(x: 490, y: 15, width: 66, height: 24)
+            actionBtn.isBordered = false
+            actionBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+            let actionFG: NSColor =
+                scene.parked
+                ? onAccent
+                : (on ? fg : ink.withAlphaComponent(Tokens.inkPrimary))
+            actionBtn.contentTintColor = actionFG
+            actionBtn.attributedTitle = NSAttributedString(
+                string: actionTitle,
                 attributes: [
                     .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-                    .foregroundColor: on ? fg : ink.withAlphaComponent(Tokens.inkPrimary),
+                    .foregroundColor: actionFG,
                 ])
-            updateBtn.press = true
-            updateBtn.hoverInk = fg
-            updateBtn.wantsLayer = true
-            updateBtn.ground = on ? NSColor.white.withAlphaComponent(0.18) : ink.withAlphaComponent(0.08)
-            row.addSubview(updateBtn)
+            actionBtn.press = true
+            actionBtn.hoverInk = actionFG
+            actionBtn.wantsLayer = true
+            if scene.parked {
+                actionBtn.ground =
+                    on
+                    ? NSColor.white.withAlphaComponent(0.22)
+                    : (NSColor(cgColor: Tokens.accentFill(v)) ?? .selectedContentBackgroundColor)
+            } else {
+                actionBtn.ground = on ? NSColor.white.withAlphaComponent(0.18) : ink.withAlphaComponent(0.08)
+            }
+            actionBtn.setAccessibilityLabel("\(actionTitle) \(scene.name)")
+            row.addSubview(actionBtn)
 
             let delBtn = Press(title: "") { [weak self] in
                 guard let self else { return }
+                let deletedName = scene.name
                 self.v.deleteScene(id: scene.id, store: self.store)
                 self.show()
+                self.announce("Deleted \(deletedName)")
             }
             delBtn.frame = NSRect(x: 568, y: 15, width: 24, height: 24)
             delBtn.isBordered = false
@@ -534,8 +970,9 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
                 .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
             delBtn.contentTintColor = fg.withAlphaComponent(on ? 0.92 : Tokens.inkSecondary)
             delBtn.press = true
-            delBtn.hoverInk = on ? .white : .systemRed
+            delBtn.hoverInk = on ? .white : Tokens.danger(light: light)
             delBtn.wantsLayer = true
+            delBtn.setAccessibilityLabel("Delete \(scene.name)")
             row.addSubview(delBtn)
 
             rows.addSubview(row)
@@ -547,7 +984,11 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         let scene = store.scenes[pick]
         let v = self.v
         v.closeModal()
-        v.applyScene(scene)
+        if scene.parked {
+            v.wakeScene(scene)
+        } else {
+            v.applyScene(scene)
+        }
     }
 
     func control(_ c: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
@@ -555,19 +996,38 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         if sel == #selector(NSResponder.deleteToBeginningOfLine(_:)), mods.contains(.command) {
             guard field.stringValue.isEmpty else { return false }
             if store.scenes.indices.contains(pick) {
+                let deletedName = store.scenes[pick].name
                 v.deleteScene(id: store.scenes[pick].id, store: store)
                 show()
+                announce("Deleted \(deletedName)")
             }
+            return true
+        }
+        if sel == #selector(NSResponder.insertTab(_:)) {
+            cycleFocus(reverse: false)
+            return true
+        }
+        if sel == #selector(NSResponder.insertBacktab(_:)) {
+            cycleFocus(reverse: true)
             return true
         }
         switch sel {
         case #selector(NSResponder.moveUp(_:)): move(-1)
         case #selector(NSResponder.moveDown(_:)): move(1)
         case #selector(NSResponder.insertNewline(_:)):
-            if !field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            switch focusStop {
+            case .park:
+                parkFromField()
+            case .save:
                 createFromField()
-            } else {
+            case .rows:
                 withExtendedLifetime(self) { applySelected() }
+            case .field:
+                if !field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    createFromField()
+                } else {
+                    withExtendedLifetime(self) { applySelected() }
+                }
             }
         case #selector(NSResponder.cancelOperation(_:)):
             v.closeModal()
@@ -760,6 +1220,313 @@ extension CanvasView {
     func deleteScene(id: String, store: SceneStore = .shared) {
         store.delete(id: id)
         haptic(.press)
+    }
+
+    private func pendingWakeBox() -> PendingWakeBox {
+        pendingWakeBoxes = pendingWakeBoxes.filter { $0.value.owner != nil }
+        let key = ObjectIdentifier(self)
+        if let box = pendingWakeBoxes[key] { return box }
+        let box = PendingWakeBox(owner: self)
+        pendingWakeBoxes[key] = box
+        return box
+    }
+
+    var activePendingWakePlan: PendingWakePlan? {
+        let now = CACurrentMediaTime()
+        let box = pendingWakeBox()
+        if let p = box.plan, p.expiresAt < now { box.plan = nil }
+        return box.plan
+    }
+
+    func clearPendingWakePlan() {
+        pendingWakeBox().plan = nil
+    }
+
+    /// Parks eligible workspace windows (strictly skipping Private/Incognito and Concealed windows), persists their
+    /// URLs, browsers, profiles, positions, zooms, stacks, splits, and zones, and cleanly closes the parked windows.
+    /// Zero background timers or idle work remain once parked.
+    func parkScene(
+        named name: String,
+        icon: String = "sparkles",
+        id: String = UUID().uuidString,
+        store: SceneStore = .shared,
+        urlsByID: [CGWindowID: URL]? = nil,
+        closeWindows: Bool = true,
+        confirm: Bool = true,
+        completion: ((CanvasScene?) -> Void)? = nil
+    ) {
+        let (eligible, skipped) = parkableTiles(from: ordered, isConcealed: { self.isConcealed($0) })
+        guard !eligible.isEmpty else {
+            showToast("No eligible windows to park.")
+            completion?(nil)
+            return
+        }
+
+        let finalize: ([CGWindowID: URL]) -> Void = { [weak self] resolvedURLs in
+            guard let self else {
+                completion?(nil)
+                return
+            }
+            let fps = self.currentFingerprints()
+            let at = self.centres()
+            let pileIndex: [CGWindowID: Int] = self.piles.enumerated().reduce(into: [:]) { acc, entry in
+                for wid in entry.element { acc[wid] = entry.offset }
+            }
+            var splitMeta: [CGWindowID: (group: Int, side: Int, ratio: Double)] = [:]
+            for (si, sp) in self.splits.enumerated() {
+                splitMeta[sp.left] = (si, 0, Double(sp.ratio.rawValue))
+                splitMeta[sp.right] = (si, 1, Double(sp.ratio.rawValue))
+            }
+
+            let savedTiles: [SceneTile] = eligible.compactMap { t in
+                guard let fp = fps[t.id] else { return nil }
+                let pos = at[t.id] ?? t.layer.position
+                let sz = self.sizeKept(t)
+                let sm = splitMeta[t.id]
+                let resolvedURL =
+                    resolvedURLs[t.id]?.absoluteString
+                    ?? fp.domain.map { "https://\($0)" }
+                return SceneTile(
+                    fingerprint: fp,
+                    x: Double(pos.x), y: Double(pos.y),
+                    zoom: Double(self.ownZoom(t)),
+                    width: Double(sz.width), height: Double(sz.height),
+                    colour: self.tileColours[String(t.id)],
+                    customName: self.tileNames[String(t.id)],
+                    pinnedLive: self.pinnedLive.contains(t.id),
+                    stackGroup: pileIndex[t.id],
+                    url: resolvedURL,
+                    splitGroup: sm?.group,
+                    splitSide: sm?.side,
+                    splitRatio: sm?.ratio,
+                    zoneID: self.zoneID(for: t))
+            }
+            let view = self.viewToSave
+            let scene = CanvasScene(
+                id: id, name: name, icon: icon, updatedAt: Date().timeIntervalSince1970,
+                camera: SavedCamera(
+                    scale: Double(view.scale), offsetX: Double(view.offset.x), offsetY: Double(view.offset.y)),
+                tiles: savedTiles,
+                parked: true,
+                skippedPrivateOrHidden: skipped)
+
+            let commitParked = { [weak self] in
+                guard let self else { return }
+                store.upsert(scene)
+                haptic(.snap)
+                self.showToast(
+                    "Parked \"\(name)\" (\(savedTiles.count) window\(savedTiles.count == 1 ? "" : "s"))",
+                    action: "Wake"
+                ) { [weak self] in
+                    self?.wakeScene(scene)
+                }
+                log("scenes: parked one (\(savedTiles.count) tiles, \(skipped) skipped)")
+                completion?(scene)
+            }
+
+            if closeWindows {
+                let closable = eligible.filter { $0.pid != nil }
+                if !closable.isEmpty {
+                    if confirm && Settings.shared.bool(.confirmCloseMultiTab) {
+                        // Persist parked scene only after close confirmation succeeds (never if the user cancels).
+                        self.requestClose(closable, onConfirm: commitParked)
+                        return
+                    }
+                    commitParked()
+                    for (i, t) in closable.enumerated() {
+                        let delay = Tokens.stagger(i, closable.count, Tokens.staggerArrange)
+                        if delay <= 0.001 || calm {
+                            self.closeWindow(t)
+                        } else {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak t] in
+                                if let self, let t, !t.closing { self.closeWindow(t) }
+                            }
+                        }
+                    }
+                    return
+                }
+            }
+            commitParked()
+        }
+
+        if let urlsByID {
+            finalize(urlsByID)
+            return
+        }
+
+        // Gather any instant bridge URLs synchronously, then read remaining AX address fields off-main.
+        var knownURLs: [CGWindowID: URL] = [:]
+        var needAX: [(id: CGWindowID, pid: pid_t, ax: AXUIElement?)] = []
+        for t in eligible {
+            if BrowserRegistry.shared.isBridgeConnected {
+                let title = t.tabTitle ?? t.window?.title ?? ""
+                if let activeURLStr = BrowserRegistry.shared.bridgeTabs(
+                    forWindowID: t.id, title: title, bundleID: t.app?.bundleIdentifier
+                ).first(where: \.active)?.url,
+                    let u = pageLink(activeURLStr)
+                {
+                    knownURLs[t.id] = u
+                    continue
+                }
+            }
+            if let pid = t.pid {
+                needAX.append((t.id, pid, t.ax))
+            }
+        }
+        guard !needAX.isEmpty else {
+            finalize(knownURLs)
+            return
+        }
+        axQueue.async {
+            var resolved = knownURLs
+            for item in needAX {
+                if let w = axWindow(item.id, pid: item.pid, known: item.ax),
+                    let u = pageLink(axString(w, kAXDocumentAttribute))
+                        ?? pageLink(addressField(w).flatMap { axString($0, kAXValueAttribute) })
+                {
+                    resolved[item.id] = u
+                }
+            }
+            DispatchQueue.main.async {
+                finalize(resolved)
+            }
+        }
+    }
+
+    /// Wakes a Parked Workspace: reopens saved URLs in their original browsers/profiles and records expected
+    /// geometry/splits/stacks/zones so arriving windows land cleanly back in place. Zero timers when parked.
+    @discardableResult func wakeScene(
+        _ scene: CanvasScene,
+        openHandler: ((URL, String?, String?) -> Void)? = nil
+    ) -> Int {
+        guard !scene.tiles.isEmpty else {
+            showToast("No saved windows in \"\(scene.name)\".")
+            return 0
+        }
+        let now = CACurrentMediaTime()
+        pendingWakeBox().plan = PendingWakePlan(
+            sceneID: scene.id,
+            sceneName: scene.name,
+            remaining: scene.tiles,
+            createdAt: now,
+            expiresAt: now + 30.0)
+
+        var opened = 0
+        for st in scene.tiles {
+            guard let urlStr = st.url ?? st.fingerprint.domain.map({ "https://\($0)" }),
+                let url = pageLink(urlStr),
+                let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
+            else { continue }
+            let bundle = st.fingerprint.bundleID ?? preferredBrowserForURL()
+            let profile = st.fingerprint.profile
+            // Seed graveyard so even if a browser arrives via stage restore, its exact spot & metadata are ready.
+            graveyard.append(
+                (
+                    title: st.fingerprint.titleTokens.joined(separator: " "),
+                    bundleID: bundle,
+                    centre: CGPoint(x: st.x, y: st.y),
+                    zoom: CGFloat(max(0.1, min(2.0, st.zoom))),
+                    size: CGSize(width: st.width, height: st.height),
+                    customName: st.customName,
+                    colour: st.colour
+                ))
+            graveyard.removeFirst(max(0, graveyard.count - 50))
+            opened += 1
+            if let openHandler {
+                openHandler(url, bundle, profile)
+            } else if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) {
+                let cfg = NSWorkspace.OpenConfiguration()
+                cfg.activates = false
+                NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: cfg)
+            } else {
+                NSWorkspace.shared.open(url)
+            }
+        }
+
+        if opened > 0 {
+            pollFast = max(pollFast, now + 15)
+            haptic(.snap)
+            showToast("Waking \"\(scene.name)\" (\(opened) window\(opened == 1 ? "" : "s"))")
+            NSAccessibility.post(
+                element: self, notification: .announcementRequested,
+                userInfo: [
+                    .announcement: "Waking \(scene.name), \(opened) windows",
+                    .priority: NSAccessibilityPriorityLevel.high.rawValue,
+                ])
+            log("scenes: waking one (\(opened) urls)")
+        } else {
+            pendingWakeBox().plan = nil
+            showToast("No saved web addresses to wake in \"\(scene.name)\".")
+        }
+        return opened
+    }
+
+    /// Integration hook called when a newly arrived tile is adopted: places it back at its parked workspace
+    /// position, zoom, metadata, stack, and split cleanly.
+    @discardableResult func applyPendingWakeIfNeeded(for tile: Tile, urlHint: String? = nil) -> Bool {
+        let now = CACurrentMediaTime()
+        let box = pendingWakeBox()
+        guard var plan = box.plan else { return false }
+        if plan.expiresAt < now || plan.remaining.isEmpty {
+            box.plan = nil
+            return false
+        }
+        let title = tile.tabTitle ?? tile.window?.title ?? ""
+        let dom = urlHint.flatMap(normalizedDomain(from:)) ?? normalizedDomain(from: title)
+        guard
+            let idx = matchWakingTileIndex(
+                bundleID: tile.app?.bundleIdentifier, domain: dom, title: title, in: plan)
+        else { return false }
+
+        let st = plan.remaining.remove(at: idx)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        tile.layer.position = CGPoint(x: st.x, y: st.y)
+        CATransaction.commit()
+        let z = CGFloat(max(0.1, min(2.0, st.zoom)))
+        setSize(tile, size: CGSize(width: st.width, height: st.height), zoom: z, centre: CGPoint(x: st.x, y: st.y))
+        if let colour = st.colour {
+            tileColours[String(tile.id)] = colour
+            paintColour(tile)
+        }
+        if let customName = st.customName, !customName.isEmpty {
+            tileNames[String(tile.id)] = customName
+            name(tile)
+        }
+        if let stackGroup = st.stackGroup {
+            var members = plan.arrivedStackIDs[stackGroup, default: []]
+            if !members.contains(tile.id) { members.append(tile.id) }
+            plan.arrivedStackIDs[stackGroup] = members
+            if members.count >= 2 {
+                let mSet = Set(members)
+                piles.removeAll { !Set($0).isDisjoint(with: mSet) }
+                piles.append(members)
+                settlePiles(Tokens.arrange)
+            }
+        }
+        if let splitGroup = st.splitGroup {
+            var entry = plan.arrivedSplitIDs[splitGroup] ?? (left: nil, right: nil, ratio: st.splitRatio ?? 0.5)
+            if st.splitSide == 1 {
+                entry.right = tile.id
+            } else {
+                entry.left = tile.id
+            }
+            plan.arrivedSplitIDs[splitGroup] = entry
+            if let lID = entry.left, let rID = entry.right, lID != rID,
+                let lt = tiles[lID], let rt = tiles[rID],
+                split(of: lt) == nil, split(of: rt) == nil
+            {
+                let mid = CGPoint(
+                    x: (lt.layer.position.x + rt.layer.position.x) / 2,
+                    y: (lt.layer.position.y + rt.layer.position.y) / 2)
+                let ratio = SplitRatio(rawValue: CGFloat(entry.ratio)) ?? .even
+                _ = makeSplit(lt, rt, ratio, mid: mid)
+            }
+        }
+        box.plan = plan.remaining.isEmpty ? nil : plan
+        savePlaces()
+        layoutMap()
+        return true
     }
 
     func openScenes(_ store: SceneStore = .shared) {

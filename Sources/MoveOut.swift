@@ -155,7 +155,10 @@ extension CanvasView {
                             }
                             dropHome(id)
                             log("moved out: window \(id) to \(to) after \(n) looks")
-                            if front { NSRunningApplication(processIdentifier: pid).map { bringFront($0, window: ax) } }
+                            if front {
+                                self.focusSuppressor.mark(pid: pid, tileID: id, duration: 0.85)
+                                NSRunningApplication(processIdentifier: pid).map { bringFront($0, window: ax) }
+                            }
                         }
                     }
                 }

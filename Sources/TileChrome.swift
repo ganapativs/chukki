@@ -245,11 +245,12 @@ extension CanvasView {
         t.hideMark.contents = headMarks[isConcealed(t) ? "reveal" : "conceal"]
         if inSplit(t) { paintSeamEyes() }
     }
-    /// Priority state-mark icon key: audio/recording > Always-Live pin > power-saver leaf.
+    /// Priority state-mark icon key: audio/recording > Watch for Changes > Always-Live pin > power-saver leaf.
     func stateMarkKey(_ t: Tile) -> String? {
         let pinned = isPinnedLive(t)
         if t.media == .recording { return "recording" }
         if t.media == .audio { return pinned ? "audioPin" : "audio" }
+        if isWatchingPage(t.id) { return "watch" }
         if pinned { return "pin" }
         if t.paused == .shared { return "saver" }
         return nil
@@ -414,7 +415,39 @@ extension CanvasView {
         a.toValue = 1
         a.duration = Tokens.focusRingFade
         a.timingFunction = easeOut
-        ring.add(a, forKey: "in")
+        if !(bg.isHidden || chosen.contains(t.id) || hidesFocusChrome(t)) {
+            ring.add(a, forKey: "in")
+        }
+    }
+    /// Visual-only predicate: rings and custom color borders belong strictly to zoomed-out Overview, never to
+    /// focused, active, split, or near-full zoomed-in tiles. Leaves `locked` (scroll-locking physics) untouched.
+    func hidesFocusChrome(_ t: Tile) -> Bool {
+        if bg.isHidden || fills(t) || splitPair?.has(t.id) == true || inside === t { return true }
+        let view = fly?.to ?? steering?.to ?? cam
+        let tv = tileView(t)
+        let scaleMatch = abs(log(max(view.scale, 0.001) / max(tv.scale, 0.001))) < 0.08
+        let r = view.toView(t.layer.frame)
+        let dominates = r.width >= bounds.width * 0.72 || r.height >= bounds.height * 0.72
+        return scaleMatch && dominates && r.intersects(bounds)
+    }
+    func layoutOverviewRing() {
+        let s = max(cam.scale, 0.01)
+        guard let id = overviewFocusID, let t = tiles[id], !isHiddenCard(t), !bg.isHidden else {
+            overviewRing.removeFromSuperlayer()
+            return
+        }
+        if overviewRing.superlayer == nil {
+            overviewRing.actions = Chrome.ringActions
+            overviewRing.cornerCurve = .continuous
+        }
+        let w = Tokens.focusRing
+        let out = (2 + w) / s
+        overviewRing.borderColor = Tokens.accent.cgColor
+        overviewRing.borderWidth = w / s
+        overviewRing.frame = block(t).insetBy(dx: -out, dy: -out)
+        overviewRing.cornerRadius = Chrome.radius * t.zoom + out
+        overviewRing.opacity = 1
+        world.insertSublayer(overviewRing, above: t.layer)
     }
     func layoutRing(moving: Bool = false) {
         let s = max(cam.scale, 0.01)
@@ -432,8 +465,9 @@ extension CanvasView {
             if r === ring {
                 if r.shadowOpacity != 0 { r.shadowOpacity = 0 }
                 let glowOn = !solidMaterials && !highContrast && !HotSettings.shared.themeLight
+                let hideRing = bg.isHidden || focus.map { chosen.contains($0.id) || hidesFocusChrome($0) } ?? true
                 let g = Chrome.ringGlow(in: r)
-                if glowOn {
+                if glowOn && !hideRing {
                     if g.contents == nil { g.contents = Chrome.glow(for: focus.flatMap(colour) ?? Tokens.accent) }
                     g.isHidden = false
                     g.position = CGPoint(x: r.bounds.midX, y: r.bounds.midY)
@@ -446,15 +480,18 @@ extension CanvasView {
                 }
             }
         }
-        // In the window at about 100%, in focus or not: no line around it at all, its key cap keeps the colour.
-        if locked !== bare {
+        // In the window at about 100%, in focus, near-full, or split: no line around it at all; key cap keeps color.
+        let nextBare = [focus, inside, full.flatMap { tiles[$0.id] }].compactMap { $0 }.first(where: hidesFocusChrome)
+        if nextBare !== bare {
             let o = bare
-            bare = locked
+            bare = nextBare
             for u in [o, bare].compactMap({ $0 }) { paintEdge(u, Tokens.focusRingFade) }
         }
-        // not in focus either: its round corners showed blue in your screen's
-        let twice = bare != nil || bg.isHidden || focus.map { chosen.contains($0.id) } == true
-        ring.blend(hidden: twice, Tokens.focusRingFade)  // one line, not two, around a selected window
+        // Hide ring and glow on selected, full, split, or near-full active tiles.
+        let hideRing = bg.isHidden || focus.map { chosen.contains($0.id) || hidesFocusChrome($0) } ?? true
+        ring.blend(hidden: hideRing, Tokens.focusRingFade)
+        if hideRing { Chrome.ringGlow(in: ring).isHidden = true }
+        layoutOverviewRing()
         for id in chosen {
             if let m = tiles[id]?.mark, !moving || abs(m.borderWidth * s / (2 * ringWidth) - 1) > 0.1 {
                 m.fit(s, 2 * ringWidth)
@@ -536,7 +573,7 @@ extension CanvasView {
         CATransaction.setDisableActions(true)
         let e = highContrast ? max(tileEdge, 0.3) : tileEdge
         let edge =
-            bare === t
+            (bare === t || hidesFocusChrome(t))
             ? (c ?? ink).withAlphaComponent(0)
             : c.map { focus === t || t.mark != nil ? $0.withAlphaComponent(0) : $0 }
                 ?? (t.window == nil && t.expect == 0
@@ -615,8 +652,10 @@ extension CanvasView {
         }
         if toolTip != tip { toolTip = tip }
         cornerCursor(t == nil && openerOn == nil ? corner(at: p) : nil)
+        updateQuickPeek(at: p, optionHeld: e.modifierFlags.contains(.option))
     }
     override func mouseExited(with e: NSEvent) {
+        dismissQuickPeek()
         overMap(nil)
         hover(nil)
         hoverMark(nil)
@@ -701,7 +740,10 @@ extension CanvasView {
     /// Its ring: the focus ring's shape in the ink, half as strong. None on the window with the keyboard, whose
     /// ring is the accent's. In 80 ms, out 150 ms.
     func layoutHover() {
-        let t = pointed().flatMap { $0 === focus || $0 === inside || isHiddenCard($0) || bg.isHidden ? nil : $0 }
+        let t = pointed().flatMap {
+            $0 === focus || $0 === inside || isHiddenCard($0) || bg.isHidden || inSplit($0) || hidesFocusChrome($0)
+                ? nil : $0
+        }
         if t !== haloed {
             halo.leaveGhost()
             haloed = t
@@ -788,7 +830,13 @@ extension CanvasView {
         // them.
         if onBars(p) || u.0 == .bar { return }
         // In the window you work in the pointer is on the stage, and the menu is Chrome's.
-        guard var t = u.1 ?? headerTile(at: p) else { return canvasMenu(e, p) }
+        guard var t = u.1 ?? headerTile(at: p) else {
+            if let zm = zoneContextMenu(at: p) {
+                NSMenu.popUpContextMenu(zm, with: e, for: self)
+                return
+            }
+            return canvasMenu(e, p)
+        }
         guard t.id != 0 else { return }
         if isHiddenCard(t), let top = pile(t)?.first { t = top }
         endRename(commit: true)
@@ -821,6 +869,12 @@ extension CanvasView {
                 item(Copy.Strip.stack, "stack", #selector(stackPicks), keyId: "stackPicks")
             }
             item(Copy.Strip.colour, "colour", nil, colours)
+            let newZone = m.addItem(
+                withTitle: "New Zone from Selection\u{2026}", action: #selector(newZoneFromSelectionItem(_:)),
+                keyEquivalent: "")
+            newZone.image = NSImage(systemSymbolName: "rectangle.dashed", accessibilityDescription: nil)
+            newZone.target = self
+            newZone.tag = Int(t.id)
         } else {
             let halves = split(of: t) != nil
             if halves {  // Fit and Focus would both open it
@@ -844,6 +898,55 @@ extension CanvasView {
             item(pinTitle, "pinLive", #selector(pinLiveItem(_:)))
             m.items.last?.isEnabled = pinned || canPinLive(t)
             m.items.last?.state = pinned ? .on : .off
+            let tabsItem = m.addItem(withTitle: "Tabs\u{2026}", action: #selector(tabDrawerItem(_:)), keyEquivalent: "")
+            tabsItem.image = NSImage(systemSymbolName: "square.on.square", accessibilityDescription: nil)
+            tabsItem.target = self
+            tabsItem.tag = Int(t.id)
+            if let bm = switchBrowserMenu(for: t) {
+                let bi = NSMenuItem(title: bm.title, action: nil, keyEquivalent: "")
+                bi.submenu = bm
+                bi.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: bm.title)
+                m.addItem(bi)
+            }
+            if !isConcealed(t) {
+                let cutItem = m.addItem(
+                    withTitle: "Pin Live Cutout\u{2026}", action: #selector(pinCutoutItem(_:)), keyEquivalent: "")
+                cutItem.image = NSImage(systemSymbolName: "crop", accessibilityDescription: nil)
+                cutItem.target = self
+                cutItem.tag = Int(t.id)
+
+                let watchMenu = NSMenu(title: "Watch for Changes")
+                watchMenu.autoenablesItems = false
+                let curMode = pageWatchMode(for: t.id)
+                for (title, mode) in [
+                    ("Any Change", PageWatchMode.anyChange), ("Until Still", PageWatchMode.untilStill),
+                ] {
+                    let wi = watchMenu.addItem(
+                        withTitle: title, action: #selector(watchModeItem(_:)), keyEquivalent: "")
+                    wi.target = self
+                    wi.tag = Int(t.id)
+                    wi.representedObject = mode.rawValue
+                    wi.state = curMode == mode ? .on : .off
+                }
+                if curMode != nil {
+                    watchMenu.addItem(.separator())
+                    let stop = watchMenu.addItem(
+                        withTitle: "Stop Watching", action: #selector(stopWatchItem(_:)), keyEquivalent: "")
+                    stop.target = self
+                    stop.tag = Int(t.id)
+                }
+                let watchItem = NSMenuItem(title: "Watch for Changes", action: nil, keyEquivalent: "")
+                watchItem.image = NSImage(systemSymbolName: "eye", accessibilityDescription: nil)
+                watchItem.submenu = watchMenu
+                m.addItem(watchItem)
+            }
+            if splitPair != nil || split(of: t) != nil {
+                let wipeItem = m.addItem(
+                    withTitle: "Wipe Compare\u{2026}", action: #selector(wipeCompareItem(_:)), keyEquivalent: "")
+                wipeItem.image = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: nil)
+                wipeItem.target = self
+                wipeItem.tag = Int(t.id)
+            }
             m.addItem(.separator())
             // Stack With: every other tile by name (this tile's whole pile goes on top of that one's);
             // Unstack: only for a tile in a pile.
@@ -969,6 +1072,13 @@ extension CanvasView {
         m.addItem(.separator())
         item("all", #selector(allItem))
         item("goto", #selector(gotoItem))
+        if !ordered.isEmpty {
+            m.addItem(.separator())
+            let park = m.addItem(
+                withTitle: "Park Workspace\u{2026}", action: #selector(parkWorkspaceItem), keyEquivalent: "")
+            park.image = NSImage(systemSymbolName: "archivebox", accessibilityDescription: nil)
+            park.target = self
+        }
         log("menu: right-click on empty canvas")
         NSMenu.popUpContextMenu(m.withIcons, with: e, for: self)
     }
@@ -1029,6 +1139,42 @@ extension CanvasView {
     }
     @objc func unstackItem(_ i: NSMenuItem) { if let t = tiles[CGWindowID(i.tag)] { unstack(t) } }
     @objc func pinLiveItem(_ i: NSMenuItem) { if let t = tiles[CGWindowID(i.tag)] { togglePinLive(t) } }
+    @objc func tabDrawerItem(_ i: NSMenuItem) {
+        guard let t = tiles[CGWindowID(i.tag)] else { return }
+        let r = cam.toView(t.layer.frame)
+        let anchor = CGRect(x: r.maxX - 44, y: r.maxY, width: 40, height: CanvasView.header)
+        toggleTabDrawer(for: t, anchorViewRect: anchor)
+    }
+    @objc func pinCutoutItem(_ i: NSMenuItem) {
+        if let t = tiles[CGWindowID(i.tag)] { startCutoutCrop(for: t) }
+    }
+    @objc func watchModeItem(_ i: NSMenuItem) {
+        guard let t = tiles[CGWindowID(i.tag)], let raw = i.representedObject as? String,
+            let mode = PageWatchMode(rawValue: raw)
+        else { return }
+        if pageWatchMode(for: t.id) != nil { clearPageWatch(for: t.id) }
+        togglePageWatch(for: t, mode: mode)
+    }
+    @objc func stopWatchItem(_ i: NSMenuItem) { clearPageWatch(for: CGWindowID(i.tag)) }
+    @objc func wipeCompareItem(_ i: NSMenuItem) {
+        if splitPair != nil {
+            startWipeCompareFromSplit()
+        } else if let t = tiles[CGWindowID(i.tag)], let p = split(of: t), let l = tiles[p.left], let r = tiles[p.right]
+        {
+            startWipeCompare(left: l, right: r)
+        }
+    }
+    @objc func newZoneFromSelectionItem(_ i: NSMenuItem) {
+        guard let t = tiles[CGWindowID(i.tag)] else { return }
+        let members = targets(t)
+        let nextIndex = canvasZones.count + 1
+        _ = createZone(
+            named: "Zone \(nextIndex)", colorIndex: canvasZones.count % CanvasZone.paletteNames.count, around: members)
+    }
+    @objc func parkWorkspaceItem() {
+        let name = "Workspace \(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short))"
+        parkScene(named: name)
+    }
     @objc func colourItem(_ i: NSMenuItem) {
         if let t = tiles[CGWindowID(i.tag)], let n = i.representedObject as? String {
             targets(t).forEach { setColour($0, n) }

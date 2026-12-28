@@ -109,12 +109,21 @@ extension CanvasView {
         case .liveWindows:
             setLiveNow()
         case .playBar:
+            syncMediaTracking()
+            if needsMediaTracking { lookMedia(force: true) }
             layoutPlay()
         case .equalizer, .eqLook, .eqSmall, .eqColours:
+            if !Equalizer.isOn { playBar?.eq.end() }
             playBar?.restyle()
             if pickBar != nil { layoutPickBar() }
         case .batterySaver:
             settled = false
+        case .lastLayout:
+            let next = Layout(rawValue: s.string(.lastLayout)) ?? .fill
+            if lastLayout != next {
+                lastLayout = next
+                toolTips()
+            }
         case .hotKeyMods:
             toolTips()
             if coach != nil { showCoach() }
@@ -149,14 +158,18 @@ extension CanvasView {
             refresh()
         case .miniVideo:
             if s.bool(.miniVideo) { miniClosed.removeAll() }
+            syncMediaTracking()
+            if needsMediaTracking { lookMedia(force: true) }
             settled = false
             updateMini()
+        case .debugMode:
+            if !s.bool(.debugMode), fpsBox != nil { toggleMeter() }
         // Handled by AppDelegate, read directly on demand, or applied when opening windows/panels:
         case .snapGrid, .guides, .newWindowProfile, .confirmCloseMultiTab, .fullScreen, .openAtLogin, .updates,
             .haptics,
             .clickFocus, .ripple, .saverEvery, .extensionBridge, .switcherScope, .switcherTabs,
             .autoStackMedia, .autoStackDomain, .autoColorProfile,
-            .introSeen, .soundFX, .soundVolume, .autoRescueDRM, .debugMode:
+            .introSeen, .firstRunHintSeen, .soundFX, .soundVolume, .autoRescueDRM:
             break
         }
     }

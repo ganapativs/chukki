@@ -355,6 +355,58 @@ func runPlayers() {
     } else {
         row(false, "the stopped video left the bar")
     }
+    // Synthetic YouTube-watch-style fixture on the installed web app (`app`): video + scrubber above bottom 112 pt
+    // strip, channel avatar + stat row inside bottom strip. PlayBar must show video title + channel name and leave
+    // song.cover == nil.
+    if let wt = of["app"] {
+        js("app", "a.pause()")
+        js("window", "a.pause()")
+        _ = until(4) { says("app", false) && says("window", false) }
+        _ = get("show")
+        wt.song = nil
+        wt.art = nil
+        wt.artOf = nil
+        wt.soundOf = nil
+        wt.videoPart = .null
+        wt.videoAt = 0
+        wt.songName = nil
+        wt.songAt = -99
+        wt.songTitle = ""
+        wt.songHeard = Song()
+        wt.songKeys = [nil, nil, nil]
+        wt.songKeysHeard = [nil, nil, nil]
+        wt.songSlider = nil
+        wt.songBar = nil
+        Tile.lock.lock()
+        wt.video = VideoPart()
+        Tile.lock.unlock()
+        v.mediaState.cache.invalidate(for: wt.id)
+        js("app", "location='/?watch&t=Sample+Video+Title&app=Chukki+Test+Player'")
+        _ = until(4) { value("app", "document.title") == "Sample Video Title - Chukki Test Player" }
+        wt.tabTitle = "Sample Video Title - Chukki Test Player"
+        js("app", "a.play()")
+        let watchMS = until(10) {
+            card("app")?.on == true && card("app")?.title == "Sample Video Title"
+                && card("app")?.by == "Channel Name"
+        }
+        row(
+            watchMS != nil && card("app")?.by == "Channel Name" && wt.song?.cover == nil,
+            "watch fixture rejects channel row/avatar: title=\"\(card("app")?.title ?? "-")\" by=\"\(card("app")?.by ?? "-")\" coverNil=\(wt.song?.cover == nil) after \(watchMS ?? -1) ms"
+        )
+        // Navigate Video A -> Video B while playing: title updates promptly and artOf does not stay pinned to Video A.
+        js("app", "document.title='Video A - Chukki Test Player';h.textContent='Video A'")
+        wt.tabTitle = "Video A - Chukki Test Player"
+        wt.artOf = "Video A"
+        _ = until(6) { card("app")?.title == "Video A" }
+        js("app", "document.title='Video B - Chukki Test Player';h.textContent='Video B'")
+        wt.tabTitle = "Video B - Chukki Test Player"
+        v.invalidateStaleMediaForTitleChange(wt, newPage: "Video B - Chukki Test Player")
+        let navMS = until(8) { card("app")?.title == "Video B" }
+        row(
+            navMS != nil && wt.artOf != "Video A",
+            "watch fixture Video A -> Video B updates title and clears stale artOf after \(navMS ?? -1) ms")
+        js("app", "a.pause()")
+    }
     closeKeys()
 }
 

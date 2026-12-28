@@ -1449,6 +1449,7 @@ final class BrowserRegistry {
     static var externalAudibleProvider: (() -> [BrowserTab])?
     static var externalBridgeConnected: (() -> Bool)?
     static var externalTabCloser: ((BrowserTab) -> Bool)?
+    static var externalTabDiscarder: ((BrowserTab) -> Bool)?
 
     var isBridgeConnected: Bool { BrowserRegistry.externalBridgeConnected?() ?? false }
     /// bundleID: the window's app. The extension runs in Chromium browsers only, and a title is its one link to a window:
@@ -1462,6 +1463,9 @@ final class BrowserRegistry {
     }
     func closeBridgeTab(_ tab: BrowserTab) -> Bool {
         BrowserRegistry.externalTabCloser?(tab) ?? false
+    }
+    func discardBridgeTab(_ tab: BrowserTab) -> Bool {
+        BrowserRegistry.externalTabDiscarder?(tab) ?? false
     }
 
     static func parseDisabled(_ raw: String) -> Set<String> {

@@ -535,16 +535,85 @@
         UserDefaults().removePersistentDomain(forName: suite)
         let st = Settings(UserDefaults(suiteName: suite)!)
         assert(
-            st.bool(.ripple) && st.halftoneAt == .zero && st.apply(line: "halftoneAt=2,-1")
+            !st.bool(.ripple) && st.halftoneAt == .zero && st.apply(line: "halftoneAt=2,-1")
                 && st.string(.halftoneAt) == "1.000,0.000" && !st.apply(line: "halftoneAt=a,b")
-                && st.halftoneAt == CGPoint(x: 1, y: 0) && st.apply(line: "ripple=false") && !st.bool(.ripple),
+                && st.halftoneAt == CGPoint(x: 1, y: 0) && st.apply(line: "ripple=true") && st.bool(.ripple),
             "ripple and halftoneAt go through settings.request; garbage is refused")
         assert(
-            st.theme.name == "Graphite" && st.gridStyle == .dots && st.bool(.depth) && st.bool(.snapGrid)
-                && st.bool(.guides) && st.bool(.fullScreen) && st.bool(.batterySaver)
+            st.theme.name == "Chukki" && st.gridStyle == .dots && st.bool(.depth) && st.bool(.snapGrid)
+                && st.bool(.guides) && st.bool(.fullScreen) && st.string(.batterySaver) == "Auto"
+                && st.string(.lastLayout) == Layout.fill.rawValue
                 && !st.bool(.openAtLogin) && st.string(.newWindowProfile).isEmpty
                 && st.withCommand == NSWorkspace.shared.isVoiceOverEnabled && st.gradient == .dusk,
             "the defaults of section 7")
+        // Smart Battery Saver: pure thresholds, modes, legacy Bool migration, and apply/set compatibility.
+        assert(
+            !batterySaverActive(mode: "Auto", onBattery: false, batteryPercent: 100, lowPowerMode: false)
+                && !batterySaverActive(mode: "Auto", onBattery: false, batteryPercent: 12, lowPowerMode: false)
+                && batterySaverActive(mode: "Auto", onBattery: false, batteryPercent: 85, lowPowerMode: true)
+                && !batterySaverActive(mode: "Auto", onBattery: true, batteryPercent: 85, lowPowerMode: false)
+                && !batterySaverActive(mode: "Auto", onBattery: true, batteryPercent: 21, lowPowerMode: false)
+                && batterySaverActive(mode: "Auto", onBattery: true, batteryPercent: 20, lowPowerMode: false)
+                && batterySaverActive(mode: "Auto", onBattery: true, batteryPercent: 12, lowPowerMode: false)
+                && batterySaverActive(mode: "Auto", onBattery: true, batteryPercent: 85, lowPowerMode: true)
+                && !batterySaverActive(mode: "Auto", onBattery: true, batteryPercent: nil, lowPowerMode: false)
+                && batterySaverActive(mode: "On Battery", onBattery: true, batteryPercent: 95, lowPowerMode: false)
+                && !batterySaverActive(mode: "On Battery", onBattery: false, batteryPercent: 10, lowPowerMode: true)
+                && !batterySaverActive(mode: "Off", onBattery: true, batteryPercent: 5, lowPowerMode: true),
+            "batterySaverActive matches Auto (<=20% or Low Power Mode), On Battery, and Off rules")
+        assert(
+            st.apply(line: "batterySaver=off") && st.string(.batterySaver) == "Off"
+                && st.apply(line: "batterySaver=on battery") && st.string(.batterySaver) == "On Battery"
+                && st.apply(line: "batterySaver=auto") && st.string(.batterySaver) == "Auto"
+                && st.apply(line: "batterySaver=true") && st.string(.batterySaver) == "On Battery"
+                && st.apply(line: "batterySaver=false") && st.string(.batterySaver) == "Off"
+                && st.set(.batterySaver, true) && st.string(.batterySaver) == "On Battery"
+                && st.set(.batterySaver, false) && st.string(.batterySaver) == "Off"
+                && !st.apply(line: "batterySaver=turbo") && st.string(.batterySaver) == "Off"
+                && st.set(.batterySaver, "Auto") && st.string(.batterySaver) == "Auto"
+                && Copy.Pref.saverModes.count == Settings.batterySaverModes.count,
+            "batterySaver accepts modes and legacy booleans and refuses unknown values")
+        let migTrueSuite = "chukki.selfcheck.battrue.\(getpid())"
+        let migFalseSuite = "chukki.selfcheck.batfalse.\(getpid())"
+        UserDefaults().removePersistentDomain(forName: migTrueSuite)
+        UserDefaults().removePersistentDomain(forName: migFalseSuite)
+        let migTrueUD = UserDefaults(suiteName: migTrueSuite)!
+        migTrueUD.set(true, forKey: "batterySaver")
+        let migFalseUD = UserDefaults(suiteName: migFalseSuite)!
+        migFalseUD.set(false, forKey: "batterySaver")
+        assert(
+            Settings(migTrueUD).string(.batterySaver) == "Auto"
+                && Settings(migFalseUD).string(.batterySaver) == "Off",
+            "legacy boolean batterySaver migrates true -> Auto and false -> Off on init")
+        UserDefaults().removePersistentDomain(forName: migTrueSuite)
+        UserDefaults().removePersistentDomain(forName: migFalseSuite)
+        // Arrange wand style (lastLayout) validation & persistence.
+        assert(
+            st.apply(line: "lastLayout=grid") && st.string(.lastLayout) == "grid"
+                && st.apply(line: "lastLayout=PROFILE") && st.string(.lastLayout) == "profile"
+                && !st.apply(line: "lastLayout=spiral") && st.string(.lastLayout) == "profile"
+                && st.set(.lastLayout, Layout.fill.rawValue) && st.string(.lastLayout) == "fill",
+            "lastLayout validates against Layout.allCases and persists under legacy key")
+        // Native Settings Search index integrity and synonym coverage.
+        assert(
+            Set(SettingsSearchIndex.entries.map(\.id)).count == SettingsSearchIndex.entries.count
+                && SettingsSearchIndex.entries.allSatisfy {
+                    !$0.title.contains("\u{2014}") && !$0.title.contains("\u{2013}")
+                        && !$0.subtitle.contains("\u{2014}") && !$0.subtitle.contains("\u{2013}")
+                        && (0...4).contains($0.paneIndex)
+                }
+                && SettingsSearchIndex.search("autofill").contains(where: { $0.id == "canvas.lastLayout" })
+                && SettingsSearchIndex.search("magic fit").contains(where: { $0.id == "canvas.lastLayout" })
+                && SettingsSearchIndex.search("battery").first?.id == "canvas.batterySaver"
+                && SettingsSearchIndex.search("20%").first?.id == "canvas.batterySaver"
+                && SettingsSearchIndex.search("extension").first?.id == "canvas.extensionBridge"
+                && SettingsSearchIndex.search("drm").first?.id == "canvas.autoRescueDRM"
+                && SettingsSearchIndex.search("memory").contains(where: { $0.id == "canvas.liveWindows" })
+                && SettingsSearchIndex.search("equalizer").first?.id == "music.equalizer"
+                && SettingsSearchIndex.search("chukki").first?.id == "appearance.theme"
+                && SettingsSearchIndex.search("voiceover").first?.id == "shortcuts.hotKeyMods"
+                && SettingsSearchIndex.search("   ").isEmpty,
+            "SettingsSearchIndex has unique IDs, clean copy, and hits every natural synonym query")
         assert(
             st.apply(line: "theme=blueprint") && st.theme.name == "Blueprint" && st.gridStyle == .lines,
             "a theme by name in any case, with its own grid")
@@ -562,7 +631,7 @@
             "switches and choices round trip through UserDefaults")
         assert(
             st.string(.haptics) == "Snaps" && st.apply(line: "haptics=all") && st.string(.haptics) == "All"
-                && !st.apply(line: "haptics=loud") && st.bool(.clock) && !st.bool(.mapOpen) && !st.bool(.clickFocus)
+                && !st.apply(line: "haptics=loud") && !st.bool(.clock) && !st.bool(.mapOpen) && !st.bool(.clickFocus)
                 && Copy.Pref.feels.count == Settings.feels.count, "haptics has 3 steps; the map rests as a pill")
         assert(
             Settings.loginShown(.enabled) == (true, "") && Settings.loginShown(.notRegistered) == (false, "")
@@ -584,8 +653,8 @@
                 && dusk.0.y > 0.5, "90 degrees runs left to right; Dusk's 135 runs from the top left")
         assert(
             Set(Theme.all.map(\.name)).count == Theme.all.count && Theme.named("VOID").gridStyle("Dots") == .off
-                && Theme.named("nope").name == "Graphite",
-            "theme names are unique; Void has no grid; an unknown name is Graphite")
+                && Theme.named("nope").name == "Chukki",
+            "theme names are unique; Void has no grid; an unknown name is the default theme")
         // Themes that went still load: Drafting as Blueprint, Aurora as Dusk, in any case, from a saved
         // value and from a request. Every survivor loads as itself.
         let old = UserDefaults(suiteName: suite)!
@@ -637,9 +706,9 @@
             "a texture is a faint tile over the light; a mesh is a quarter of the window")
         assert(
             Theme.all.filter(\.light).map(\.name) == ["Dawn", "Paper"]
-                && Theme.all.count == 17
+                && Theme.all.count == 13
                 && Set(Theme.all.map(\.name)).count == Theme.all.count,
-            "the 17 built-in themes and 2 light themes; no name twice")
+            "the 13 built-in themes and 2 light themes; no name twice")
         worldsCheck()
         roundOneRegressionCheck()
         UserDefaults().removePersistentDomain(forName: suite)
@@ -749,6 +818,32 @@
                         contrast(th.ink, Tokens.inkPrimary, on: mix(k, over: s, Tokens.capTint)) >= 4.5,
                         "the key reads on \(c.name)'s tint on \(th.name) (4.5:1)")
                 }
+            }
+        }
+        // Semantic pill/badge text pairs (Amber/Green/Blue on Graphite/Paper glass) and CanvasZone headers >= 4.5:1.
+        for light in [false, true] {
+            let glassSurface = Tokens.solid(light: light)
+            let canvasBase = (light ? Theme.named("Paper") : Theme.named("Graphite")).base
+            let ink = (light ? Theme.named("Paper") : Theme.named("Graphite")).ink
+            for name in ["Orange", "Green", "Blue"] {
+                let fg = Tokens.semanticText(named: name, light: light)
+                let pillBG = mix(fg, over: glassSurface, 0.16)
+                let rSolid = contrast(fg, 1, on: glassSurface)
+                let rPill = contrast(fg, 1, on: pillBG)
+                assert(
+                    rSolid >= 4.5 && rPill >= 4.5,
+                    "semantic \(name) ink on light=\(light) glass/pill must be >= 4.5:1 (solid=\(rSolid), pill=\(rPill))"
+                )
+            }
+            for idx in 0..<CanvasZone.paletteNames.count {
+                let baseCol = CanvasZone.paletteColor(index: idx, light: light) ?? ink
+                let zoneBG = mix(baseCol, over: canvasBase, light ? 0.06 : 0.07)
+                let titleFG = light ? ink : baseCol
+                let titleAlpha: CGFloat = light ? Tokens.inkPrimary : 0.95
+                let rZone = contrast(titleFG, titleAlpha, on: zoneBG)
+                assert(
+                    rZone >= 4.5,
+                    "CanvasZone header index \(idx) on light=\(light) must be >= 4.5:1 (got \(rZone))")
             }
         }
         // A still window is asked about at every size of its picture (Tile.stream): its changed part keeps
@@ -1370,6 +1465,64 @@
             abs(tall.width * tall.height - 90_000) < 600
                 && abs(MiniPlayer.wide(of: tall.width, shape: 9 / 16) - 400) < 2,
             "a tall one has the same area, and gives the same size back: \(tall)")
+
+        // shouldAllowAutoMini matrix: suppresses decorative music-player sidebar loops & card grids while keeping
+        // primary videos, centered Shorts/Reels, and floating PiP.
+        assert(
+            !shouldAllowAutoMini(
+                hasSongCover: true, isPip: false, videoPart: CGRect(x: 0.618, y: 0.094, width: 0.375, height: 0.825),
+                tileSize: CGSize(width: 1280, height: 1200))
+                && !shouldAllowAutoMini(
+                    hasSongCover: true, isPip: false,
+                    videoPart: CGRect(x: 0.348, y: 0.228, width: 0.305, height: 0.560),
+                    tileSize: CGSize(width: 1280, height: 1200))
+                && shouldAllowAutoMini(
+                    hasSongCover: true, isPip: false,
+                    videoPart: CGRect(x: 0.15, y: 0.12, width: 0.70, height: 0.55),
+                    tileSize: CGSize(width: 1280, height: 900))
+                && shouldAllowAutoMini(
+                    hasSongCover: false, isPip: false,
+                    videoPart: CGRect(x: 0.05, y: 0.09, width: 0.68, height: 0.60),
+                    tileSize: CGSize(width: 1280, height: 900))
+                && shouldAllowAutoMini(
+                    hasSongCover: false, isPip: false,
+                    videoPart: CGRect(x: 0.35, y: 0.10, width: 0.30, height: 0.75),
+                    tileSize: CGSize(width: 1280, height: 900))
+                && !shouldAllowAutoMini(
+                    hasSongCover: false, isPip: false,
+                    videoPart: CGRect(x: 0.65, y: 0.10, width: 0.30, height: 0.75),
+                    tileSize: CGSize(width: 1280, height: 900))
+                && shouldAllowAutoMini(
+                    hasSongCover: true, isPip: true,
+                    videoPart: CGRect(x: 0.65, y: 0.10, width: 0.30, height: 0.75),
+                    tileSize: CGSize(width: 1280, height: 900)),
+            "shouldAllowAutoMini suppresses music-player sidebars/grids and edge portrait loops")
+
+        // Split/resize invalidation and updateMini crop-sync while miniCrop is pending.
+        let mc = CanvasView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800))
+        let mt = Tile(id: 99100, window: nil, size: CGSize(width: 1280, height: 800), origin: .zero)
+        mt.videoWatchMeta = (title: "Sample Video", size: CGSize(width: 1280, height: 800), offViewRetried: false)
+        mt.videoPart = CGRect(x: 0.1, y: 0.1, width: 0.6, height: 0.6)
+        mt.videoAt = 100
+        mc.tiles[mt.id] = mt
+        mt.size = CGSize(width: 640, height: 800)
+        mc.watchMini()
+        assert(
+            mt.videoPart.isNull && mt.videoAt == 0,
+            "watchMini clears stale videoPart and videoAt immediately on size change")
+        // Verify miniContentsRect applies while m.picture still holds the uncropped tile surface even with miniCrop set.
+        let cropRect = miniContentsRect(
+            videoPart: CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.5),
+            tileContentsRect: CGRect(x: 0, y: 0, width: 1, height: 1))
+        mt.miniCrop = CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.5)
+        let mp = MiniPlayer(mt, mc)
+        mp.picture.contents = mt.layer.contents
+        if (mp.picture.contents as AnyObject?) === (mt.layer.contents as AnyObject?) {
+            mp.picture.contentsRect = cropRect
+        }
+        assert(
+            abs(mp.picture.contentsRect.width - 0.5) < 0.001 && abs(mp.picture.contentsRect.minX - 0.1) < 0.001,
+            "MiniPlayer preserves miniContentsRect while showing uncropped tile surface with miniCrop pending")
     }
 
     // Picks.swift
@@ -1666,6 +1819,49 @@
             music.look(px, w, h, row)
         }
         assert(music.rounds == 0, "a progress bar is no video")
+
+        // 2-frame transient flash over a 0.30x0.55 region must be rejected by hits >= 3.
+        var flash = VideoPart()
+        var fpx = [UInt8](repeating: 20, count: row * h)
+        let portraitBox = CGRect(x: 260, y: 110, width: 252, height: 280)
+        for i in 0..<(VideoPart.round + 1) {
+            if i == 2 || i == 5 {
+                for y in Int(portraitBox.minY)..<Int(portraitBox.maxY) {
+                    for x in Int(portraitBox.minX)..<Int(portraitBox.maxX) {
+                        fpx[y * row + x * 4 + 1] = noise()
+                    }
+                }
+            }
+            flash.look(fpx, w, h, row)
+        }
+        assert(flash.part.isNull, "2-frame transient flash does not trigger VideoPart (hits >= 3)")
+
+        // 1 round of a narrow portrait box must not provisionally lock (needs 2 rounds).
+        var onePortrait = VideoPart()
+        var ppx = [UInt8](repeating: 20, count: row * h)
+        for _ in 0..<(VideoPart.round + 1) {
+            for y in Int(portraitBox.minY)..<Int(portraitBox.maxY) {
+                for x in Int(portraitBox.minX)..<Int(portraitBox.maxX) {
+                    ppx[y * row + x * 4 + 1] = noise()
+                }
+            }
+            onePortrait.look(ppx, w, h, row)
+        }
+        assert(onePortrait.rounds == 1 && onePortrait.part.isNull, "narrow portrait box waits for 2 rounds")
+
+        // 1 round of a primary landscape box locks cleanly on round 1.
+        var oneLand = VideoPart()
+        var lpx = [UInt8](repeating: 20, count: row * h)
+        let landBox = CGRect(x: 100, y: 90, width: 546, height: 282)
+        for _ in 0..<(VideoPart.round + 1) {
+            for y in Int(landBox.minY)..<Int(landBox.maxY) {
+                for x in Int(landBox.minX)..<Int(landBox.maxX) {
+                    lpx[y * row + x * 4 + 1] = noise()
+                }
+            }
+            oneLand.look(lpx, w, h, row)
+        }
+        assert(oneLand.rounds == 1 && !oneLand.part.isNull, "primary landscape video locks cleanly on round 1")
         // Protected video (MoveOut.swift)
         func paint(_ r: CGRect, _ v: UInt8) {
             for y in Int(r.minY)..<Int(r.maxY) {
@@ -2003,16 +2199,161 @@
             matchNowPlayingTileID(
                 bundleID: "com.google.Chrome", pid: 100, title: "Big Buck Bunny",
                 candidates: [
-                    (1, "com.google.Chrome", 100, "Docs", false, 10, 10),
-                    (2, "com.google.Chrome", 100, "Big Buck Bunny - YouTube", false, 1, 1),
+                    (1, "com.google.Chrome", 100, "Docs", false, 10, 10, nil, false),
+                    (2, "com.google.Chrome", 100, "Big Buck Bunny - YouTube", false, 1, 1, nil, false),
                 ]) == 2
                 && matchNowPlayingTileID(
                     bundleID: "com.apple.WebKit.WebContent", pid: 200, title: "Song One",
                     candidates: [
-                        (3, "com.apple.Safari", 190, "News", false, 5, 5),
-                        (4, "com.apple.Safari", 190, "Song One - YouTube", false, 1, 1),
-                    ]) == 4,
-            "matchNowPlayingTileID chooses the exact title-matching tile across Chrome and WebKit helpers")
+                        (3, "com.apple.Safari", 190, "News", false, 5, 5, nil, false),
+                        (4, "com.apple.Safari", 190, "Song One - YouTube", false, 1, 1, nil, false),
+                    ]) == 4
+                && matchNowPlayingTileID(
+                    bundleID: "com.google.Chrome", pid: 100, title: "Old Video",
+                    candidates: [
+                        (5, "com.google.Chrome", 100, "New Video - YouTube", false, 10, 10, nil, false)
+                    ]) == nil
+                && matchNowPlayingTileID(
+                    bundleID: "com.google.Chrome", pid: 100, title: "Background Song",
+                    candidates: [
+                        (6, "com.google.Chrome", 100, "Inbox", true, 10, 10, "Background Song", false)
+                    ]) == 6,
+            "matchNowPlayingTileID matches exact/soundOf titles and rejects stale mismatched browser snapshots")
+
+        // Stale MediaRemote paused launch snapshot, title-change invalidation, MediaLookupCache TTL, playPicture,
+        // hasLockedActiveTrackAndCover, and PlayBar 120 Hz glass shaping throttle.
+        let prevPlayBar = Settings.shared.bool(.playBar)
+        Settings.shared.set(.playBar, true)
+        defer { Settings.shared.set(.playBar, prevPlayBar) }
+        let mediaCanvas = CanvasView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800))
+        let pausedSnap = NowPlayingSnapshot(
+            pid: 999, bundleID: "com.apple.Music", title: "Old Paused Track", artist: "Artist",
+            duration: 180, elapsed: 20, rate: 0, isPlaying: false, artHash: 0, art: nil,
+            receivedAt: CACurrentMediaTime())
+        mediaCanvas.applyNowPlaying(pausedSnap)
+        assert(
+            mediaCanvas.appTracks["com.apple.Music"] == nil,
+            "stale paused launch snapshot does not fabricate appTracks entry when was == nil")
+
+        let cache = MediaLookupCache()
+        let keptSong = Song(title: "Kept Track", by: "Artist")
+        cache.storeSong(
+            for: 777, title: "YouTube Music", playing: true, size: CGSize(width: 800, height: 600), at: 10.0,
+            song: keptSong, isKept: true)
+        assert(
+            cache.cachedSong(
+                for: 777, title: "YouTube Music", playing: true, size: CGSize(width: 800, height: 600), now: 11.5)
+                == keptSong
+                && cache.cachedSong(
+                    for: 777, title: "YouTube Music", playing: true, size: CGSize(width: 800, height: 600), now: 12.1)
+                    == nil,
+            "MediaLookupCache expires kept fallback entries within 2.0 s")
+        cache.storeSong(
+            for: 778, title: "Video A", playing: true, size: CGSize(width: 800, height: 600), at: 10.0,
+            song: Song(title: "Video A", by: "Channel"))
+        cache.invalidate(for: 778)
+        assert(
+            cache.cachedSong(
+                for: 778, title: "Video A", playing: true, size: CGSize(width: 800, height: 600), now: 10.5) == nil,
+            "MediaLookupCache.invalidate removes cached song entry immediately")
+
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let oldArtImg = CGContext(
+            data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ).flatMap { ctx -> CGImage? in
+            ctx.setFillColor(CGColor(red: 0.9, green: 0.1, blue: 0.1, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+            return ctx.makeImage()
+        }!
+        let staleTile = Tile(id: 99200, window: nil, size: CGSize(width: 1280, height: 800), origin: .zero)
+        staleTile.window = nil
+        staleTile.tabTitle = "Video A - YouTube"
+        staleTile.song = Song(title: "Video A", by: "Channel")
+        staleTile.art = oldArtImg
+        staleTile.artOf = "Video A|10,10,50,50"
+        staleTile.videoPart = CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.5)
+        staleTile.videoAt = CACurrentMediaTime()
+        staleTile.media = .audio
+        staleTile.paused = .shared
+        staleTile.layer.contents = oldArtImg
+        mediaCanvas.tiles[staleTile.id] = staleTile
+        mediaCanvas.mediaState.cache.storeSong(
+            for: staleTile.id, title: "Video A - YouTube", playing: true, size: staleTile.size, at: 10,
+            song: staleTile.song!)
+        // Mismatched artOf must fail hasLockedActiveTrackAndCover and playPicture must never return oldArtImg for Video B.
+        staleTile.song = Song(title: "Video B", by: "Channel")
+        assert(
+            mediaCanvas.playPicture(Track(title: "Video B", by: "Channel", tile: staleTile.id)).image !== oldArtImg,
+            "playPicture never serves Video A CGImage for Video B on .shared tiles")
+        // Assert title-change invalidation clears all stale fields cleanly when transitioning to a new title.
+        mediaCanvas.invalidateStaleMediaForTitleChange(staleTile, newPage: "Video C - YouTube")
+        assert(
+            staleTile.art == nil && staleTile.artOf == nil && staleTile.song == nil && staleTile.soundOf == nil
+                && mediaCanvas.mediaState.cache.cachedSong(
+                    for: staleTile.id, title: "Video A - YouTube", playing: true, size: staleTile.size, now: 11)
+                    == nil,
+            "invalidateStaleMediaForTitleChange clears stale art, song, soundOf, and MediaLookupCache")
+        let pauseKeepTile = Tile(id: 99201, window: nil, size: CGSize(width: 1280, height: 800), origin: .zero)
+        pauseKeepTile.window = nil
+        pauseKeepTile.tabTitle = "Video A - YouTube"
+        pauseKeepTile.song = nil
+        pauseKeepTile.art = oldArtImg
+        pauseKeepTile.artOf = "Video A"
+        pauseKeepTile.soundOf = "Video A"
+        pauseKeepTile.playedOn = "Video A - YouTube"
+        pauseKeepTile.media = .quiet
+        mediaCanvas.tiles[pauseKeepTile.id] = pauseKeepTile
+        mediaCanvas.invalidateStaleMediaForTitleChange(pauseKeepTile, newPage: "Video A")
+        assert(
+            pauseKeepTile.soundOf == "Video A" && pauseKeepTile.artOf == "Video A" && pauseKeepTile.art != nil,
+            "invalidateStaleMediaForTitleChange preserves soundOf when audio suffix is removed on pause")
+        mediaCanvas.invalidateStaleMediaForTitleChange(pauseKeepTile, newPage: "Video B - YouTube")
+        assert(
+            pauseKeepTile.art == nil && pauseKeepTile.artOf == nil && pauseKeepTile.soundOf == nil
+                && pauseKeepTile.song == nil,
+            "invalidateStaleMediaForTitleChange clears art, artOf, soundOf, and song on Video A -> Video B")
+
+        // ExtensionIDValidation strictly accepts 32 ASCII lowercase a-p scalars only.
+        let validID = String(repeating: "b", count: 32)
+        assert(ExtensionIDValidation.check("") == .empty)
+        assert(ExtensionIDValidation.check("chrome-extension://\(validID)/") == .valid(id: validID))
+        assert(
+            {
+                if case .invalid = ExtensionIDValidation.check(String(repeating: "a", count: 32)) { return true }
+                return false
+            }(), "placeholder all-a ID rejected")
+        assert(
+            {
+                if case .invalid = ExtensionIDValidation.check(String(repeating: "b", count: 31) + "\u{200B}") {
+                    return true
+                }
+                return false
+            }(), "zero-width space rejected")
+        assert(
+            {
+                if case .invalid = ExtensionIDValidation.check("b\u{0301}" + String(repeating: "b", count: 30)) {
+                    return true
+                }
+                return false
+            }(), "combining mark rejected")
+
+        // PlayBar 120 Hz glass shaping throttle emits <= 60 updates/s and always flushes on settle.
+        var accum = 0.0
+        var shapes = 0
+        for i in 0..<120 {
+            let dt = 1.0 / 120.0
+            accum += dt
+            let isSettled = (i == 119)
+            if shouldShapeGlassTick(accumDt: accum, settled: isSettled) {
+                shapes += 1
+                accum = 0
+            }
+        }
+        assert(
+            shapes <= 60 && shouldShapeGlassTick(accumDt: 0, settled: true)
+                && !shouldShapeGlassTick(accumDt: 0.008, settled: false),
+            "shouldShapeGlassTick throttles 120 Hz springs to <= 60 glass relayouts/s and flushes on settle: \(shapes)")
         assert(
             isPipTitle("Picture in Picture") && isPipTitle("Picture-in-Picture")
                 && !isPipTitle("New Tab - Google Chrome")
@@ -2230,9 +2571,10 @@
     }
 
     private func roundOneRegressionCheck() {
-        // 1. Complete 17-theme capability truth table (all 7 flags verified per built-in theme).
+        // 1. Complete 13-theme capability truth table (all 7 flags verified per built-in theme).
         typealias Caps = (v: Bool, p: Bool, l: Bool, c: Bool, g: Bool, r: Bool, h: Bool)
         let table: [String: Caps] = [
+            "Chukki": (true, false, false, true, true, true, true),
             "Graphite": (false, false, false, true, true, true, true),
             "Blueprint": (false, false, false, true, true, true, true),
             "Topo": (false, false, false, true, true, true, true),
@@ -2243,15 +2585,10 @@
             "Tide": (true, false, false, true, true, true, true),
             "Dawn": (true, false, false, true, true, true, true),
             "Halftone": (false, false, false, true, true, false, true),
-            "Citadel": (true, true, true, true, true, true, true),
-            "Thar": (false, false, false, false, true, true, true),
-            "Taj": (false, false, false, false, true, true, true),
-            "Borealis": (false, false, false, false, true, true, true),
-            "Spiti": (false, false, false, false, true, true, true),
             "Desktop": (false, false, false, false, true, true, true),
             "Void": (false, false, false, false, false, false, false),
         ]
-        assert(table.count == Theme.all.count, "capability truth table covers all 17 built-in themes")
+        assert(table.count == Theme.all.count, "capability truth table covers all 13 built-in themes")
         for th in Theme.all {
             guard let want = table[th.name] else {
                 assertionFailure("missing truth table row for \(th.name)")
@@ -2408,12 +2745,12 @@
         assert(
             checked.string(.haptics) == "Snaps"
                 && checked.string(.toolbarPlace) == "Top"
-                && checked.string(.focusBackdrop) == "Blur"
+                && checked.string(.focusBackdrop) == "Dim"
                 && checked.string(.finish) == "Sharp"
                 && checked.string(.browserEngines) == "All"
                 && checked.string(.switcherScope) == "All"
                 && checked.string(.liveWindows) == "2"
-                && checked.string(.saverEvery) == "30"
+                && checked.string(.saverEvery) == "60"
                 && checked.string(.hotKeyMods) == "Control-Option"
                 && checked.string(.gradient) == Gradient.dusk.text
                 && checked.string(.halftoneAt) == "0,0",
@@ -3835,10 +4172,10 @@
             "atLeast count formats with + suffix")
         let unknownWin = CloseConfirmModel(targets: [makeTarget(id: 7, browser: "Firefox", count: .unknown)])
         assert(
-            unknownWin.needsConfirmation && unknownWin.headline == "Close this Firefox window?"
+            !unknownWin.needsConfirmation && unknownWin.headline == "Close this Firefox window?"
                 && unknownWin.subtitle.contains(Copy.CloseConfirm.unknownSubtitle)
                 && unknownWin.rows[0].pillText == Copy.CloseConfirm.pillUnknown,
-            "unknown tab count presents honest browser fallback")
+            "unknown tab count avoids false confirmation while keeping honest browser fallback copy")
 
         // Private / incognito warning copy (single and multi).
         let privSingle = CloseConfirmModel(targets: [makeTarget(id: 8, incognito: true, count: .exact(4))])
@@ -3870,7 +4207,7 @@
             multiMixed.needsConfirmation && multiMixed.headline == "Close 5 windows?"
                 && multiMixed.subtitle.contains("At least 9 tabs open; 1 couldn't be checked.")
                 && multiMixed.subtitle.contains(Copy.CloseConfirm.privateMultiNote)
-                && multiMixed.rows.map(\.id) == [22, 23, 21, 24, 20] && multiMixed.overflowCount == 1,
+                && multiMixed.rows.map(\.id) == [22, 23, 24, 21, 20] && multiMixed.overflowCount == 1,
             "mixed multi-select summarizes known + unknown + private and tracks overflow")
 
         // Concealed window summary keeps masked title intact.

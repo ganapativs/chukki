@@ -274,7 +274,7 @@ let exitWhys: Set<String> = [
     "hotKey", "smartMagnify", "reached", "openModal", "goHistory", "run", "request", "jumpItem", "fanItem",
     "unstackItem", "takeOut", "swapSplitPair", "renameFocus",
     "layoutItem", "renameItem", "makeMap", "accessibilityChildren", "startLoader", "fanOut", "testZoom", "openApp",
-    "letGo", "go", "goVideo", "fitItem", "moveOut", "shareLink", "other window", "header",
+    "letGo", "go", "goVideo", "fitItem", "moveOut", "shareLink", "other window", "header", "handoff",
 ]
 /// #function's caller name without its labels: "hotKey(_:)" is "hotKey".
 func exitWord(_ f: String) -> String { String(f.prefix { $0 != "(" }) }

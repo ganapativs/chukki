@@ -321,6 +321,7 @@ extension CanvasView {
         full = (t.id, t.want ?? t.size)
         log("focus: window \(t.id) fills the screen, its own size \(Int(t.size.width))x\(Int(t.size.height))")
         sizeLanded(t, target, immediate: true)
+        layoutRing()
     }
     /// The canvas has another size: it went to another screen, or into full screen. The view of a window in it fills that
     /// too. The browser follows at the end of a drag of the canvas's edge.
@@ -365,6 +366,7 @@ extension CanvasView {
                 if pile(t) != nil { layPiles() }
             }
         }
+        layoutRing()
     }
     /// The size to keep for the next start: not the screen's, when the window is in focus or was until a moment ago.
     func sizeKept(_ t: Tile) -> CGSize {
@@ -388,14 +390,23 @@ extension CanvasView {
         DispatchQueue.main.async(execute: go)
     }
 
-    /// A pinch that ends near 100% with one window over most of the view: it goes into that window, as a click
-    /// on its title does.
-    func catchPinch(_ c: Camera) -> Bool {
-        guard let t = tile(at: CGPoint(x: bounds.midX, y: bounds.midY)), c.scale * t.zoom >= 0.85, t.staged,
-            t.paused == nil
-        else { return false }
-        let s = c.toView(t.layer.frame).intersection(bounds)
-        guard !s.isNull, s.width * s.height >= 0.7 * bounds.width * bounds.height else { return false }
+    /// A pinch that ends near 100% with one window under the pointer (or center) filling most of the view: it
+    /// goes into that window, as a click on its title does.
+    func catchPinch(_ c: Camera, at p: CGPoint? = nil) -> Bool {
+        func tileAt(_ pt: CGPoint) -> Tile? {
+            let w = c.toWorld(pt)
+            let vis = stacked.filter { !isHiddenCard($0) }
+            return frontmost(w, vis.map(\.layer.frame)).map { vis[$0] }
+        }
+        let hit = p.flatMap(tileAt) ?? tileAt(CGPoint(x: bounds.midX, y: bounds.midY))
+        guard let t = hit, c.scale * t.zoom >= 0.85, t.staged, t.paused == nil else { return false }
+        let fullFrame = c.toView(t.layer.frame)
+        let s = fullFrame.intersection(bounds)
+        guard !s.isNull, bounds.width > 0, bounds.height > 0, fullFrame.width > 0 else { return false }
+        let areaShare = (s.width * s.height) / (bounds.width * bounds.height)
+        let heightShare = s.height / bounds.height
+        let widthVisible = s.width / fullFrame.width
+        guard areaShare >= 0.55 || (heightShare >= 0.80 && widthVisible >= 0.50) else { return false }
         log("pinch: into window \(t.id)")
         jump(to: t)
         return true
@@ -459,7 +470,7 @@ extension CanvasView {
             let d =
                 (page?.id == t.id && pageWideCrop != nil
                     ? stageBounds.at(CGPoint(x: r.midX, y: r.midY)) ?? r : stageRect(t)),
-            var p = CGEvent(source: nil)?.location, p.x >= d.minX, p.y >= d.minY
+            var p = CGEvent(source: nil)?.location, stageBounds.contains(p)
         else { return nil }
         // as pointer() does: a push can stand past the last display
         p = CGPoint(x: min(p.x, d.maxX - 1), y: min(p.y, d.maxY - 1))

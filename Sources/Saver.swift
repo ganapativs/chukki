@@ -129,7 +129,7 @@ extension CanvasView {
             DisplayGate.isQuiet(at: now), now - Tile.lastSpaceChangeAt >= 1.0, now - fingersAt >= 2.0,
             !popups.contains(where: { $0.layer == 101 }), NSEvent.pressedMouseButtons == 0,
             let (t, k, quick) = nextPeek(now),
-            quick || (now - lastMove > 3 && !(Settings.shared.bool(.batterySaver) && onBattery()))
+            quick || (now - lastMove > 3 && !isBatterySaverActive())
         else { return }
         // set before it is taken: one that fails, or has no room to step out, is tried again after 30 s, not at each look
         let pxScale = tileCaptureScale
@@ -183,7 +183,7 @@ extension CanvasView {
                         guard let self else { return }
                         if self.peeking == t.id, t.peekAt == now { self.peekEnd(t, ax) }
                         guard let img, self.tiles[t.id] === t, t.paused == .shared else { return }
-                        self.takeCover(t, img, fromStageRegion: t.part != nil)
+                        self.takeCover(t, img, fromStageRegion: false)
                         CATransaction.begin()
                         CATransaction.setDisableActions(true)
                         self.show(t, img)

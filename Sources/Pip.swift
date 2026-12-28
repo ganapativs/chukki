@@ -355,6 +355,8 @@ extension CanvasView {
     /// the canvas.
     func pipLook(_ found: [(w: SCWindow, e: AXUIElement)]) {
         if let p = pip, !found.contains(where: { $0.w.windowID == p.id }) {
+            let savedSourceID = pipSourceID
+            let savedPid = p.pid
             leavePip()
             detachPipObserver(for: p)
             p.stop()
@@ -367,6 +369,7 @@ extension CanvasView {
             settled = false
             wake()
             log("pip: window \(p.id) is gone from the canvas")
+            onPipDestroyed(sourceID: savedSourceID, pid: savedPid)
         }
         guard let f = found.max(by: { $0.w.windowID < $1.w.windowID }), !places.isEmpty else { return }
         if let p = pip, p.id == f.w.windowID {
@@ -610,14 +613,50 @@ extension CanvasView {
         }
     }
 
+    /// Pure helper computing the cursor return point after a `pipClick` completes: skips warping when the live
+    /// cursor is already off-stage, and preserves any scaled hand delta moved during the 60 ms click window.
+    static func resolvePipClickReturn(
+        back: CGPoint, clickStagePoint: CGPoint, after: CGPoint?,
+        stageBounds: Area, videoFrame: CGRect, pipFrame: CGRect, realRects: [CGRect]
+    ) -> CGPoint? {
+        guard back != .zero else { return nil }
+        guard let after else { return back }
+        if !stageBounds.isEmpty, !stageBounds.contains(after) {
+            return nil
+        }
+        guard pipFrame.width > 0, pipFrame.height > 0, videoFrame.width > 0, videoFrame.height > 0 else {
+            return back
+        }
+        let sx = videoFrame.width / pipFrame.width
+        let sy = videoFrame.height / pipFrame.height
+        let dx = (after.x - clickStagePoint.x) * sx
+        let dy = (after.y - clickStagePoint.y) * sy
+        let step = handStep(dx, dy, jumped: false)
+        var target = CGPoint(x: back.x + step.x, y: back.y + step.y)
+        if let b = realRects.first(where: { $0.contains(back) }) ?? realRects.first {
+            target.x = min(max(target.x, b.minX + 1), b.maxX - 2)
+            target.y = min(max(target.y, b.minY + 1), b.maxY - 2)
+        }
+        return target
+    }
+
     /// Hands the live macOS cursor to the real floating PiP window on the hidden display for native 120 fps
     /// hover, CSS tooltips, popups, clicks, and scrolling.
     func enterPip(at viewPoint: CGPoint, in m: MiniPlayer) {
         guard let t = pip, modal == nil, !m.held, !pipBusy, !pipInside,
+            window?.isOnActiveSpace == true, NSApp.isActive || familyFront, fly == nil,
             !NSEvent.modifierFlags.contains(.option),
             let pf = pipStageFrame ?? pipWindowFrame(t.id), pf.width > 10, pf.height > 10,
             stageBounds.contains(CGPoint(x: pf.midX, y: pf.midY))
         else { return }
+        if let w = window, let cur = CGEvent(source: nil)?.location, !stageBounds.contains(cur) {
+            let liveView = convert(w.convertPoint(fromScreen: CGPoint(x: cur.x, y: mainTop() - cur.y)), from: nil)
+            let liveLocal = m.convert(liveView, from: self)
+            let zone = MiniPlayer.classifyHit(
+                local: liveLocal, bounds: m.bounds, isPip: true, pipBarFrame: m.pipBar.frame,
+                pipBarVisible: m.pipBarShown, inset: MiniPlayer.edge, corner: MiniPlayer.cornerEdge)
+            guard zone == .videoBody else { return }
+        }
         if abs(pf.width - t.size.width) > 1 || abs(pf.height - t.size.height) > 1 {
             t.size = pf.size
         }
@@ -638,6 +677,7 @@ extension CanvasView {
         resetTransparentCursorToArrow()
         if arrow.contents == nil { refreshCursorShape() }
         warp(target)
+        focusSuppressor.mark(pid: t.pid, tileID: t.id, duration: 0.85)
         if let ax = t.ax {
             let tid = t.id
             axQueue.async {
@@ -682,9 +722,19 @@ extension CanvasView {
             }
         } else if seenAt != .zero {
             let cur = CGEvent(source: nil)?.location
-            let alreadyOffStage = cur.map { !stageBounds.contains($0) } ?? false
-            let chukkiActive = window?.isOnActiveSpace == true && (NSApp.isActive || familyFront)
-            if !alreadyOffStage || chukkiActive {
+            if let cur {
+                if let target = Self.resolveOffStageExitWarp(
+                    cursor: cur, stageBounds: stageBounds, lastWarp: lastWarp,
+                    lastWarpTo: lastWarpTo, lastWarpFrom: lastWarpFrom, now: CACurrentMediaTime())
+                {
+                    warp(target)
+                    seenAt = target
+                } else if !stageBounds.contains(cur) {
+                    seenAt = cur
+                } else {
+                    warp(seenAt)
+                }
+            } else {
                 warp(seenAt)
             }
         }
@@ -832,6 +882,11 @@ extension CanvasView {
                 }
                 let live = CGEvent(source: nil)?.location
                 let back = (live.map { !self.stageBounds.contains($0) } == true ? live : nil) ?? seenAt
+                let savedPipFrame = f ?? self.pipStageFrame ?? .zero
+                let savedVideoFrame = self.mini?.pipPictureFrame(in: self) ?? .zero
+                let savedSourceID = self.pipSourceID
+                self.focusSuppressor.mark(pid: pid, tileID: t.id, duration: 0.85)
+                self.classifyPipClickIntent(at: p, sourceID: savedSourceID)
                 func post(_ k: CGEventType) {
                     CGEvent(mouseEventSource: nil, mouseType: k, mouseCursorPosition: p, mouseButton: .left)?.post(
                         tap: .cghidEventTap)
@@ -842,11 +897,20 @@ extension CanvasView {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
                     post(.leftMouseUp)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
-                        if back != .zero {
-                            warp(back)
-                            seenAt = back
+                        if let self {
+                            let after = CGEvent(source: nil)?.location
+                            if let ret = Self.resolvePipClickReturn(
+                                back: back, clickStagePoint: p, after: after,
+                                stageBounds: self.stageBounds, videoFrame: savedVideoFrame,
+                                pipFrame: savedPipFrame, realRects: self.cachedRealScreenRects())
+                            {
+                                warp(ret)
+                                seenAt = ret
+                            } else if let after, !self.stageBounds.contains(after) {
+                                seenAt = after
+                            }
+                            self.pipBusy = false
                         }
-                        self?.pipBusy = false
                         log("pip: a click went into window \(t.id)")
                     }
                 }

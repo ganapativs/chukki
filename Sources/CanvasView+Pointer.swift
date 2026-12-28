@@ -8,7 +8,14 @@ import AppKit
 /// name, and a test row fails if it is missing.
 #if HOOKS
     var warpHook: ((CGPoint) -> Void)?
+    var cursorHook: (() -> CGPoint?)?
 #endif
+func liveCursorLocation() -> CGPoint? {
+    #if HOOKS
+        if let hook = cursorHook { return hook() }
+    #endif
+    return CGEvent(source: nil)?.location
+}
 func warp(_ p: CGPoint) {
     hand?.aim(nil)  // the next frame, or goIn, says where it is then
     lastWarpTo = p
@@ -253,6 +260,24 @@ extension CanvasView {
         }
     }
 
+    /// Pure off-stage exit warp resolver: when the live cursor is already on a real display, only warps if an
+    /// in-flight stage warp must be cancelled (returning `cursor`, never stale `seenAt`). Returns `nil` when no warp
+    /// is needed so exits never snap the pointer backwards to a stale position.
+    static func resolveOffStageExitWarp(
+        cursor: CGPoint, stageBounds: Area, lastWarp: Double, lastWarpTo: CGPoint,
+        lastWarpFrom: CGPoint?, now: Double
+    ) -> CGPoint? {
+        guard !stageBounds.isEmpty, !stageBounds.contains(cursor) else { return nil }
+        if isWarpInFlight(
+            at: cursor, lastWarp: lastWarp, lastWarpTo: lastWarpTo, now: now,
+            lastWarpFrom: lastWarpFrom, stageBounds: stageBounds),
+            stageBounds.contains(lastWarpTo)
+        {
+            return cursor
+        }
+        return nil
+    }
+
     /// The pointer comes back from the hidden display, to the spot where you see it: only your hand moves the
     /// pointer you see.
     func leaveTile(why: String = #function) {
@@ -263,7 +288,17 @@ extension CanvasView {
             // you asked to leave (a key, a gesture, the overview): moving over the window again does
             // not go in, and no 2 s look takes you back
         }
-        let to = CGEvent(source: nil).flatMap { onCanvas(t, $0.location) }
+        let cur = CGEvent(source: nil)?.location
+        if let cur, !stageBounds.isEmpty, !stageBounds.contains(cur) {
+            let cancel = Self.resolveOffStageExitWarp(
+                cursor: cur, stageBounds: stageBounds, lastWarp: lastWarp,
+                lastWarpTo: lastWarpTo, lastWarpFrom: lastWarpFrom, now: CACurrentMediaTime())
+            endInside(why: why, to: cancel ?? cur)
+            if let cancel { warp(cancel) }
+            seenAt = cur
+            return
+        }
+        let to = cur.flatMap { onCanvas(t, $0) }
         endInside(why: why, to: to)
         if let to {
             warp(to)
@@ -358,6 +393,15 @@ extension CanvasView {
     /// used before display or slot mutations shift the stage geometry under the pointer.
     func releaseInsidePreservingSeenAt(why: String) {
         guard let t = inside else { return }
+        if let cur = liveCursorLocation(), !stageBounds.isEmpty, !stageBounds.contains(cur) {
+            let cancel = Self.resolveOffStageExitWarp(
+                cursor: cur, stageBounds: stageBounds, lastWarp: lastWarp,
+                lastWarpTo: lastWarpTo, lastWarpFrom: lastWarpFrom, now: CACurrentMediaTime())
+            endInside(why: why, to: cancel ?? cur, yours: true)
+            if let cancel { warp(cancel) }
+            seenAt = cur
+            return
+        }
         let keep = currentScreenPointerForReanchor(t) ?? (seenAt != .zero ? seenAt : nil)
         endInside(why: why, to: keep, yours: true)
         if let keep {
@@ -398,6 +442,7 @@ extension CanvasView {
         exiting = true
         hold = holdStep(hold, yours ? .out : .end)
         exiting = false
+        layoutRing()
         syncPointerActive()
         cursor.isHidden = true  // Hidden with the warp, not one tick later, so no frame shows two pointers.
     }
@@ -482,6 +527,11 @@ extension CanvasView {
     static func shouldDeferLODOnGoIn(hasActiveStream: Bool, paused: Paused?, lod: LOD) -> Bool {
         hasActiveStream && paused == nil && lod.fps > 0 && lod.res > 0
     }
+    /// Broadened `goIn` deferral used on Space-return and suspended tiles: defers full-canvas `updateLOD(force: true)`
+    /// to the next main turn for any unpaused tile while waking only the target tile right after `warp(target)`.
+    static func shouldDeferSuspendedLODOnGoIn(paused: Paused?) -> Bool {
+        paused == nil
+    }
 
     // The pointer goes into the tile: the real pointer jumps to the same point of the real window on the stage.
     // u, v = where in the tile, 0...1 from its top-left. From then on every move, click, scroll and key is
@@ -501,6 +551,7 @@ extension CanvasView {
             }
         }
         goInSoon = nil
+        clearOverviewFocus()
         coachStep("coachClicked")  // Toast.swift
         // At any zoom a click is a click in the page, and the view stays. The title, a key, the map and the
         // focus mark fly. In the last 5% of a flight (fly.near) it is a click too: the flight lands, and
@@ -526,7 +577,9 @@ extension CanvasView {
         hold = holdStep(hold, .enter(t))
         syncPointerActive()
         Backgrounds.stopParallaxSpring()
-        let deferLOD = Self.shouldDeferLODOnGoIn(hasActiveStream: t.hasActiveStream, paused: t.paused, lod: t.lod)
+        let deferLOD =
+            Self.shouldDeferLODOnGoIn(hasActiveStream: t.hasActiveStream, paused: t.paused, lod: t.lod)
+            || Self.shouldDeferSuspendedLODOnGoIn(paused: t.paused)
         focusOn(t, deferLOD: deferLOD)
         let liveRect = place(t) ?? r
         let target = spot(t, u, v, in: liveRect)
@@ -535,9 +588,12 @@ extension CanvasView {
         cursor.isHidden = false  // before the jump: no frame without a pointer
         resetTransparentCursorToArrow()
         warp(target)
+        if deferLOD, t.lod.fps == 0, !Tile.held, !t.rests {
+            t.setLOD(LOD(res: 1.0, fps: effectiveMaxHz), priority: true)
+        }
         hand?.aim(handMap(t, liveRect))
         inAt = CACurrentMediaTime()
-        if let q = onCanvas(t, target) { seenAt = q }
+        if let q = onCanvas(t, target, seen: false) { seenAt = q }
         logBar(
             "in: window \(t.id) at \(Int(target.x - liveRect.minX)),\(Int(target.y - liveRect.minY)) zoom \(Int(cam.scale * 100))% click=\(click)",
             stageIDs)
@@ -703,11 +759,20 @@ extension CanvasView {
         if grab?.id == t.id, ["edge", "bar", "own window", "other window"].contains(why), handHolds() { return }
         let f = screenRect(t)
         topWindowCache = (0, .zero, -99)
+        if !stageBounds.isEmpty, !stageBounds.contains(p) {
+            let cancel = Self.resolveOffStageExitWarp(
+                cursor: p, stageBounds: stageBounds, lastWarp: lastWarp,
+                lastWarpTo: lastWarpTo, lastWarpFrom: lastWarpFrom, now: CACurrentMediaTime())
+            endInside(why: why, to: cancel ?? p, yours: true)
+            if let cancel { warp(cancel) }
+            seenAt = p
+            return
+        }
         guard var to = onCanvas(t, p) else { return endInside(why: why, yours: true) }
         // For 1.5 ms after an added move, Hand.seen is the last frame's place, still inside for a fast
         // hand: the pointer landed in the window and went in again. p is past the edge.
         if why == "edge", inPage(to, of: f, shown(t)), let q = onCanvas(t, p, seen: false) { to = q }
-        to = outward(to, of: f)
+        if why == "edge" { to = outward(to, of: f) }
         endInside(why: why, to: to, yours: true)
         warp(to)
         seenAt = to
@@ -792,10 +857,11 @@ extension CanvasView {
     func clampPointerOffStage(
         _ p: CGPoint, delta: CGPoint = .zero, jumped: Bool = false, warpAt: Double? = nil
     ) {
-        let realRects = NSScreen.screens.filter { !isChukkiStage($0.displayID) }.map { flipY($0.frame) }
+        let realRects = cachedRealScreenRects()
         let wAt = warpAt ?? lastWarp
+        let recoveryWindow = (jumped && !stageBounds.contains(lastWarpTo)) ? 0.25 : 0.05
         let to: CGPoint
-        if jumped, wAt > 0, CACurrentMediaTime() - wAt < 0.05, seenAt != .zero,
+        if jumped, wAt > 0, CACurrentMediaTime() - wAt < recoveryWindow, seenAt != .zero,
             let b = realRects.first(where: { $0.contains(seenAt) && !stageBounds.contains(seenAt) })
         {
             let d = handStep(delta.x, delta.y, jumped: true)
@@ -1023,7 +1089,7 @@ extension CanvasView {
             solid(false)
         }
         let pages = (Array(tiles.values) + loaders).map { c.toView($0.layer.frame) }
-        if let b = playBar, b.small != playSmall { b.place() }
+        if !outOfSight, let b = playBar, b.small != playSmall { b.place() }
         let isTopBar = Settings.shared.string(.toolbarPlace) != "Left"
         if zenMode {
             layoutZen()
@@ -1224,10 +1290,19 @@ extension CanvasView {
         if let i = inside, let d = room, !d.contains(p), stageBounds.contains(p) {
             // a drag from another app sends no move that ends the jump
             if warpInFlight, type != .leftMouseDragged || t0 - inAt < 0.3 { return }
-            p = CGPoint(x: min(max(p.x, d.minX + 1), d.maxX - 2), y: min(max(p.y, d.minY + 1), d.maxY - 2))
-            warp(p)
-            lastWarp = 0  // not a jump: the next crossing, in a drag too, comes back at once
-            hand?.aim(place(i).map { handMap(i, $0) })
+            // On a 2-place stage, let a fast rightward/leftward flick past the tile's visible edge exit cleanly
+            // instead of clamping and warping backwards to the inter-place seam.
+            let allowFlickExit: Bool = {
+                guard !onMenu, NSEvent.pressedMouseButtons == 0, !held(i), let pr = place(i) else { return false }
+                let drawnAt = drawn(p, i, pr)
+                return pastEdge(i, p, pr, drawnAt) && onView(drawnAt)
+            }()
+            if !allowFlickExit {
+                p = CGPoint(x: min(max(p.x, d.minX + 1), d.maxX - 2), y: min(max(p.y, d.minY + 1), d.maxY - 2))
+                warp(p)
+                lastWarp = 0  // not a jump: the next crossing, in a drag too, comes back at once
+                hand?.aim(place(i).map { handMap(i, $0) })
+            }
         } else if let d = room, p.x >= d.minX, p.y >= d.minY {
             p = CGPoint(x: min(p.x, d.maxX - 1), y: min(p.y, d.maxY - 1))
         }  // past its outer edges lies no display: a hand that pushes there is at the edge
@@ -1273,7 +1348,7 @@ extension CanvasView {
                     return
                 }
                 if !stageBounds.contains(p) {
-                    let realRects = NSScreen.screens.filter { !isChukkiStage($0.displayID) }.map { flipY($0.frame) }
+                    let realRects = cachedRealScreenRects()
                     if Self.isDisplayCornerSlip(at: p, seenAt: seenAt, stageBounds: stageBounds, realRects: realRects) {
                         let keep = seenAt
                         endInside(why: "edge", to: keep, yours: true)
@@ -1281,6 +1356,12 @@ extension CanvasView {
                         seenAt = keep
                         return
                     }
+                } else if seenAt != .zero, !stageBounds.contains(seenAt) {
+                    let keep = seenAt
+                    endInside(why: "off the stage", to: keep)
+                    warp(keep)
+                    seenAt = keep
+                    return
                 }
                 endInside(why: "off the stage")
             }  // its didSet is not run on every move over the canvas
@@ -1332,6 +1413,7 @@ extension CanvasView {
                     if pt.x >= 96 || pt.y >= 72 { cancelToolbarDefer() }
                 }
             } else if type == .flagsChanged {
+                updateQuickPeek(at: viewPoint(p), optionHeld: modifiers.contains(.option))
                 let cmdCtrl = !modifiers.intersection([.command, .control]).isEmpty
                 if !cmdCtrl {
                     keysSent = false
@@ -2097,6 +2179,7 @@ func strayPanels(
             let name = w[kCGWindowOwnerName as String] as? String
         else { return nil }
         let auth = isSystemAuthOwner(name: name, bundleID: a.bundleID)
+        if isOffscreenTestBundle(a.bundleID) { return nil }
         if auth {
             guard (0...2000).contains(l) else { return nil }
         } else {

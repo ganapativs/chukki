@@ -14,7 +14,7 @@ enum TabCountResult: Equatable {
         switch self {
         case .exact(let n): n >= CloseConfirmModel.minTabsToConfirm
         case .atLeast(let n): n >= CloseConfirmModel.minTabsToConfirm
-        case .unknown: true
+        case .unknown: false
         }
     }
 
@@ -26,13 +26,12 @@ enum TabCountResult: Equatable {
         }
     }
 
-    /// Descending row-sort priority: multi-tab counts highest, then unknown (which also triggers confirmation), then
-    /// single-tab windows.
+    /// Descending row-sort priority: confirmed multi-tab counts highest, then single-tab windows, then unknown.
     var sortWeight: Int {
         switch self {
         case .atLeast(let n): n * 2 + 1
         case .exact(let n): n * 2
-        case .unknown: 3
+        case .unknown: 1
         }
     }
 }
@@ -361,11 +360,13 @@ final class CloseConfirmController: NSObject {
     private let focusRing = CALayer()
     private var cancelHovered = false
     private var currentTheme: Theme
+    private let onConfirm: (() -> Void)?
 
-    init(canvas: CanvasView, model: CloseConfirmModel, targets: [Tile]) {
+    init(canvas: CanvasView, model: CloseConfirmModel, targets: [Tile], onConfirm: (() -> Void)? = nil) {
         self.canvas = canvas
         self.model = model
         self.targets = targets
+        self.onConfirm = onConfirm
         let th = Settings.shared.theme
         self.currentTheme = th
 
@@ -729,6 +730,9 @@ final class CloseConfirmController: NSObject {
         }
         focusRing.frame = targetFrame
         focusRing.cornerRadius = radius
+        cancelButton.setAccessibilityFocused(focused == .cancel)
+        confirmButton.setAccessibilityFocused(focused == .confirm)
+        checkbox.setAccessibilityFocused(focused == .dontAsk)
     }
 
     func moveFocus(_ delta: Int) {
@@ -776,6 +780,14 @@ final class CloseConfirmController: NSObject {
                 return true
             }
             return false
+        case kVK_LeftArrow,
+            kVK_UpArrow where mods.isEmpty:
+            moveFocus(-1)
+            return true
+        case kVK_RightArrow,
+            kVK_DownArrow where mods.isEmpty:
+            moveFocus(1)
+            return true
         case kVK_Space where mods.isEmpty:
             switch focused {
             case .cancel: cancel()
@@ -801,6 +813,7 @@ final class CloseConfirmController: NSObject {
         let alive = targets.filter { canvas.tiles[$0.id] === $0 && !$0.closing }
         log("close: confirmation accepted (\(alive.count) window(s), dontAskAgain=\(dontAskAgain))")
         canvas.closeModal(animated: true)
+        onConfirm?()
         if !alive.isEmpty {
             canvas.closeAll(alive)
         }
@@ -893,7 +906,7 @@ extension CanvasView {
     /// - Tier 0 (0 ms sync): setting OFF or all targets are standalone web apps -> closeAll immediately.
     /// - Tier 1 (< 0.5 ms sync): `#if HOOKS` provider or connected ExtensionBridge (unambiguous titles).
     /// - Tier 2 (3-20 ms off-main, 120 ms hard cap): parallel AX tab-strip count on `closeProbeQueue`.
-    func requestClose(_ ts: [Tile], onImmediateClose: (() -> Void)? = nil) {
+    func requestClose(_ ts: [Tile], onImmediateClose: (() -> Void)? = nil, onConfirm: (() -> Void)? = nil) {
         var seen = Set<CGWindowID>()
         let targets = ts.filter {
             $0.window != nil && !$0.closing && tiles[$0.id] === $0 && seen.insert($0.id).inserted
@@ -915,6 +928,7 @@ extension CanvasView {
         if !confirmEnabled || targets.allSatisfy(\.isWeb) {
             cancelOverlappingProbes()
             onImmediateClose?()
+            onConfirm?()
             closeAll(targets)
             return
         }
@@ -959,7 +973,8 @@ extension CanvasView {
 
         if toProbe.isEmpty {
             cancelOverlappingProbes()
-            finishCloseProbe(targets: targets, results: resolved, onImmediateClose: onImmediateClose)
+            finishCloseProbe(
+                targets: targets, results: resolved, onImmediateClose: onImmediateClose, onConfirm: onConfirm)
             return
         }
 
@@ -991,7 +1006,8 @@ extension CanvasView {
                 return t
             }
             guard !alive.isEmpty else { return }
-            self.finishCloseProbe(targets: alive, results: finalResults, onImmediateClose: onImmediateClose)
+            self.finishCloseProbe(
+                targets: alive, results: finalResults, onImmediateClose: onImmediateClose, onConfirm: onConfirm)
         }
 
         let work = DispatchWorkItem { completeOnMain() }
@@ -1036,7 +1052,8 @@ extension CanvasView {
     }
 
     private func finishCloseProbe(
-        targets: [Tile], results: [CGWindowID: TabCountResult], onImmediateClose: (() -> Void)?
+        targets: [Tile], results: [CGWindowID: TabCountResult], onImmediateClose: (() -> Void)?,
+        onConfirm: (() -> Void)? = nil
     ) {
         let confirmEnabled = Settings.shared.bool(.confirmCloseMultiTab)
         let summaries = targets.map { t -> CloseTargetSummary in
@@ -1067,15 +1084,16 @@ extension CanvasView {
         let model = CloseConfirmModel(targets: summaries, confirmEnabled: confirmEnabled)
         guard model.needsConfirmation else {
             onImmediateClose?()
+            onConfirm?()
             closeAll(targets)
             return
         }
-        openCloseConfirm(model, targets: targets)
+        openCloseConfirm(model, targets: targets, onConfirm: onConfirm)
     }
 
-    func openCloseConfirm(_ model: CloseConfirmModel, targets: [Tile]) {
+    func openCloseConfirm(_ model: CloseConfirmModel, targets: [Tile], onConfirm: (() -> Void)? = nil) {
         cancelCloseProbes()
-        let controller = CloseConfirmController(canvas: self, model: model, targets: targets)
+        let controller = CloseConfirmController(canvas: self, model: model, targets: targets, onConfirm: onConfirm)
         openModal(.closeConfirm, controller.panel)
         closeConfirm = controller
         haptic(.press)

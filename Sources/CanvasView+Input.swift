@@ -5,8 +5,8 @@ import Carbon.HIToolbox
 extension CanvasView {
     /// The keys that work from anywhere in the workbench, also while the keyboard is in a tile (Chrome and
     /// macOS use none): 1 = option-tab, 11...19 = control-option-1...9, 21...24 = control-option-arrow, 50 and
-    /// 51 = control-option-[ and ], 52 = -J (switcher), 53 = -/ (shortcut sheet), 56 = -V (the playing video),
-    /// 55 = Command-Q while it would quit a tile's app (quitHeld): Chukki quits instead, 54 =
+    /// 51 = control-option-[ and ], 52 = -K (switcher), 43 = -J (scenes), 53 = -/ (shortcut sheet), 56 = -V (the
+    /// playing video), 55 = Command-Q while it would quit a tile's app (quitHeld): Chukki quits instead, 54 =
     /// control-option-backtick (the window you worked in last, and back).
     func hotKey(_ id: Int) {
         clearSwipeFreeze()
@@ -68,6 +68,12 @@ extension CanvasView {
         }
         if id == 41 { return focusSplitPair() }
         if id == 42 { return swapSplitPair() }
+        if id == 44 { return toggleFilterLensBar() }
+        if id == 45 {
+            _ = toggleLinkedScroll()
+            return
+        }
+        if id == 46 { return reloadBothSplitPanes() }
         if id == 1 { return goPointed() }
         if id == 57 {
             if let t = pointed() ?? focus ?? ordered.max(by: { $0.used < $1.used }) {
@@ -224,6 +230,7 @@ extension CanvasView {
             return
         }
         let starts = e.phase == .began || e.phase == .mayBegin || (scrollWaits && e.phase == .changed)
+        if isTabDrawerOpen, starts || (e.phase.isEmpty && e.momentumPhase.isEmpty) { closeTabDrawer() }
         if let pop = newWindowPopover {
             let p = convert(e.locationInWindow, from: nil)
             if !pop.frame.contains(p), starts || (e.phase.isEmpty && e.momentumPhase.isEmpty) {
@@ -241,6 +248,9 @@ extension CanvasView {
             guard screenRect(a).contains(p) else { return }
             if backIn(a, p, edge: true) {
                 pageScroll(e, first: starts)
+                if splitPair != nil, linkedScrollEnabled {
+                    _ = forwardLinkedScroll(deltaY: e.scrollingDeltaY, from: a)
+                }
             } else {
                 log("scroll: over window \(a.id), which is still yours, but the pointer cannot go in now: no pan")
             }
@@ -320,6 +330,7 @@ extension CanvasView {
             return
         }
         if e.phase == .began {
+            if isTabDrawerOpen { closeTabDrawer() }
             held = true
             rawL = nil
         }
@@ -329,6 +340,7 @@ extension CanvasView {
         if e.phase == .ended || e.phase == .cancelled { pinchEnded(p) }
     }
     override func mouseDown(with e: NSEvent) {
+        clearOverviewFocus()
         // a click from the real mouse, not from the test
         if e.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) != Int64(getpid()) { realClicks += 1 }
         // a press catches a coast where it is. A flight goes on: a click on a window bends it with its
@@ -361,6 +373,16 @@ extension CanvasView {
             return endRename(commit: true)
             // the toolbar's padding, the toast's text, the coach line: the press is theirs (mouseUp and
             // mouseDragged then do nothing)
+        }
+        if dismissTabDrawerIfClickOutside(convert(downAt, from: nil)) {
+            onBar = true
+            dragTile = nil
+            return
+        }
+        if handleZoneMouseDown(at: convert(downAt, from: nil)) {
+            onBar = true
+            dragTile = nil
+            return
         }
         if let w = mapPoint(e) {
             onMap = true
@@ -453,6 +475,7 @@ extension CanvasView {
             positioning: nil, at: CGPoint(x: v.minX + max(t.moreMark.frame.minX, 8), y: v.maxY + 2), in: self)
     }
     override func mouseDragged(with e: NSEvent) {
+        if handleZoneMouseDragged(at: convert(e.locationInWindow, from: nil)) { return }
         if pressOver || openerDown != nil { return }
         if splitPair != nil { return }  // no window and no view moves in an open split
         let p = e.locationInWindow
@@ -579,6 +602,7 @@ extension CanvasView {
         updateLOD()  // a mouse-up still in the queue ends nothing more: not a click on the tile, nor on its close mark
     }
     override func mouseUp(with e: NSEvent) {
+        if handleZoneMouseUp(at: convert(e.locationInWindow, from: nil)) { return }
         if let ph = markDown {
             markDown = nil
             pressMark(ph, false)
@@ -660,11 +684,13 @@ extension CanvasView {
                 if onBadge(t, p) {
                     fanOut(t)
                 } else {
+                    if handleDimmedTileClick(t) { return }
                     headerClicked = t
                     if !clickFocus(t) { jump(to: t) }
                 }  // the pile's badge; else the name: go there (a second click renames)
             }
         } else if let t = dragTile {
+            if handleDimmedTileClick(t) { return }
             let r = cam.toView(t.layer.frame)
             if t.paused != nil {
                 wakeUp(t)
@@ -691,6 +717,132 @@ extension CanvasView {
         hover(at: p)
         goPointed()
     }
+    /// Pure non-interference gate for plain Overview keyboard navigation (`Arrow`, `Tab`/`Shift-Tab`, `Return`,
+    /// `Space`, `Escape`). Returns false whenever Chukki is not active, pointer is inside a browser/PiP, a modal,
+    /// popover, rename, fan, or split is active, or a text field editor owns focus.
+    static func canHandleCanvasKey(
+        inside: Bool, pipInside: Bool, modalOpen: Bool, popoverOpen: Bool,
+        renaming: Bool, fanOpen: Bool, splitOpen: Bool,
+        cutoutCrop: Bool = false, wipeActive: Bool = false,
+        tabDrawerOpen: Bool = false, filterLensOpen: Bool = false,
+        firstResponderIsText: Bool, appActive: Bool, hasShortcutMods: Bool
+    ) -> Bool {
+        appActive && !inside && !pipInside && !modalOpen && !popoverOpen
+            && !renaming && !fanOpen && !splitOpen && !cutoutCrop && !wipeActive
+            && !tabDrawerOpen && !filterLensOpen
+            && !firstResponderIsText && !hasShortcutMods
+    }
+
+    func canPasteLinksNow() -> Bool {
+        Self.canHandleCanvasKey(
+            inside: inside != nil, pipInside: pipInside, modalOpen: modal != nil,
+            popoverOpen: newWindowPopover != nil, renaming: renaming != nil,
+            fanOpen: fan != nil, splitOpen: splitPair != nil,
+            cutoutCrop: isCutoutCropActive, wipeActive: wipeCompareOverlay != nil,
+            tabDrawerOpen: isTabDrawerOpen, filterLensOpen: filterLensBar != nil,
+            firstResponderIsText: window?.firstResponder is NSText,
+            appActive: NSApp.isActive, hasShortcutMods: false)
+    }
+
+    @objc func paste(_ sender: Any?) {
+        guard canPasteLinksNow() else { return }
+        _ = pasteLinksFromClipboard()
+    }
+
+    func clearOverviewFocus() {
+        guard overviewFocusID != nil else { return }
+        overviewFocusID = nil
+        layoutOverviewRing()
+    }
+
+    /// Handles plain Overview keyboard navigation under `canHandleCanvasKey`. Returns true if consumed.
+    func handleOverviewKey(code: Int, mods: NSEvent.ModifierFlags) -> Bool {
+        let nonShift = mods.intersection([.command, .option, .control])
+        let allowed = Self.canHandleCanvasKey(
+            inside: inside != nil, pipInside: pipInside, modalOpen: modal != nil,
+            popoverOpen: newWindowPopover != nil, renaming: renaming != nil,
+            fanOpen: fan != nil, splitOpen: splitPair != nil,
+            cutoutCrop: isCutoutCropActive, wipeActive: wipeCompareOverlay != nil,
+            tabDrawerOpen: isTabDrawerOpen, filterLensOpen: filterLensBar != nil,
+            firstResponderIsText: window?.firstResponder is NSText,
+            appActive: NSApp.isActive, hasShortcutMods: !nonShift.isEmpty)
+        guard allowed else { return false }
+        let visible = ordered.filter { !isHiddenCard($0) }
+        guard !visible.isEmpty else { return false }
+        switch code {
+        case kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow:
+            let dir: (CGFloat, CGFloat) =
+                switch code {
+                case kVK_LeftArrow: (-1, 0)
+                case kVK_RightArrow: (1, 0)
+                case kVK_UpArrow: (0, 1)
+                default: (0, -1)
+                }
+            let current = overviewFocusID.flatMap { tiles[$0] } ?? focus ?? visible[0]
+            let fromPt = CGPoint(x: current.layer.frame.midX, y: current.layer.frame.midY)
+            let next =
+                neighbour(of: fromPt, CGPoint(x: dir.0, y: dir.1), visible.filter { $0 !== current }) ?? current
+            overviewFocusID = next.id
+            layoutOverviewRing()
+            NSAccessibility.post(
+                element: self, notification: .announcementRequested,
+                userInfo: [
+                    .announcement: next.label.string as? String ?? "Window",
+                    .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+                ])
+            return true
+        case kVK_Tab:
+            let step = mods.contains(.shift) ? -1 : 1
+            if let id = overviewFocusID, let idx = visible.firstIndex(where: { $0.id == id }) {
+                let nextIdx = idx + step
+                if !visible.indices.contains(nextIdx) {
+                    clearOverviewFocus()
+                    return false  // hand off cleanly to toolbar / mapFit / playBar / hint pill
+                }
+                overviewFocusID = visible[nextIdx].id
+            } else {
+                overviewFocusID = (step > 0 ? visible.first : visible.last)?.id
+            }
+            layoutOverviewRing()
+            if let id = overviewFocusID, let t = tiles[id] {
+                NSAccessibility.post(
+                    element: self, notification: .announcementRequested,
+                    userInfo: [
+                        .announcement: t.label.string as? String ?? "Window",
+                        .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+                    ])
+            }
+            return true
+        case kVK_Return, kVK_ANSI_KeypadEnter, kVK_Space:
+            guard let id = overviewFocusID, let t = tiles[id] else { return false }
+            clearOverviewFocus()
+            if mods.contains(.shift), code != kVK_Space {
+                enterFull(t)
+            } else {
+                jump(to: t)
+            }
+            return true
+        case kVK_Escape:
+            if overviewFocusID != nil {
+                clearOverviewFocus()
+                NSAccessibility.post(
+                    element: self, notification: .announcementRequested,
+                    userInfo: [
+                        .announcement: "Selection cleared",
+                        .priority: NSAccessibilityPriorityLevel.low.rawValue,
+                    ])
+                return true
+            }
+            if inside == nil, let t = focus, (fly?.to ?? cam).near(tileView(t)) {
+                overview()
+                return true
+            }
+            return false
+        default:
+            return false
+        }
+    }
+
     override func keyDown(with e: NSEvent) {
         Tile.noteDirectInput(scroll: false)
         clearSwipeFreeze()
@@ -698,19 +850,33 @@ extension CanvasView {
             if Int(e.keyCode) == kVK_Escape { closeNewWindowPopover(animated: true) }
             return
         }
+        if isCutoutCropActive, Int(e.keyCode) == kVK_Escape {
+            cancelCutoutCrop()
+            return
+        }
+        if handleWipeCompareKey(e) { return }
         if let m = modal {
             if m.kind == .closeConfirm, closeConfirm?.handleKeyDown(e) == true { return }
+            if m.kind == .sheet, scrollShortcutSheet(keyCode: Int(e.keyCode)) { return }
             if Int(e.keyCode) == kVK_Escape {
                 closeModal()
                 log("modal: closed with Escape")
             }
             return
         }  // the shortcut sheet or the first-run card has the keyboard
+        if handleFilterLensKey(e) { return }
         if Int(e.keyCode) == kVK_ANSI_K,
             e.modifierFlags.intersection([.command, .option, .control, .shift]) == .command
         {
             return openSwitcher()
         }  // the usual search key. In a page it is the page's own (Slack, Notion): there Control-Option-K
+        if Int(e.keyCode) == kVK_ANSI_V,
+            e.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+            canPasteLinksNow(),
+            pasteLinksFromClipboard()
+        {
+            return
+        }
         // the selection (Picks.swift): Escape ends it, Command-Delete closes it, as Finder's keys
         if !chosen.isEmpty, fan == nil {
             if Int(e.keyCode) == kVK_Escape { return choose([]) }
@@ -725,6 +891,7 @@ extension CanvasView {
             clearLaunchClickTarget()
             return
         }
+        if handleOverviewKey(code: Int(e.keyCode), mods: e.modifierFlags) { return }
         // no plain letters as commands: a dictation tool types into the front app (the menus carry the
         // keys)
         if holdKey(e) { return }
@@ -787,7 +954,7 @@ extension CanvasView {
             return showToast(Copy.Toast.chromeDidntStart)
         }
         askAllBrowserProfiles()
-        let savedID = UserDefaults.standard.string(forKey: NewWindowPopoverView.lastBrowserKey) ?? chromeID
+        let savedID = NewWindowPopoverView.lastBrowserBundleID ?? chromeID
         let initialBrowser =
             browsers.first(where: { $0.bundleID == savedID })?.bundleID
             ?? browsers.first(where: { $0.bundleID == focus?.app?.bundleIdentifier })?.bundleID
@@ -835,11 +1002,13 @@ extension CanvasView {
         newWindowPopover = pop
         pop.animateIn(instant: !fromBar && NSApp.currentEvent?.type == .keyDown)
         pop.focusField()
+        NSAccessibility.post(element: self, notification: .layoutChanged, userInfo: nil)
         log("launcher: opened with \(browsers.count) browser(s)")
     }
     func closeNewWindowPopover(animated: Bool = true) {
         guard let pop = newWindowPopover else { return }
         newWindowPopover = nil
+        NSAccessibility.post(element: self, notification: .layoutChanged, userInfo: nil)
         pop.dismiss(animated: animated) { [weak self] in
             if self?.modal == nil, self?.newWindowPopover == nil, self?.renaming == nil {
                 self?.window?.makeFirstResponder(self)
@@ -982,6 +1151,7 @@ extension CanvasView {
         guard !places.isEmpty else { return showToast(Copy.Toast.notReady) }
         let adapter = BrowserRegistry.shared.anyAdapter(for: browserID) ?? ChromiumAdapter()
         let browserLabel = BrowserRegistry.shared.shortName(browserID)
+        NewWindowPopoverView.rememberBrowser(bundleID: browserID, profile: incognito ? nil : profile)
         // Loader.swift: frame 0 is a placeholder at a free spot and the flight to it
         let ph = startLoader(
             at: spot, profile: profile ?? (browserID == chromeID ? nil : browserLabel), incognito: incognito)

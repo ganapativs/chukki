@@ -11,6 +11,7 @@ final class MediaLookupCache {
         var size: CGSize
         var at: Double
         var song: Song
+        var isKept: Bool = false
     }
     private let lock = NSLock()
     private var tabStripMissAt: [CGWindowID: Double] = [:]
@@ -56,6 +57,7 @@ final class MediaLookupCache {
 
     /// Returns a cached `songOf()` result for `(windowID, title, playing)` with a cooldown on resize-only
     /// changes so Focus/Split/fullscreen resizes never re-walk 1,000+ AX nodes when the track did not change.
+    /// Fallback `kept` entries expire within 2.0 s so bare-title PWAs re-read promptly on track transitions.
     func cachedSong(
         for id: CGWindowID, title: String, playing: Bool, size: CGSize, now: Double,
         resizeCooldown: Double = 8.0, stableTTL: Double = 15.0
@@ -64,16 +66,27 @@ final class MediaLookupCache {
         defer { lock.unlock() }
         guard let entry = songByID[id], entry.title == title, entry.playing == playing else { return nil }
         let sameSize = abs(entry.size.width - size.width) <= 2 && abs(entry.size.height - size.height) <= 2
-        let ttl = sameSize ? stableTTL : resizeCooldown
+        let baseTTL = sameSize ? stableTTL : resizeCooldown
+        let ttl = entry.isKept ? min(2.0, baseTTL) : baseTTL
         guard now - entry.at < ttl else { return nil }
         return entry.song
     }
 
     func storeSong(
-        for id: CGWindowID, title: String, playing: Bool, size: CGSize, at now: Double, song: Song
+        for id: CGWindowID, title: String, playing: Bool, size: CGSize, at now: Double, song: Song,
+        isKept: Bool = false
     ) {
         lock.lock()
-        songByID[id] = SongCacheEntry(title: title, playing: playing, size: size, at: now, song: song)
+        songByID[id] = SongCacheEntry(
+            title: title, playing: playing, size: size, at: now, song: song, isKept: isKept)
+        lock.unlock()
+    }
+
+    func invalidate(for id: CGWindowID) {
+        lock.lock()
+        tabStripMissAt.removeValue(forKey: id)
+        postedByID.removeValue(forKey: id)
+        songByID.removeValue(forKey: id)
         lock.unlock()
     }
 
@@ -239,6 +252,19 @@ func focusedSiblingWebAudioWindow(
 }
 
 extension CanvasView {
+    /// Pure gate for background media polling (`lookMedia`, `SoundWatch`, `Song` lookups): stays completely idle
+    /// when Now Playing bar and MiniPlayer are both off and no browser PiP window is active.
+    static func shouldTrackMedia(playBar: Bool, miniVideo: Bool, activePiP: Bool) -> Bool {
+        playBar || miniVideo || activePiP
+    }
+
+    var needsMediaTracking: Bool {
+        CanvasView.shouldTrackMedia(
+            playBar: Settings.shared.bool(.playBar),
+            miniVideo: Settings.shared.bool(.miniVideo),
+            activePiP: pip != nil)
+    }
+
     /// True whenever Chukki's canvas cannot be seen (another Space, occluded, hidden, or sleeping).
     /// Headless/offscreen test canvases (`window == nil`) keep `outOfSight == false` so tests run normally.
     var isMediaAway: Bool {
@@ -330,6 +356,44 @@ extension CanvasView {
         mediaState.burstItems.removeAll(keepingCapacity: true)
     }
 
+    /// Clears stale track metadata, cover art, and lookup caches when a tile's normalized page title moves to a
+    /// different track or video. Also intended as the 1-line hook from `chromeRetitled()` in `CanvasView+Stage.swift`.
+    func invalidateStaleMediaForTitleChange(_ t: Tile, newPage: String) {
+        let hadStale = t.art != nil || t.artOf != nil || t.song != nil || t.soundOf != nil
+        guard hadStale || t.media != .quiet else { return }
+        let trimmed = newPage.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isBareAppTitle(trimmed, app: t.appName) else { return }
+        if let cur = t.song?.title, !cur.isEmpty, titlesMatch(trimmed, cur) { return }
+        if (t.song?.title ?? "").isEmpty {
+            if let so = t.soundOf, !so.isEmpty, titlesMatch(trimmed, so) { return }
+            if let played = t.playedOn, !played.isEmpty, titlesMatch(trimmed, played) { return }
+        }
+        t.art = nil
+        t.artOf = nil
+        t.soundOf = nil
+        t.song = nil
+        mediaState.cache.invalidate(for: t.id)
+        mediaState.artGen[t.id] = (mediaState.artGen[t.id] ?? 0) &+ 1
+        mediaState.videoCutGen[t.id] = (mediaState.videoCutGen[t.id] ?? 0) &+ 1
+        mediaState.lastArtFreshGen[t.id] = nil
+        if nowPlayingTileID == t.id {
+            nowPlayingTileID = nil
+            nowPlayingOn = false
+        }
+        let tile = t
+        mediaQueue.async {
+            tile.songName = nil
+            tile.songAt = -99
+            tile.songHeard = Song()
+        }
+        if hadStale {
+            playBar?.newPicture(of: t.id)
+            if t.media == .audio && !isMediaAway {
+                lookMedia(force: true)
+            }
+        }
+    }
+
     /// True once at least one active track has locked in both its identity and its album art or video frame.
     func hasLockedActiveTrackAndCover() -> Bool {
         let activeTiles = tiles.values.filter { $0.window != nil && !$0.closing && $0.media == .audio }
@@ -338,7 +402,11 @@ extension CanvasView {
                 if let song = t.song, song.cover != nil {
                     return t.art != nil && t.artOf == song.title
                 }
-                if t.art != nil { return true }
+                if t.art != nil, let artOf = t.artOf {
+                    let curTitle = t.song?.title ?? t.soundOf ?? ""
+                    let artTitle = artOf.components(separatedBy: "|").first ?? artOf
+                    if !curTitle.isEmpty, titlesMatch(artTitle, curTitle) { return true }
+                }
                 if t.videoAt > 0, !t.videoPart.isNull { return true }
                 let named = !(t.soundOf ?? "").isEmpty || !(t.song?.title ?? "").isEmpty
                 return named && t.songKeys[1] != nil
@@ -362,6 +430,16 @@ extension CanvasView {
     /// lockout while browsers populate their AX audio markers.
     func lookMedia(force: Bool, burst: Bool) {
         guard !Tile.quitting else { return }
+        guard needsMediaTracking else {
+            cancelMediaOnsetBursts()
+            mediaOn = false
+            mediaAgain = false
+            mediaState.forceAgain = false
+            mediaState.mediaDirty = false
+            keyClock?.invalidate()
+            keyClock = nil
+            return
+        }
         let away = isMediaAway
         setCanvasMediaAway(away)
         // Suspend all browser AX and CoreAudio polling while Chukki is out of sight; remember dirty state so
@@ -816,7 +894,9 @@ extension CanvasView {
                 if web == nil && m == .audio {
                     if let p = readOnlyDOM ? self.posted(t, ax, title: title, isWeb: false) : nil {
                         post = p
-                    } else if t.id == npID, npOn, let npSongObj, !npSongObj.title.isEmpty {
+                    } else if t.id == npID, npOn, let npSongObj, !npSongObj.title.isEmpty,
+                        titlesMatch(title, npSongObj.title) || isBareAppTitle(title, app: t.appName)
+                    {
                         post = npSongObj
                     } else {
                         post = Song()
@@ -951,14 +1031,28 @@ extension CanvasView {
                                 self.songSpots["\(t.id)"] = nil
                                 t.songSince = asked
                                 t.artTries = 0
+                                t.art = nil
+                                t.artOf = nil
+                                self.mediaState.artGen[t.id] = (self.mediaState.artGen[t.id] ?? 0) &+ 1
+                                self.mediaState.videoCutGen[t.id] = (self.mediaState.videoCutGen[t.id] ?? 0) &+ 1
+                                self.mediaState.lastArtFreshGen[t.id] = nil
                             }
                             var merged = song
                             if sameTitle, merged.by.isEmpty, let oldBy = t.song?.by, !oldBy.isEmpty {
                                 merged.by = oldBy
                             }
                             if merged.cover == nil, sameTitle { merged.cover = t.song?.cover }
+                            let coverShifted = sameTitle && merged.cover != nil && merged.cover != t.song?.cover
                             t.song = merged
-                            if t.artOf != merged.title || t.art == nil { self.artLater(t) }
+                            if merged.cover != nil {
+                                if !sameTitle || t.artOf != merged.title || t.art == nil
+                                    || (coverShifted && asked - t.artAt > 1.0)
+                                {
+                                    self.artLater(t)
+                                }
+                            } else if !sameTitle {
+                                self.playBar?.newPicture(of: t.id)
+                            }
                         }
                     } else if song != nil, t.song?.cover != nil, t.artOf != t.song?.title, t.artTries < 6,
                         asked - t.artAt > 3
@@ -1096,7 +1190,7 @@ extension CanvasView {
         // Narrow/mobile players (e.g. YouTube Music in a narrow window) place the slider above the bottom 110 pt
         // strip, so playerIn missed it and lineIn just found it: search outward around that slider now.
         if p.name == nil, let s = p.slider, let sr = axFrame(s), let wf = axFrame(ax), sr.width > 100,
-            let around = playerAround(s, sr, wf)
+            let around = playerAround(s, sr, wf, aboveSliderOnly: true)
         {
             p.song = around.song
             p.name = around.name
@@ -1128,7 +1222,8 @@ extension CanvasView {
                 cover: p.song.cover)
         let playingNow = p.keys[1].flatMap(keyPlays) ?? playing
         mediaState.cache.storeSong(
-            for: t.id, title: title, playing: playingNow, size: size, at: now, song: t.songHeard)
+            for: t.id, title: title, playing: playingNow, size: size, at: now, song: t.songHeard,
+            isKept: p.name == nil && kept != nil)
         log(
             "song: window \(t.id), \(p.asked) elements in \(Int((CACurrentMediaTime() - now) * 1000)) ms, player \(p.name != nil), artist \(!t.songHeard.by.isEmpty), cover \(p.song.cover.map { "\(Int($0.width * size.width))x\(Int($0.height * size.height))" } ?? "none"), buttons \(p.keys.filter { $0 != nil }.count), can seek \(t.songSlides), its button says \(p.keys[1].flatMap(keyPlays).map { $0 ? "it plays" : "it stands" } ?? "nothing")"
         )
@@ -1187,6 +1282,12 @@ extension CanvasView {
             let minW = t.size.width * 1.9
             let tileSize = t.size
             let region = t.region ?? self.place(t)
+            let placedRect = self.place(t)
+            let fromStageRegion = t.part != nil
+            let winOrigin: CGPoint = {
+                guard fromStageRegion, let reg = region, let pl = placedRect else { return .zero }
+                return CGPoint(x: max(0, pl.minX - reg.minX), y: max(0, pl.minY - reg.minY))
+            }()
             let snapShapes = t.shapes
             let surf = contents as? IOSurface
             surf?.incrementUseCount()
@@ -1198,7 +1299,7 @@ extension CanvasView {
                 let winSub = windowSubRectInImage(
                     imageWidth: Int(ext.width), imageHeight: Int(ext.height), tileSize: tileSize,
                     contentsRect: contentsRect, region: region,
-                    grown: isGrown, fromStageRegion: false)
+                    grown: isGrown, fromStageRegion: fromStageRegion, windowOriginInRegion: winOrigin)
                 let said = CGRect(
                     x: winSub.minX + coverRel.minX * winSub.width,
                     y: winSub.minY + coverRel.minY * winSub.height,
@@ -1257,15 +1358,23 @@ extension CanvasView {
             cfg.showsCursor = false
             cfg.ignoreShadowsSingleWindow = true
             cfg.ignoreShadowsDisplay = true
-            // Capture from the tile's exact stage region when staged alone so link/status bubbles never shift or
-            // shrink the window frame inside `img`.
             let filter: SCContentFilter
             let usedStageRegion: Bool
             let tileSize = t.size
             let (_, contentsRect) = self.latestSurface(for: t)
             let region = t.region ?? self.place(t)
+            let placedRect = self.place(t)
             let snapShapes = t.shapes
-            if t.staged, t.reach == nil, !self.sharesPlace(t), let reg = region,
+            if #available(macOS 14.2, *) {
+                // On macOS 14.2+, prefer exact 1:1 desktopIndependentWindow captures without child windows so
+                // hover status bubbles, stage padding, and live-stream contentsRect never skew cover crops.
+                cfg.includeChildWindows = false
+                let sz = tileSize.width > 80 && tileSize.height > 80 ? tileSize : w.frame.size
+                cfg.width = max(64, Int((sz.width * scale).rounded()))
+                cfg.height = max(64, Int((sz.height * scale).rounded()))
+                filter = SCContentFilter(desktopIndependentWindow: w)
+                usedStageRegion = false
+            } else if t.staged, t.reach == nil, !self.sharesPlace(t), let reg = region,
                 let st = Tile.stage(at: reg)
             {
                 cfg.width = max(64, Int((reg.width * scale).rounded()))
@@ -1274,20 +1383,29 @@ extension CanvasView {
                 filter = SCContentFilter(display: st.d, including: [w])
                 usedStageRegion = true
             } else {
-                let sz = w.frame.width > 80 && w.frame.height > 80 ? w.frame.size : t.size
+                let sz = tileSize.width > 80 && tileSize.height > 80 ? tileSize : w.frame.size
                 cfg.width = max(64, Int((sz.width * scale).rounded()))
                 cfg.height = max(64, Int((sz.height * scale).rounded()))
                 filter = SCContentFilter(desktopIndependentWindow: w)
                 usedStageRegion = false
             }
+            let winOrigin: CGPoint = {
+                guard usedStageRegion, let reg = region, let pl = placedRect else { return .zero }
+                return CGPoint(x: max(0, pl.minX - reg.minX), y: max(0, pl.minY - reg.minY))
+            }()
             SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) {
                 [weak self, weak t] img, _ in
                 guard let self, let t, let img else { return }
-                let isGrown = snapShapes.last { pictureFits(img.width, img.height, ($0.w, $0.h)) } != nil
-                let winSub = windowSubRectInImage(
-                    imageWidth: img.width, imageHeight: img.height, tileSize: tileSize,
-                    contentsRect: contentsRect, region: region,
-                    grown: isGrown, fromStageRegion: usedStageRegion)
+                let winSub: CGRect?
+                if usedStageRegion {
+                    let isGrown = snapShapes.last { pictureFits(img.width, img.height, ($0.w, $0.h)) } != nil
+                    winSub = windowSubRectInImage(
+                        imageWidth: img.width, imageHeight: img.height, tileSize: tileSize,
+                        contentsRect: contentsRect, region: region,
+                        grown: isGrown, fromStageRegion: true, windowOriginInRegion: winOrigin)
+                } else {
+                    winSub = nil
+                }
                 self.finishCoverCrop(t, img, song: song, coverRect: coverRect, winSub: winSub, gen: gen, rank: rank)
             }
         }
@@ -1299,17 +1417,18 @@ extension CanvasView {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let c = coverOf(img, coverRect, in: winSub) else { return }
             let hash = NativeMusicBridge.coverSampleHash(c)
+            let uniform = isMostlyUniformImage(c)
             DispatchQueue.main.async {
                 guard let self, !Tile.quitting, self.tiles[t.id] === t, t.song == song else { return }
                 if let gen, self.mediaState.artGen[t.id] != gen { return }
                 if rank < (self.mediaState.artRank[t.id] ?? 0) { return }
                 self.mediaState.artRank[t.id] = rank
-                if let gen, rank >= 1,
+                if let gen, rank >= 1, !uniform,
                     self.mediaState.lastArtHash[t.id] == nil || self.mediaState.lastArtHash[t.id] != hash
                 {
                     self.mediaState.lastArtFreshGen[t.id] = gen
                 }
-                self.mediaState.lastArtHash[t.id] = hash
+                if !uniform { self.mediaState.lastArtHash[t.id] = hash }
                 t.art = c
                 t.artOf = song.title
                 self.playBar?.newPicture(of: t.id)
@@ -1328,10 +1447,19 @@ extension CanvasView {
             }
             if let gen, self.mediaState.artGen[t.id] != gen { return }
             if rank < (self.mediaState.artRank[t.id] ?? 0) { return }
-            let winSub = windowSubRectInImage(
-                imageWidth: img.width, imageHeight: img.height, tileSize: t.size,
-                contentsRect: t.layer.contentsRect, region: t.region ?? self.place(t),
-                grown: t.grown(img.width, img.height) != nil, fromStageRegion: fromStageRegion)
+            let region = t.region ?? self.place(t)
+            let winOrigin: CGPoint = {
+                guard fromStageRegion, let reg = region, let pl = self.place(t) else { return .zero }
+                return CGPoint(x: max(0, pl.minX - reg.minX), y: max(0, pl.minY - reg.minY))
+            }()
+            let winSub =
+                fromStageRegion
+                ? windowSubRectInImage(
+                    imageWidth: img.width, imageHeight: img.height, tileSize: t.size,
+                    contentsRect: t.layer.contentsRect, region: region,
+                    grown: t.grown(img.width, img.height) != nil, fromStageRegion: true,
+                    windowOriginInRegion: winOrigin)
+                : nil
             self.finishCoverCrop(t, img, song: song, coverRect: r, winSub: winSub, gen: gen, rank: rank)
         }
     }
@@ -1344,9 +1472,11 @@ extension CanvasView {
         guard !isMediaAway else { return }
         for delay in [0.06, 0.13, 0.21, 0.30, 0.40, 0.52, 0.65, 0.80, 1.00] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak t] in
+                let now = CACurrentMediaTime()
                 guard let self, let t, !Tile.quitting, !self.isMediaAway, self.mediaState.onsetGen[t.id] == gen,
-                    self.tiles[t.id] === t, t.media == .audio, t.paused == nil,
-                    self.fly == nil, self.drag == nil
+                    self.tiles[t.id] === t, t.media == .audio, t.paused == nil, t.song?.cover == nil,
+                    self.fly == nil, self.drag == nil,
+                    now - t.shapedAt >= 0.5, Tile.cachedInputIdle(at: now).scroll >= 0.6
                 else { return }
                 if t.videoAt > 0, !t.videoPart.isNull { return }
                 guard let s = self.latestSurface(for: t).0 as? IOSurface,
@@ -1462,7 +1592,9 @@ extension CanvasView {
             Tile.lock.unlock()
             strayKey(t)
         }
+        let wasRecording = t.media == .recording
         t.media = m
+        if wasRecording != (m == .recording) { syncZonesWithScreenShare() }
         if m == .audio {
             startOnsetVideoAndDRMScan(t, gen: nextOnsetGen)
         }

@@ -55,6 +55,59 @@ func stagePixelScale(screens: [(width: CGFloat, backing: CGFloat)], slotWidth: C
     }
     return 1
 }
+
+struct DisplayAdaptationPlan: Equatable {
+    let tileSize: CGSize
+    let pixelScale: Int
+    let maxHz: Int
+    let needsStageSwap: Bool
+    let needsRateUpdate: Bool
+}
+
+/// Computes live canvas tile sizing, virtual-stage pixel density, and effective refresh ceiling when moving
+/// or docking between laptop Retina and external 4K displays. Pure and testable off-screen.
+func planDisplayAdaptation(
+    screenSize: CGSize,
+    safeAreaTop: CGFloat,
+    screenMaxHz: Int,
+    stageHzCap: Int = stageHz,
+    allRealScreens: [(width: CGFloat, backing: CGFloat)],
+    currentTileSize: CGSize,
+    currentStageScale: Int,
+    currentActiveHz: Int
+) -> DisplayAdaptationPlan {
+    let clampedSize = CGSize(
+        width: max(600, screenSize.width.rounded()),
+        height: max(400, (screenSize.height - max(0, safeAreaTop)).rounded()))
+    let scale = stagePixelScale(screens: allRealScreens, slotWidth: clampedSize.width)
+    let nextHz = screenMaxHz >= 30 ? min(stageHzCap, screenMaxHz) : stageHzCap
+    let sizeChanged =
+        abs(clampedSize.width - currentTileSize.width) >= 2
+        || abs(clampedSize.height - currentTileSize.height) >= 2
+    return DisplayAdaptationPlan(
+        tileSize: clampedSize,
+        pixelScale: scale,
+        maxHz: nextHz,
+        needsStageSwap: sizeChanged || scale != currentStageScale,
+        needsRateUpdate: nextHz != currentActiveHz)
+}
+
+/// Pure guard ensuring live display stage swaps strictly obey `DisplayGate` 2.6 s quiet intervals
+/// and never run concurrently.
+func canAdaptDisplayStage(
+    displayQuiet: Bool,
+    dyingEmpty: Bool,
+    growing: Bool,
+    hasStage: Bool,
+    lidClosed: Bool,
+    systemAsleep: Bool,
+    sessionInactive: Bool,
+    pageUp: Bool,
+    inInteraction: Bool
+) -> Bool {
+    displayQuiet && dyingEmpty && !growing && hasStage && !lidClosed && !systemAsleep
+        && !sessionInactive && !pageUp && !inInteraction
+}
 func currentStagePixelScale(slotWidth: CGFloat = CanvasView.tileSize.width) -> Int {
     let real = NSScreen.screens.filter { !isChukkiStage($0.displayID) }.map {
         (width: $0.frame.width, backing: $0.backingScaleFactor)

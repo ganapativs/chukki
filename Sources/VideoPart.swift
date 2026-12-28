@@ -114,10 +114,11 @@ struct VideoPart {
             }
             part = r
             next = .null
-        } else if part.isNull, rounds == 1, r.width >= 0.14, r.height >= 0.12,
-            (0.35...2.8).contains((r.width * CGFloat(w)) / max(r.height * CGFloat(h), 1))
+        } else if part.isNull, rounds == 1, r.width >= 0.40, r.height >= 0.30,
+            (1.1...2.4).contains((r.width * CGFloat(w)) / max(r.height * CGFloat(h), 1))
         {
-            // Lock in a clean provisional video frame on round 1 so PlayBar and MiniPlayer frame it on onset.
+            // Lock in a clean provisional primary landscape video frame on round 1 so PlayBar and MiniPlayer
+            // frame real players on onset; sidebar loops and portrait card grids must survive 2 matching rounds.
             part = r
             next = r
             stableRounds = 0
@@ -126,12 +127,12 @@ struct VideoPart {
             next = r
         }
     }
-    /// The box, in cells, of the biggest patch of cells that changed in 2 looks or more; nil under 1.5% of the
-    /// window (a progress bar, an equaliser, a blinking mark).
+    /// The box, in cells, of the biggest patch of cells that changed in 3 looks or more; nil under 1.5% of the
+    /// window (a progress bar, an equaliser, a blinking mark, or a 1-2 frame UI fade/hover).
     private func biggest(scratch: Scratch) -> CGRect? {
         let count = hits.count
         if scratch.seen.count != count { scratch.seen = [Bool](repeating: false, count: count) }
-        for i in 0..<count { scratch.seen[i] = hits[i] < 2 }
+        for i in 0..<count { scratch.seen[i] = hits[i] < 3 }
         return VideoPart.patch(seen: &scratch.seen, queue: &scratch.bfs).flatMap {
             $0.1.width * $0.1.height >= 0.015 * CGFloat(count) ? $0.1 : nil
         }

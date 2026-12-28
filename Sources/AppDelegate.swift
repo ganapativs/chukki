@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private var terminateRelaunchChecked = false
     private var restartSpawned = false
     private var backGen = 0
+    var prevFrontBundleID: String?
     private var leaveTimer: Timer?
     private var leaveRetries = 0
     var window: CanvasWindow!
@@ -418,9 +419,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             }, 1, &spec, nil, nil)
         let front = { [weak self] (app: NSRunningApplication?) in
             guard let self else { return }
+            let prevBid = self.prevFrontBundleID
+            let nextBid = app?.bundleIdentifier
             // System authentication sheet (Touch ID / password unlock for Safari Private Browsing):
             // remember the active tile, step out of the way cleanly, and never fight the auth prompt.
-            if let v = self.canvas, isSystemAuthApp(app) {
+            // Excludes UserNotificationCenter so clicking a web notification never snaps back to the old tile.
+            if let v = self.canvas, isAuthReturnApp(app) {
+                self.prevFrontBundleID = nextBid
                 if let t = v.focus ?? v.inside {
                     v.authReturn = (t, CACurrentMediaTime())
                     log("auth: \(app?.localizedName ?? "system auth") activated for window \(t.id)")
@@ -453,6 +458,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             // The app of a window you moved out has them too: one of them brings it back.
             let ours = self.isOurFrontApp(app)
             self.syncHotKeys(front: app, deferOnSwipe: true)
+            let now = CACurrentMediaTime()
             if !ours {
                 self.canvas?.closeNewWindowPopover(animated: false)
                 if let v = self.canvas, let t = v.inside, let p = CGEvent(source: nil)?.location {
@@ -460,19 +466,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                     v.leaveForAWhile(t, p) { v.leaveTile(why: "other app") }
                 }
                 // The window stays yours through a visit to another app: only a click outside it or the overview ends that.
+            } else if let app, isChromiumApp(app) || self.canvas?.ownsTile(app) == true,
+                !self.awayFromYou, app.processIdentifier != getpid()
+            {
+                self.canvas?.handleInSightBrowserActivation(app, prevBundleID: prevBid)
             } else {
                 self.canvas?.resumeTile()
             }  // The pointer comes back from the stage for the other app
+            self.prevFrontBundleID = nextBid
             // When Chukki is hidden, minimized or on another Space and Chrome comes to the front with a
             // workbench window focused, your keys would go to a window nobody sees. So the canvas comes
             // back, asked off the main thread. Only by your hand (Command-Tab, Return in a launcher, a click in
             // the Dock or on a link in another app); your own Chrome windows leave the canvas where it is.
-            let now = CACurrentMediaTime()
             if !self.gone, self.awayFromYou, isChromiumApp(app), !NSEvent.modifierFlags.contains(.control),
                 now - fingersAt > 1.5, let pid = app?.processIdentifier
             {
                 if isReturnKeyDown() { self.canvas?.lastHand.noteReturn(now) }
-                if self.canvas?.lastHand.changedApp(now, clickWindow: 1.2) == true {
+                if self.canvas?.lastHand.changedApp(now, clickWindow: 1.5, keyWindow: 1.8) == true
+                    || LastHand.told().changedApp(now, clickWindow: 1.8, keyWindow: 1.8)
+                    || self.canvas?.focusSuppressor.isOAuthPopupJustClosed(now: now) == true
+                {
                     self.browserFront(pid, sure: false)
                 }
                 // macOS's app switcher can keep the Command key you let go to itself. The system's own clock has it, half
@@ -482,8 +495,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                         NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
                     else { return }
                     guard
-                        v.lastHand.changedApp(now, clickWindow: 1.2)
-                            || LastHand.told().changedApp(now, clickWindow: 1.2)
+                        v.lastHand.changedApp(now, clickWindow: 1.8, keyWindow: 2.0)
+                            || LastHand.told().changedApp(now, clickWindow: 1.8, keyWindow: 2.0)
+                            || v.focusSuppressor.isOAuthPopupJustClosed(now: now)
                     else {
                         return log("front: a browser came to the front, not by your hand: the canvas stays away")
                     }
@@ -554,7 +568,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 .saverEvery, .toolbarPlace, .browserEngines, .disabledBrowsers, .switcherScope, .switcherTabs,
                 .autoStackMedia,
                 .autoStackDomain, .autoColorProfile,
-                .introSeen, .soundFX, .soundVolume, .bgParallax, .bgVariant, .bgLightAngle, .autoRescueDRM:
+                .introSeen, .firstRunHintSeen, .soundFX, .soundVolume, .bgParallax, .bgVariant, .bgLightAngle,
+                .autoRescueDRM, .lastLayout:
                 break
             }
         }
@@ -1124,21 +1139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                         ?? [], of: pid, notOn: hidden)
             DispatchQueue.main.async {
                 guard let self, !self.gone, !self.leaving, self.awayFromYou, let v = self.canvas else { return }
-                let t = f.flatMap { v.tiles[$0] }
-                // held: a page's own full screen, on its Space for a moment
-                let ours = t.map { $0.staged && !v.held($0) } ?? (!seen && v.tiles.values.contains { $0.pid == pid })
-                guard ours else {
-                    if sure {
-                        log(
-                            "front: a browser by your hand, its window \(f ?? 0) is \(t == nil ? "no tile" : "not ready"), it shows \(seen ? "one" : "none") on your screen"
-                        )
-                    }
-                    return
-                }
-                log("front: Chrome has a workbench window, the canvas comes back")
-                NSApp.unhide(nil)
-                self.window.deminiaturize(nil)
-                if !self.window.isOnActiveSpace { self.back() }
+                v.handleAwayBrowserActivation(pid: pid, focusedID: f, seen: seen, sure: sure)
             }
         }
     }
@@ -1209,13 +1210,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         canvas?.openFirstRun(asked: true)
     }
     @objc func newIncognito() {
-        if let c = canvas {
-            let fallbackBrowser = BrowserRegistry.shared.installedBrowsers().first?.bundleID ?? chromeID
-            c.openWindow(
-                browserID: BrowserRegistry.shared.hostBrowser(of: c.focus?.app?.bundleIdentifier) ?? fallbackBrowser,
-                profile: c.focus?.profile, incognito: true,
-                at: c.cam.toWorld(CGPoint(x: c.bounds.midX, y: c.bounds.midY)))
-        }
+        guard let c = canvas else { return }
+        let spot = c.cam.toWorld(CGPoint(x: c.bounds.midX, y: c.bounds.midY))
+        let target = NewWindowPopoverView.resolveNewWindowTarget(
+            browsers: BrowserRegistry.shared.installedBrowsers(),
+            focusBrowserID: c.focus?.app?.bundleIdentifier,
+            focusProfile: c.focus?.profile)
+        let bid = target?.bundleID ?? chromeID
+        c.openWindow(browserID: bid, profile: target?.profile, incognito: true, at: spot)
     }
     @objc func closeOwnWindow() {
         if let k = NSApp.keyWindow, k !== window {
@@ -1257,6 +1259,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             + [
                 (kVK_ANSI_S, both, 40), (kVK_ANSI_D, both, 41), (kVK_ANSI_X, both, 42),
                 (kVK_ANSI_L, both, 58), (kVK_ANSI_Z, both, 59),
+                (kVK_ANSI_Backslash, both, 44),
+                (kVK_ANSI_L, both | shiftKey, 45),
+                (kVK_ANSI_R, both | shiftKey, 46),
             ]
             + [
                 (kVK_ANSI_LeftBracket, both, 50), (kVK_ANSI_RightBracket, both, 51), (kVK_ANSI_K, both, 52),
@@ -1373,7 +1378,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         case #selector(historyForward): return canvas?.canGo(1) == true
         case #selector(toggleGrid): i.state = s.gridStyle != .off ? .on : .off
         case #selector(toggleSnap): i.state = s.bool(.snapGrid) ? .on : .off
-        case #selector(toggleMeter): i.state = canvas?.fpsBox != nil ? .on : .off
+        case #selector(toggleMeter):
+            i.state = canvas?.fpsBox != nil ? .on : .off
+            i.isHidden = !s.bool(.debugMode) && canvas?.fpsBox == nil
+            return s.bool(.debugMode) || canvas?.fpsBox != nil
         case #selector(toggleMini): i.state = s.bool(.miniVideo) ? .on : .off
         case #selector(toggleGuides): i.state = s.bool(.guides) ? .on : .off
         case #selector(fanItem): return canvas.map { $0.fan != nil || $0.keyPile() != nil } ?? false
@@ -1389,7 +1397,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
         return true
     }
-    @objc func newWindow() { if let c = canvas { c.askNewWindow(at: CGPoint(x: c.bounds.midX, y: c.bounds.midY)) } }
+    @objc func newWindow() {
+        guard let c = canvas else { return }
+        let center = CGPoint(x: c.bounds.midX, y: c.bounds.midY)
+        let spot = c.cam.toWorld(center)
+        if let target = NewWindowPopoverView.resolveNewWindowTarget(
+            browsers: BrowserRegistry.shared.installedBrowsers(),
+            focusBrowserID: c.focus?.app?.bundleIdentifier,
+            focusProfile: c.focus?.profile,
+            fixedProfile: Settings.shared.string(.newWindowProfile))
+        {
+            c.openWindow(browserID: target.bundleID, profile: target.profile, incognito: false, at: spot)
+        } else {
+            c.askNewWindow(at: center)
+        }
+    }
     @objc func zoomIn() { canvas?.zoom(by: 1.4) }
     @objc func zoomOut() { canvas?.zoom(by: 1 / 1.4) }
     @objc func fitFocus() { canvas?.fitFocus() }
@@ -1448,6 +1470,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         syncHotKeys()
         triggerPendingFillIfReady()
         canvas?.retryAccess()
+        canvas?.consumePendingHandoff()
         canvas?.resumeTile()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             guard let self, !self.gone, !self.leaving else { return }

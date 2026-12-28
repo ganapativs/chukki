@@ -67,31 +67,60 @@ extension SplitPair {
 /// hides the window on its side: an open split has no titles.
 final class SplitSeamView: NSView {
     static let seamWidth: CGFloat = 6
-    static let viewWidth: CGFloat = 202
+    static let viewWidth: CGFloat = 524
+    static let titlePillMaxWidth: CGFloat = 152
+    static let titlePillHeight: CGFloat = 28
     var onRatioChange: ((SplitRatio) -> Void)?
     var onSwap: (() -> Void)?
     var onExit: (() -> Void)?
     /// The side, and where in this view its eye is: the glass grows out of it.
     var onHide: ((Bool, NSPoint) -> Void)?
+    /// Quick-close for the left (`true`) or right (`false`) split window.
+    var onCloseSide: ((Bool) -> Void)?
+    var onToggleLinkedScroll: (() -> Void)?
+    var onReloadBoth: (() -> Void)?
 
     private let bar = CALayer()
     private let grip = CALayer()
     private let pill = NSView()
+    private let leftTitlePill = NSView()
+    private let rightTitlePill = NSView()
+    private let leftTitleLabel = textLabel("", Tokens.caption, .white)
+    private let rightTitleLabel = textLabel("", Tokens.caption, .white)
+    private let leftCloseBtn = Press()
+    private let rightCloseBtn = Press()
     private let ratioBtn = Press()
     private let swapBtn = Press()
+    private let linkedScrollBtn = Press()
+    private let reloadBtn = Press()
     private let exitBtn = Press()
     private let leftEye = Press(), rightEye = Press(), lines = [CALayer(), CALayer()]
+    private var leftTitleText = "", rightTitleText = ""
     private(set) var shown = false
+    private(set) var linkedScrollOn = false
     private var dragging = false
-    private var last: NSPoint?, movedAt = 0.0, watch: Timer?
+    private var last: NSPoint?, movedAt = 0.0, hideWork: DispatchWorkItem?
     private var dragStartX: CGFloat = 0
     private var ratio: SplitRatio = .even
     private var hiddenSides: (Bool, Bool)?
     #if HOOKS
         var testRatioLabel: String { ratioBtn.attributedTitle.string }
-        var testButtons: [Press] { [leftEye, ratioBtn, swapBtn, exitBtn, rightEye] }
+        var testButtons: [Press] { [leftEye, ratioBtn, swapBtn, linkedScrollBtn, reloadBtn, exitBtn, rightEye] }
         var testPill: NSView { pill }
+        var testLeftTitlePill: NSView { leftTitlePill }
+        var testRightTitlePill: NSView { rightTitlePill }
+        var testLeftTitle: String { leftTitleLabel.stringValue }
+        var testRightTitle: String { rightTitleLabel.stringValue }
+        var testLeftCloseBtn: Press { leftCloseBtn }
+        var testRightCloseBtn: Press { rightCloseBtn }
+        var testLinkedScrollBtn: Press { linkedScrollBtn }
+        var testReloadBtn: Press { reloadBtn }
+        var testHasPollingTimer: Bool { false }
         func testTriggerCycle() { cycleTapped() }
+        func testSetShown(_ on: Bool) {
+            shown = on
+            updateChrome()
+        }
     #endif
 
     override init(frame: NSRect) {
@@ -111,12 +140,56 @@ final class SplitSeamView: NSView {
         pill.layer!.shadowOffset = CGSize(width: 0, height: -2)
         pill.alphaValue = 0
         pill.isHidden = true
+        pill.setAccessibilityElement(false)
+        pill.setAccessibilityRole(.group)
+        pill.setAccessibilityLabel("Split controls")
         for l in lines { pill.layer!.addSublayer(l) }
+
+        for (tp, label, closeBtn, isLeft) in [
+            (leftTitlePill, leftTitleLabel, leftCloseBtn, true),
+            (rightTitlePill, rightTitleLabel, rightCloseBtn, false),
+        ] {
+            tp.wantsLayer = true
+            tp.layer!.cornerRadius = Self.titlePillHeight / 2
+            tp.layer!.cornerCurve = .continuous
+            tp.layer!.borderWidth = Tokens.hairline
+            tp.layer!.shadowColor = NSColor.black.cgColor
+            tp.layer!.shadowRadius = 8
+            tp.layer!.shadowOffset = CGSize(width: 0, height: -2)
+            tp.alphaValue = 0
+            tp.isHidden = true
+            tp.setAccessibilityElement(false)
+            tp.setAccessibilityRole(.group)
+            tp.setAccessibilityLabel(isLeft ? "Left split window" : "Right split window")
+            label.lineBreakMode = .byTruncatingTail
+            label.usesSingleLineMode = true
+            tp.addSubview(label)
+            closeBtn.isBordered = false
+            closeBtn.imagePosition = .imageOnly
+            closeBtn.symbolConfiguration = .init(pointSize: 9.5, weight: .semibold)
+            closeBtn.press = true
+            closeBtn.wantsLayer = true
+            closeBtn.target = closeBtn
+            closeBtn.action = #selector(Press.fire)
+            let closeDesc = isLeft ? "Close left window" : "Close right window"
+            closeBtn.dress("xmark", closeDesc)
+            closeBtn.setAccessibilityRole(.button)
+            closeBtn.setAccessibilityLabel(closeDesc)
+            closeBtn.act = { [weak self] in
+                haptic(.press)
+                self?.onCloseSide?(isLeft)
+            }
+            tp.addSubview(closeBtn)
+            addSubview(tp)
+        }
 
         let acts: [(Press, () -> Void)] = [
             (leftEye, { [weak self] in self?.eyeTapped(left: true) }),
             (ratioBtn, { [weak self] in self?.cycleTapped() }),
-            (swapBtn, { [weak self] in self?.swapTapped() }), (exitBtn, { [weak self] in self?.exitTapped() }),
+            (swapBtn, { [weak self] in self?.swapTapped() }),
+            (linkedScrollBtn, { [weak self] in self?.linkedScrollTapped() }),
+            (reloadBtn, { [weak self] in self?.reloadTapped() }),
+            (exitBtn, { [weak self] in self?.exitTapped() }),
             (rightEye, { [weak self] in self?.eyeTapped(left: false) }),
         ]
         for (b, act) in acts {
@@ -131,8 +204,20 @@ final class SplitSeamView: NSView {
             pill.addSubview(b)
         }
         ratioBtn.toolTip = Copy.Split.ratio
+        ratioBtn.setAccessibilityRole(.button)
+        ratioBtn.setAccessibilityLabel("Split ratio")
+        ratioBtn.setAccessibilityValue(ratio.label)
         swapBtn.dress("arrow.left.arrow.right", Copy.Split.swap)
+        swapBtn.setAccessibilityRole(.button)
+        linkedScrollBtn.dress("link", Self.linkedScrollTooltip())
+        linkedScrollBtn.setAccessibilityRole(.checkBox)
+        linkedScrollBtn.setAccessibilityLabel("Linked scroll")
+        linkedScrollBtn.setAccessibilityValue(0)
+        reloadBtn.dress("arrow.clockwise", Self.reloadBothTooltip())
+        reloadBtn.setAccessibilityRole(.button)
+        reloadBtn.setAccessibilityLabel("Reload both windows")
         exitBtn.dress("xmark", Copy.Split.leave)
+        exitBtn.setAccessibilityRole(.button)
         addSubview(pill)
         paintTheme()
     }
@@ -146,53 +231,142 @@ final class SplitSeamView: NSView {
         if !pill.isHidden, pill.alphaValue > 0.1, pill.frame.contains(local) {
             return pill.hitTest(local)
         }
+        for tp in [leftTitlePill, rightTitlePill] where !tp.isHidden && tp.alphaValue > 0.1 && tp.frame.contains(local)
+        {
+            return tp.hitTest(local)
+        }
         return takes(local) ? self : nil
     }
-    /// The line, `wide` across, and the bar while it is out, each for itself: one box round both would take the pointer from
-    /// the pages above and below the bar. p: in this view.
+    /// The line, `wide` across, the center pill, and flanking title pills while out: one box round all would take
+    /// the pointer from the pages above, below, and beside the divider controls. p: in this view.
     func takes(_ p: NSPoint, wide: CGFloat = 22) -> Bool {
-        abs(p.x - bounds.midX) <= wide / 2 && bounds.minY...bounds.maxY ~= p.y
-            || !pill.isHidden && pill.alphaValue > 0.05 && pill.frame.contains(p)
+        if abs(p.x - bounds.midX) <= wide / 2 && bounds.minY...bounds.maxY ~= p.y { return true }
+        for v in [pill, leftTitlePill, rightTitlePill] where !v.isHidden && v.alphaValue > 0.05 {
+            if v.frame.contains(p) { return true }
+        }
+        return false
     }
+
+    private static func shortcutPrefix() -> String {
+        (Settings.shared.withCommand || isVoiceOverEnabledCached()) ? "⌃⌥⌘" : "⌃⌥"
+    }
+    private static func linkedScrollTooltip() -> String { "Linked scroll (\(shortcutPrefix())⇧L)" }
+    private static func reloadBothTooltip() -> String { "Reload both windows (\(shortcutPrefix())⇧R)" }
 
     func paintTheme() {
         let light = Settings.shared.theme.light
         let ink = Settings.shared.theme.ink
+        let surface = Tokens.hudFill(light: light).cgColor
+        let edgeColor =
+            highContrast
+            ? ink.withAlphaComponent(0.50).cgColor
+            : ink.withAlphaComponent(light ? 0.14 : 0.18).cgColor
+        let edgeWidth: CGFloat = highContrast ? 1 : Tokens.hairline
         bar.backgroundColor = (light ? NSColor(white: 0.92, alpha: 0.85) : NSColor(white: 0.04, alpha: 0.92)).cgColor
         grip.backgroundColor = ink.withAlphaComponent(shown ? 0.72 : 0.36).cgColor
-        pill.layer?.backgroundColor =
-            (light ? NSColor(white: 0.98, alpha: 0.94) : NSColor(white: 0.13, alpha: 0.94)).cgColor
-        pill.layer?.borderColor = ink.withAlphaComponent(light ? 0.14 : 0.18).cgColor
-        pill.layer?.shadowOpacity = light ? 0.16 : 0.42
-        for b in [leftEye, ratioBtn, swapBtn, exitBtn, rightEye] {
+        for container in [pill, leftTitlePill, rightTitlePill] {
+            container.layer?.backgroundColor = surface
+            container.layer?.borderColor = edgeColor
+            container.layer?.borderWidth = edgeWidth
+            container.layer?.shadowOpacity = solidMaterials ? 0 : (light ? 0.16 : 0.42)
+        }
+        for b in [leftEye, ratioBtn, swapBtn, reloadBtn, exitBtn, rightEye] {
             b.contentTintColor = ink.withAlphaComponent(b === exitBtn ? Tokens.inkSecondary : Tokens.inkPrimary)
             b.hoverInk = ink
             if b.ground != nil { b.ground = ink.withAlphaComponent(Tokens.keyCapFill) }
         }
+        linkedScrollBtn.toolTip = Self.linkedScrollTooltip()
+        reloadBtn.toolTip = Self.reloadBothTooltip()
+        paintLinkedScrollState()
+        for label in [leftTitleLabel, rightTitleLabel] {
+            label.textColor = ink.withAlphaComponent(Tokens.inkPrimary)
+        }
+        for btn in [leftCloseBtn, rightCloseBtn] {
+            btn.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
+            btn.hoverInk = ink
+        }
         for l in lines { l.backgroundColor = ink.withAlphaComponent(0.16).cgColor }
         setRatio(ratio, force: true)
     }
-    /// Resets transient hover/drag/timer state before detaching so the cached seam reopens clean without reallocating.
+
+    private func linkedGreen() -> NSColor {
+        Tokens.tileColour(named: "Green") ?? hex(0x2CC76F)
+    }
+
+    private func paintLinkedScrollState() {
+        let ink = Settings.shared.theme.ink
+        if linkedScrollOn {
+            let g = linkedGreen()
+            linkedScrollBtn.ground = g.withAlphaComponent(0.18)
+            linkedScrollBtn.contentTintColor = g
+            linkedScrollBtn.layer?.borderWidth = highContrast ? 1 : 0
+            linkedScrollBtn.layer?.borderColor = g.cgColor
+        } else {
+            linkedScrollBtn.ground = nil
+            linkedScrollBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
+            linkedScrollBtn.layer?.borderWidth = 0
+        }
+        linkedScrollBtn.hoverInk = ink
+        linkedScrollBtn.setAccessibilityValue(linkedScrollOn ? 1 : 0)
+    }
+
+    func setLinkedScroll(_ on: Bool) {
+        linkedScrollOn = on
+        paintLinkedScrollState()
+    }
+
+    func setTitles(left: String, right: String) {
+        let changed = left != leftTitleText || right != rightTitleText
+        leftTitleText = left
+        rightTitleText = right
+        leftTitleLabel.stringValue = left
+        rightTitleLabel.stringValue = right
+        leftTitlePill.setAccessibilityLabel(left.isEmpty ? "Left split window" : left)
+        rightTitlePill.setAccessibilityLabel(right.isEmpty ? "Right split window" : right)
+        let leftCloseLabel = left.isEmpty ? "Close left window" : "Close left window: \(left)"
+        let rightCloseLabel = right.isEmpty ? "Close right window" : "Close right window: \(right)"
+        leftCloseBtn.setAccessibilityLabel(leftCloseLabel)
+        leftCloseBtn.toolTip = leftCloseLabel
+        rightCloseBtn.setAccessibilityLabel(rightCloseLabel)
+        rightCloseBtn.toolTip = rightCloseLabel
+        if changed { relayout() }
+    }
+
+    /// Resets transient hover/drag/work-item state before detaching so the cached seam reopens clean without reallocating.
     func resetForReuse() {
-        watch?.invalidate()
-        watch = nil
+        hideWork?.cancel()
+        hideWork = nil
         shown = false
         dragging = false
         last = nil
         movedAt = 0
-        pill.layer?.removeAllAnimations()
-        pill.alphaValue = 0
-        pill.isHidden = true
-        for b in [leftEye, ratioBtn, swapBtn, exitBtn, rightEye] { b.resetHover() }
+        for v in [pill, leftTitlePill, rightTitlePill] {
+            v.layer?.removeAllAnimations()
+            v.alphaValue = 0
+            v.isHidden = true
+        }
+        for b in [
+            leftEye, ratioBtn, swapBtn, linkedScrollBtn, reloadBtn, exitBtn, rightEye, leftCloseBtn, rightCloseBtn,
+        ] {
+            b.resetHover()
+        }
+        grip.opacity = 1
         grip.backgroundColor = Settings.shared.theme.ink.withAlphaComponent(0.36).cgColor
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         for a in trackingAreas { removeTrackingArea(a) }
+        var track = NSRect(x: pill.frame.minX, y: 0, width: pill.frame.width, height: bounds.height)
+        if shown {
+            if !leftTitleText.isEmpty { track = track.union(leftTitlePill.frame) }
+            if !rightTitleText.isEmpty { track = track.union(rightTitlePill.frame) }
+            track.origin.y = 0
+            track.size.height = bounds.height
+        }
         addTrackingArea(
             NSTrackingArea(
-                rect: NSRect(x: pill.frame.minX, y: 0, width: pill.frame.width, height: bounds.height),
+                rect: track,
                 options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways], owner: self))
     }
     /// The bar shows while your pointer moves on the line, and goes when it leaves or has rested there for 1.5 s: the line is
@@ -205,10 +379,31 @@ final class SplitSeamView: NSView {
             movedAt = now
         }
         if here == nil { last = nil }
-        let on = dragging || here.map { now - movedAt < (shown && pill.frame.contains($0) ? 5 : 1.5) } ?? false
+        let onControls =
+            here.map {
+                pill.frame.contains($0)
+                    || (!leftTitlePill.isHidden && leftTitlePill.frame.contains($0))
+                    || (!rightTitlePill.isHidden && rightTitlePill.frame.contains($0))
+            } ?? false
+        let stay = onControls && shown ? 5.0 : 1.5
+        let on = dragging || (here != nil && now - movedAt < stay)
+        scheduleAutoHide(on: on && !dragging && here != nil, delay: stay)
         guard on != shown else { return }
         shown = on
         updateChrome()
+    }
+    /// Single cancellable one-shot rest timer (replaces repeating 0.2 s polling Timer).
+    private func scheduleAutoHide(on: Bool, delay: TimeInterval) {
+        hideWork?.cancel()
+        hideWork = nil
+        guard on, window != nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.hideWork = nil
+            self.look()
+        }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
     /// Where it really is: into a window it jumps to the hidden display, and then no exit is told.
     private func look() {
@@ -217,8 +412,8 @@ final class SplitSeamView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil {
-            watch?.invalidate()
-            watch = nil
+            hideWork?.cancel()
+            hideWork = nil
         }
     }
 
@@ -263,7 +458,11 @@ final class SplitSeamView: NSView {
         if let prev = hiddenSides, prev.0 == left, prev.1 == right { return }
         hiddenSides = (left, right)
         for (b, isLeft, on) in [(leftEye, true, left), (rightEye, false, right)] {
-            b.dress(on ? "eye" : "eye.slash", Copy.Split.eye(left: isLeft, hidden: on))
+            let label = Copy.Split.eye(left: isLeft, hidden: on)
+            b.dress(on ? "eye" : "eye.slash", label)
+            b.setAccessibilityRole(.checkBox)
+            b.setAccessibilityLabel(label)
+            b.setAccessibilityValue(on ? 1 : 0)
             b.ground = on ? Settings.shared.theme.ink.withAlphaComponent(Tokens.keyCapFill) : nil
         }
     }
@@ -276,6 +475,33 @@ final class SplitSeamView: NSView {
     @objc private func swapTapped() {
         haptic(.change)
         onSwap?()
+    }
+    @objc private func linkedScrollTapped() {
+        haptic(.change)
+        onToggleLinkedScroll?()
+    }
+    @objc private func reloadTapped() {
+        haptic(.press)
+        playReloadSpin()
+        onReloadBoth?()
+    }
+    private func playReloadSpin() {
+        guard let l = reloadBtn.layer else { return }
+        if calm {
+            let a = CABasicAnimation(keyPath: "opacity")
+            a.fromValue = 0.6
+            a.toValue = 1.0
+            a.duration = Tokens.time(0.18)
+            a.timingFunction = easeOut
+            l.add(a, forKey: "reloadPulse")
+            return
+        }
+        let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+        spin.fromValue = 0
+        spin.toValue = -CGFloat.pi * 2
+        spin.duration = Tokens.time(0.32)
+        spin.timingFunction = easeOut
+        l.add(spin, forKey: "reloadSpin")
     }
     @objc private func exitTapped() {
         haptic(.press)
@@ -292,6 +518,7 @@ final class SplitSeamView: NSView {
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold),
                 .foregroundColor: Settings.shared.theme.ink.withAlphaComponent(Tokens.inkPrimary),
             ])
+        ratioBtn.setAccessibilityValue(r.label)
         relayout()
     }
 
@@ -307,41 +534,84 @@ final class SplitSeamView: NSView {
         bar.frame = CGRect(x: bounds.midX - sw / 2, y: 0, width: sw, height: bounds.height)
         grip.frame = CGRect(x: bounds.midX - 1.5, y: (bounds.height - 44) / 2, width: 3, height: 44)
         // the eyes at the ends, as far from the line on both sides
-        let size = NSSize(width: 188, height: 30)
+        let size = NSSize(width: 244, height: 30)
         pill.frame = NSRect(
             x: (bounds.width - size.width) / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height
         )
         pill.layer?.shadowPath = CGPath(
             roundedRect: pill.bounds, cornerWidth: 15, cornerHeight: 15, transform: nil)
         for (b, x, w) in [
-            (leftEye, 6, 24), (ratioBtn, 38, 60), (swapBtn, 100, 24), (exitBtn, 126, 24), (rightEye, 158, 24),
+            (leftEye, 6, 24), (ratioBtn, 39, 60), (swapBtn, 101, 24), (linkedScrollBtn, 127, 24),
+            (reloadBtn, 153, 24), (exitBtn, 179, 24), (rightEye, 214, 24),
         ] as [(Press, CGFloat, CGFloat)] {
             b.frame = NSRect(x: x, y: 3, width: w, height: 24)
         }
-        for (l, x) in zip(lines, [33.5, 153.5]) { l.frame = CGRect(x: x, y: 8, width: 1, height: 14) }
+        for (l, x) in zip(lines, [34.5, 208.5]) { l.frame = CGRect(x: x, y: 8, width: 1, height: 14) }
+
+        // Stack title pills 6 pt above the central control pill, mirrored across bounds.midX with a 6 pt seam gap
+        // so both rounded endcaps and text stay completely inside SplitSeamView's 524 pt bounds.
+        let tpH = Self.titlePillHeight
+        let tpY = (pill.frame.maxY + 6).rounded()
+        let seamGap: CGFloat = 6
+        let font = Tokens.font(Tokens.caption)
+        for (tp, label, closeBtn, text, isLeft) in [
+            (leftTitlePill, leftTitleLabel, leftCloseBtn, leftTitleText, true),
+            (rightTitlePill, rightTitleLabel, rightCloseBtn, rightTitleText, false),
+        ] {
+            let textW = (text as NSString).size(withAttributes: [.font: font]).width.rounded(.up)
+            let maxW = min(Self.titlePillMaxWidth, max(54, bounds.midX - seamGap / 2 - 4))
+            let w = min(maxW, max(54, 12 + textW + 4 + 22 + 4))
+            let x = isLeft ? (bounds.midX - seamGap / 2 - w).rounded() : (bounds.midX + seamGap / 2).rounded()
+            tp.frame = NSRect(x: x, y: tpY, width: w, height: tpH)
+            tp.layer?.shadowPath = CGPath(
+                roundedRect: tp.bounds, cornerWidth: tpH / 2, cornerHeight: tpH / 2, transform: nil)
+            let labelW = max(16, w - 12 - 22 - 8)
+            if isLeft {
+                label.alignment = .right
+                label.frame = NSRect(x: 10, y: (tpH - 14) / 2, width: labelW, height: 14)
+                closeBtn.frame = NSRect(x: w - 25, y: 3, width: 22, height: 22)
+            } else {
+                label.alignment = .left
+                closeBtn.frame = NSRect(x: 3, y: 3, width: 22, height: 22)
+                label.frame = NSRect(x: 28, y: (tpH - 14) / 2, width: labelW, height: 14)
+            }
+        }
     }
 
     private func updateChrome() {
         let show = shown
-        if show { pill.isHidden = false }
-        watch?.invalidate()
-        watch = nil
-        if show, window != nil {
-            let t = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in self?.look() }
-            t.tolerance = 0.05
-            RunLoop.main.add(t, forMode: .common)
-            watch = t
+        let targets: [(NSView, Bool)] = [
+            (pill, show),
+            (leftTitlePill, show && !leftTitleText.isEmpty),
+            (rightTitlePill, show && !rightTitleText.isEmpty),
+        ]
+        for (view, want) in targets where want { view.isHidden = false }
+        if !show {
+            hideWork?.cancel()
+            hideWork = nil
         }
         updateTrackingAreas()
         grip.backgroundColor = Settings.shared.theme.ink.withAlphaComponent(show ? 0.72 : 0.36).cgColor
+        let dur = calm ? Tokens.time(Tokens.hoverIn) : (show ? Tokens.hoverIn : Tokens.hoverOut)
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(dur)
+        grip.opacity = show ? 0 : 1
+        CATransaction.commit()
         NSAnimationContext.runAnimationGroup({
-            $0.duration = show ? Tokens.hoverIn : Tokens.hoverOut
+            $0.duration = dur
             $0.timingFunction = easeOut
-            pill.animator().alphaValue = show ? 1 : 0
+            for (view, want) in targets {
+                view.animator().alphaValue = want ? 1 : 0
+            }
         }) { [weak self] in
-            guard let self, !self.shown else { return }
-            self.pill.isHidden = true
-            self.updateTrackingAreas()
+            guard let self else { return }
+            if !self.shown {
+                for v in [self.pill, self.leftTitlePill, self.rightTitlePill] { v.isHidden = true }
+                self.updateTrackingAreas()
+            } else {
+                if self.leftTitleText.isEmpty { self.leftTitlePill.isHidden = true }
+                if self.rightTitleText.isEmpty { self.rightTitlePill.isHidden = true }
+            }
         }
     }
 }
@@ -350,23 +620,149 @@ private final class SplitLookupEntry {
     weak var owner: CanvasView?
     var splits: [SplitPair] = []
     var byTile: [CGWindowID: Int] = [:]
+    var linkedScroll = false
+    var forwardingScroll = false
+    var scrollRemainder: CGFloat = 0
+    var onLinkedScrollForwarded: ((CGWindowID, CGFloat) -> Void)?
     init(owner: CanvasView) { self.owner = owner }
 }
 private var splitLookupCache: [ObjectIdentifier: SplitLookupEntry] = [:]
 
+private func splitLookupEntry(for view: CanvasView) -> SplitLookupEntry {
+    let key = ObjectIdentifier(view)
+    if let hit = splitLookupCache[key], hit.owner === view { return hit }
+    splitLookupCache = splitLookupCache.filter { $0.value.owner != nil }
+    let fresh = SplitLookupEntry(owner: view)
+    splitLookupCache[key] = fresh
+    return fresh
+}
+
 extension CanvasView {
+    /// Whether proportional linked scrolling is active for the open split pair.
+    var linkedScrollEnabled: Bool {
+        get { splitLookupEntry(for: self).linkedScroll }
+        set {
+            splitLookupEntry(for: self).linkedScroll = newValue
+            splitSeam?.setLinkedScroll(newValue)
+        }
+    }
+
+    #if HOOKS
+        func setLinkedScrollHook(_ hook: ((CGWindowID, CGFloat) -> Void)?) {
+            splitLookupEntry(for: self).onLinkedScrollForwarded = hook
+        }
+    #endif
+
+    /// Scales a scroll delta proportionally between two split panes of differing heights.
+    static func scaledLinkedScrollDelta(deltaY: CGFloat, fromHeight: CGFloat, toHeight: CGFloat) -> CGFloat {
+        guard deltaY.isFinite, fromHeight.isFinite, toHeight.isFinite, fromHeight > 0, toHeight > 0 else {
+            return 0
+        }
+        return (deltaY * (toHeight / fromHeight))
+    }
+
+    /// Toggles linked scrolling (`⌃⌥⇧L`) for the open split pair with haptic + VoiceOver feedback.
+    @discardableResult
+    func toggleLinkedScroll() -> Bool {
+        let next = !linkedScrollEnabled
+        linkedScrollEnabled = next
+        haptic(.change)
+        NSAccessibility.post(
+            element: self, notification: .announcementRequested,
+            userInfo: [
+                .announcement: next ? "Linked scroll on" : "Linked scroll off",
+                .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+            ])
+        return next
+    }
+
+    /// Magic tag stamped on synthetic linked-scroll CGEvents so `activeInputMonitors` ignores echoes.
+    static let linkedScrollEventTag: Int64 = 0x4348_4B53  // "CHKS"
+
+    /// Reloads both panes of the open split (`⌃⌥⇧R`) in any browser using standard `⌘R` posted off-main.
+    /// Raises each pane's AX window before posting `⌘R` (sequenced on same-PID splits so both panes reload).
+    func reloadBothSplitPanes() {
+        guard let p = splitPair ?? aimedSplit else { return }
+        let targets = [tiles[p.left], tiles[p.right]].compactMap { $0 }.filter { !isConcealed($0) }
+        haptic(.press)
+        NSAccessibility.post(
+            element: self, notification: .announcementRequested,
+            userInfo: [
+                .announcement: "Reloading both windows",
+                .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+            ])
+        let jobs: [(pid: pid_t, ax: AXUIElement?)] = targets.compactMap { t in
+            guard let pid = t.pid else { return nil }
+            return (pid, t.ax)
+        }
+        guard !jobs.isEmpty else { return }
+        let samePID = jobs.count > 1 && jobs[0].pid == jobs[1].pid
+        let activeAX = inside?.ax
+        axQueue.async {
+            for (idx, job) in jobs.enumerated() {
+                if let ax = job.ax {
+                    AXUIElementSetAttributeValue(ax, kAXMainAttribute as CFString, kCFBooleanTrue)
+                    AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
+                    if samePID { Thread.sleep(forTimeInterval: 0.04) }
+                }
+                if let down = CGEvent(keyboardEventSource: nil, virtualKey: 15, keyDown: true),
+                    let up = CGEvent(keyboardEventSource: nil, virtualKey: 15, keyDown: false)
+                {
+                    down.flags = .maskCommand
+                    up.flags = .maskCommand
+                    down.postToPid(job.pid)
+                    up.postToPid(job.pid)
+                }
+                if samePID && idx == 0 { Thread.sleep(forTimeInterval: 0.06) }
+            }
+            // Restore originally focused pane as main window when same-PID split finished reloading both.
+            if samePID, let activeAX {
+                Thread.sleep(forTimeInterval: 0.04)
+                AXUIElementSetAttributeValue(activeAX, kAXMainAttribute as CFString, kCFBooleanTrue)
+                AXUIElementPerformAction(activeAX, kAXRaiseAction as CFString)
+            }
+        }
+    }
+
+    /// Forwards a vertical scroll delta proportionally to the twin split pane, guarded against re-entrancy loops.
+    @discardableResult
+    func forwardLinkedScroll(deltaY: CGFloat, from source: Tile) -> CGFloat {
+        let entry = splitLookupEntry(for: self)
+        guard entry.linkedScroll, !entry.forwardingScroll else { return 0 }
+        guard let pair = splitPair ?? split(of: source), pair.has(source.id) else { return 0 }
+        let twinID = pair.left == source.id ? pair.right : pair.left
+        guard let twin = tiles[twinID], !isConcealed(twin) else { return 0 }
+        let fromH = (source.want ?? source.size).height
+        let toH = (twin.want ?? twin.size).height
+        let scaled = Self.scaledLinkedScrollDelta(deltaY: deltaY, fromHeight: fromH, toHeight: toH)
+        guard scaled != 0 else { return 0 }
+        entry.forwardingScroll = true
+        defer { entry.forwardingScroll = false }
+        if let hook = entry.onLinkedScrollForwarded {
+            hook(twin.id, scaled)
+        } else if let pid = twin.pid {
+            entry.scrollRemainder += scaled
+            let whole = Int32(entry.scrollRemainder.rounded(.towardZero))
+            guard whole != 0 else { return scaled }
+            entry.scrollRemainder -= CGFloat(whole)
+            if let ev = CGEvent(
+                scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                wheel1: whole, wheel2: 0, wheel3: 0)
+            {
+                if let dest = place(twin), dest.width > 0, dest.height > 0 {
+                    ev.location = CGPoint(x: dest.midX, y: dest.midY)
+                }
+                ev.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+                ev.setIntegerValueField(.eventSourceUserData, value: Self.linkedScrollEventTag)
+                ev.postToPid(pid)
+            }
+        }
+        return scaled
+    }
+
     private func splitIndex(for id: CGWindowID) -> Int? {
         guard !splits.isEmpty else { return nil }
-        let key = ObjectIdentifier(self)
-        let entry: SplitLookupEntry
-        if let hit = splitLookupCache[key], hit.owner === self {
-            entry = hit
-        } else {
-            splitLookupCache = splitLookupCache.filter { $0.value.owner != nil }
-            let fresh = SplitLookupEntry(owner: self)
-            splitLookupCache[key] = fresh
-            entry = fresh
-        }
+        let entry = splitLookupEntry(for: self)
         if entry.splits != splits {
             entry.splits = splits
             var map: [CGWindowID: Int] = Dictionary(minimumCapacity: splits.count * 2)
@@ -702,6 +1098,7 @@ extension CanvasView {
         lookout = home  // a tap goes back to the view you came from
         focusOn(t)
         focus = t  // also while its window is not at its place yet
+        layoutRing()
         if !t.staged || t.ax == nil || t.app == nil {
             pausedLooks()
             fadeBars()
@@ -817,6 +1214,7 @@ extension CanvasView {
             cam = adaptCamera(viewHome ?? splitState.from)
         }
         apply()
+        layoutRing()
         CATransaction.commit()
         if !stay {
             let dest = adaptCamera(viewHome ?? splitState.from)
@@ -919,6 +1317,12 @@ extension CanvasView {
                 }
                 self.toggleConcealed([t], at: v.convert(at, to: self))
             }
+            v.onCloseSide = { [weak self] left in
+                guard let self, let p = self.splitPair, let t = self.tiles[left ? p.left : p.right] else { return }
+                self.requestClose([t])
+            }
+            v.onToggleLinkedScroll = { [weak self] in self?.toggleLinkedScroll() }
+            v.onReloadBoth = { [weak self] in self?.reloadBothSplitPanes() }
             addSubview(v)
             splitState.cachedSeam = v
             splitSeam = v
@@ -928,6 +1332,13 @@ extension CanvasView {
         seam.scale = k
         seam.rim = m.x
         seam.setRatio(p.ratio)
+        seam.setLinkedScroll(linkedScrollEnabled)
+        let titleFor = { (t: Tile) -> String in
+            if self.isConcealed(t) { return self.tileNames[String(t.id)] ?? Copy.Strip.hiddenTitle }
+            let raw = self.baseName(t)
+            return raw.isEmpty ? Copy.Strip.fallback(t.number) : withoutDots(raw)
+        }
+        seam.setTitles(left: titleFor(lt), right: titleFor(rt))
         paintSeamEyes()
         if seam.isHidden { seam.isHidden = false }
         layoutRing()

@@ -446,7 +446,11 @@ extension CanvasView {
             show(t, surface, sampleBuffer: frame.sampleBuffer)
             if t.unveil || isWaking(t) || t.paused == .stale || t.frostSpot != nil { firstPicture(t) }
             t.pickFilter(cam.scale * (window?.backingScaleFactor ?? 2))
+            if armedPageWatchCount > 0 { evaluatePageWatchFrame(tile: t, digest: nil) }
         }  // Loader.swift: once per tile
+        syncPageCutouts()
+        syncWipeCompare()
+        syncQuickPeek()
         CATransaction.commit()
         if Perf.on, directTile == nil {
             // in a frame its own commit comes later (Perf.frame)
@@ -487,7 +491,7 @@ extension CanvasView {
         thrown = flung()
         defer { thrown = nil }
         let target = steering?.to ?? cam
-        if catchPinch(target) { return }
+        if catchPinch(target, at: p) { return }
         if target.scale > Camera.maxScale || target.scale < Camera.minScale { return settleBand() }
         guard let s = thrown else { return }
         let v = log(s.to.scale / s.from.scale) / CGFloat(s.dt)
@@ -620,6 +624,9 @@ extension CanvasView {
         // Per frame the map's view ring only; the blocks and the zoom readout at rest
         // (updateLOD). In this commit: one a frame, not two
         layoutMap(ringOnly: true)
+        if armedPageWatchCount > 0 { syncPageWatchBadges() }
+        if !flying { layoutZonesIfScaleChanged() }
+        if filterLensBar != nil { layoutFilterLensBar() }
         CATransaction.commit()
         if !flying { updateNearShade() }
     }
@@ -1417,7 +1424,7 @@ extension CanvasView {
                             Self.cursorCache.removeAll(keepingCapacity: true)
                             Self.cursorCacheScale = scale
                         }
-                        if Self.cursorCache.count >= 16, Self.cursorCache[seed] == nil {
+                        if Self.cursorCache.count >= 32, Self.cursorCache[seed] == nil {
                             Self.cursorCache.removeAll(keepingCapacity: true)
                         }
                         Self.cursorCache[seed] = CursorCacheEntry(
