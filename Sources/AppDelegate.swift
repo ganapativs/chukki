@@ -569,7 +569,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 .autoStackMedia,
                 .autoStackDomain, .autoColorProfile,
                 .introSeen, .firstRunHintSeen, .soundFX, .soundVolume, .bgParallax, .bgVariant, .bgLightAngle,
-                .autoRescueDRM:
+                .autoRescueDRM, .lastLayout:
                 break
             }
         }

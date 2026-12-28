@@ -118,6 +118,12 @@ extension CanvasView {
             if pickBar != nil { layoutPickBar() }
         case .batterySaver:
             settled = false
+        case .lastLayout:
+            let next = Layout(rawValue: s.string(.lastLayout)) ?? .fill
+            if lastLayout != next {
+                lastLayout = next
+                toolTips()
+            }
         case .hotKeyMods:
             toolTips()
             if coach != nil { showCoach() }

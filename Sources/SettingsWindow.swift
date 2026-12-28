@@ -32,7 +32,7 @@ enum SettingsWindow {
         defer { isMaking = false }
         let activeIdx = specs.indices.contains(initialPane) ? initialPane : 0
         for (idx, (title, icon, builder)) in specs.enumerated() {
-            let container = LazyPaneContainer(title: title, builder: builder)
+            let container = LazyPaneContainer(title: title, paneIndex: idx, builder: builder)
             if idx == activeIdx {
                 container.ensureLoaded()
                 materializedPanes.insert(idx)
@@ -56,6 +56,7 @@ enum SettingsWindow {
             forName: NSWindow.willCloseNotification, object: w, queue: .main
         ) { _ in
             Backgrounds.settingsOpen = false
+            SettingsSearchState.shared.reset()
             releaseWork?.cancel()
             let work = DispatchWorkItem { release() }
             releaseWork = work
@@ -63,9 +64,10 @@ enum SettingsWindow {
         }
         return w
     }
-    static func makePaneController(title: String, builder: () -> AnyView) -> NSViewController {
+    static func makePaneController(title: String, paneIndex: Int = 0, builder: () -> AnyView) -> NSViewController {
         let h = NSHostingController(
-            rootView: SettingsScrollWrap(content: builder().formStyle(.grouped)).buttonBorderShape(.capsule))
+            rootView: SettingsScrollWrap(paneIndex: paneIndex, content: builder().formStyle(.grouped))
+                .buttonBorderShape(.capsule))
         h.title = title
         return h
     }
@@ -87,6 +89,7 @@ enum SettingsWindow {
             closeToken = nil
         }
         materializedPanes.removeAll()
+        SettingsSearchState.shared.reset()
         AppearancePane.cache.removeAll()
         AppearancePane.lastCacheKey = ""
         AppearancePane.clearDrawGenerations()
@@ -317,10 +320,1142 @@ enum ExtensionIDValidation {
         return .valid(id: id)
     }
 }
+/// Static index entry for native Settings search across all 5 panes and key canvas actions.
+struct SettingsSearchEntry: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let paneIndex: Int
+    let section: String
+    let expandSection: String?
+    let keywords: [String]
+    let shortcutKeyID: String?
+    let anchorID: String
+    let isAction: Bool
+
+    init(
+        id: String,
+        title: String,
+        subtitle: String,
+        paneIndex: Int,
+        section: String,
+        expandSection: String? = nil,
+        keywords: [String] = [],
+        shortcutKeyID: String? = nil,
+        anchorID: String? = nil,
+        isAction: Bool = false
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.paneIndex = paneIndex
+        self.section = section
+        self.expandSection = expandSection
+        self.keywords = keywords
+        self.shortcutKeyID = shortcutKeyID
+        self.anchorID = anchorID ?? id
+        self.isAction = isAction
+    }
+
+    var paneTitle: String {
+        switch paneIndex {
+        case 0: return Copy.Pref.appearance
+        case 1: return Copy.Pref.canvas
+        case 2: return Copy.Pref.music
+        case 3: return Copy.Pref.shortcuts
+        case 4: return Copy.Pref.general
+        default: return Copy.Pref.general
+        }
+    }
+
+    var paneSymbol: String {
+        switch paneIndex {
+        case 0: return "paintpalette"
+        case 1: return "square.grid.3x3"
+        case 2: return "music.note"
+        case 3: return "keyboard"
+        case 4: return "gearshape"
+        default: return "gearshape"
+        }
+    }
+}
+
+/// Static search catalog indexing every control across all 5 panes plus key canvas actions without materializing views.
+enum SettingsSearchIndex {
+    static let entries: [SettingsSearchEntry] = [
+        // Pane 0: Appearance
+        SettingsSearchEntry(
+            id: "appearance.theme",
+            title: Copy.Pref.theme,
+            subtitle: "Choose a studio theme, Desktop picture, or your own wallpaper images.",
+            paneIndex: 0,
+            section: Copy.Pref.theme,
+            keywords: [
+                "world", "theme", "wallpaper", "background", "chukki", "graphite", "blueprint", "dusk", "ember",
+                "tide", "dawn", "paper", "topo", "wave", "halftone", "desktop", "void", "dark", "light", "custom",
+                "photo", "image", "import", "upload",
+            ]
+        ),
+        SettingsSearchEntry(
+            id: "appearance.finish",
+            title: Copy.Pref.finish,
+            subtitle: "Sharp, Clear, or Frosted glass finish, plus blur strength and tint.",
+            paneIndex: 0,
+            section: Copy.Pref.customize,
+            keywords: ["finish", "blur", "glass", "frosted", "clear", "sharp", "strength", "tint", "translucency"]
+        ),
+        SettingsSearchEntry(
+            id: "appearance.seeThrough",
+            title: Copy.Pref.seeThrough,
+            subtitle: Copy.Pref.seeThroughNote,
+            paneIndex: 0,
+            section: Copy.Pref.customize,
+            keywords: ["see-through", "transparent", "glass", "blur", "desktop", "behind", "window"]
+        ),
+        SettingsSearchEntry(
+            id: "appearance.colours",
+            title: "Theme colours and gradient",
+            subtitle: "Customize theme colours, gradient angle, variants, or halftone cell size.",
+            paneIndex: 0,
+            section: Copy.Pref.customize,
+            keywords: [
+                "colours", "colors", "palette", "gradient", "angle", "variant", "shuffle", "halftone", "cell",
+                "parallax", "3d", "light angle",
+            ]
+        ),
+        SettingsSearchEntry(
+            id: "appearance.gridStyle",
+            title: Copy.Pref.grid,
+            subtitle: "Draw Dots, Lines, or no grid across the canvas.",
+            paneIndex: 0,
+            section: Copy.Pref.surfaceMotion,
+            keywords: ["grid", "dots", "lines", "off", "pattern", "canvas"],
+            shortcutKeyID: "grid"
+        ),
+        SettingsSearchEntry(
+            id: "appearance.motion",
+            title: Copy.Pref.motion,
+            subtitle: Copy.Pref.motionNote,
+            paneIndex: 0,
+            section: Copy.Pref.surfaceMotion,
+            keywords: ["animations", "motion", "reduce motion", "calm", "springs", "fades", "instant", "speed"]
+        ),
+        SettingsSearchEntry(
+            id: "appearance.depth",
+            title: Copy.Pref.depth,
+            subtitle: Copy.Pref.depthNote,
+            paneIndex: 0,
+            section: Copy.Pref.surfaceMotion,
+            keywords: ["depth", "vignette", "3d", "parallax", "darken", "edges", "zoom"]
+        ),
+        SettingsSearchEntry(
+            id: "appearance.ripple",
+            title: Copy.Pref.ripple,
+            subtitle: Copy.Pref.rippleNote,
+            paneIndex: 0,
+            section: Copy.Pref.surfaceMotion,
+            keywords: ["ripple", "click", "wave", "grid", "effect"]
+        ),
+
+        // Pane 1: Canvas
+        SettingsSearchEntry(
+            id: "canvas.browsers",
+            title: Copy.Pref.browsers,
+            subtitle: Copy.Pref.browsersNote,
+            paneIndex: 1,
+            section: Copy.Pref.browsers,
+            keywords: [
+                "browsers", "chrome", "safari", "firefox", "brave", "edge", "dia", "engines", "enable", "disable",
+            ]
+        ),
+        SettingsSearchEntry(
+            id: "canvas.snapGrid",
+            title: Copy.Pref.snap,
+            subtitle: "Align windows to the canvas grid on release.",
+            paneIndex: 1,
+            section: Copy.Pref.workspaceLayout,
+            keywords: ["snap", "grid", "align", "magnetic", "placement"],
+            shortcutKeyID: "snap"
+        ),
+        SettingsSearchEntry(
+            id: "canvas.guides",
+            title: Copy.Pref.guides,
+            subtitle: "Show blue alignment lines and equal-gap badges while dragging.",
+            paneIndex: 1,
+            section: Copy.Pref.workspaceLayout,
+            keywords: ["guides", "alignment", "lines", "spacing", "snap", "ruler"],
+            shortcutKeyID: "guides"
+        ),
+        SettingsSearchEntry(
+            id: "canvas.clickFocus",
+            title: Copy.Pref.clickFocus,
+            subtitle: Copy.Pref.clickFocusNote,
+            paneIndex: 1,
+            section: Copy.Pref.workspaceLayout,
+            keywords: ["click", "focus", "zoom", "interact", "page", "title bar", "pinch", "tap"]
+        ),
+        SettingsSearchEntry(
+            id: "canvas.focusBackdrop",
+            title: Copy.Pref.focusBackdrop,
+            subtitle: Copy.Pref.focusBackdropNote,
+            paneIndex: 1,
+            section: Copy.Pref.workspaceLayout,
+            keywords: ["focus", "backdrop", "blur", "dim", "canvas", "behind", "narrow", "background"]
+        ),
+        SettingsSearchEntry(
+            id: "canvas.toolbarPlace",
+            title: Copy.Pref.toolbarPlace,
+            subtitle: Copy.Pref.toolbarPlaceNote,
+            paneIndex: 1,
+            section: Copy.Pref.workspaceLayout,
+            keywords: ["toolbar", "position", "top", "center", "bottom", "left", "dock", "vertical tabs", "pill"]
+        ),
+        SettingsSearchEntry(
+            id: "canvas.lastLayout",
+            title: Copy.Pref.arrangeStyle,
+            subtitle: Copy.Pref.arrangeStyleNote,
+            paneIndex: 1,
+            section: Copy.Pref.workspaceLayout,
+            keywords: [
+                "autofill", "magic fit", "fill screen", "arrange", "wand", "grid", "layout", "by profile",
+                "around this window", "by last use", "organize",
+            ],
+            shortcutKeyID: "layout.fill"
+        ),
+        SettingsSearchEntry(
+            id: "canvas.showMap",
+            title: Copy.Pref.showMap,
+            subtitle: "Show a compact canvas overview in the top-right corner.",
+            paneIndex: 1,
+            section: Copy.Pref.workspaceLayout,
+            keywords: ["minimap", "map", "overview", "zoom", "corner", "keep minimap expanded", "mapOpen"]
+        ),
+        SettingsSearchEntry(
+            id: "canvas.clock",
+            title: Copy.Pref.clock,
+            subtitle: "Show the current time and date on the open canvas.",
+            paneIndex: 1,
+            section: Copy.Pref.workspaceLayout,
+            keywords: ["clock", "time", "date", "zoomed out"]
+        ),
+        SettingsSearchEntry(
+            id: "canvas.miniVideo",
+            title: Copy.Pref.video,
+            subtitle: Copy.Pref.videoNote,
+            paneIndex: 1,
+            section: Copy.Pref.workspaceLayout,
+            keywords: [
+                "pip", "floating video", "picture in picture", "mini video", "corner", "player", "youtube", "video",
+            ],
+            shortcutKeyID: "miniVideo"
+        ),
+        SettingsSearchEntry(
+            id: "canvas.autoRescueDRM",
+            title: Copy.Pref.autoRescueDRM,
+            subtitle: Copy.Pref.autoRescueDRMNote,
+            paneIndex: 1,
+            section: Copy.Pref.workspaceLayout,
+            keywords: [
+                "drm", "netflix", "apple tv", "disney", "hulu", "prime", "protected video", "black screen",
+                "streaming", "rescue",
+            ]
+        ),
+        SettingsSearchEntry(
+            id: "canvas.switcherTabs",
+            title: Copy.Pref.switcherTabs,
+            subtitle: Copy.Pref.switcherTabsNote,
+            paneIndex: 1,
+            section: Copy.Pref.newWindows,
+            keywords: ["tabs", "switcher", "search tabs", "go to window", "find tab", "all view", "tab drawer"],
+            shortcutKeyID: "goto"
+        ),
+        SettingsSearchEntry(
+            id: "canvas.switcherScope",
+            title: Copy.Pref.switcherScope,
+            subtitle: Copy.Pref.switcherScopeNote,
+            paneIndex: 1,
+            section: Copy.Pref.newWindows,
+            keywords: ["switcher", "scope", "all", "windows", "tabs", "go to window", "filter"],
+            shortcutKeyID: "goto"
+        ),
+        SettingsSearchEntry(
+            id: "canvas.newWindowProfile",
+            title: Copy.Pref.newWith,
+            subtitle: Copy.Pref.newWithNote,
+            paneIndex: 1,
+            section: Copy.Pref.newWindows,
+            keywords: ["profile", "new window", "ask each time", "work", "personal", "account", "chrome"],
+            shortcutKeyID: "newWindow"
+        ),
+        SettingsSearchEntry(
+            id: "canvas.confirmCloseMultiTab",
+            title: Copy.Pref.confirmCloseMultiTab,
+            subtitle: Copy.Pref.confirmCloseMultiTabNote,
+            paneIndex: 1,
+            section: Copy.Pref.newWindows,
+            keywords: ["confirm", "close", "tabs", "warning", "private", "incognito", "accident"],
+            shortcutKeyID: "closeWindow"
+        ),
+        SettingsSearchEntry(
+            id: "canvas.extensionBridge",
+            title: Copy.Pref.extBridge,
+            subtitle: Copy.Pref.extBridgeNote,
+            paneIndex: 1,
+            section: Copy.Pref.newWindows,
+            expandSection: "bridge",
+            keywords: [
+                "extension", "chrome", "bridge", "native host", "chromium", "url", "tab sleeping", "load unpacked",
+                "manifest",
+            ]
+        ),
+        SettingsSearchEntry(
+            id: "canvas.smartRules",
+            title: Copy.Pref.smartRules,
+            subtitle: Copy.Pref.smartRulesNote,
+            paneIndex: 1,
+            section: Copy.Pref.smartRules,
+            expandSection: "smartRules",
+            keywords: [
+                "smart rules", "auto-stack", "auto-colour", "auto-color", "domain", "media", "profile", "group",
+                "rules", "filter lenses",
+            ]
+        ),
+        SettingsSearchEntry(
+            id: "canvas.liveWindows",
+            title: Copy.Pref.live,
+            subtitle: Copy.Pref.liveNote,
+            paneIndex: 1,
+            section: Copy.Pref.performance,
+            expandSection: "performance",
+            keywords: ["live windows", "memory", "ram", "cpu", "performance", "240 mb", "budget", "speed", "slots"]
+        ),
+        SettingsSearchEntry(
+            id: "canvas.saverEvery",
+            title: Copy.Pref.every,
+            subtitle: Copy.Pref.everyNote,
+            paneIndex: 1,
+            section: Copy.Pref.performance,
+            expandSection: "performance",
+            keywords: [
+                "background", "refresh", "thumbnail", "interval", "paused", "cpu", "memory", "idle", "seconds",
+                "minute",
+            ]
+        ),
+        SettingsSearchEntry(
+            id: "canvas.batterySaver",
+            title: Copy.Pref.saver,
+            subtitle: Copy.Pref.saverNote,
+            paneIndex: 1,
+            section: Copy.Pref.performance,
+            expandSection: "performance",
+            keywords: [
+                "battery", "battery saver", "low power", "20%", "auto", "on battery", "power", "unplugged", "laptop",
+                "energy", "cpu",
+            ]
+        ),
+
+        // Pane 2: Music
+        SettingsSearchEntry(
+            id: "music.playBar",
+            title: Copy.Pref.playBar,
+            subtitle: Copy.Pref.playNote,
+            paneIndex: 2,
+            section: Copy.Pref.music,
+            keywords: ["music", "now playing", "bar", "player", "spotify", "apple music", "audio", "song", "playback"]
+        ),
+        SettingsSearchEntry(
+            id: "music.equalizer",
+            title: Copy.Pref.equalizer,
+            subtitle: Copy.Pref.eqNote,
+            paneIndex: 2,
+            section: Copy.Pref.music,
+            keywords: ["equalizer", "eq", "visualizer", "audio", "bars", "music", "waveform"]
+        ),
+        SettingsSearchEntry(
+            id: "music.eqColours",
+            title: "Visualizer colours",
+            subtitle: Copy.Pref.eqColoursNote,
+            paneIndex: 2,
+            section: Copy.Pref.music,
+            keywords: ["equalizer", "colours", "colors", "cover", "classic", "aurora", "sunset", "ink", "artwork"]
+        ),
+        SettingsSearchEntry(
+            id: "music.eqSmall",
+            title: Copy.Pref.eqSmall,
+            subtitle: "Choose Bars, Halo, Tide, or Record for the compact Now Playing bar.",
+            paneIndex: 2,
+            section: Copy.Pref.eqSmall,
+            keywords: ["equalizer", "compact", "small", "bars", "halo", "tide", "record"]
+        ),
+        SettingsSearchEntry(
+            id: "music.eqLook",
+            title: Copy.Pref.eqLook,
+            subtitle: "Choose the visualizer shown in the expanded Now Playing card.",
+            paneIndex: 2,
+            section: Copy.Pref.eqLook,
+            keywords: [
+                "equalizer", "expanded", "visualizer", "lamps", "scope", "mirror", "ribbons", "hills", "ridges",
+                "halftone", "beads",
+            ]
+        ),
+
+        // Pane 3: Shortcuts & key canvas actions
+        SettingsSearchEntry(
+            id: "shortcuts.hotKeyMods",
+            title: Copy.Pref.keysUse,
+            subtitle: Copy.Pref.keysUseNote,
+            paneIndex: 3,
+            section: Copy.Pref.shortcuts,
+            keywords: [
+                "shortcuts", "hotkeys", "modifier", "control-option", "command", "voiceover", "accessibility",
+                "conflict", "keys",
+            ]
+        ),
+        SettingsSearchEntry(
+            id: "shortcuts.list",
+            title: "All shortcuts and gestures",
+            subtitle: "Full reference for keyboard shortcuts, trackpad pinch, scroll, and four-finger tap.",
+            paneIndex: 3,
+            section: Copy.Pref.shortcuts,
+            keywords: ["shortcuts", "gestures", "keyboard", "pinch", "four-finger tap", "scroll", "pan", "zoom"],
+            shortcutKeyID: "shortcuts"
+        ),
+        SettingsSearchEntry(
+            id: "action.fillScreen",
+            title: "Fill Screen / Magic Fit",
+            subtitle: "Scale and fit all open windows onto the canvas cleanly.",
+            paneIndex: 3,
+            section: Copy.Pref.shortcuts,
+            keywords: ["autofill", "magic fit", "fill screen", "arrange", "wand", "fit all", "layout"],
+            shortcutKeyID: "layout.fill",
+            anchorID: "shortcuts.list",
+            isAction: true
+        ),
+        SettingsSearchEntry(
+            id: "action.goToWindow",
+            title: "Go to Window",
+            subtitle: "Jump to any open window or browser tab instantly.",
+            paneIndex: 3,
+            section: Copy.Pref.shortcuts,
+            keywords: ["go to window", "switcher", "jump", "find", "search", "tabs", "tab drawer", "cmd k"],
+            shortcutKeyID: "goto",
+            anchorID: "shortcuts.list",
+            isAction: true
+        ),
+        SettingsSearchEntry(
+            id: "action.scenes",
+            title: "Scenes",
+            subtitle: "Save and restore named canvas layouts and workspaces.",
+            paneIndex: 3,
+            section: Copy.Pref.shortcuts,
+            keywords: ["scenes", "workspaces", "bookmarks", "layouts", "save", "restore"],
+            shortcutKeyID: "scenes",
+            anchorID: "shortcuts.list",
+            isAction: true
+        ),
+        SettingsSearchEntry(
+            id: "action.split",
+            title: "Split and Swap Sides",
+            subtitle: "View two windows side by side at full size or swap their sides.",
+            paneIndex: 3,
+            section: Copy.Pref.shortcuts,
+            keywords: ["split", "side by side", "swap sides", "dual", "half"],
+            shortcutKeyID: "splitFocus",
+            anchorID: "shortcuts.list",
+            isAction: true
+        ),
+        SettingsSearchEntry(
+            id: "action.focus",
+            title: "Focus This Window",
+            subtitle: "Zoom the active window to fill the screen.",
+            paneIndex: 3,
+            section: Copy.Pref.shortcuts,
+            keywords: ["focus", "zoom", "fill", "enter", "return", "pinch", "click"],
+            shortcutKeyID: "focus",
+            anchorID: "shortcuts.list",
+            isAction: true
+        ),
+        SettingsSearchEntry(
+            id: "action.workbench",
+            title: "Filter Lenses, Page Cutouts, and Tab Drawer",
+            subtitle: "Filter windows, float live page cutouts, and browse open tabs on the canvas.",
+            paneIndex: 3,
+            section: Copy.Pref.shortcuts,
+            keywords: ["filter lenses", "lens", "page cutouts", "cutouts", "tab drawer", "tabs", "pin", "clip"],
+            anchorID: "shortcuts.list",
+            isAction: true
+        ),
+
+        // Pane 4: General
+        SettingsSearchEntry(
+            id: "general.openAtLogin",
+            title: Copy.Pref.login,
+            subtitle: Copy.Pref.loginNote,
+            paneIndex: 4,
+            section: Copy.Pref.startup,
+            keywords: ["login", "startup", "launch", "boot", "automatically", "sign in"]
+        ),
+        SettingsSearchEntry(
+            id: "general.fullScreen",
+            title: Copy.Pref.fullScreen,
+            subtitle: Copy.Pref.fullScreenNote,
+            paneIndex: 4,
+            section: Copy.Pref.startup,
+            keywords: ["full screen", "fullscreen", "window", "startup", "launch", "space"],
+            shortcutKeyID: "fullScreen"
+        ),
+        SettingsSearchEntry(
+            id: "general.haptics",
+            title: Copy.Pref.haptics,
+            subtitle: Copy.Pref.hapticsNote,
+            paneIndex: 4,
+            section: Copy.Pref.feedback,
+            keywords: ["haptics", "trackpad", "tactile", "vibration", "force touch", "snaps", "feedback"]
+        ),
+        SettingsSearchEntry(
+            id: "general.soundFX",
+            title: Copy.Pref.soundFX,
+            subtitle: Copy.Pref.soundFXNote,
+            paneIndex: 4,
+            section: Copy.Pref.feedback,
+            keywords: ["sound", "sound effects", "audio", "mute", "taps", "glides", "feedback", "snaps"]
+        ),
+        SettingsSearchEntry(
+            id: "general.soundVolume",
+            title: Copy.Pref.soundVolume,
+            subtitle: "Adjust loudness for Chukki sound effects.",
+            paneIndex: 4,
+            section: Copy.Pref.feedback,
+            keywords: ["volume", "sound", "loudness", "speaker", "audio", "feedback"]
+        ),
+        SettingsSearchEntry(
+            id: "general.updates",
+            title: Copy.Update.daily,
+            subtitle: Copy.Update.dailyNote,
+            paneIndex: 4,
+            section: Copy.Pref.about,
+            keywords: ["updates", "version", "github", "upgrade", "release", "check for updates"]
+        ),
+        SettingsSearchEntry(
+            id: "general.tour",
+            title: Copy.Pref.replayTour,
+            subtitle: "Walk through gestures, stacking, music, and canvas worlds.",
+            paneIndex: 4,
+            section: Copy.Pref.about,
+            keywords: ["tour", "interactive tour", "onboarding", "tutorial", "walkthrough", "getting started", "help"]
+        ),
+        SettingsSearchEntry(
+            id: "general.permissions",
+            title: Copy.Pref.checkPermissions,
+            subtitle: "Verify Screen Recording and Accessibility permissions.",
+            paneIndex: 4,
+            section: Copy.Pref.about,
+            keywords: ["permissions", "screen recording", "accessibility", "privacy", "system settings", "grant"]
+        ),
+        SettingsSearchEntry(
+            id: "general.reportIssue",
+            title: Copy.Issue.title,
+            subtitle: Copy.Issue.subtitle,
+            paneIndex: 4,
+            section: Copy.Pref.about,
+            keywords: ["report", "issue", "bug", "diagnostics", "zip", "support", "logs"]
+        ),
+        SettingsSearchEntry(
+            id: "general.debugMode",
+            title: Copy.Pref.debugMode,
+            subtitle: Copy.Pref.debugNote,
+            paneIndex: 4,
+            section: Copy.Pref.debug,
+            keywords: [
+                "debug", "logs", "finder", "diagnostics", "frame rate", "fps", "perf", "cpu", "gpu", "memory",
+                "stutter",
+            ]
+        ),
+    ]
+
+    static func entry(id: String?) -> SettingsSearchEntry? {
+        guard let id else { return nil }
+        return entries.first { $0.id == id }
+    }
+
+    private static func compact(_ s: String) -> String {
+        s.lowercased().replacingOccurrences(of: "-", with: "").replacingOccurrences(of: " ", with: "")
+    }
+
+    static func search(_ rawQuery: String) -> [SettingsSearchEntry] {
+        let q = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return [] }
+        let compactQ = compact(q)
+        let tokens = q.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !tokens.isEmpty else { return [] }
+
+        var scored: [(entry: SettingsSearchEntry, score: Int, order: Int)] = []
+        scored.reserveCapacity(16)
+
+        for (idx, entry) in entries.enumerated() {
+            let title = entry.title.lowercased()
+            let subtitle = entry.subtitle.lowercased()
+            let section = entry.section.lowercased()
+            let pane = entry.paneTitle.lowercased()
+            let kws = entry.keywords.map { $0.lowercased() }
+            let compactTitle = compact(title)
+            let compactKws = kws.map(compact)
+
+            var allMatch = true
+            var score = 0
+
+            if title == q {
+                score += 1000
+            } else if title.hasPrefix(q) {
+                score += 520
+            } else if title.contains(q) {
+                score += 320
+            } else if !compactQ.isEmpty && compactTitle.contains(compactQ) {
+                score += 260
+            }
+
+            if kws.contains(q) || (!compactQ.isEmpty && compactKws.contains(compactQ)) {
+                score += 280
+            } else if kws.contains(where: { $0.hasPrefix(q) }) {
+                score += 190
+            } else if kws.contains(where: { $0.contains(q) }) {
+                score += 130
+            } else if subtitle.contains(q) || section.contains(q) || pane.contains(q) {
+                score += 70
+            }
+
+            for tok in tokens {
+                let compactTok = compact(tok)
+                var tokScore = 0
+                if title.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "%" })
+                    .contains(where: { $0.hasPrefix(tok) })
+                {
+                    tokScore = max(tokScore, 70)
+                } else if title.contains(tok) || (!compactTok.isEmpty && compactTitle.contains(compactTok)) {
+                    tokScore = max(tokScore, 45)
+                }
+
+                if kws.contains(tok) || (!compactTok.isEmpty && compactKws.contains(compactTok)) {
+                    tokScore = max(tokScore, 65)
+                } else if kws.contains(where: { $0.hasPrefix(tok) }) {
+                    tokScore = max(tokScore, 45)
+                } else if kws.contains(where: { $0.contains(tok) })
+                    || (!compactTok.isEmpty && compactKws.contains(where: { $0.contains(compactTok) }))
+                {
+                    tokScore = max(tokScore, 30)
+                }
+
+                if section.contains(tok) || pane.contains(tok) {
+                    tokScore = max(tokScore, 20)
+                } else if subtitle.contains(tok) {
+                    tokScore = max(tokScore, 15)
+                }
+
+                if tokScore == 0 {
+                    allMatch = false
+                    break
+                }
+                score += tokScore
+            }
+
+            guard allMatch, score > 0 else { continue }
+            if !entry.isAction { score += 12 }
+            scored.append((entry, score, idx))
+        }
+
+        return
+            scored
+            .sorted { $0.score != $1.score ? $0.score > $1.score : $0.order < $1.order }
+            .map(\.entry)
+    }
+}
+
+/// Shared search state driving the pinned Settings search header, pane jump, auto-expand, and spotlight highlight.
+final class SettingsSearchState: ObservableObject {
+    static let shared = SettingsSearchState()
+
+    @Published var query: String = "" {
+        didSet {
+            if query != oldValue {
+                selectedIndex = 0
+            }
+        }
+    }
+    @Published var selectedIndex: Int = 0
+    @Published var highlightedID: String? = nil
+    @Published var highlightToken: Int = 0
+    @Published var requestedExpandSection: String? = nil
+    @Published var focusTrigger: Int = 0
+    @Published var isSearchFocused: Bool = false
+
+    private var highlightClearWork: DispatchWorkItem?
+
+    var results: [SettingsSearchEntry] {
+        SettingsSearchIndex.search(query)
+    }
+
+    var highlightedAnchorID: String? {
+        guard let highlightedID else { return nil }
+        return SettingsSearchIndex.entry(id: highlightedID)?.anchorID ?? highlightedID
+    }
+
+    func requestFocus() {
+        focusTrigger &+= 1
+    }
+
+    func clearSearch() {
+        query = ""
+        selectedIndex = 0
+    }
+
+    func moveSelection(by delta: Int) {
+        let items = results
+        guard !items.isEmpty else {
+            selectedIndex = 0
+            return
+        }
+        let next = (selectedIndex + delta + items.count) % items.count
+        selectedIndex = next
+        announce("\(items[next].title), \(items[next].paneTitle), \(next + 1) of \(items.count)")
+    }
+
+    @discardableResult
+    func jumpToSelected() -> Bool {
+        let items = results
+        guard !items.isEmpty else { return false }
+        let idx = min(max(selectedIndex, 0), items.count - 1)
+        jump(to: items[idx])
+        return true
+    }
+
+    func jump(to entry: SettingsSearchEntry) {
+        haptic(.change)
+        clearSearch()
+        requestedExpandSection = entry.expandSection
+        highlightToken &+= 1
+        let token = highlightToken
+        highlightedID = entry.id
+
+        if let w = SettingsWindow.window, let tabs = w.contentViewController as? Panes,
+            tabs.tabViewItems.indices.contains(entry.paneIndex)
+        {
+            SettingsWindow.materializePane(at: entry.paneIndex, in: tabs)
+            if tabs.selectedTabViewItemIndex != entry.paneIndex {
+                tabs.selectedTabViewItemIndex = entry.paneIndex
+            }
+        }
+
+        if let w = SettingsWindow.window, w.firstResponder is NSText {
+            w.makeFirstResponder(nil)
+        }
+
+        highlightClearWork?.cancel()
+        let clear = DispatchWorkItem { [weak self] in
+            guard let self, self.highlightToken == token else { return }
+            self.highlightedID = nil
+        }
+        highlightClearWork = clear
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.35, execute: clear)
+
+        announce("Opened \(entry.title) in \(entry.paneTitle)")
+    }
+
+    func reset() {
+        highlightClearWork?.cancel()
+        highlightClearWork = nil
+        query = ""
+        selectedIndex = 0
+        highlightedID = nil
+        requestedExpandSection = nil
+        isSearchFocused = false
+    }
+
+    private func announce(_ message: String) {
+        guard isVoiceOverEnabledCached(), let target = SettingsWindow.window ?? NSApp else { return }
+        NSAccessibility.post(
+            element: target,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: message,
+                .priority: NSAccessibilityPriorityLevel.high.rawValue,
+            ]
+        )
+    }
+}
+
+/// Marks a Settings row as a search scroll target and applies a calm-aware ~1.2 s accent spotlight on jump.
+struct SettingsSearchAnchorModifier: ViewModifier {
+    let anchorID: String
+    @ObservedObject private var search = SettingsSearchState.shared
+
+    private var isHighlighted: Bool {
+        search.highlightedID == anchorID || search.highlightedAnchorID == anchorID
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .id(anchorID)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isHighlighted ? Color.accentColor.opacity(0.11) : Color.clear)
+                    .padding(.horizontal, -6)
+                    .padding(.vertical, -3)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(
+                        isHighlighted ? Color.accentColor.opacity(0.55) : Color.clear,
+                        lineWidth: 1.5
+                    )
+                    .padding(.horizontal, -6)
+                    .padding(.vertical, -3)
+            )
+            .animation(
+                calm ? nil : .easeOut(duration: isHighlighted ? 0.16 : 0.32),
+                value: isHighlighted
+            )
+    }
+}
+
+extension View {
+    func settingsSearchAnchor(_ id: String) -> some View {
+        modifier(SettingsSearchAnchorModifier(anchorID: id))
+    }
+}
+
+/// Native AppKit text field inside the pinned Settings search header for crisp keyboard routing
+/// (`⌘F`, `↑`/`↓`, `Return`, and `Esc` clears search before closing Settings).
+private struct SettingsSearchTextField: NSViewRepresentable {
+    let paneIndex: Int
+    @Binding var text: String
+    @Binding var isFocused: Bool
+    let focusTrigger: Int
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: 12.5, weight: .regular)
+        field.placeholderString = Copy.Pref.searchPlaceholder
+        field.lineBreakMode = .byTruncatingTail
+        field.usesSingleLineMode = true
+        field.delegate = context.coordinator
+        field.setAccessibilityLabel(Copy.Pref.searchLabel)
+        field.setAccessibilityRole(.textField)
+        return field
+    }
+
+    func updateNSView(_ nsView: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if nsView.stringValue != text {
+            nsView.stringValue = text
+        }
+        if context.coordinator.lastFocusTrigger != focusTrigger {
+            context.coordinator.lastFocusTrigger = focusTrigger
+            DispatchQueue.main.async {
+                guard let win = nsView.window else { return }
+                if let tabs = win.contentViewController as? Panes,
+                    tabs.selectedTabViewItemIndex != paneIndex
+                {
+                    return
+                }
+                win.makeFirstResponder(nsView)
+                nsView.currentEditor()?.selectedRange = NSRange(location: nsView.stringValue.count, length: 0)
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: SettingsSearchTextField
+        var lastFocusTrigger: Int
+
+        init(parent: SettingsSearchTextField) {
+            self.parent = parent
+            self.lastFocusTrigger = parent.focusTrigger
+        }
+
+        func controlTextDidBeginEditing(_ obj: Notification) {
+            if !parent.isFocused {
+                parent.isFocused = true
+            }
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            if parent.isFocused {
+                parent.isFocused = false
+            }
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            if parent.text != field.stringValue {
+                parent.text = field.stringValue
+            }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.moveDown(_:)) {
+                if !SettingsSearchState.shared.query.isEmpty {
+                    SettingsSearchState.shared.moveSelection(by: 1)
+                    return true
+                }
+            } else if commandSelector == #selector(NSResponder.moveUp(_:)) {
+                if !SettingsSearchState.shared.query.isEmpty {
+                    SettingsSearchState.shared.moveSelection(by: -1)
+                    return true
+                }
+            } else if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                if !SettingsSearchState.shared.query.isEmpty {
+                    _ = SettingsSearchState.shared.jumpToSelected()
+                    return true
+                }
+            } else if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                if !SettingsSearchState.shared.query.isEmpty {
+                    SettingsSearchState.shared.clearSearch()
+                    return true
+                }
+                control.window?.makeFirstResponder(nil)
+                control.window?.performClose(nil)
+                return true
+            }
+            return false
+        }
+    }
+}
+
+/// Restrained pinned search header rendered at the top of each Settings pane without changing pane width.
+private struct SettingsSearchHeader: View {
+    let paneIndex: Int
+    @ObservedObject private var search = SettingsSearchState.shared
+    @State private var clearHovered = false
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(
+                    search.isSearchFocused ? Color.accentColor.opacity(0.90) : Color.secondary.opacity(0.85)
+                )
+                .accessibilityHidden(true)
+
+            SettingsSearchTextField(
+                paneIndex: paneIndex,
+                text: $search.query,
+                isFocused: $search.isSearchFocused,
+                focusTrigger: search.focusTrigger
+            )
+            .frame(height: 20)
+
+            if !search.query.isEmpty {
+                Button {
+                    haptic(.pass)
+                    search.clearSearch()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12.5, weight: .regular))
+                        .foregroundStyle(Color.secondary.opacity(clearHovered ? 0.95 : 0.65))
+                        .frame(width: 18, height: 18)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .onHover { over in clearHovered = over }
+                .help(Copy.Pref.searchClear)
+                .accessibilityLabel(Copy.Pref.searchClear)
+            } else if !search.isSearchFocused {
+                Text(Copy.Pref.searchHint)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color.primary.opacity(0.07))
+                    )
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, 9)
+        .frame(height: 28)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.primary.opacity(search.isSearchFocused ? 0.065 : 0.045))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(
+                    search.isSearchFocused
+                        ? Color.accentColor.opacity(0.65)
+                        : Color.primary.opacity(highContrast ? 0.45 : 0.11),
+                    lineWidth: search.isSearchFocused ? 1.25 : Tokens.hairline
+                )
+        )
+        .padding(.horizontal, 20)
+        .padding(.vertical, 7)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+/// Instant, keyboard-navigable results list shown inside the Settings scroll body while searching.
+private struct SettingsSearchResultsView: View {
+    @ObservedObject private var search = SettingsSearchState.shared
+    @State private var hoveredID: String? = nil
+
+    var body: some View {
+        let items = search.results
+        if items.isEmpty {
+            VStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 22, weight: .regular))
+                    .foregroundStyle(.secondary.opacity(0.45))
+                Text(Copy.Pref.searchNoMatch(search.query))
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.primary)
+                Text(Copy.Pref.searchEmptyHint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button(Copy.Pref.searchClear) {
+                    haptic(.pass)
+                    search.clearSearch()
+                }
+                .controlSize(.small)
+                .padding(.top, 4)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(24)
+        } else {
+            VStack(spacing: 0) {
+                HStack {
+                    Text(Copy.Pref.searchResultCount(items.count))
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(Copy.Pref.searchReturnHint)
+                        .font(.system(size: 10.5, weight: .regular))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 22)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
+
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVStack(spacing: 3) {
+                            ForEach(Array(items.enumerated()), id: \.element.id) { idx, entry in
+                                let isSelected = idx == search.selectedIndex
+                                let isHovered = hoveredID == entry.id
+                                Button {
+                                    search.jump(to: entry)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: entry.paneSymbol)
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                                            .frame(width: 24, height: 24)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                    .fill(
+                                                        isSelected
+                                                            ? Color.accentColor.opacity(0.14)
+                                                            : Color.primary.opacity(0.06)
+                                                    )
+                                            )
+                                            .accessibilityHidden(true)
+
+                                        VStack(alignment: .leading, spacing: 1.5) {
+                                            Text(entry.title)
+                                                .font(.system(size: 12.5, weight: .medium))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            Text(entry.subtitle)
+                                                .font(.system(size: 11, weight: .regular))
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                                .truncationMode(.tail)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                                        if let keyID = entry.shortcutKeyID {
+                                            Text(Copy.cap(Copy.key(keyID)))
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                                .foregroundStyle(.secondary)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(
+                                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                        .fill(Color.primary.opacity(0.08))
+                                                )
+                                        }
+
+                                        Text(
+                                            entry.section == entry.paneTitle
+                                                ? entry.paneTitle
+                                                : "\(entry.paneTitle) \u{00B7} \(entry.section)"
+                                        )
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2.5)
+                                        .background(Capsule().fill(Color.primary.opacity(0.06)))
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .fill(
+                                                isSelected
+                                                    ? Color.accentColor.opacity(0.13)
+                                                    : (isHovered ? Color.primary.opacity(0.05) : Color.clear)
+                                            )
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .strokeBorder(
+                                                isSelected ? Color.accentColor.opacity(0.35) : Color.clear,
+                                                lineWidth: 1
+                                            )
+                                    )
+                                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                                .id(entry.id)
+                                .onHover { over in
+                                    hoveredID = over ? entry.id : (hoveredID == entry.id ? nil : hoveredID)
+                                }
+                                .accessibilityElement(children: .combine)
+                                .accessibilityLabel(
+                                    "\(entry.title), in \(entry.paneTitle), \(entry.section). \(entry.subtitle)"
+                                )
+                                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 12)
+                    }
+                    .onChange(of: search.selectedIndex) { _, newIndex in
+                        guard items.indices.contains(newIndex) else { return }
+                        proxy.scrollTo(items[newIndex].id, anchor: .center)
+                    }
+                }
+            }
+        }
+    }
+}
+
 private struct SettingsScrollWrap<Content: View>: View {
+    let paneIndex: Int
     let content: Content
+    @ObservedObject private var search = SettingsSearchState.shared
     @State private var measured: CGFloat = 340
     @State private var screenToken = 0
+    private let searchHeaderHeight: CGFloat = 43
+
     var maxPaneHeight: CGFloat {
         _ = screenToken
         let vis =
@@ -328,16 +1463,66 @@ private struct SettingsScrollWrap<Content: View>: View {
             .visibleFrame.height ?? 820
         return min(660, max(220, vis - 140))
     }
-    var body: some View {
-        let clamped = measured > 0 ? min(measured, maxPaneHeight) : min(500, maxPaneHeight)
-        ScrollView(.vertical, showsIndicators: measured > maxPaneHeight + 2) {
-            content
-                .fixedSize(horizontal: false, vertical: true)
-                .background(
-                    GeometryReader { geo in
-                        Color.clear.preference(key: SettingsHeightKey.self, value: geo.size.height)
-                    })
+
+    private func scrollToHighlighted(using proxy: ScrollViewProxy) {
+        guard let target = search.highlightedAnchorID,
+            let entry = SettingsSearchIndex.entry(id: search.highlightedID),
+            entry.paneIndex == paneIndex
+        else { return }
+        let token = search.highlightToken
+        // Allow section expansion or freshly materialized pane layout to settle before scrolling.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            guard SettingsSearchState.shared.highlightToken == token else { return }
+            if calm {
+                proxy.scrollTo(target, anchor: .center)
+            } else {
+                withAnimation(.easeOut(duration: 0.24)) {
+                    proxy.scrollTo(target, anchor: .center)
+                }
+            }
         }
+    }
+
+    var body: some View {
+        let isSearching = !search.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let naturalTotal = measured + searchHeaderHeight
+        let clamped =
+            measured > 0
+            ? min(max(naturalTotal, isSearching ? 340 : 0), maxPaneHeight)
+            : min(500, maxPaneHeight)
+        let scrollBudget = max(160, clamped - searchHeaderHeight)
+        VStack(spacing: 0) {
+            SettingsSearchHeader(paneIndex: paneIndex)
+            Rectangle()
+                .fill(Color.primary.opacity(highContrast ? 0.28 : 0.08))
+                .frame(height: 1)
+            ZStack(alignment: .top) {
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: measured > scrollBudget + 2) {
+                        content
+                            .fixedSize(horizontal: false, vertical: true)
+                            .background(
+                                GeometryReader { geo in
+                                    Color.clear.preference(key: SettingsHeightKey.self, value: geo.size.height)
+                                })
+                    }
+                    .onAppear { scrollToHighlighted(using: proxy) }
+                    .onChange(of: search.highlightToken) { _, _ in
+                        scrollToHighlighted(using: proxy)
+                    }
+                }
+                .opacity(isSearching ? 0 : 1)
+                .allowsHitTesting(!isSearching)
+                .accessibilityHidden(isSearching)
+
+                if isSearching {
+                    SettingsSearchResultsView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .background(Color(nsColor: .windowBackgroundColor))
+                }
+            }
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
         .frame(width: 684, height: clamped)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) {
             _ in
@@ -363,11 +1548,13 @@ private struct SettingsScrollWrap<Content: View>: View {
 /// insertion (which triggers AppKit consistency exceptions on unselected tabs).
 final class LazyPaneContainer: NSViewController {
     private let paneTitle: String
+    private let paneIndex: Int
     private let builder: () -> AnyView
     private(set) var hosting: NSViewController?
 
-    init(title: String, builder: @escaping () -> AnyView) {
+    init(title: String, paneIndex: Int = 0, builder: @escaping () -> AnyView) {
         self.paneTitle = title
+        self.paneIndex = paneIndex
         self.builder = builder
         super.init(nibName: nil, bundle: nil)
         self.title = title
@@ -380,7 +1567,7 @@ final class LazyPaneContainer: NSViewController {
 
     func ensureLoaded() {
         guard hosting == nil else { return }
-        let h = SettingsWindow.makePaneController(title: paneTitle, builder: builder)
+        let h = SettingsWindow.makePaneController(title: paneTitle, paneIndex: paneIndex, builder: builder)
         addChild(h)
         h.view.frame = view.bounds
         h.view.autoresizingMask = [.width, .height]
@@ -392,6 +1579,14 @@ final class LazyPaneContainer: NSViewController {
 /// The window is as tall as the pane's controls; its top edge stays put when you switch panes, as in the system's
 /// own settings windows.
 final class Panes: NSTabViewController {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "f" {
+            SettingsSearchState.shared.requestFocus()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
     override func tabView(_ t: NSTabView, willSelect item: NSTabViewItem?) {
         if let item, let idx = tabViewItems.firstIndex(of: item) {
             SettingsWindow.materializePane(at: idx, in: self)
@@ -402,8 +1597,13 @@ final class Panes: NSTabViewController {
         super.tabView(t, didSelect: item)
         fit(animate: !calm)
     }
-    /// Escape closes Settings when no attached sheet or active text field editor owns focus.
+    /// Escape clears active Settings search first; closes Settings only when search is already empty and no sheet or
+    /// other text field owns focus.
     override func cancelOperation(_ sender: Any?) {
+        if !SettingsSearchState.shared.query.isEmpty {
+            SettingsSearchState.shared.clearSearch()
+            return
+        }
         guard let w = view.window, w.attachedSheet == nil, !(w.firstResponder is NSText) else {
             super.cancelOperation(sender)
             return
@@ -525,6 +1725,7 @@ struct AppearancePane: View {
                     }
                 }
                 .padding(.top, 2)
+                .settingsSearchAnchor("appearance.theme")
 
                 galleryContent(
                     shownThemes: shownThemes,
@@ -636,6 +1837,7 @@ struct AppearancePane: View {
                             )
                         }
                         .choices()
+                        .settingsSearchAnchor("appearance.finish")
                         if s.finish != .sharp {
                             percent(Copy.Pref.strength, .glassStrength, note: Copy.Pref.strengthNote)
                             percent(Copy.Pref.tint, .glassTint, note: Copy.Pref.tintNote)
@@ -646,6 +1848,7 @@ struct AppearancePane: View {
                                     helpBody: Copy.Pref.seeThroughHelp,
                                     isOn: s.on(.seeThrough)
                                 )
+                                .settingsSearchAnchor("appearance.seeThrough")
                             } else {
                                 LabeledContent {
                                     Button(Copy.Pref.useDesktop) {
@@ -660,6 +1863,7 @@ struct AppearancePane: View {
                                         helpBody: Copy.Pref.seeThroughHelp
                                     )
                                 }
+                                .settingsSearchAnchor("appearance.seeThrough")
                             }
                         }
                     }
@@ -680,6 +1884,7 @@ struct AppearancePane: View {
                                     .frame(width: 34, alignment: .trailing)
                             }
                         }
+                        .settingsSearchAnchor("appearance.colours")
                     }
                     if th.supportsColourWells {
                         LabeledContent(Copy.Pref.eqColours) {
@@ -695,6 +1900,7 @@ struct AppearancePane: View {
                                 .disabled(s.string(Settings.tintKey(th)).isEmpty)
                             }
                         }
+                        .settingsSearchAnchor("appearance.colours")
                     }
                     if th.isHalftone {
                         Picker(selection: s.pick(.halftoneCell)) {
@@ -808,6 +2014,7 @@ struct AppearancePane: View {
                             .besideChoices()
                     }
                     .choices()
+                    .settingsSearchAnchor("appearance.gridStyle")
                 }
 
                 Toggle(isOn: Binding(get: { !calm }, set: { s.on(.motion).wrappedValue = $0 })) {
@@ -815,6 +2022,7 @@ struct AppearancePane: View {
                     Text(still ? Copy.Pref.motionSystem : Copy.Pref.motionNote)
                 }
                 .disabled(still)
+                .settingsSearchAnchor("appearance.motion")
 
                 SettingsToggleRow(
                     title: Copy.Pref.depth,
@@ -823,6 +2031,7 @@ struct AppearancePane: View {
                     isOn: calm ? .constant(false) : s.on(.depth),
                     isDisabled: calm
                 )
+                .settingsSearchAnchor("appearance.depth")
 
                 if th.supportsRipple {
                     SettingsToggleRow(
@@ -834,6 +2043,7 @@ struct AppearancePane: View {
                         isOn: noRipple ? .constant(false) : s.on(.ripple),
                         isDisabled: noRipple
                     )
+                    .settingsSearchAnchor("appearance.ripple")
                 }
             }
         }
@@ -1549,6 +2759,7 @@ struct CanvasPane: View {
     @ObservedObject var s = Settings.shared
     @ObservedObject var bridge = ExtensionBridge.shared
     @ObservedObject var rules = SmartRulesStore.shared
+    @ObservedObject private var search = SettingsSearchState.shared
     @State private var profiles: [String] = []
     @State private var bridgeNote = ""
     @State private var bridgeNoteIsError = false
@@ -1573,6 +2784,7 @@ struct CanvasPane: View {
         Form {
             Section {
                 BrowserSelectorSection(s: s, limitNote: $browserLimitNote)
+                    .settingsSearchAnchor("canvas.browsers")
             } header: {
                 let all = BrowserRegistry.shared.allInstalledBrowsers()
                 let onCount = all.filter { BrowserRegistry.shared.isBrowserEnabled($0.bundleID) }.count
@@ -1615,6 +2827,7 @@ struct CanvasPane: View {
                         isOn: s.on(.snapGrid)
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .settingsSearchAnchor("canvas.snapGrid")
                     Divider().frame(height: 16)
                     SettingsToggleRow(
                         title: Copy.Pref.guides,
@@ -1622,6 +2835,7 @@ struct CanvasPane: View {
                         isOn: s.on(.guides)
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .settingsSearchAnchor("canvas.guides")
                 }
                 SettingsToggleRow(
                     title: Copy.Pref.clickFocus,
@@ -1629,6 +2843,7 @@ struct CanvasPane: View {
                     helpBody: Copy.Pref.clickFocusHelp,
                     isOn: s.on(.clickFocus)
                 )
+                .settingsSearchAnchor("canvas.clickFocus")
                 Picker(selection: s.pick(.focusBackdrop)) {
                     ForEach(Settings.focusBackdrops.indices, id: \.self) {
                         Text(Copy.Pref.focusBackdrops[$0]).tag(Settings.focusBackdrops[$0])
@@ -1641,6 +2856,7 @@ struct CanvasPane: View {
                     )
                 }
                 .choices()
+                .settingsSearchAnchor("canvas.focusBackdrop")
 
                 Picker(selection: s.pick(.toolbarPlace)) {
                     ForEach(Settings.toolbarPlaces.indices, id: \.self) {
@@ -1654,6 +2870,20 @@ struct CanvasPane: View {
                     )
                 }
                 .choices()
+                .settingsSearchAnchor("canvas.toolbarPlace")
+
+                Picker(selection: s.pick(.lastLayout)) {
+                    ForEach([Layout.fill, .grid, .profile, .around, .recent], id: \.rawValue) { layout in
+                        Text(layout.title).tag(layout.rawValue)
+                    }
+                } label: {
+                    SettingsRowLabel(
+                        title: Copy.Pref.arrangeStyle,
+                        note: Copy.Pref.arrangeStyleNote,
+                        helpBody: Copy.Pref.arrangeStyleHelp
+                    )
+                }
+                .settingsSearchAnchor("canvas.lastLayout")
 
                 HStack(spacing: 20) {
                     SettingsToggleRow(
@@ -1662,6 +2892,7 @@ struct CanvasPane: View {
                         isOn: s.on(.showMap)
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .settingsSearchAnchor("canvas.showMap")
                     Divider().frame(height: 16)
                     SettingsToggleRow(
                         title: Copy.Pref.clock,
@@ -1669,6 +2900,7 @@ struct CanvasPane: View {
                         isOn: s.on(.clock)
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .settingsSearchAnchor("canvas.clock")
                 }
                 if s.bool(.showMap) {
                     SettingsToggleRow(
@@ -1683,12 +2915,14 @@ struct CanvasPane: View {
                     helpBody: Copy.Pref.videoHelp,
                     isOn: s.on(.miniVideo)
                 )
+                .settingsSearchAnchor("canvas.miniVideo")
                 SettingsToggleRow(
                     title: Copy.Pref.autoRescueDRM,
                     note: Copy.Pref.autoRescueDRMNote,
                     helpBody: Copy.Pref.autoRescueDRMHelp,
                     isOn: s.on(.autoRescueDRM)
                 )
+                .settingsSearchAnchor("canvas.autoRescueDRM")
             }
 
             Section(Copy.Pref.newWindows) {
@@ -1698,6 +2932,7 @@ struct CanvasPane: View {
                     helpBody: Copy.Pref.switcherTabsHelp,
                     isOn: s.on(.switcherTabs)
                 )
+                .settingsSearchAnchor("canvas.switcherTabs")
 
                 Picker(selection: s.pick(.switcherScope)) {
                     ForEach(Settings.switcherScopes.indices, id: \.self) {
@@ -1711,6 +2946,7 @@ struct CanvasPane: View {
                     )
                 }
                 .choices()
+                .settingsSearchAnchor("canvas.switcherScope")
 
                 Picker(selection: s.pick(.newWindowProfile)) {
                     Text(Copy.Pref.askEachTime).tag("")
@@ -1720,6 +2956,7 @@ struct CanvasPane: View {
                 } label: {
                     SettingsRowLabel(title: Copy.Pref.newWith, note: Copy.Pref.newWithNote)
                 }
+                .settingsSearchAnchor("canvas.newWindowProfile")
 
                 SettingsToggleRow(
                     title: Copy.Pref.confirmCloseMultiTab,
@@ -1727,6 +2964,7 @@ struct CanvasPane: View {
                     helpBody: Copy.Pref.confirmCloseMultiTabHelp,
                     isOn: s.on(.confirmCloseMultiTab)
                 )
+                .settingsSearchAnchor("canvas.confirmCloseMultiTab")
 
                 SettingsExpandRow(
                     title: Copy.Pref.extBridge,
@@ -1755,6 +2993,7 @@ struct CanvasPane: View {
                         helpBody: Copy.Pref.extBridgeHelp,
                         isOn: s.on(.extensionBridge)
                     )
+                    .settingsSearchAnchor("canvas.extensionBridge")
                     if s.bool(.extensionBridge) {
                         extensionBridgeSteps()
                             .transition(calm ? .identity : .opacity)
@@ -1771,6 +3010,7 @@ struct CanvasPane: View {
                         .font(.system(size: 11, weight: .medium).monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
+                .settingsSearchAnchor("canvas.smartRules")
                 if showSmartRules {
                     HStack(alignment: .center, spacing: 6) {
                         Text(Copy.Pref.smartRulesNote)
@@ -1860,6 +3100,7 @@ struct CanvasPane: View {
                         )
                     }
                     .choices()
+                    .settingsSearchAnchor("canvas.liveWindows")
 
                     Picker(selection: s.pick(.saverEvery)) {
                         ForEach(Settings.everies.indices, id: \.self) {
@@ -1872,25 +3113,53 @@ struct CanvasPane: View {
                             helpBody: Copy.Pref.everyHelp
                         )
                     }
+                    .settingsSearchAnchor("canvas.saverEvery")
 
-                    SettingsToggleRow(
-                        title: Copy.Pref.saver,
-                        note: Copy.Pref.saverNote,
-                        helpBody: Copy.Pref.saverHelp,
-                        isOn: s.on(.batterySaver)
-                    )
+                    Picker(selection: s.pick(.batterySaver)) {
+                        ForEach(Settings.batterySaverModes.indices, id: \.self) {
+                            Text(Copy.Pref.saverModes[$0]).tag(Settings.batterySaverModes[$0])
+                        }
+                    } label: {
+                        SettingsRowLabel(
+                            title: Copy.Pref.saver,
+                            note: Copy.Pref.saverNote,
+                            helpBody: Copy.Pref.saverHelp
+                        )
+                    }
+                    .choices()
+                    .settingsSearchAnchor("canvas.batterySaver")
                 }
             }
         }
         .onAppear {
+            applyRequestedExpand()
             refreshStats()
         }
+        .onChange(of: search.highlightToken) { _, _ in applyRequestedExpand() }
         .onChange(of: s.bool(.extensionBridge)) { _, _ in Panes.refit() }
         .onChange(of: s.bool(.showMap)) { _, _ in Panes.refit() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { n in
             guard let w = n.object as? NSWindow, w === SettingsWindow.window else { return }
             refreshStats()
         }
+    }
+
+    private func applyRequestedExpand() {
+        guard let section = search.requestedExpandSection else { return }
+        switch section {
+        case "bridge":
+            if !showBridge { showBridge = true }
+        case "smartRules":
+            if !showSmartRules { showSmartRules = true }
+        case "performance":
+            if !showPerformance {
+                showPerformance = true
+                memoryMB = footprintMB()
+            }
+        default:
+            break
+        }
+        Panes.refit()
     }
 
     private func rulePrompt(for kind: RuleMatchKind) -> String {
@@ -2300,10 +3569,12 @@ struct ShortcutsPane: View {
                         helpBody: Copy.Pref.keysUseHelp
                     )
                 }
+                .settingsSearchAnchor("shortcuts.hotKeyMods")
             }
             Section {
                 ShortcutList(columns: 2, columnSpacing: 22, compact: true)
                     .padding(.vertical, 6)
+                    .settingsSearchAnchor("shortcuts.list")
             } header: {
                 HStack(spacing: 8) {
                     Text("All shortcuts and gestures")
@@ -2343,6 +3614,7 @@ struct GeneralPane: View {
                     helpBody: Copy.Pref.loginHelp,
                     isOn: s.on(.openAtLogin)
                 )
+                .settingsSearchAnchor("general.openAtLogin")
                 if !s.loginError.isEmpty {
                     Text(s.loginError).font(.callout).foregroundStyle(.red)
                 }
@@ -2352,6 +3624,7 @@ struct GeneralPane: View {
                     helpBody: Copy.Pref.fullScreenHelp,
                     isOn: s.on(.fullScreen)
                 )
+                .settingsSearchAnchor("general.fullScreen")
             }
 
             Section(Copy.Pref.feedback) {
@@ -2376,6 +3649,7 @@ struct GeneralPane: View {
                     )
                 }
                 .choices()
+                .settingsSearchAnchor("general.haptics")
 
                 Picker(
                     selection: Binding(
@@ -2398,6 +3672,7 @@ struct GeneralPane: View {
                     )
                 }
                 .choices()
+                .settingsSearchAnchor("general.soundFX")
 
                 LabeledContent(Copy.Pref.soundVolume) {
                     HStack(spacing: 8) {
@@ -2428,6 +3703,7 @@ struct GeneralPane: View {
                     }
                 }
                 .disabled(soundIsOff)
+                .settingsSearchAnchor("general.soundVolume")
 
                 LabeledContent(Copy.Pref.testFeedback) {
                     HStack(spacing: 6) {
@@ -2448,6 +3724,7 @@ struct GeneralPane: View {
                     Text(Copy.Update.daily)
                     Text(Copy.Update.dailyNote)
                 }
+                .settingsSearchAnchor("general.updates")
                 Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
                     GridRow {
                         Button {
@@ -2460,11 +3737,13 @@ struct GeneralPane: View {
                             Label(Copy.Pref.replayTour, systemImage: "sparkles.rectangle.stack")
                         }
                         .fixedSize(horizontal: true, vertical: false)
+                        .settingsSearchAnchor("general.tour")
                         Button(Copy.Pref.checkPermissions) {
                             haptic(.press)
                             (NSApp.delegate as? AppDelegate)?.checkPermissions()
                         }
                         .fixedSize(horizontal: true, vertical: false)
+                        .settingsSearchAnchor("general.permissions")
                     }
                     GridRow {
                         Button {
@@ -2483,6 +3762,7 @@ struct GeneralPane: View {
                             Label(Copy.Issue.buttonTitle, systemImage: "ladybug")
                         }
                         .fixedSize(horizontal: true, vertical: false)
+                        .settingsSearchAnchor("general.reportIssue")
                     }
                 }
             }
@@ -2494,6 +3774,7 @@ struct GeneralPane: View {
                     helpBody: Copy.Pref.debugHelp,
                     isOn: s.on(.debugMode)
                 )
+                .settingsSearchAnchor("general.debugMode")
                 if s.bool(.debugMode) {
                     Button(Copy.Pref.debugShow) {
                         haptic(.press)

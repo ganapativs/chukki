@@ -439,7 +439,7 @@ extension CanvasView {
         let views = window?.isVisible == false ? [] : fly.map { $0.near ? [$0.to] : [cam, $0.to] } ?? [cam]
         let around = bounds.insetBy(dx: -bounds.width, dy: -bounds.height)
         // Battery saver & system RAM/thermal pressure: asked once per pass at rest, never per frame.
-        let saver = full && Settings.shared.bool(.batterySaver) && onBattery()
+        let saver = full && isBatterySaverActive()
         let underPressure = SystemPressure.isActive()
         let now = CACurrentMediaTime()
         let singleFull =

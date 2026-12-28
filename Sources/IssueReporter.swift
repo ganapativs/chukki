@@ -319,7 +319,7 @@ enum IssueReporter {
             ("bgParallax", s.string(.bgParallax)),
             ("liveWindows", s.string(.liveWindows)),
             ("saverEvery", s.string(.saverEvery)),
-            ("batterySaver", s.bool(.batterySaver)),
+            ("batterySaver", s.string(.batterySaver)),
             ("fullScreen", s.bool(.fullScreen)),
             ("motion", s.bool(.motion)),
             ("haptics", s.string(.haptics)),

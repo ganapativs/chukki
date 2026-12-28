@@ -16,6 +16,7 @@ struct MusicPane: View {
                     helpBody: Copy.Pref.playHelp,
                     isOn: s.on(.playBar)
                 )
+                .settingsSearchAnchor("music.playBar")
                 SettingsToggleRow(
                     title: Copy.Pref.equalizer,
                     note: Copy.Pref.eqNote,
@@ -23,6 +24,7 @@ struct MusicPane: View {
                     isOn: s.on(.equalizer),
                     isDisabled: !s.bool(.playBar)
                 )
+                .settingsSearchAnchor("music.equalizer")
                 HStack(alignment: .center, spacing: 10) {
                     SettingsRowLabel(
                         title: Copy.Pref.eqColours,
@@ -38,6 +40,7 @@ struct MusicPane: View {
                     .disabled(!on)
                     .opacity(on ? 1 : 0.45)
                 }
+                .settingsSearchAnchor("music.eqColours")
             }
             Section {
                 HStack(spacing: 10) {
@@ -54,6 +57,7 @@ struct MusicPane: View {
                 .padding(.vertical, 2)
                 .disabled(!on)
                 .opacity(on ? 1 : 0.4)
+                .settingsSearchAnchor("music.eqSmall")
             } header: {
                 HStack(spacing: 5) {
                     Text(Copy.Pref.eqSmall)
@@ -75,6 +79,7 @@ struct MusicPane: View {
                 .padding(.vertical, 2)
                 .disabled(!on)
                 .opacity(on ? 1 : 0.4)
+                .settingsSearchAnchor("music.eqLook")
             } header: {
                 HStack(spacing: 5) {
                     Text(Copy.Pref.eqLook)

@@ -2229,7 +2229,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     }
     var history = History(), historyMove = false, coach: NSView?, toolButtons: [Press] = []
     // the Arrange button's click
-    var lastLayout = Layout(rawValue: UserDefaults.standard.string(forKey: "lastLayout") ?? "") ?? .fill
+    var lastLayout = Layout(rawValue: Settings.shared.string(.lastLayout)) ?? .fill
     // App states: the grant at this run's start, a look forced by do=state, the card on screen, the workspace
     // that failed twice, Chrome that did not start in 10 s.
     let screenAtLaunch = CGPreflightScreenCaptureAccess()

@@ -541,10 +541,79 @@
             "ripple and halftoneAt go through settings.request; garbage is refused")
         assert(
             st.theme.name == "Chukki" && st.gridStyle == .dots && st.bool(.depth) && st.bool(.snapGrid)
-                && st.bool(.guides) && st.bool(.fullScreen) && st.bool(.batterySaver)
+                && st.bool(.guides) && st.bool(.fullScreen) && st.string(.batterySaver) == "Auto"
+                && st.string(.lastLayout) == Layout.fill.rawValue
                 && !st.bool(.openAtLogin) && st.string(.newWindowProfile).isEmpty
                 && st.withCommand == NSWorkspace.shared.isVoiceOverEnabled && st.gradient == .dusk,
             "the defaults of section 7")
+        // Smart Battery Saver: pure thresholds, modes, legacy Bool migration, and apply/set compatibility.
+        assert(
+            !batterySaverActive(mode: "Auto", onBattery: false, batteryPercent: 100, lowPowerMode: false)
+                && !batterySaverActive(mode: "Auto", onBattery: false, batteryPercent: 12, lowPowerMode: false)
+                && batterySaverActive(mode: "Auto", onBattery: false, batteryPercent: 85, lowPowerMode: true)
+                && !batterySaverActive(mode: "Auto", onBattery: true, batteryPercent: 85, lowPowerMode: false)
+                && !batterySaverActive(mode: "Auto", onBattery: true, batteryPercent: 21, lowPowerMode: false)
+                && batterySaverActive(mode: "Auto", onBattery: true, batteryPercent: 20, lowPowerMode: false)
+                && batterySaverActive(mode: "Auto", onBattery: true, batteryPercent: 12, lowPowerMode: false)
+                && batterySaverActive(mode: "Auto", onBattery: true, batteryPercent: 85, lowPowerMode: true)
+                && !batterySaverActive(mode: "Auto", onBattery: true, batteryPercent: nil, lowPowerMode: false)
+                && batterySaverActive(mode: "On Battery", onBattery: true, batteryPercent: 95, lowPowerMode: false)
+                && !batterySaverActive(mode: "On Battery", onBattery: false, batteryPercent: 10, lowPowerMode: true)
+                && !batterySaverActive(mode: "Off", onBattery: true, batteryPercent: 5, lowPowerMode: true),
+            "batterySaverActive matches Auto (<=20% or Low Power Mode), On Battery, and Off rules")
+        assert(
+            st.apply(line: "batterySaver=off") && st.string(.batterySaver) == "Off"
+                && st.apply(line: "batterySaver=on battery") && st.string(.batterySaver) == "On Battery"
+                && st.apply(line: "batterySaver=auto") && st.string(.batterySaver) == "Auto"
+                && st.apply(line: "batterySaver=true") && st.string(.batterySaver) == "On Battery"
+                && st.apply(line: "batterySaver=false") && st.string(.batterySaver) == "Off"
+                && st.set(.batterySaver, true) && st.string(.batterySaver) == "On Battery"
+                && st.set(.batterySaver, false) && st.string(.batterySaver) == "Off"
+                && !st.apply(line: "batterySaver=turbo") && st.string(.batterySaver) == "Off"
+                && st.set(.batterySaver, "Auto") && st.string(.batterySaver) == "Auto"
+                && Copy.Pref.saverModes.count == Settings.batterySaverModes.count,
+            "batterySaver accepts modes and legacy booleans and refuses unknown values")
+        let migTrueSuite = "chukki.selfcheck.battrue.\(getpid())"
+        let migFalseSuite = "chukki.selfcheck.batfalse.\(getpid())"
+        UserDefaults().removePersistentDomain(forName: migTrueSuite)
+        UserDefaults().removePersistentDomain(forName: migFalseSuite)
+        let migTrueUD = UserDefaults(suiteName: migTrueSuite)!
+        migTrueUD.set(true, forKey: "batterySaver")
+        let migFalseUD = UserDefaults(suiteName: migFalseSuite)!
+        migFalseUD.set(false, forKey: "batterySaver")
+        assert(
+            Settings(migTrueUD).string(.batterySaver) == "Auto"
+                && Settings(migFalseUD).string(.batterySaver) == "Off",
+            "legacy boolean batterySaver migrates true -> Auto and false -> Off on init")
+        UserDefaults().removePersistentDomain(forName: migTrueSuite)
+        UserDefaults().removePersistentDomain(forName: migFalseSuite)
+        // Arrange wand style (lastLayout) validation & persistence.
+        assert(
+            st.apply(line: "lastLayout=grid") && st.string(.lastLayout) == "grid"
+                && st.apply(line: "lastLayout=PROFILE") && st.string(.lastLayout) == "profile"
+                && !st.apply(line: "lastLayout=spiral") && st.string(.lastLayout) == "profile"
+                && st.set(.lastLayout, Layout.fill.rawValue) && st.string(.lastLayout) == "fill",
+            "lastLayout validates against Layout.allCases and persists under legacy key")
+        // Native Settings Search index integrity and synonym coverage.
+        assert(
+            Set(SettingsSearchIndex.entries.map(\.id)).count == SettingsSearchIndex.entries.count
+                && SettingsSearchIndex.entries.allSatisfy {
+                    !$0.title.contains("\u{2014}") && !$0.title.contains("\u{2013}")
+                        && !$0.subtitle.contains("\u{2014}") && !$0.subtitle.contains("\u{2013}")
+                        && (0...4).contains($0.paneIndex)
+                }
+                && SettingsSearchIndex.search("autofill").contains(where: { $0.id == "canvas.lastLayout" })
+                && SettingsSearchIndex.search("magic fit").contains(where: { $0.id == "canvas.lastLayout" })
+                && SettingsSearchIndex.search("battery").first?.id == "canvas.batterySaver"
+                && SettingsSearchIndex.search("20%").first?.id == "canvas.batterySaver"
+                && SettingsSearchIndex.search("extension").first?.id == "canvas.extensionBridge"
+                && SettingsSearchIndex.search("drm").first?.id == "canvas.autoRescueDRM"
+                && SettingsSearchIndex.search("memory").contains(where: { $0.id == "canvas.liveWindows" })
+                && SettingsSearchIndex.search("equalizer").first?.id == "music.equalizer"
+                && SettingsSearchIndex.search("chukki").first?.id == "appearance.theme"
+                && SettingsSearchIndex.search("voiceover").first?.id == "shortcuts.hotKeyMods"
+                && SettingsSearchIndex.search("   ").isEmpty,
+            "SettingsSearchIndex has unique IDs, clean copy, and hits every natural synonym query")
         assert(
             st.apply(line: "theme=blueprint") && st.theme.name == "Blueprint" && st.gridStyle == .lines,
             "a theme by name in any case, with its own grid")

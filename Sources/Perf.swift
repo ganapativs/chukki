@@ -406,7 +406,12 @@ final class Perf {
                     "theme", "motion", "depth", "liveWindows", "batterySaver", "fullScreen", "focusBackdrop", "ripple",
                     "finish", "seeThrough",
                     "gridStyle", "equalizer", "playBar", "miniVideo", "clock", "showMap", "saverEvery",
-                ].map { ($0, "\(d.object(forKey: $0) ?? "")") }),
+                ].map { key in
+                    (
+                        key,
+                        key == "batterySaver" ? Settings.shared.string(.batterySaver) : "\(d.object(forKey: key) ?? "")"
+                    )
+                }),
         ]
     }
 

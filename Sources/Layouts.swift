@@ -121,9 +121,9 @@ extension CanvasView {
         layPiles(Tokens.arrange, step: tops.map { pileOffset($0.scale) }, after: waits)
         if centres() != before { registerUndo("Arrange", before) }
         log("arrange: \(kind.title), \(o.count) windows")
-        if lastLayout != kind {
+        if lastLayout != kind || Settings.shared.string(.lastLayout) != kind.rawValue {
             lastLayout = kind
-            UserDefaults.standard.set(kind.rawValue, forKey: "lastLayout")
+            Settings.shared.set(.lastLayout, kind.rawValue)
             toolTips()
         }  // the Arrange button's click does this one next
         layoutMap()

@@ -18,10 +18,13 @@
 - New icon-matched default theme (`Chukki`): deep night-plum studio backdrop with a warm raspberry crown, cool seafoam-mint corner glow, and crisp mint dot grid matching the app icon (8 variants, 3 editable colour wells, 0% idle CPU/GPU)
 - Help popovers across all 5 Settings panes: click any `?` icon for plain-English explanations, memory guidance, dynamic shortcut hints, and a guided 3-step optional Chrome extension setup
 - Full mouse and keyboard navigation across the canvas, overlays, menus, and VoiceOver controls without interfering with browser shortcuts or trackpad gestures
+- Native Settings search (`Command-F`): search all 5 Settings panes and key canvas actions using plain synonyms (such as autofill, magic fit, battery, 20%, extension, or DRM), with arrow-key navigation, auto-expanding collapsed sections, scroll-to-row, and a subtle spotlight highlight
+- Synced Arrange wand style picker in `Canvas > Layout and controls`: choose your default wand layout (`Fill Screen`, `Grid`, `By Profile`, `Around This Window`, or `By Last Use`) and keep it synced both ways with the toolbar wand and Arrange menu
 
 ### Changed
 
 - Lighter defaults for new installs: Equalizer, tab counts in the switcher, sound effects, ripple, and clock default to off; Focus backdrop defaults to Dim; the idle saver runs after 60 seconds; the Arrange toolbar wand defaults to Fill Screen
+- Smart Battery Saver defaults to `Auto`: keeps full speed while plugged in or above 20% battery, and slows idle background previews only at 20% or below or when macOS Low Power Mode is on (`On Battery` and `Off` remain available in Settings)
 - Removed the 4 bundled photo worlds and the Citadel 3D shader to cut app size and idle graphics work while keeping themes, custom backgrounds, finishes, and grids
 - Opening a new window (`Command-N`) works immediately across supported browsers, Switcher supports `Option-Return` to open in Split with stable sorting, and Split dividers show window names on hover
 - Close confirmation scales more cleanly across multi-tab windows and standalone apps

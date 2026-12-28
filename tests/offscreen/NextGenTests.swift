@@ -3625,6 +3625,142 @@ func renderNextGen() {
         }
     }
 
+    // MARK: Smart Battery Saver, Settings Search, LazyPaneContainer Jump, and Arrange Wand Two-Way Sync
+    do {
+        // 1. Smart Battery Saver pure logic across all modes and battery percentages.
+        let batMatrixOK =
+            !batterySaverActive(mode: "Auto", onBattery: false, batteryPercent: 100, lowPowerMode: false)
+            && !batterySaverActive(mode: "Auto", onBattery: false, batteryPercent: 15, lowPowerMode: false)
+            && batterySaverActive(mode: "Auto", onBattery: false, batteryPercent: 85, lowPowerMode: true)
+            && !batterySaverActive(mode: "Auto", onBattery: true, batteryPercent: 85, lowPowerMode: false)
+            && !batterySaverActive(mode: "Auto", onBattery: true, batteryPercent: 21, lowPowerMode: false)
+            && batterySaverActive(mode: "Auto", onBattery: true, batteryPercent: 20, lowPowerMode: false)
+            && batterySaverActive(mode: "Auto", onBattery: true, batteryPercent: 12, lowPowerMode: false)
+            && batterySaverActive(mode: "Auto", onBattery: true, batteryPercent: 85, lowPowerMode: true)
+            && batterySaverActive(mode: "On Battery", onBattery: true, batteryPercent: 95, lowPowerMode: false)
+            && !batterySaverActive(mode: "On Battery", onBattery: false, batteryPercent: 10, lowPowerMode: true)
+            && !batterySaverActive(mode: "Off", onBattery: true, batteryPercent: 5, lowPowerMode: true)
+        ok(
+            "Smart Battery Saver decision matrix covers plugged in, 85%, 21%, 20%, 12%, Low Power, On Battery, Off",
+            batMatrixOK)
+
+        // Legacy Bool migration and apply compatibility (including volatile argumentDomain false).
+        let batSuiteA = "chukki.nextgen.bata.\(getpid())"
+        let batSuiteB = "chukki.nextgen.batb.\(getpid())"
+        UserDefaults().removePersistentDomain(forName: batSuiteA)
+        UserDefaults().removePersistentDomain(forName: batSuiteB)
+        let udA = UserDefaults(suiteName: batSuiteA)!
+        udA.set(true, forKey: "batterySaver")
+        let udB = UserDefaults(suiteName: batSuiteB)!
+        udB.set(false, forKey: "batterySaver")
+        let stA = Settings(udA)
+        let stB = Settings(udB)
+        let legacyApplyOK =
+            stA.string(.batterySaver) == "Auto"
+            && stB.string(.batterySaver) == "Off"
+            && stA.apply(line: "batterySaver=true") && stA.string(.batterySaver) == "On Battery"
+            && stA.apply(line: "batterySaver=false") && stA.string(.batterySaver) == "Off"
+            && stA.apply(line: "batterySaver=auto") && stA.string(.batterySaver) == "Auto"
+            && stA.set(.batterySaver, false) && stA.string(.batterySaver) == "Off"
+            && stA.set(.batterySaver, true) && stA.string(.batterySaver) == "On Battery"
+        UserDefaults().removePersistentDomain(forName: batSuiteA)
+        UserDefaults().removePersistentDomain(forName: batSuiteB)
+
+        let prevVol = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        UserDefaults.standard.setVolatileDomain(
+            prevVol.merging(["batterySaver": false]) { _, new in new },
+            forName: UserDefaults.argumentDomain)
+        let volatileBoolOffOK = Settings.shared.string(.batterySaver) == "Off" && !isBatterySaverActive()
+        UserDefaults.standard.setVolatileDomain(prevVol, forName: UserDefaults.argumentDomain)
+        ok(
+            "Smart Battery Saver migrates legacy Bool UserDefaults and honors legacy apply/volatile bools",
+            legacyApplyOK && volatileBoolOffOK)
+
+        // 2. SettingsSearchIndex natural synonym coverage.
+        let searchHitsOK =
+            SettingsSearchIndex.search("autofill").contains(where: { $0.id == "canvas.lastLayout" })
+            && SettingsSearchIndex.search("magic fit").contains(where: { $0.id == "canvas.lastLayout" })
+            && SettingsSearchIndex.search("battery").first?.id == "canvas.batterySaver"
+            && SettingsSearchIndex.search("20%").first?.id == "canvas.batterySaver"
+            && SettingsSearchIndex.search("extension").first?.id == "canvas.extensionBridge"
+            && SettingsSearchIndex.search("drm").first?.id == "canvas.autoRescueDRM"
+            && SettingsSearchIndex.search("memory").contains(where: { $0.id == "canvas.liveWindows" })
+            && SettingsSearchIndex.search("equalizer").first?.id == "music.equalizer"
+            && SettingsSearchIndex.search("chukki").first?.id == "appearance.theme"
+            && SettingsSearchIndex.search("voiceover").first?.id == "shortcuts.hotKeyMods"
+        ok("SettingsSearchIndex resolves all required natural synonyms", searchHitsOK)
+
+        // 3. LazyPaneContainer stays lazy while searching, and jumping to a collapsed Canvas item materializes
+        // only the target pane and sets requestedExpandSection + highlightedID.
+        SettingsWindow.release()
+        let sw = SettingsWindow.make(initialPane: 0)
+        SettingsWindow.window = sw
+        let tabs = sw.contentViewController as? Panes
+        let lazyBeforeSearch = SettingsWindow.materializedPanes == [0]
+        SettingsSearchState.shared.query = "battery"
+        let lazyDuringSearch =
+            SettingsWindow.materializedPanes == [0]
+            && SettingsSearchState.shared.results.first?.id == "canvas.batterySaver"
+        let jumped = SettingsSearchState.shared.jumpToSelected()
+        let jumpedPerfOK =
+            jumped
+            && SettingsSearchState.shared.query.isEmpty
+            && SettingsSearchState.shared.highlightedID == "canvas.batterySaver"
+            && SettingsSearchState.shared.requestedExpandSection == "performance"
+            && tabs?.selectedTabViewItemIndex == 1
+            && SettingsWindow.materializedPanes == [0, 1]
+        // Also verify bridge and smartRules expand sections on jump.
+        if let bridgeEntry = SettingsSearchIndex.search("extension").first,
+            let rulesEntry = SettingsSearchIndex.search("smart rules").first
+        {
+            SettingsSearchState.shared.jump(to: bridgeEntry)
+            let bridgeOK =
+                SettingsSearchState.shared.highlightedID == "canvas.extensionBridge"
+                && SettingsSearchState.shared.requestedExpandSection == "bridge"
+            SettingsSearchState.shared.jump(to: rulesEntry)
+            let rulesOK =
+                SettingsSearchState.shared.highlightedID == "canvas.smartRules"
+                && SettingsSearchState.shared.requestedExpandSection == "smartRules"
+            ok(
+                "Settings search stays lazy until jump and sets requestedExpandSection + highlightedID on collapsed Canvas items",
+                lazyBeforeSearch && lazyDuringSearch && jumpedPerfOK && bridgeOK && rulesOK)
+        } else {
+            ok("Settings search collapsed Canvas items setup", false)
+        }
+        SettingsWindow.release()
+
+        // 4. Arrange wand style two-way sync between Settings and CanvasView.lastLayout.
+        let prevWand = Settings.shared.string(.lastLayout)
+        defer { Settings.shared.set(.lastLayout, prevWand) }
+        Settings.shared.set(.lastLayout, Layout.fill.rawValue)
+        let (syncWin, syncView, _) = makeCanvas(theme: "Graphite")
+        syncView.lastLayout = .fill
+        // Direction A: Settings -> CanvasView.lastLayout + toolbar tooltip.
+        Settings.shared.set(.lastLayout, Layout.grid.rawValue)
+        syncView.settingChanged(.lastLayout)
+        let tipAfterGrid = syncView.toolButtons.count > 2 ? (syncView.toolButtons[2].toolTip ?? "") : ""
+        let settingsToCanvasOK =
+            syncView.lastLayout == .grid
+            && tipAfterGrid == Copy.tip(Copy.Tip.arrange, "layout.grid")
+        // Direction B: CanvasView.arrange(...) -> Settings (.lastLayout) + legacy UserDefaults key.
+        syncView.arrange(.recent)
+        let canvasToSettingsOK =
+            syncView.lastLayout == .recent
+            && Settings.shared.string(.lastLayout) == Layout.recent.rawValue
+            && UserDefaults.standard.string(forKey: "lastLayout") == Layout.recent.rawValue
+        // And Fill Screen path in Sizes.swift also syncs back to Settings.
+        syncView.arrange(.fill)
+        let fillSyncOK =
+            syncView.lastLayout == .fill
+            && Settings.shared.string(.lastLayout) == Layout.fill.rawValue
+            && UserDefaults.standard.string(forKey: "lastLayout") == Layout.fill.rawValue
+        ok(
+            "Arrange wand style syncs two-way between Settings and CanvasView.lastLayout",
+            settingsToCanvasOK && canvasToSettingsOK && fillSyncOK)
+        syncWin.contentView = nil
+        syncWin.close()
+    }
+
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)

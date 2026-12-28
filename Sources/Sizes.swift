@@ -1130,9 +1130,9 @@ extension CanvasView {
         log(
             "arrange: fill screen, \(o.count) windows, \(plan.reduce(0) { $0 + Int($1.width * $1.height) } * 100 / roomArea)% of the screen"
         )
-        if lastLayout != .fill {
+        if lastLayout != .fill || Settings.shared.string(.lastLayout) != Layout.fill.rawValue {
             lastLayout = .fill
-            UserDefaults.standard.set(Layout.fill.rawValue, forKey: "lastLayout")
+            Settings.shared.set(.lastLayout, Layout.fill.rawValue)
             toolTips()
         }
         layoutMap()

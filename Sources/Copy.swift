@@ -589,6 +589,10 @@ enum Copy {
             toolbarPlaceHelp =
                 "Top Center (default) places the floating toolbar at the top middle so the macOS Dock and vertical tab bars stay clear. Bottom Left moves the toolbar and clock to the bottom-left corner.",
             toolbarPlaces = ["Top Center", "Bottom Left"],
+            arrangeStyle = "Arrange wand style",
+            arrangeStyleNote = "Layout applied when you click the Arrange wand in the toolbar.",
+            arrangeStyleHelp =
+                "Sets the default layout for the Arrange wand in the toolbar. Fill Screen (Control-Option-R) scales windows cleanly across your canvas. Right-click the wand anytime to pick another layout.",
             browsers = "Installed browsers",
             browsersNote = "Enabled browsers share your canvas and appear in the + window launcher.",
             browsersKeepOne = "Keep at least one browser enabled.",
@@ -647,10 +651,19 @@ enum Copy {
                 "Windows outside the live slots pause live capture to save CPU and memory. Chukki refreshes their preview on this schedule, or right away when you click one.",
             everies = ["15 seconds", "30 seconds", "1 minute"]
         static func memoryBadge(_ mb: Int) -> String { mb > 0 ? "Chukki \(mb) MB" : "Memory ready" }
+        static func searchNoMatch(_ q: String) -> String { "No settings match \"\(q)\"." }
+        static func searchResultCount(_ n: Int) -> String { n == 1 ? "1 result" : "\(n) results" }
         static let saver = "Battery saver",
-            saverNote = "Halves background window refresh rate while on battery.",
+            saverModes = ["Auto", "On Battery", "Off"],
+            saverNote = "Auto saves power at 20% battery or in Low Power Mode. Full speed above 20%.",
             saverHelp =
-                "Slows preview refreshes for idle windows when your Mac is unplugged. The window you're actively using always runs at full speed.",
+                "Controls when idle windows slow down to save battery:\n\u{2022} Auto (default): full speed while plugged in or above 20% battery; saves power at 20% or below, or when macOS Low Power Mode is on.\n\u{2022} On Battery: always slows idle windows whenever your Mac is unplugged.\n\u{2022} Off: keeps full speed at all times.\n\nThe window you're actively using always runs at full speed.",
+            searchPlaceholder = "Search settings\u{2026}",
+            searchLabel = "Search settings",
+            searchHint = "\u{2318}F",
+            searchClear = "Clear search",
+            searchReturnHint = "Return to jump",
+            searchEmptyHint = "Try battery, magic fit, tabs, drm, or equalizer.",
             startup = "Startup and window",
             login = "Open at login",
             loginNote = "Starts Chukki automatically when you sign in to your Mac.",
