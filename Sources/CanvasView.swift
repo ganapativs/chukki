@@ -673,7 +673,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var shotCornerCheckAt = 0.0, shotCornerActive = false
     var edgeReleaseAt = 0.0, edgeReleaseX: CGFloat?, edgeReleaseY: CGFloat?, edgeDwellStart = 0.0
     var systemSheetOver = Set<CGWindowID>()
-    var clampedQuickLookIDs = Set<CGWindowID>()
+    var clampedQuickLookAt: [CGWindowID: (firstSeen: Double, lastClamped: Double)] = [:]
     var ncBannersSeen = Set<CGWindowID>()
     var rescueAppGen: [pid_t: UInt64] = [:]
     var rawL: CGFloat?, held = false, bandAt = CGPoint.zero, canvasScroll = false,

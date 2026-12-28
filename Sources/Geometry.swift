@@ -641,17 +641,28 @@ func spillFrame(tile f: CGRect, place r: CGRect, grown g: CGRect) -> CGRect {
 func holdsPointer(_ l: [(frame: CGRect, layer: Int)], _ p: CGPoint, place r: CGRect) -> Bool {
     l.contains { $0.frame.contains(p) || ($0.layer == 101 && $0.frame.intersects(r)) }
 }
-/// Drops Quick Look's transparent surrounding `layer 9` shadow container when a smaller `layer 9` preview panel
-/// sits strictly inside it, so shadow margins never trigger phantom canvas shifts.
+/// Drops Quick Look's transparent surrounding `layer 9` shadow container (both when enclosing a preview panel
+/// and when decoupled as a giant square transition backing) so shadow margins never trigger phantom canvas shifts.
 func effectivePopups(_ popups: [(frame: CGRect, layer: Int)]) -> [(frame: CGRect, layer: Int)] {
     popups.filter { outer in
         guard outer.layer == 9 else { return true }
-        return !popups.contains { inner in
+        let enclosesSmaller = popups.contains { inner in
             inner.layer == 9 && outer.frame.contains(inner.frame)
                 && outer.frame.width > inner.frame.width + 40
                 && outer.frame.height > inner.frame.height + 40
         }
+        if enclosesSmaller { return false }
+        let isDecoupledSquareBacking =
+            abs(outer.frame.width - outer.frame.height) <= 4 && outer.frame.width >= 900
+            && popups.contains { $0.layer == 9 && $0.frame != outer.frame }
+        return !isDecoupledSquareBacking
     }
+}
+/// True when `popup` is an overflowing Quick Look (`layer 9`) preview panel that fits inside `tile` and will be
+/// clamped back inside it, so `menuReach` and `setAside` should never shift the canvas for its spawn frame.
+func isClampableQuickLook(_ popup: (frame: CGRect, layer: Int), inside tile: CGRect) -> Bool {
+    popup.layer == 9 && popup.frame.width >= 250 && popup.frame.height >= 250
+        && clampOverlayIntoTile(popup.frame, inside: tile) != nil
 }
 /// Returns a clamped origin frame inside `tile` when an overlay panel fits within the tile but spawns past an
 /// edge by more than 4 pt; returns nil when it already fits or is larger than the tile.

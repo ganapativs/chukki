@@ -4467,6 +4467,21 @@ func renderNextGen() {
             && !filtered.contains(where: { $0.frame == qlShadow })
         ok("effectivePopups strips Quick Look layer 9 shadow wrapper while keeping panel and menus", dropShadowOK)
 
+        // Decoupled square transition backing (run.log 1590s #2) must still be stripped when it no longer contains the panel.
+        let stageTile = CGRect(x: 3608, y: 1159, width: 1704, height: 1041)
+        let decoupledPanel = CGRect(x: 2729, y: 1546, width: 1627, height: 299)
+        let decoupledBacking = CGRect(x: 3532, y: 778, width: 1854, height: 1853)
+        let decoupledFiltered = effectivePopups([(decoupledPanel, 9), (decoupledBacking, 9)])
+        let decoupledOK =
+            decoupledFiltered.count == 1
+            && decoupledFiltered[0].frame == decoupledPanel
+            && isClampableQuickLook((decoupledPanel, 9), inside: stageTile)
+            && !isClampableQuickLook((chromeMenu, 101), inside: stageTile)
+            && !isClampableQuickLook((decoupledBacking, 9), inside: stageTile)
+        ok(
+            "effectivePopups drops decoupled square Quick Look backing and isClampableQuickLook excludes spawn shift",
+            decoupledOK)
+
         let clamped = clampOverlayIntoTile(qlPanel, inside: tileRect)
         let clampOK =
             clamped.map {

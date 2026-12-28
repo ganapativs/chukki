@@ -2084,11 +2084,14 @@ extension CanvasView {
                     ((w[kCGWindowAlpha as String] as? Double) ?? 1) > 0,
                     let f = wsFrame(w), f.width >= 250, f.height >= 250, f.intersects(searchArea)
                 else { return nil }
-                // Skip Quick Look's transparent surrounding shadow wrapper.
-                let isShadowWrapper = shapedMine.contains {
-                    $0.layer == 9 && f.contains($0.frame) && f.width > $0.frame.width + 40
-                        && f.height > $0.frame.height + 40
-                }
+                // Skip Quick Look's transparent surrounding or decoupled square shadow wrapper.
+                let isShadowWrapper =
+                    shapedMine.contains {
+                        $0.layer == 9 && f.contains($0.frame) && f.width > $0.frame.width + 40
+                            && f.height > $0.frame.height + 40
+                    }
+                    || (abs(f.width - f.height) <= 4 && f.width >= 900
+                        && mine.contains { $0.layer == 9 && $0.frame != f })
                 guard !isShadowWrapper else { return nil }
                 if ownerPID == pid { return (wid, ownerPID, f) }
                 let info =
@@ -2103,14 +2106,15 @@ extension CanvasView {
                 return info.path.hasPrefix("/System/") ? (wid, ownerPID, f) : nil
             }
             if !quickLookCandidates.isEmpty { hasSystemSheet = true }
+            let reachMine = shapedMine.filter { !isClampableQuickLook($0, inside: r) }
             let g =
                 home
                 ? menuReach(
-                    place: r, popups: shapedMine.map(\.frame), stage: stage,
+                    place: r, popups: reachMine.map(\.frame), stage: stage,
                     ahead: browserPopups.filter { $0.layer == 101 && $0.frame.intersects(r) }.map(\.frame)) : nil
             let overflow: MenuOverflow =
                 g.map { g in
-                    let visible = shapedMine.compactMap { $0.frame.intersects(g) ? $0.frame.intersection(g) : nil }
+                    let visible = reachMine.compactMap { $0.frame.intersects(g) ? $0.frame.intersection(g) : nil }
                     return MenuOverflow(
                         left: max(0, r.minX - (visible.map(\.minX).min() ?? r.minX)),
                         right: max(0, (visible.map(\.maxX).max() ?? r.maxX) - r.maxX),
@@ -2157,10 +2161,18 @@ extension CanvasView {
                     self.systemSheetOver.remove(t.id)
                 }
                 let liveQLIDs = Set(quickLookCandidates.map(\.id))
-                self.clampedQuickLookIDs.formIntersection(liveQLIDs)
-                for q in quickLookCandidates where !self.clampedQuickLookIDs.contains(q.id) {
-                    guard let to = clampOverlayIntoTile(q.frame, inside: r) else { continue }
-                    self.clampedQuickLookIDs.insert(q.id)
+                self.clampedQuickLookAt = self.clampedQuickLookAt.filter { liveQLIDs.contains($0.key) }
+                let qlNow = CACurrentMediaTime()
+                for q in quickLookCandidates {
+                    let prev = self.clampedQuickLookAt[q.id]
+                    let firstSeen = prev?.firstSeen ?? qlNow
+                    let lastClamped = prev?.lastClamped ?? 0
+                    guard qlNow - firstSeen < 0.6, qlNow - lastClamped >= 0.06 else { continue }
+                    guard let to = clampOverlayIntoTile(q.frame, inside: r) else {
+                        if prev == nil { self.clampedQuickLookAt[q.id] = (firstSeen, 0) }
+                        continue
+                    }
+                    self.clampedQuickLookAt[q.id] = (firstSeen, qlNow)
                     axQueue.async {
                         guard let ax = axWindow(q.id, pid: q.pid, known: nil) else { return }
                         self.move(ax, to: to) {

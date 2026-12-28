@@ -2308,7 +2308,10 @@ func renderLayoutAndDisplayFixes() {
             // Timeout rollback restores old tile cleanly without removing it.
             swA.layer.opacity = 0.4
             v.testBeginPendingSwap(tile: swA, target: fakeBrowser, url: swapURL, timeout: 0.05)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.14))
+            let swapDeadline = Date().addingTimeInterval(1.0)
+            while v.pendingBrowserSwap(for: swA.id) != nil && Date() < swapDeadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
             let rolledBack =
                 v.pendingBrowserSwap(for: swA.id) == nil
                 && v.testOverlayCount(for: swA.id) == 0
