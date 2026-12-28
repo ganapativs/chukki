@@ -1,6 +1,7 @@
 // ContextDrop: explicit tile-to-tile context drop (Option-drag strip or capture thumbnail) and on-demand Vision OCR.
 import AppKit
 import Carbon.HIToolbox
+import CoreML
 import ImageIO
 import UniformTypeIdentifiers
 import Vision
@@ -104,25 +105,52 @@ enum ContextDropOCR {
     }
 
     static func recognizeText(
-        in image: CGImage, completion: @escaping (Result<ContextDropOCRResult, Error>) -> Void
+        in image: CGImage, forceCPUOnly: Bool = false,
+        completion: @escaping (Result<ContextDropOCRResult, Error>) -> Void
     ) {
         ocrQueue.async {
             autoreleasepool {
-                let request = VNRecognizeTextRequest()
-                request.recognitionLevel = .accurate
-                request.usesLanguageCorrection = true
-                let handler = VNImageRequestHandler(cgImage: image, options: [:])
-                do {
+                func perform(level: VNRequestTextRecognitionLevel, correction: Bool, cpuOnly: Bool) throws
+                    -> ContextDropOCRResult
+                {
+                    let request = VNRecognizeTextRequest()
+                    request.recognitionLevel = level
+                    request.usesLanguageCorrection = correction
+                    if cpuOnly,
+                        let cpu = MLComputeDevice.allComputeDevices.first(where: {
+                            if case .cpu = $0 { return true }
+                            return false
+                        })
+                    {
+                        request.setComputeDevice(cpu, for: .main)
+                        request.setComputeDevice(cpu, for: .postProcessing)
+                    }
+                    let handler = VNImageRequestHandler(cgImage: image, options: [:])
                     try handler.perform([request])
                     let raw = (request.results ?? []).compactMap { obs -> ContextDropTextBox? in
                         guard let candidate = obs.topCandidates(1).first else { return nil }
                         return ContextDropTextBox(text: candidate.string, rect: obs.boundingBox)
                     }
-                    let result = joinLines(observations: raw)
-                    DispatchQueue.main.async { completion(.success(result)) }
-                } catch {
-                    DispatchQueue.main.async { completion(.failure(error)) }
+                    return joinLines(observations: raw)
                 }
+
+                // Prefer GPU/ANE accurate OCR on physical Macs; fall back to CPU-only modes on headless VMs.
+                let attempts: [(VNRequestTextRecognitionLevel, Bool, Bool)] =
+                    forceCPUOnly
+                    ? [(.accurate, true, true), (.fast, false, true)]
+                    : [(.accurate, true, false), (.accurate, true, true), (.fast, false, true)]
+                var lastError: Error?
+                for (level, correction, cpuOnly) in attempts {
+                    do {
+                        let result = try perform(level: level, correction: correction, cpuOnly: cpuOnly)
+                        DispatchQueue.main.async { completion(.success(result)) }
+                        return
+                    } catch {
+                        lastError = error
+                    }
+                }
+                let err = lastError ?? NSError(domain: "app.chukki.ocr", code: 1)
+                DispatchQueue.main.async { completion(.failure(err)) }
             }
         }
     }

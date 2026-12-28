@@ -1435,6 +1435,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                         }
                     }
                     s.playBar?.hear()
+                    if s.window?.isOnActiveSpace == true, s.hold == .free, s.modal == nil, s.fly == nil,
+                        let t = s.full.flatMap({ s.tiles[$0.id] }) ?? s.centred,
+                        s.tiles[t.id] === t, t.staged, t.paused == nil, s.focus === t
+                    {
+                        s.hold = .away(t, nil)
+                    }
                 }
                 self?.resumeTile()  // back on the canvas's Space: the window you were taken out of
                 self?.quitHeld()

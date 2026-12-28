@@ -181,18 +181,6 @@ enum ModalKind { case switcher, scenes, sheet, tour, issue, firstRun, closeConfi
 /// so the panel's glass is not glass on grey glass. A click on it closes the panel; scroll and pinch stop here, so
 /// the camera stays still under the blur. Reduce Transparency: a solid scrim (black 0.35).
 final class Backdrop: NSView {
-    private static var commandSymbols: [String: NSImage] = [:]
-    static func commandSymbol(_ name: String, pointSize: CGFloat) -> NSImage? {
-        let key = "\(name)@\(Int((pointSize * 2).rounded()))"
-        if let hit = commandSymbols[key] { return hit }
-        guard
-            let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: pointSize, weight: .semibold))
-        else { return nil }
-        commandSymbols[key] = img
-        return img
-    }
-
     var onClick: (() -> Void)?
     weak var panel: NSView?
     let isSolid: Bool
@@ -1990,6 +1978,7 @@ extension CanvasView {
         var backdrop: Backdrop
         var gen: Int = 0
         weak var priorResponder: NSResponder?
+        weak var priorTile: Tile?
         var switcherLODWork: DispatchWorkItem?
         var switcherLODGen: UInt64 = 0
         init(owner: CanvasView, backdrop: Backdrop) {
@@ -2039,6 +2028,7 @@ extension CanvasView {
             } else {
                 rawResponder
             }
+        let priorTile = inside ?? away
         closeNewWindowPopover(animated: false)
         closeTabDrawer(animated: false, restoreFocus: false)
         closeModal(animated: false)
@@ -2055,6 +2045,7 @@ extension CanvasView {
         let b = obtainBackdrop(solid: solidMaterials, light: HotSettings.shared.themeLight)
         let poolEntry = Self.pooledBackdrops[ObjectIdentifier(self)]
         poolEntry?.priorResponder = savedResponder
+        poolEntry?.priorTile = priorTile
         poolEntry?.switcherLODWork?.cancel()
         poolEntry?.switcherLODWork = nil
         poolEntry?.switcherLODGen &+= 1
@@ -2078,6 +2069,10 @@ extension CanvasView {
         addSubview(panel)
         modal = (kind, b, panel, top)
         layoutModal()
+        if quick {
+            b.layoutSubtreeIfNeeded()
+            panel.layoutSubtreeIfNeeded()
+        }
         if !quick {
             NSAnimationContext.runAnimationGroup {
                 $0.duration = Tokens.backdropIn
@@ -2188,7 +2183,9 @@ extension CanvasView {
         poolEntry?.switcherLODWork = nil
         poolEntry?.switcherLODGen &+= 1
         let restoreTo = poolEntry?.priorResponder
+        let restoreTile = poolEntry?.priorTile
         poolEntry?.priorResponder = nil
+        poolEntry?.priorTile = nil
         if let restoreTo,
             restoreTo !== m.panel,
             let vResp = restoreTo as? NSView,
@@ -2198,6 +2195,11 @@ extension CanvasView {
             window?.makeFirstResponder(vResp)
         } else {
             window?.makeFirstResponder(self)
+        }
+        if hold == .free, let t = restoreTile, tiles[t.id] === t, t.staged, t.paused == nil,
+            focus === t, full?.id == t.id || centred === t || cam.near(tileView(t))
+        {
+            hold = .away(t, nil)
         }
         let views: [NSView] = [m.backdrop, m.panel]
         if animated, m.kind != .switcher {
@@ -2242,15 +2244,23 @@ extension CanvasView {
         if modal?.kind == .switcher { return closeModal() }
         let s = Switcher(self)
         s.wasApp = familyFront ? NSWorkspace.shared.frontmostApplication : nil
+        // Populate rows, icons, and preview before attaching so Frame 0 never flashes an empty panel.
+        s.field.stringValue = q
+        s.filter()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         openModal(.switcher, s.panel, top: 0.28)
         switcher = s
+        s.panel.layoutSubtreeIfNeeded()
         // Plain letters go to the field only while Chukki has the keyboard: the app comes to the front first.
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
         window?.makeFirstResponder(s.field)
-        (s.field.currentEditor() as? NSTextView)?.typingAttributes[.kern] = Tokens.switcherField.tracking
-        s.field.stringValue = q
-        s.filter()
+        if let editor = s.field.currentEditor() as? NSTextView {
+            editor.typingAttributes[.kern] = Tokens.switcherField.tracking
+            editor.selectedRange = NSRange(location: (q as NSString).length, length: 0)
+        }
+        CATransaction.commit()
         log("switcher: open, query of \(q.count) letters, \(s.shown.count) rows, row \(s.pick + 1) picked")
     }
 

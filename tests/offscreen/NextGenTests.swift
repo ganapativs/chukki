@@ -4234,6 +4234,33 @@ func renderNextGen() {
             "Vision OCR handles blank image with zero lines and untouched pasteboard",
             blankDone && (blankResult?.lineCount ?? -1) == 0 && (ocrBoard.string(forType: .string) ?? "").isEmpty)
 
+        // CPU-only fallback path used automatically on headless VMs without GPU/ANE Vision backends.
+        var cpuTextDone = false
+        var cpuTextResult: ContextDropOCRResult?
+        ContextDropOCR.recognizeText(in: textImg, forceCPUOnly: true) { res in
+            cpuTextResult = try? res.get()
+            cpuTextDone = true
+        }
+        let cpuDeadline = Date().addingTimeInterval(45)
+        while !cpuTextDone && Date() < cpuDeadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        }
+        let cpuLower = (cpuTextResult?.text ?? "").lowercased()
+        var cpuBlankDone = false
+        var cpuBlankResult: ContextDropOCRResult?
+        ContextDropOCR.recognizeText(in: blankImg, forceCPUOnly: true) { res in
+            cpuBlankResult = try? res.get()
+            cpuBlankDone = true
+        }
+        let cpuBlankDeadline = Date().addingTimeInterval(45)
+        while !cpuBlankDone && Date() < cpuBlankDeadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        }
+        ok(
+            "Vision OCR CPU-only fallback recognizes text and handles blank images cleanly",
+            cpuTextDone && (cpuTextResult?.lineCount ?? 0) >= 2 && cpuLower.contains("hello")
+                && cpuLower.contains("2026") && cpuBlankDone && (cpuBlankResult?.lineCount ?? -1) == 0)
+
         win.contentView = nil
         win.close()
     }
@@ -4337,6 +4364,27 @@ func renderNextGen() {
         oneWin.contentView = nil
         oneWin.close()
         ok("toggleSplitWithLast shows toast when no second window exists", toastOK)
+
+        // Switcher open->close preserves focused tile as `away` instead of dropping to `.free`.
+        let (swWin, swView, swTiles) = makeCanvas(theme: "Graphite")
+        let st = swTiles[0]
+        st.staged = true
+        swView.focus = st
+        swView.full = (st.id, st.size)
+        swView.hold = .away(st, nil)
+        swView.openSwitcher(">")
+        let populatedOnOpen = swView.switcher?.displayRows.isEmpty == false
+        swView.closeModal(animated: false)
+        let restoredAwayOnClose = swView.away === st
+        swView.hold = .free
+        swView.full = nil
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        let overviewStaysFree = swView.away == nil
+        swWin.contentView = nil
+        swWin.close()
+        ok(
+            "Command Bar populates rows before Frame 0, restores away tile on close, and keeps overview free",
+            populatedOnOpen && restoredAwayOnClose && overviewStaysFree)
     }
 
     // MARK: Cross-Pillar Integration (Companion + Split-with-Last + Context Drop + Command Bar)
