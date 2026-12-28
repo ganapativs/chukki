@@ -486,7 +486,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             }
             if old !== inside {
                 popups = []  // the 0.2 s look's list is of the tile you were in
-                if let a = aside, let o = old {
+                if let a = aside, let o = old, !systemSheetOver.contains(o.id) {
                     (menuPast, aside) = (0, nil)
                     if (fly?.to ?? cam).near(a) { glide(to: tileView(o)) }
                 }
@@ -673,6 +673,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var shotCornerCheckAt = 0.0, shotCornerActive = false
     var edgeReleaseAt = 0.0, edgeReleaseX: CGFloat?, edgeReleaseY: CGFloat?, edgeDwellStart = 0.0
     var systemSheetOver = Set<CGWindowID>()
+    var clampedQuickLookIDs = Set<CGWindowID>()
     var ncBannersSeen = Set<CGWindowID>()
     var rescueAppGen: [pid_t: UInt64] = [:]
     var rawL: CGFloat?, held = false, bandAt = CGPoint.zero, canvasScroll = false,

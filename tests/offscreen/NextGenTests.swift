@@ -4403,6 +4403,59 @@ func renderNextGen() {
             xSplitOK && xDropOK && pullCmdOK && ocrCmdOK)
     }
 
+    // MARK: Quick Look Shadow Stripping, Clamp, and Screenshot Camera Hold
+    do {
+        let tileRect = CGRect(x: 1800, y: -1093, width: 1704, height: 1041)
+        let qlPanel = CGRect(x: 3119, y: -1071, width: 834, height: 1036)
+        let qlShadow = CGRect(x: 2917, y: -1104, width: 1135, height: 1135)
+        let chromeMenu = CGRect(x: 2212, y: -798, width: 240, height: 320)
+        let filtered = effectivePopups([
+            (chromeMenu, 101), (qlShadow, 9), (qlPanel, 9),
+        ])
+        let dropShadowOK =
+            filtered.count == 2
+            && filtered.contains(where: { $0.frame == qlPanel && $0.layer == 9 })
+            && filtered.contains(where: { $0.frame == chromeMenu && $0.layer == 101 })
+            && !filtered.contains(where: { $0.frame == qlShadow })
+        ok("effectivePopups strips Quick Look layer 9 shadow wrapper while keeping panel and menus", dropShadowOK)
+
+        let clamped = clampOverlayIntoTile(qlPanel, inside: tileRect)
+        let clampOK =
+            clamped.map {
+                $0.maxX <= tileRect.maxX && $0.minX >= tileRect.minX
+                    && $0.maxY <= tileRect.maxY && $0.minY >= tileRect.minY
+                    && $0.size == qlPanel.size
+            } == true
+        let alreadyInside = clampOverlayIntoTile(
+            CGRect(x: 2000, y: -1000, width: 600, height: 700), inside: tileRect)
+        ok(
+            "clampOverlayIntoTile keeps overflowing Quick Look inside tile and ignores panels already inside",
+            clampOK && alreadyInside == nil)
+
+        let (qlWin, qlView, qlTiles) = makeCanvas(theme: "Graphite")
+        let t = qlTiles[0]
+        let savedAside = qlView.tileView(t)
+        qlView.hold = .inside(t)
+        qlView.menuPast = 449
+        qlView.aside = savedAside
+        qlView.systemSheetOver.insert(t.id)
+        // Simulate Command+Shift screenshot exit while Quick Look / Downloads sheet is open.
+        qlView.hold = .free
+        let keptWhileSheetOpen = qlView.aside != nil && qlView.menuPast == 449
+        // Once the sheet closes, clearing systemSheetOver resets aside and menuPast.
+        qlView.systemSheetOver.remove(t.id)
+        qlView.hold = .inside(t)
+        qlView.aside = savedAside
+        qlView.menuPast = 449
+        qlView.hold = .free
+        let clearedAfterSheetCloses = qlView.aside == nil && qlView.menuPast == 0
+        qlWin.contentView = nil
+        qlWin.close()
+        ok(
+            "systemSheetOver preserves aside/menuPast across screenshot exit and clears once closed",
+            keptWhileSheetOpen && clearedAfterSheetCloses)
+    }
+
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)

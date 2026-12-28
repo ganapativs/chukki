@@ -2357,8 +2357,15 @@ extension CanvasView {
                         }
                     let closedSheetIDs: [CGWindowID] = sheetChecks.compactMap { check in
                         let inset = check.rect.insetBy(dx: 1, dy: 1)
+                        let qlArea = check.rect.insetBy(dx: -300, dy: -300)
                         let stillUp = every.contains { w in
-                            guard w.windowLayer >= 0, w.frame.intersects(inset) else { return false }
+                            guard w.windowLayer >= 0 else { return false }
+                            if w.windowLayer == 9, w.frame.width >= 250, w.frame.height >= 250,
+                                w.frame.intersects(qlArea)
+                            {
+                                return true
+                            }
+                            guard w.frame.intersects(inset) else { return false }
                             return isOpenSavePanelOwner(
                                 name: w.owningApplication?.applicationName,
                                 bundleID: w.owningApplication?.bundleIdentifier)
@@ -2981,6 +2988,10 @@ extension CanvasView {
                             if let t = self.tiles[tid] {
                                 if t.reach != nil { self.setReach(t, nil) }
                                 self.setWide(t, false)
+                                if let a = self.aside {
+                                    (self.menuPast, self.aside) = (0, nil)
+                                    if (self.fly?.to ?? self.cam).near(a) { self.glide(to: self.tileView(t)) }
+                                }
                             }
                         }
                         self.finalizeRefresh(

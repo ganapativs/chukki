@@ -2069,13 +2069,41 @@ extension CanvasView {
                     "\(w[kCGWindowOwnerName as String] as? String ?? "?") layer \(layer) \(Int(b.width))x\(Int(b.height)) at \(Int(b.minX - r.minX)),\(Int(b.minY - r.minY))"
             }
             let mine = browserPopups + systemOverlayPopups
+            let shapedMine = effectivePopups(mine)
+            let searchArea = r.insetBy(dx: -300, dy: -300)
+            let quickLookCandidates: [(id: CGWindowID, pid: pid_t, frame: CGRect)] = list.compactMap { w in
+                guard ((w[kCGWindowLayer as String] as? Int) ?? 0) == 9,
+                    let wid = w[kCGWindowNumber as String] as? CGWindowID, !ids.contains(wid),
+                    let ownerPID = w[kCGWindowOwnerPID as String] as? pid_t, ownerPID != me,
+                    ((w[kCGWindowAlpha as String] as? Double) ?? 1) > 0,
+                    let f = wsFrame(w), f.width >= 250, f.height >= 250, f.intersects(searchArea)
+                else { return nil }
+                // Skip Quick Look's transparent surrounding shadow wrapper.
+                let isShadowWrapper = shapedMine.contains {
+                    $0.layer == 9 && f.contains($0.frame) && f.width > $0.frame.width + 40
+                        && f.height > $0.frame.height + 40
+                }
+                guard !isShadowWrapper else { return nil }
+                if ownerPID == pid { return (wid, ownerPID, f) }
+                let info =
+                    appCache[ownerPID]
+                    ?? {
+                        let app = NSRunningApplication(processIdentifier: ownerPID)
+                        let path = processExecutablePath(ownerPID, runningAppPath: { _ in app?.bundleURL?.path }) ?? ""
+                        let v = (path, app?.bundleIdentifier)
+                        appCache[ownerPID] = v
+                        return v
+                    }()
+                return info.path.hasPrefix("/System/") ? (wid, ownerPID, f) : nil
+            }
+            if !quickLookCandidates.isEmpty { hasSystemSheet = true }
             let g =
                 home
                 ? menuReach(
-                    place: r, popups: mine.map(\.frame), stage: stage,
+                    place: r, popups: shapedMine.map(\.frame), stage: stage,
                     ahead: browserPopups.filter { $0.layer == 101 && $0.frame.intersects(r) }.map(\.frame)) : nil
             let past = g.map { g in
-                (mine.filter { $0.frame.intersects(g) }.map(\.frame.maxX).max() ?? r.maxX) - r.maxX
+                (shapedMine.filter { $0.frame.intersects(g) }.map(\.frame.maxX).max() ?? r.maxX) - r.maxX
             }
             let foreign = alien
             let ncOnStage = Set(
@@ -2115,6 +2143,23 @@ extension CanvasView {
                     self.systemSheetOver.insert(t.id)
                 } else {
                     self.systemSheetOver.remove(t.id)
+                }
+                let liveQLIDs = Set(quickLookCandidates.map(\.id))
+                self.clampedQuickLookIDs.formIntersection(liveQLIDs)
+                for q in quickLookCandidates where !self.clampedQuickLookIDs.contains(q.id) {
+                    guard let to = clampOverlayIntoTile(q.frame, inside: r) else { continue }
+                    self.clampedQuickLookIDs.insert(q.id)
+                    axQueue.async {
+                        guard let ax = axWindow(q.id, pid: q.pid, known: nil) else { return }
+                        self.move(ax, to: to) {
+                            log(
+                                "menu: clamped Quick Look \(q.id) inside window \(t.id) to \(Int(to.minX)),\(Int(to.minY))"
+                            )
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                                self.lookMenus()
+                            }
+                        }
+                    }
                 }
                 // A screen recording pushed the pointer out about 20 times in 8 s (why=screenshot),
                 // because the recording keeps the tool's window up. So only a window that is new

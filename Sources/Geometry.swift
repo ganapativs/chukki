@@ -641,6 +641,32 @@ func spillFrame(tile f: CGRect, place r: CGRect, grown g: CGRect) -> CGRect {
 func holdsPointer(_ l: [(frame: CGRect, layer: Int)], _ p: CGPoint, place r: CGRect) -> Bool {
     l.contains { $0.frame.contains(p) || ($0.layer == 101 && $0.frame.intersects(r)) }
 }
+/// Drops Quick Look's transparent surrounding `layer 9` shadow container when a smaller `layer 9` preview panel
+/// sits strictly inside it, so shadow margins never trigger phantom canvas shifts.
+func effectivePopups(_ popups: [(frame: CGRect, layer: Int)]) -> [(frame: CGRect, layer: Int)] {
+    popups.filter { outer in
+        guard outer.layer == 9 else { return true }
+        return !popups.contains { inner in
+            inner.layer == 9 && outer.frame.contains(inner.frame)
+                && outer.frame.width > inner.frame.width + 40
+                && outer.frame.height > inner.frame.height + 40
+        }
+    }
+}
+/// Returns a clamped origin frame inside `tile` when an overlay panel fits within the tile but spawns past an
+/// edge by more than 4 pt; returns nil when it already fits or is larger than the tile.
+func clampOverlayIntoTile(_ frame: CGRect, inside tile: CGRect, margin: CGFloat = 16) -> CGRect? {
+    guard frame.width <= tile.width, frame.height <= tile.height,
+        frame.minX < tile.minX - 4 || frame.maxX > tile.maxX + 4
+            || frame.minY < tile.minY - 4 || frame.maxY > tile.maxY + 4
+    else { return nil }
+    let mx = min(margin, max(0, (tile.width - frame.width) / 2))
+    let my = min(margin, max(0, (tile.height - frame.height) / 2))
+    let clampedX = min(max(frame.minX, tile.minX + mx), tile.maxX - frame.width - mx).rounded()
+    let clampedY = min(max(frame.minY, tile.minY + my), tile.maxY - frame.height - my).rounded()
+    guard abs(clampedX - frame.minX) > 4 || abs(clampedY - frame.minY) > 4 else { return nil }
+    return CGRect(x: clampedX, y: clampedY, width: frame.width, height: frame.height)
+}
 /// Clamps `p` into the 1 pt interior of each real display and returns the closest clamped point, keeping
 /// corner-crossing drags pinned smoothly at the real display corner instead of jumping to a stale cursor point.
 func nearestRealPoint(to p: CGPoint, in real: [CGRect]) -> CGPoint? {
