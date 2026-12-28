@@ -10,21 +10,32 @@ struct MusicPane: View {
         let theme = s.theme.name
         Form {
             Section {
-                Toggle(isOn: s.on(.playBar)) {
-                    Text(Copy.Pref.playBar)
-                    Text(Copy.Pref.playNote)
-                }
-                Toggle(isOn: s.on(.equalizer)) {
-                    Text(Copy.Pref.equalizer)
-                    Text(Copy.Pref.eqNote)
-                }.disabled(!s.bool(.playBar))
+                SettingsToggleRow(
+                    title: Copy.Pref.playBar,
+                    note: Copy.Pref.playNote,
+                    helpBody: Copy.Pref.playHelp,
+                    isOn: s.on(.playBar)
+                )
+                SettingsToggleRow(
+                    title: Copy.Pref.equalizer,
+                    note: Copy.Pref.eqNote,
+                    helpBody: Copy.Pref.eqHelp,
+                    isOn: s.on(.equalizer)
+                )
+                .disabled(!s.bool(.playBar))
                 Picker(selection: s.pick(.eqColours)) {
                     ForEach(Inks.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
                 } label: {
-                    Text(Copy.Pref.eqColours).besideChoices()
-                }.choices().disabled(!on)
+                    SettingsRowLabel(
+                        title: Copy.Pref.eqColours,
+                        note: Copy.Pref.eqColoursNote,
+                        helpBody: Copy.Pref.eqColoursHelp
+                    )
+                }
+                .choices()
+                .disabled(!on)
             }
-            Section(Copy.Pref.eqSmall) {
+            Section {
                 HStack(spacing: 10) {
                     ForEach(SmallLook.allCases, id: \.rawValue) { l in
                         LookCard(
@@ -36,8 +47,15 @@ struct MusicPane: View {
                         }
                     }
                 }.padding(.vertical, 2)
-            }.disabled(!on).opacity(on ? 1 : 0.4)
-            Section(Copy.Pref.eqLook) {
+            } header: {
+                HStack(spacing: 5) {
+                    Text(Copy.Pref.eqSmall)
+                    SettingsHelpButton(title: Copy.Pref.eqSmall, body: Copy.Pref.eqSmallHelp)
+                }
+            }
+            .disabled(!on)
+            .opacity(on ? 1 : 0.4)
+            Section {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
                     ForEach(Look.allCases, id: \.rawValue) { l in
                         LookCard(
@@ -49,7 +67,14 @@ struct MusicPane: View {
                         }
                     }
                 }.padding(.vertical, 2)
-            }.disabled(!on).opacity(on ? 1 : 0.4)
+            } header: {
+                HStack(spacing: 5) {
+                    Text(Copy.Pref.eqLook)
+                    SettingsHelpButton(title: Copy.Pref.eqLook, body: Copy.Pref.eqLookHelp)
+                }
+            }
+            .disabled(!on)
+            .opacity(on ? 1 : 0.4)
         }
     }
 }
@@ -91,7 +116,9 @@ struct LookCard: View {
         .buttonStyle(.plain)
         .focusEffectDisabled()
         .focused($focused)
-        .onHover { o in withAnimation(.easeOut(duration: o ? Tokens.hoverIn : Tokens.hoverOut)) { over = o } }
+        .onHover { o in
+            withAnimation(calm ? nil : .easeOut(duration: o ? Tokens.hoverIn : Tokens.hoverOut)) { over = o }
+        }
         // the window is kept, and no exit comes on close, resign-key, or app switch
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
             if (note.object as? NSWindow) === SettingsWindow.window { over = false }

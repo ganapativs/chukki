@@ -433,18 +433,37 @@ enum Copy {
         static let appearance = "Appearance", canvas = "Canvas", music = "Music", shortcuts = "Shortcuts",
             general = "General"  // 5 panes
         static let playBar = "Show Now Playing bar",
-            playNote = "Appears in the bottom-right corner whenever music or video plays.",
+            playNote = "Shows a compact player in the bottom-right corner when music or video plays.",
+            playHelp =
+                "Detects audio from browsers, Spotify, and Apple Music. Point at the bar to expand playback controls, skip tracks, or jump straight to the playing window.",
             equalizer = "Live equalizer",
-            eqNote = "Moves with live audio. Pauses when animations are off or Low Power Mode is active.",
-            eqLook = "Expanded card visualizer", eqSmall = "Compact bar visualizer", eqColours = "Colours",
+            eqNote = "Reacts to live audio. Pauses when animations are off or Low Power Mode is on.",
+            eqHelp =
+                "Draws live audio frequencies in the expanded card and compact bar. Automatically pauses under macOS Reduce Motion or Low Power Mode to save battery.",
+            eqLook = "Expanded card visualizer",
+            eqLookHelp =
+                "Visual style shown when you point at the Now Playing bar. Hover any card below to preview it moving.",
+            eqSmall = "Compact bar visualizer",
+            eqSmallHelp =
+                "Visual style shown in the collapsed bottom-right bar. Hover any card below to preview it moving.",
+            eqColours = "Colours",
+            eqColoursNote = "Cover matches the playing track's artwork.",
+            eqColoursHelp =
+                "Choose a fixed gradient palette or pick Cover to pull two high-contrast colours from the current song or video artwork.",
             musicSettings = "Music Settings\u{2026}"
         static let reset = "Reset",
             rippleNone = "Turn on the Dots or Lines grid to see ripples."
         static let worldTuning = "Palette and spatial depth", customize = "Customize",
             surfaceMotion = "Grid and motion", motionSection = "Motion",
-            variant = "World variant", meshVariant = "Variant", shuffle = "Shuffle", parallax = "3D parallax",
-            lightAngle = "Light angle", filterAll = "All",
-            parallaxCalm = "Paused while animations are off."
+            variant = "World variant", meshVariant = "Variant", shuffle = "Shuffle",
+            parallax = "3D parallax",
+            parallaxNote = "Shifts the background subtly as you pan the canvas.",
+            lightAngle = "Light angle",
+            lightAngleNote = "Rotates the world's main light direction.",
+            filterAll = "All",
+            parallaxCalm = "Paused while animations are off.",
+            worldHelp =
+                "Choose a built-in studio background or drop your own images (up to 50). Controls below adjust automatically to match the selected world."
         static let addImage = "Add Image", uploadImages = "Add Images\u{2026}", removeImage = "Remove Image",
             dropImagesHint = "Drop images here",
             customEmptyTitle = "Bring your own studio wallpaper",
@@ -480,18 +499,34 @@ enum Copy {
         static let workspaceLayout = "Layout and controls",
             newWindows = "Switcher and new windows", performance = "Performance and memory"
         static let finish = "Finish",
-            finishNote = "Clear and Frosted turn the picture into glass behind your windows.",
-            finishOwnNote = "Clear and Frosted blur this theme's own picture.",
-            strength = "Strength", tint = "Tint",
-            tintNote = "More makes the windows' names easier to read.",
+            finishNote = "Clear and Frosted blur your desktop picture into glass behind windows.",
+            finishOwnNote = "Clear and Frosted blur this world's image behind windows.",
+            finishHelp =
+                "Sharp keeps the image crisp. Clear adds a light blur, and Frosted adds a soft deep blur so window titles stay calm and readable. Available for image worlds and your own photos.",
+            strength = "Strength",
+            strengthNote = "Adjusts how strongly Clear or Frosted blurs the image.",
+            tint = "Tint",
+            tintNote = "Higher values make window titles and controls easier to read.",
             seeThrough = "See-through window",
             seeThroughOther = "Glass over your real desktop comes with the Desktop theme.",
             useDesktop = "Use Desktop",
             seeThroughNote =
-                "Shows what lies behind Chukki, other apps too. It works the graphics chip hard while a video plays or the canvas moves."
+                "Shows apps and your desktop behind Chukki. Uses extra graphics power while moving or playing video.",
+            seeThroughHelp =
+                "Only applies while Chukki is in a regular window on macOS. In full screen or with Reduce Transparency on, Chukki switches back to the cached wallpaper picture automatically."
         static let theme = "World", cell = "Cell size", gradient = "Gradient", angle = "Angle",
             grid = "Grid",
-            depth = "Depth vignette", ripple = "Ripple on click", motion = "Animations",
+            gridHelp =
+                "Draws Dots, Lines, or no grid across the canvas. Toggle anytime with \u{2318}'.",
+            depth = "Depth vignette",
+            depthNote = "Softly darkens screen edges as you zoom out to add depth.",
+            depthHelp =
+                "Fades in smoothly below 100% zoom and fades out when you focus a window. Turning this off also pauses 3D parallax.",
+            ripple = "Ripple on click",
+            rippleNote = "Sends a subtle wave across the grid when you click the canvas.",
+            rippleHelp =
+                "Appears on Dots or Lines grids when you click empty canvas space. Pauses automatically when animations or the grid are off.",
+            motion = "Animations",
             motionNote = "When off, views cut immediately without springs or fades.",
             motionSystem = "Controlled by Reduce Motion in macOS System Settings.",
             depthCalm = "Paused while animations are off."
@@ -499,65 +534,134 @@ enum Copy {
             "Showing Graphite because Chukki couldn't read your desktop picture. Pick the theme again to retry."
         static func colour(_ i: Int) -> String { "Colour \(i)" }
         static func themeLabel(_ name: String) -> String { "\(name) theme" }
-        static let snap = "Snap to grid", guides = "Alignment guides", video = "Float playing video in corner",
-            videoNote = "Keeps active video visible when you pan away. Drag to any corner or pinch to resize.",
+        static let snap = "Snap to grid",
+            snapHelp =
+                "Aligns a window's top-left corner to the 40 pt canvas grid on release. Hold Command while dragging to place freely. Shortcut: \u{21E7}\u{2318}'.",
+            guides = "Alignment guides",
+            guidesHelp =
+                "Shows blue alignment lines and equal-gap spacing badges while dragging so windows line up cleanly. Hold Command to bypass temporarily. Shortcut: \u{2318};.",
+            video = "Float playing video in corner",
+            videoNote = "Shows a small corner player when you pan away from a playing video.",
+            videoHelp =
+                "When a browser video is playing off-screen on the canvas, Chukki floats a compact preview in the corner. Drag it to any corner, pinch to resize, or press \u{2303}\u{2325}C to toggle it.",
             newWith = "Profile for new windows", askEachTime = "Ask each time",
-            newWithNote = "Ask each time opens the multi-browser launcher.",
+            newWithNote = "Choose a default browser profile, or pick each time you open a window.",
             confirmCloseMultiTab = "Confirm before closing windows with multiple tabs",
             confirmCloseMultiTabNote = "Single-tab windows and standalone web apps still close right away.",
-            fullScreen = "Open canvas in full screen"
+            confirmCloseMultiTabHelp =
+                "Helps prevent closing many tabs by mistake. Private windows show an extra warning because they can't be reopened with \u{21E7}\u{2318}T.",
+            fullScreen = "Open canvas in full screen",
+            fullScreenNote = "Fills the display immediately on launch without a window resize transition.",
+            fullScreenHelp =
+                "Recommended for the smoothest trackpad gestures and full canvas space. Turn off to keep Chukki in a regular resizable window."
         static let feedback = "Haptics and sound",
             haptics = "Trackpad haptics",
             hapticsNote = "Snaps plays on guides, sizes, and limits. All adds buttons, switches, and stacks.",
+            hapticsHelp =
+                "macOS plays haptic taps only while a finger rests on a Force Touch trackpad. Choose Off to silence all tactile feedback.",
             soundFX = "Sound effects",
-            soundFXNote = "Short acoustic taps and glides timed to match your actions.",
+            soundFXNote = "Short acoustic taps and glides. Snaps: guides only; All: every control.",
+            soundFXHelp =
+                "Plays subtle synthesized cues timed to match snapping, switching, and stacking. Set volume below or choose Off to mute.",
             soundVolume = "Sound volume",
             testFeedback = "Try the feedback",
             feels = ["All", "Snaps", "Off"]  // in the order of Settings.feels
         static let clickFocus = "Click inside a window to focus it",
-            clickFocusNote = "Zooms a window to fit your screen whenever you click inside its page."
+            clickFocusNote =
+                "On: clicking a page zooms it to fill the screen. Off: interact in place; click the title bar to zoom.",
+            clickFocusHelp =
+                "When on, clicking anywhere inside a zoomed-out window zooms it to fill the screen.\n\nWhen off (default), clicks interact directly with links, buttons, and fields on the zoomed-out page. Click the window's title bar, press \u{2303}\u{2325}\u{21A9}, or four-finger tap to zoom in."
         static let mapOpen = "Keep minimap expanded",
-            mapNote = "Stays open instead of expanding only on hover.",
+            mapNote = "Always shows the full minimap instead of expanding only on hover.",
             showMap = "Show minimap",
+            showMapHelp =
+                "Adds a compact canvas overview in the top-right corner. Point at it to expand, or click the zoom percentage to fit all windows.",
             focusBackdrop = "Focus backdrop",
-            focusBackdropNote = "Dims or blurs neighboring windows behind a narrow window.",
+            focusBackdropNote = "How neighboring windows look behind a focused window that doesn't fill the screen.",
+            focusBackdropHelp =
+                "Applies when you zoom into a narrower window (such as a phone or tablet size):\n\u{2022} Soft blur: blurs other windows once and dims them calmly.\n\u{2022} Dim: darkens neighboring windows with no blur.\n\u{2022} Canvas: hides other windows behind the plain theme background.",
             focusBackdrops = ["Soft blur", "Dim", "Canvas"],
-            clock = "Show clock when zoomed out", toolbarPlace = "Toolbar position",
-            toolbarPlaceNote = "Top Center stays clear of both the macOS Dock and vertical tab bars.",
+            clock = "Show clock when zoomed out",
+            clockHelp =
+                "Shows the current time and date on the open canvas when zoomed out, hiding automatically when you work inside a window.",
+            toolbarPlace = "Toolbar position",
+            toolbarPlaceNote = "Top Center clears the Dock and vertical tabs. Bottom Left uses the corner.",
+            toolbarPlaceHelp =
+                "Top Center (default) places the floating toolbar at the top middle so the macOS Dock and vertical tab bars stay clear. Bottom Left moves the toolbar and clock to the bottom-left corner.",
             toolbarPlaces = ["Top Center", "Bottom Left"],
             browsers = "Installed browsers",
             browsersNote = "Enabled browsers share your canvas and appear in the + window launcher.",
             browsersKeepOne = "Keep at least one browser enabled.",
             enableAll = "Enable All",
-            extBridge = "Browser extension bridge",
-            extBridgeNote = "Gets tab titles, addresses and sound state faster.",
+            extBridge = "Chrome extension bridge (Optional)",
+            extBridgeNote =
+                "Chromium browsers only (Chrome, Brave, Edge, Dia). Chukki works completely without it; adds faster tab search, real URLs, and tab sleeping.",
+            extBridgeHelp =
+                "This companion extension is completely optional. Without it, Chukki reads tabs through macOS Accessibility.\n\nInstall Native Host writes the manifest for Google Chrome (~/Library/Application Support/Google/Chrome/NativeMessagingHosts/app.chukki.bridge.json). Brave, Edge, and Dia keep working normally without it.",
+            extBridgeToggle = "Enable optional Chrome bridge",
+            extBridgeStep1 = "Open the bundled extension folder.",
+            extBridgeStep2Pre = "Open",
+            extBridgeStep2Post = "in Chrome.",
+            extBridgeStep2Sub = "Turn on Developer mode, then click Load unpacked on that folder.",
+            extBridgeStep3 = "Paste the 32-character Extension ID and click Install Native Host.",
             extInstall = "Install Native Host", extReveal = "Show Extension Folder",
-            extInstalled = "Native host manifest installed.",
+            extInstalled = "Native host manifest installed. Reload the extension in Chrome to connect.",
             switcherTabs = "Search open browser tabs",
-            switcherTabsNote = "Finds individual tabs across your browsers and switches directly to them.",
+            switcherTabsNote =
+                "Include open tabs in the All Switcher view. Off keeps All instant and loads tabs only in Tabs.",
+            switcherTabsHelp =
+                "When on, Go to Window (\u{2303}\u{2325}K) searches open browser tabs alongside windows in the All view.\n\nWhen off, All stays instant with zero background tab reading. Picking the Tabs filter inside Go to Window still loads open tabs on demand.",
             switcherScope = "Default Switcher scope",
+            switcherScopeNote = "Which filter opens first in Go to Window.",
+            switcherScopeHelp =
+                "Choose the starting view when you open Go to Window (\u{2303}\u{2325}K):\n\u{2022} All: windows (and tabs if enabled above).\n\u{2022} Windows: open browser windows only.\n\u{2022} Tabs: individual tabs across your browsers (loads on demand).",
             switcherScopes = ["All", "Windows", "Tabs"],
             smartRules = "Smart rules",
+            smartRulesNote =
+                "Group or colour matching windows automatically (for example: github.com or Pull Request).",
+            smartRulesHelp =
+                "Automatically stack windows or colour them by browser profile. Examples:\n\u{2022} Domain: github.com, figma.com\n\u{2022} Title: Pull Request, Weekly Sync\n\u{2022} App: Google Chrome, Safari\n\u{2022} Profile: Work, Personal\n\nClick Apply Now to run rules on your open windows.",
             autoStackMedia = "Auto-stack music and media",
             autoStackDomain = "Auto-stack matching domains",
             autoColorProfile = "Auto-colour by profile",
             autoRescueDRM = "Move protected video to desktop",
-            autoRescueDRMNote = "Brings DRM-protected video windows onto your main screen automatically.",
+            autoRescueDRMNote =
+                "Moves streaming video that blocks screen capture (like Netflix or Apple TV+) to your desktop so it plays normally.",
+            autoRescueDRMHelp =
+                "Some streaming services block apps from capturing their video, which otherwise shows as a black rectangle on the canvas. When on, Chukki moves those windows to your desktop automatically. Bring one back anytime from Chukki's Dock menu.",
             applyRulesNow = "Apply Now"
         // in the order of Settings.mods
-        static let keysUse = "Shortcut modifier", mods = ["Control-Option", "Control-Option-Command (for VoiceOver)"]
+        static let keysUse = "Shortcut modifier",
+            keysUseNote = "Base keys held for Chukki's global shortcuts, even inside a browser page.",
+            keysUseHelp =
+                "Chukki uses a dedicated modifier combination so shortcuts never conflict with browser keys like \u{2318}K or \u{2318}T.\n\nPick Control-Option-Command if you use macOS VoiceOver, because VoiceOver reserves Control-Option.",
+            mods = ["Control-Option", "Control-Option-Command (for VoiceOver)"]
         static let live = "Simultaneous live windows",
-            liveNote = "Windows updating at full frame rate at once. Lower counts save memory."
+            liveNote = "Each live window updates at full speed and uses about 240 MB of memory.",
+            liveHelp =
+                "Number of windows streaming at full frame rate simultaneously (about 240 MB of macOS WindowServer memory each):\n\u{2022} 1: lowest memory use (~240 MB).\n\u{2022} 2 (default): smooth split-screen work (~480 MB).\n\u{2022} 4: four live windows at once (~960 MB).\n\nChanging this takes a few seconds to apply."
         // in the order of Settings.everies
-        static let every = "Background refresh", everies = ["15 seconds", "30 seconds", "1 minute"]
+        static let every = "Background refresh",
+            everyNote = "How often idle windows capture a fresh thumbnail while paused.",
+            everyHelp =
+                "Windows outside the live slots pause live capture to save CPU and memory. Chukki refreshes their preview on this schedule, or right away when you click one.",
+            everies = ["15 seconds", "30 seconds", "1 minute"]
         static func memoryBadge(_ mb: Int) -> String { mb > 0 ? "Chukki \(mb) MB" : "Memory ready" }
-        static let saver = "Battery saver", saverNote = "Halves background window refresh rate while on battery.",
+        static let saver = "Battery saver",
+            saverNote = "Halves background window refresh rate while on battery.",
+            saverHelp =
+                "Slows preview refreshes for idle windows when your Mac is unplugged. The window you're actively using always runs at full speed.",
             startup = "Startup and window",
-            login = "Open at login"
+            login = "Open at login",
+            loginNote = "Starts Chukki automatically when you sign in to your Mac.",
+            loginHelp =
+                "Managed in macOS System Settings > General > Login Items. If macOS asks for approval, allow Chukki there."
         static let loginApproval = "Allow Chukki in System Settings > General > Login Items to open at login."
         static let debug = "Debug", debugMode = "Debug Mode",
             debugNote =
-                "Records dropped frames, each window's pictures, how soon a key press shows, swipes between desktops, and CPU, GPU and memory use. Stays on this Mac for 7 days, 1 GB at most. Never which key, no page titles or web addresses.",
+                "Logs frame timing, CPU, GPU, and memory on this Mac (7 days, 1 GB max). No page titles, URLs, or keystrokes.",
+            debugHelp =
+                "Records local diagnostics when troubleshooting slowdowns or stutters: dropped frames, window capture pacing, key-press display latency, desktop-switch timing, and CPU, GPU, and memory use.\n\nStays on this Mac and prunes automatically after 7 days or 1 GB. Never records which key you pressed, page titles, or web addresses.",
             debugShow = "Show Logs in Finder"
         static let about = "Updates, tour, and permissions", version = "Version",
             checkPermissions = "Check Permissions",

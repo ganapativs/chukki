@@ -145,6 +145,170 @@ extension View {
     /// The name of such a row with no note under it: on the middle line of its choices.
     func besideChoices() -> some View { frame(minHeight: 28) }
 }
+
+/// Subtle HIG-native info button that opens a readable popover with plain-English help and an example or shortcut.
+/// Keyboard-focusable, VoiceOver accessible, zero visual clutter at rest.
+struct SettingsHelpButton: View {
+    let title: String
+    let bodyText: String
+    @State private var isPresented = false
+    @State private var isHovered = false
+    @FocusState private var isFocused: Bool
+
+    init(title: String, body: String) {
+        self.title = title
+        self.bodyText = body
+    }
+
+    var body: some View {
+        Button {
+            haptic(.pass)
+            isPresented.toggle()
+        } label: {
+            Image(systemName: isPresented ? "questionmark.circle.fill" : "questionmark.circle")
+                .font(.system(size: 11.5, weight: .regular))
+                .foregroundStyle(
+                    isPresented || isHovered || isFocused
+                        ? Color.primary.opacity(0.88) : Color.secondary.opacity(0.62)
+                )
+                .frame(width: 17, height: 17)
+                .contentShape(Circle())
+                .scaleEffect(isPresented && !calm ? 0.94 : 1.0)
+                .animation(calm ? nil : .easeOut(duration: Tokens.press), value: isPresented)
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .focused($isFocused)
+        .overlay(
+            Circle()
+                .strokeBorder(
+                    isFocused && NSApp.isFullKeyboardAccessEnabled ? Color.accentColor : Color.clear,
+                    lineWidth: 1.5
+                )
+        )
+        .onHover { over in
+            withAnimation(calm ? nil : .easeOut(duration: over ? Tokens.hoverIn : Tokens.hoverOut)) {
+                isHovered = over
+            }
+        }
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Text(bodyText)
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(14)
+            .frame(width: 280, alignment: .leading)
+        }
+        .help(title)
+        .accessibilityLabel("Help: \(title)")
+        .accessibilityHint("Shows an explanation for \(title).")
+    }
+}
+
+/// Label paired with an optional subtitle and `SettingsHelpButton`, for Pickers and LabeledContent rows.
+struct SettingsRowLabel: View {
+    let title: String
+    var note: String? = nil
+    var helpBody: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .center, spacing: 4) {
+                Text(title)
+                if let helpBody {
+                    SettingsHelpButton(title: title, body: helpBody)
+                }
+            }
+            if let note, !note.isEmpty {
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// Toggle row that places `SettingsHelpButton` outside `Toggle`'s clickable label so clicking `?` never flips
+/// the switch.
+struct SettingsToggleRow: View {
+    let title: String
+    var note: String? = nil
+    var noteColor: Color? = nil
+    var helpBody: String? = nil
+    let isOn: Binding<Bool>
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .center, spacing: 4) {
+                    Text(title)
+                    if let helpBody {
+                        SettingsHelpButton(title: title, body: helpBody)
+                    }
+                }
+                if let note, !note.isEmpty {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(noteColor.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 8)
+            Toggle("", isOn: isOn)
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .accessibilityLabel(title)
+                .accessibilityValue(isOn.wrappedValue ? "On" : "Off")
+        }
+    }
+}
+
+/// Pure validator for unpacked Chromium extension IDs pasted into the optional bridge setup.
+enum ExtensionIDValidation {
+    static let placeholder = String(repeating: "a", count: 32)
+
+    enum Status: Equatable {
+        case empty
+        case valid(id: String)
+        case invalid(String)
+    }
+
+    static func normalize(_ raw: String) -> String {
+        var id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if id.lowercased().hasPrefix("chrome-extension://") {
+            id = String(id.dropFirst("chrome-extension://".count))
+        }
+        return id.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    static func check(_ raw: String) -> Status {
+        let id = normalize(raw)
+        if id.isEmpty { return .empty }
+        if id.contains(where: { $0.isWhitespace }) {
+            return .invalid("Remove spaces from the Extension ID.")
+        }
+        if id.contains(where: { ("A"..."Z").contains($0) }) {
+            return .invalid("Use lowercase letters a\u{2013}p only (no uppercase letters).")
+        }
+        if id.contains(where: { !("a"..."p").contains($0) }) {
+            return .invalid("Extension IDs contain only lowercase letters a\u{2013}p.")
+        }
+        if id.count != 32 {
+            return .invalid("Must be exactly 32 characters (currently \(id.count)).")
+        }
+        if id == placeholder {
+            return .invalid("Replace the placeholder ID with your unpacked extension ID from Chrome.")
+        }
+        return .valid(id: id)
+    }
+}
 private struct SettingsScrollWrap<Content: View>: View {
     let content: Content
     @State private var measured: CGFloat = 340
@@ -429,8 +593,9 @@ struct AppearancePane: View {
                     Text(s.deskNote).font(.callout).foregroundStyle(.secondary)
                 }
             } header: {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Text(Copy.Pref.theme)
+                    SettingsHelpButton(title: Copy.Pref.theme, body: Copy.Pref.worldHelp)
                     Text("\(th.displayName) \u{00B7} \(th.light ? "Light" : "Dark")")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(.secondary)
@@ -456,18 +621,23 @@ struct AppearancePane: View {
                         Picker(selection: s.pick(.finish)) {
                             ForEach(Finish.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
                         } label: {
-                            Text(Copy.Pref.finish)
-                            Text(th.isDesktop ? Copy.Pref.finishNote : Copy.Pref.finishOwnNote)
+                            SettingsRowLabel(
+                                title: Copy.Pref.finish,
+                                note: th.isDesktop ? Copy.Pref.finishNote : Copy.Pref.finishOwnNote,
+                                helpBody: Copy.Pref.finishHelp
+                            )
                         }
                         .choices()
                         if s.finish != .sharp {
-                            percent(Copy.Pref.strength, .glassStrength)
+                            percent(Copy.Pref.strength, .glassStrength, note: Copy.Pref.strengthNote)
                             percent(Copy.Pref.tint, .glassTint, note: Copy.Pref.tintNote)
                             if th.isDesktop {
-                                Toggle(isOn: s.on(.seeThrough)) {
-                                    Text(Copy.Pref.seeThrough)
-                                    Text(Copy.Pref.seeThroughNote)
-                                }
+                                SettingsToggleRow(
+                                    title: Copy.Pref.seeThrough,
+                                    note: Copy.Pref.seeThroughNote,
+                                    helpBody: Copy.Pref.seeThroughHelp,
+                                    isOn: s.on(.seeThrough)
+                                )
                             } else {
                                 LabeledContent {
                                     Button(Copy.Pref.useDesktop) {
@@ -476,8 +646,11 @@ struct AppearancePane: View {
                                     }
                                     .buttonBorderShape(.capsule)
                                 } label: {
-                                    Text(Copy.Pref.seeThrough)
-                                    Text(Copy.Pref.seeThroughOther)
+                                    SettingsRowLabel(
+                                        title: Copy.Pref.seeThrough,
+                                        note: Copy.Pref.seeThroughOther,
+                                        helpBody: Copy.Pref.seeThroughHelp
+                                    )
                                 }
                             }
                         }
@@ -570,10 +743,13 @@ struct AppearancePane: View {
                             Copy.Pref.parallax, .bgParallax,
                             note: calm
                                 ? Copy.Pref.parallaxCalm
-                                : depthOff ? "Turn on Depth vignette to enable 3D parallax." : nil, off: disabled)
+                                : depthOff
+                                    ? "Turn on Depth vignette below to enable 3D parallax."
+                                    : Copy.Pref.parallaxNote,
+                            off: disabled)
                     }
                     if th.supportsLightAngle {
-                        LabeledContent(Copy.Pref.lightAngle) {
+                        LabeledContent {
                             HStack(spacing: 8) {
                                 Slider(
                                     value: Binding(
@@ -601,6 +777,8 @@ struct AppearancePane: View {
                                     .foregroundStyle(.secondary)
                                     .frame(width: 38, alignment: .trailing)
                             }
+                        } label: {
+                            SettingsRowLabel(title: Copy.Pref.lightAngle, note: Copy.Pref.lightAngleNote)
                         }
                     }
                 }
@@ -618,7 +796,8 @@ struct AppearancePane: View {
                     ) {
                         ForEach(GridStyle.allCases, id: \.self) { Text($0.rawValue).tag($0.rawValue) }
                     } label: {
-                        Text(Copy.Pref.grid).besideChoices()
+                        SettingsRowLabel(title: Copy.Pref.grid, helpBody: Copy.Pref.gridHelp)
+                            .besideChoices()
                     }
                     .choices()
                 }
@@ -629,21 +808,23 @@ struct AppearancePane: View {
                 }
                 .disabled(still)
 
-                Toggle(isOn: calm ? .constant(false) : s.on(.depth)) {
-                    Text(Copy.Pref.depth)
-                    if calm { Text(Copy.Pref.depthCalm) }
-                }
+                SettingsToggleRow(
+                    title: Copy.Pref.depth,
+                    note: calm ? Copy.Pref.depthCalm : Copy.Pref.depthNote,
+                    helpBody: Copy.Pref.depthHelp,
+                    isOn: calm ? .constant(false) : s.on(.depth)
+                )
                 .disabled(calm)
 
                 if th.supportsRipple {
-                    Toggle(isOn: noRipple ? .constant(false) : s.on(.ripple)) {
-                        Text(Copy.Pref.ripple)
-                        if calm {
-                            Text(Copy.Pref.depthCalm)
-                        } else if s.gridStyle == .off {
-                            Text(Copy.Pref.rippleNone)
-                        }
-                    }
+                    SettingsToggleRow(
+                        title: Copy.Pref.ripple,
+                        note: calm
+                            ? Copy.Pref.depthCalm
+                            : (s.gridStyle == .off ? Copy.Pref.rippleNone : Copy.Pref.rippleNote),
+                        helpBody: Copy.Pref.rippleHelp,
+                        isOn: noRipple ? .constant(false) : s.on(.ripple)
+                    )
                     .disabled(noRipple)
                 }
             }
@@ -1362,7 +1543,9 @@ struct CanvasPane: View {
     @ObservedObject var rules = SmartRulesStore.shared
     @State private var profiles: [String] = []
     @State private var bridgeNote = ""
+    @State private var bridgeNoteIsError = false
     @State private var bridgeExtID = ""
+    @State private var copiedChromeURL = false
     @State private var newRulePattern = ""
     @State private var newRuleKind: RuleMatchKind = .domain
     @State private var browserLimitNote = false
@@ -1418,23 +1601,36 @@ struct CanvasPane: View {
 
             Section(Copy.Pref.workspaceLayout) {
                 HStack(spacing: 20) {
-                    Toggle(Copy.Pref.snap, isOn: s.on(.snapGrid))
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    SettingsToggleRow(
+                        title: Copy.Pref.snap,
+                        helpBody: Copy.Pref.snapHelp,
+                        isOn: s.on(.snapGrid)
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     Divider().frame(height: 16)
-                    Toggle(Copy.Pref.guides, isOn: s.on(.guides))
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    SettingsToggleRow(
+                        title: Copy.Pref.guides,
+                        helpBody: Copy.Pref.guidesHelp,
+                        isOn: s.on(.guides)
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Toggle(isOn: s.on(.clickFocus)) {
-                    Text(Copy.Pref.clickFocus)
-                    Text(Copy.Pref.clickFocusNote)
-                }
+                SettingsToggleRow(
+                    title: Copy.Pref.clickFocus,
+                    note: Copy.Pref.clickFocusNote,
+                    helpBody: Copy.Pref.clickFocusHelp,
+                    isOn: s.on(.clickFocus)
+                )
                 Picker(selection: s.pick(.focusBackdrop)) {
                     ForEach(Settings.focusBackdrops.indices, id: \.self) {
                         Text(Copy.Pref.focusBackdrops[$0]).tag(Settings.focusBackdrops[$0])
                     }
                 } label: {
-                    Text(Copy.Pref.focusBackdrop)
-                    Text(Copy.Pref.focusBackdropNote)
+                    SettingsRowLabel(
+                        title: Copy.Pref.focusBackdrop,
+                        note: Copy.Pref.focusBackdropNote,
+                        helpBody: Copy.Pref.focusBackdropHelp
+                    )
                 }
                 .choices()
 
@@ -1443,46 +1639,68 @@ struct CanvasPane: View {
                         Text(Copy.Pref.toolbarPlaces[$0]).tag(Settings.toolbarPlaces[$0])
                     }
                 } label: {
-                    Text(Copy.Pref.toolbarPlace)
-                    Text(Copy.Pref.toolbarPlaceNote)
+                    SettingsRowLabel(
+                        title: Copy.Pref.toolbarPlace,
+                        note: Copy.Pref.toolbarPlaceNote,
+                        helpBody: Copy.Pref.toolbarPlaceHelp
+                    )
                 }
                 .choices()
 
                 HStack(spacing: 20) {
-                    Toggle(Copy.Pref.showMap, isOn: s.on(.showMap))
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    SettingsToggleRow(
+                        title: Copy.Pref.showMap,
+                        helpBody: Copy.Pref.showMapHelp,
+                        isOn: s.on(.showMap)
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     Divider().frame(height: 16)
-                    Toggle(Copy.Pref.clock, isOn: s.on(.clock))
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    SettingsToggleRow(
+                        title: Copy.Pref.clock,
+                        helpBody: Copy.Pref.clockHelp,
+                        isOn: s.on(.clock)
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if s.bool(.showMap) {
-                    Toggle(isOn: s.on(.mapOpen)) {
-                        Text(Copy.Pref.mapOpen)
-                        Text(Copy.Pref.mapNote)
-                    }
+                    SettingsToggleRow(
+                        title: Copy.Pref.mapOpen,
+                        note: Copy.Pref.mapNote,
+                        isOn: s.on(.mapOpen)
+                    )
                 }
-                Toggle(isOn: s.on(.miniVideo)) {
-                    Text(Copy.Pref.video)
-                    Text(Copy.Pref.videoNote)
-                }
-                Toggle(isOn: s.on(.autoRescueDRM)) {
-                    Text(Copy.Pref.autoRescueDRM)
-                    Text(Copy.Pref.autoRescueDRMNote)
-                }
+                SettingsToggleRow(
+                    title: Copy.Pref.video,
+                    note: Copy.Pref.videoNote,
+                    helpBody: Copy.Pref.videoHelp,
+                    isOn: s.on(.miniVideo)
+                )
+                SettingsToggleRow(
+                    title: Copy.Pref.autoRescueDRM,
+                    note: Copy.Pref.autoRescueDRMNote,
+                    helpBody: Copy.Pref.autoRescueDRMHelp,
+                    isOn: s.on(.autoRescueDRM)
+                )
             }
 
             Section(Copy.Pref.newWindows) {
-                Toggle(isOn: s.on(.switcherTabs)) {
-                    Text(Copy.Pref.switcherTabs)
-                    Text(Copy.Pref.switcherTabsNote)
-                }
+                SettingsToggleRow(
+                    title: Copy.Pref.switcherTabs,
+                    note: Copy.Pref.switcherTabsNote,
+                    helpBody: Copy.Pref.switcherTabsHelp,
+                    isOn: s.on(.switcherTabs)
+                )
 
                 Picker(selection: s.pick(.switcherScope)) {
                     ForEach(Settings.switcherScopes.indices, id: \.self) {
                         Text(Copy.Pref.switcherScopes[$0]).tag(Settings.switcherScopes[$0])
                     }
                 } label: {
-                    Text(Copy.Pref.switcherScope).besideChoices()
+                    SettingsRowLabel(
+                        title: Copy.Pref.switcherScope,
+                        note: Copy.Pref.switcherScopeNote,
+                        helpBody: Copy.Pref.switcherScopeHelp
+                    )
                 }
                 .choices()
 
@@ -1492,60 +1710,46 @@ struct CanvasPane: View {
                         Text($0).tag($0)
                     }
                 } label: {
-                    Text(Copy.Pref.newWith)
-                    Text(Copy.Pref.newWithNote)
+                    SettingsRowLabel(title: Copy.Pref.newWith, note: Copy.Pref.newWithNote)
                 }
 
-                Toggle(isOn: s.on(.confirmCloseMultiTab)) {
-                    Text(Copy.Pref.confirmCloseMultiTab)
-                    Text(Copy.Pref.confirmCloseMultiTabNote)
-                }
+                SettingsToggleRow(
+                    title: Copy.Pref.confirmCloseMultiTab,
+                    note: Copy.Pref.confirmCloseMultiTabNote,
+                    helpBody: Copy.Pref.confirmCloseMultiTabHelp,
+                    isOn: s.on(.confirmCloseMultiTab)
+                )
 
                 SettingsExpandRow(
                     title: Copy.Pref.extBridge,
                     isExpanded: $showBridge
                 ) {
-                    Text(s.bool(.extensionBridge) ? "On" : "Off")
+                    HStack(spacing: 5) {
+                        if bridge.isConnected {
+                            Circle().fill(Color.green.opacity(0.85)).frame(width: 6, height: 6)
+                        }
+                        Text(
+                            bridge.isConnected
+                                ? "Connected" : (s.bool(.extensionBridge) ? "Waiting" : "Off")
+                        )
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
+                    }
                 }
                 if showBridge {
-                    Toggle(isOn: s.on(.extensionBridge)) {
-                        Text("Use the extension")
-                        Text(
-                            bridge.lastStatus.isEmpty
-                                ? Copy.Pref.extBridgeNote : "\(bridge.lastStatus) \u{00B7} \(Copy.Pref.extBridgeNote)")
-                    }
+                    let statusText =
+                        (!bridge.lastStatus.isEmpty && bridge.lastStatus != "Off") ? bridge.lastStatus : ""
+                    SettingsToggleRow(
+                        title: Copy.Pref.extBridgeToggle,
+                        note: statusText.isEmpty
+                            ? Copy.Pref.extBridgeNote
+                            : "\(statusText) \u{00B7} \(Copy.Pref.extBridgeNote)",
+                        helpBody: Copy.Pref.extBridgeHelp,
+                        isOn: s.on(.extensionBridge)
+                    )
                     if s.bool(.extensionBridge) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 8) {
-                                TextField("Extension ID", text: $bridgeExtID)
-                                    .textFieldStyle(.roundedBorder)
-                                    .frame(width: 210)
-                                    .accessibilityLabel("Chrome extension ID")
-                                Button(Copy.Pref.extInstall) {
-                                    var id = bridgeExtID.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    if id.lowercased().hasPrefix("chrome-extension://") {
-                                        id = String(id.dropFirst("chrome-extension://".count))
-                                    }
-                                    id = id.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                                    let origin = id.isEmpty ? "" : "chrome-extension://\(id)/"
-                                    switch ExtensionBridge.installNativeHostManifest(allowedOrigins: [origin]) {
-                                    case .success: bridgeNote = Copy.Pref.extInstalled
-                                    case .failure(let err): bridgeNote = err.localizedDescription
-                                    }
-                                }
-                                Button(Copy.Pref.extReveal) {
-                                    let url =
-                                        Bundle.main.resourceURL?.appendingPathComponent("extension")
-                                        ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath + "/extension")
-                                    NSWorkspace.shared.activateFileViewerSelecting([url])
-                                }
-                            }
-                            if !bridgeNote.isEmpty {
-                                Text(bridgeNote).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                            }
-                        }
+                        extensionBridgeSteps()
+                            .transition(calm ? .identity : .opacity)
                     }
                 }
             }
@@ -1560,6 +1764,13 @@ struct CanvasPane: View {
                         .foregroundStyle(.secondary)
                 }
                 if showSmartRules {
+                    HStack(alignment: .center, spacing: 6) {
+                        Text(Copy.Pref.smartRulesNote)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        SettingsHelpButton(title: Copy.Pref.smartRules, body: Copy.Pref.smartRulesHelp)
+                    }
                     HStack(spacing: 20) {
                         Toggle(Copy.Pref.autoStackMedia, isOn: s.on(.autoStackMedia))
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1586,10 +1797,10 @@ struct CanvasPane: View {
                         Picker("", selection: $newRuleKind) {
                             ForEach(RuleMatchKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                         }.labelsHidden().frame(width: 96)
-                        TextField("", text: $newRulePattern, prompt: Text("github.com"))
+                        TextField("", text: $newRulePattern, prompt: Text(rulePrompt(for: newRuleKind)))
                             .labelsHidden()
                             .textFieldStyle(.roundedBorder)
-                            .accessibilityLabel("Smart rule pattern")
+                            .accessibilityLabel("Smart rule pattern for \(newRuleKind.rawValue)")
                         Button("Add") {
                             let p = newRulePattern.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !p.isEmpty else { return }
@@ -1601,6 +1812,7 @@ struct CanvasPane: View {
                             newRulePattern = ""
                             Panes.refit()
                         }
+                        .disabled(newRulePattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         Button(Copy.Pref.applyRulesNow) {
                             haptic(.press)
                             (NSApp.delegate as? AppDelegate)?.canvas?.applySmartRules(interactive: true)
@@ -1629,34 +1841,234 @@ struct CanvasPane: View {
                     .accessibilityLabel("Memory footprint: \(Copy.Pref.memoryBadge(memoryMB))")
                 }
                 if showPerformance {
+                    let liveCount = Int(s.string(.liveWindows)) ?? 2
                     Picker(selection: s.pick(.liveWindows)) {
                         ForEach(Settings.lives, id: \.self) { Text($0).tag($0) }
                     } label: {
-                        Text(Copy.Pref.live)
-                        Text(Copy.Pref.liveNote)
+                        SettingsRowLabel(
+                            title: Copy.Pref.live,
+                            note: "\(Copy.Pref.liveNote) Current: ~\(liveCount * 240) MB.",
+                            helpBody: Copy.Pref.liveHelp
+                        )
                     }
                     .choices()
 
-                    Picker(Copy.Pref.every, selection: s.pick(.saverEvery)) {
+                    Picker(selection: s.pick(.saverEvery)) {
                         ForEach(Settings.everies.indices, id: \.self) {
                             Text(Copy.Pref.everies[$0]).tag(Settings.everies[$0])
                         }
+                    } label: {
+                        SettingsRowLabel(
+                            title: Copy.Pref.every,
+                            note: Copy.Pref.everyNote,
+                            helpBody: Copy.Pref.everyHelp
+                        )
                     }
 
-                    Toggle(isOn: s.on(.batterySaver)) {
-                        Text(Copy.Pref.saver)
-                        Text(Copy.Pref.saverNote)
-                    }
+                    SettingsToggleRow(
+                        title: Copy.Pref.saver,
+                        note: Copy.Pref.saverNote,
+                        helpBody: Copy.Pref.saverHelp,
+                        isOn: s.on(.batterySaver)
+                    )
                 }
             }
         }
         .onAppear {
             refreshStats()
         }
+        .onChange(of: s.bool(.extensionBridge)) { _, _ in Panes.refit() }
+        .onChange(of: s.bool(.showMap)) { _, _ in Panes.refit() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { n in
             guard let w = n.object as? NSWindow, w === SettingsWindow.window else { return }
             refreshStats()
         }
+    }
+
+    private func rulePrompt(for kind: RuleMatchKind) -> String {
+        switch kind {
+        case .domain: return "github.com or figma.com"
+        case .app: return "Google Chrome or Safari"
+        case .profile: return "Work or Personal"
+        case .titleContains: return "Pull Request or Docs"
+        }
+    }
+
+    @ViewBuilder
+    private func extensionBridgeSteps() -> some View {
+        let validation = ExtensionIDValidation.check(bridgeExtID)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                stepBadge(1)
+                Text(Copy.Pref.extBridgeStep1)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 6)
+                Button(Copy.Pref.extReveal) {
+                    haptic(.press)
+                    let url =
+                        Bundle.main.resourceURL?.appendingPathComponent("extension")
+                        ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath + "/extension")
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                }
+                .controlSize(.small)
+            }
+
+            HStack(alignment: .top, spacing: 8) {
+                stepBadge(2)
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 4) {
+                        Text(Copy.Pref.extBridgeStep2Pre)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.primary)
+                        Button {
+                            haptic(.pass)
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString("chrome://extensions", forType: .string)
+                            copiedChromeURL = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { copiedChromeURL = false }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text("chrome://extensions")
+                                    .font(.system(size: 11, design: .monospaced))
+                                Image(systemName: copiedChromeURL ? "checkmark" : "doc.on.doc")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                            }
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(Color.primary.opacity(0.08))
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help("Copy chrome://extensions")
+                        .accessibilityLabel("Copy chrome://extensions")
+                        Text(Copy.Pref.extBridgeStep2Post)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.primary)
+                    }
+                    Text(Copy.Pref.extBridgeStep2Sub)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    stepBadge(3)
+                    Text(Copy.Pref.extBridgeStep3)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 8) {
+                    TextField("32-character Extension ID (a\u{2013}p)", text: $bridgeExtID)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .frame(maxWidth: 300)
+                        .accessibilityLabel("Chrome extension ID")
+                        .onChange(of: bridgeExtID) { _, _ in
+                            if !bridgeNote.isEmpty {
+                                bridgeNote = ""
+                                bridgeNoteIsError = false
+                            }
+                        }
+                    Button(Copy.Pref.extInstall) {
+                        installBridgeManifest(for: validation)
+                    }
+                    .controlSize(.small)
+                }
+                .padding(.leading, 26)
+
+                if !bridgeNote.isEmpty {
+                    bridgeFeedbackLine(
+                        text: bridgeNote,
+                        symbol: bridgeNoteIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill",
+                        color: bridgeNoteIsError ? .orange : .green
+                    )
+                    .padding(.leading, 26)
+                } else {
+                    switch validation {
+                    case .empty:
+                        EmptyView()
+                    case .valid:
+                        bridgeFeedbackLine(
+                            text: "Valid 32-character ID format. Ready to install.",
+                            symbol: "checkmark.circle",
+                            color: .green
+                        )
+                        .padding(.leading, 26)
+                    case .invalid(let reason):
+                        bridgeFeedbackLine(
+                            text: reason,
+                            symbol: "exclamationmark.circle",
+                            color: .orange
+                        )
+                        .padding(.leading, 26)
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.primary.opacity(0.035))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.09), lineWidth: Tokens.hairline)
+        )
+    }
+
+    private func stepBadge(_ number: Int) -> some View {
+        Text("\(number)")
+            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .frame(width: 18, height: 18)
+            .background(Circle().fill(Color.primary.opacity(0.09)))
+            .accessibilityHidden(true)
+    }
+
+    private func bridgeFeedbackLine(text: String, symbol: String, color: Color) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: symbol)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(color)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(color == .green ? AnyShapeStyle(.secondary) : AnyShapeStyle(color))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func installBridgeManifest(for validation: ExtensionIDValidation.Status) {
+        haptic(.press)
+        switch validation {
+        case .empty:
+            bridgeNote = "Paste your 32-character Extension ID from chrome://extensions first."
+            bridgeNoteIsError = true
+            haptic(.limit)
+        case .invalid(let reason):
+            bridgeNote = reason
+            bridgeNoteIsError = true
+            haptic(.limit)
+        case .valid(let id):
+            let origin = "chrome-extension://\(id)/"
+            switch ExtensionBridge.installNativeHostManifest(allowedOrigins: [origin]) {
+            case .success:
+                bridgeNote = Copy.Pref.extInstalled
+                bridgeNoteIsError = false
+                haptic(.land)
+            case .failure(let err):
+                bridgeNote = err.localizedDescription
+                bridgeNoteIsError = true
+                haptic(.limit)
+            }
+        }
+        Panes.refit()
     }
 
     private func refreshStats() {
@@ -1844,7 +2256,7 @@ private struct BrowserToggleCard: View {
         .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .onTapGesture { action() }
         .onHover { over in
-            withAnimation(.easeOut(duration: over ? Tokens.hoverIn : Tokens.hoverOut)) { hovering = over }
+            withAnimation(calm ? nil : .easeOut(duration: over ? Tokens.hoverIn : Tokens.hoverOut)) { hovering = over }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
             if (note.object as? NSWindow) === SettingsWindow.window { hovering = false }
@@ -1865,16 +2277,33 @@ struct ShortcutsPane: View {
     var body: some View {
         Form {
             Section {
-                Picker(Copy.Pref.keysUse, selection: s.pick(.hotKeyMods)) {
-                    ForEach(Settings.mods.indices, id: \.self) {
-                        Text(Copy.Pref.mods[$0]).tag(Settings.mods[$0])
+                LabeledContent {
+                    Picker("", selection: s.pick(.hotKeyMods)) {
+                        ForEach(Settings.mods.indices, id: \.self) {
+                            Text(Copy.Pref.mods[$0]).tag(Settings.mods[$0])
+                        }
                     }
+                    .labelsHidden()
+                    .pickerStyle(.radioGroup)
+                } label: {
+                    SettingsRowLabel(
+                        title: Copy.Pref.keysUse,
+                        note: Copy.Pref.keysUseNote,
+                        helpBody: Copy.Pref.keysUseHelp
+                    )
                 }
-                .pickerStyle(.radioGroup)
             }
             Section {
                 ShortcutList(columns: 2, columnSpacing: 22, compact: true)
                     .padding(.vertical, 6)
+            } header: {
+                HStack(spacing: 8) {
+                    Text("All shortcuts and gestures")
+                    Spacer()
+                    Text("Press \(Copy.cap(Copy.key("shortcuts"))) anytime")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -1900,11 +2329,21 @@ struct GeneralPane: View {
         let allFeedbackOff = s.string(.haptics) == "Off" && soundIsOff
         Form {
             Section(Copy.Pref.startup) {
-                Toggle(Copy.Pref.login, isOn: s.on(.openAtLogin))
+                SettingsToggleRow(
+                    title: Copy.Pref.login,
+                    note: Copy.Pref.loginNote,
+                    helpBody: Copy.Pref.loginHelp,
+                    isOn: s.on(.openAtLogin)
+                )
                 if !s.loginError.isEmpty {
                     Text(s.loginError).font(.callout).foregroundStyle(.red)
                 }
-                Toggle(Copy.Pref.fullScreen, isOn: s.on(.fullScreen))
+                SettingsToggleRow(
+                    title: Copy.Pref.fullScreen,
+                    note: Copy.Pref.fullScreenNote,
+                    helpBody: Copy.Pref.fullScreenHelp,
+                    isOn: s.on(.fullScreen)
+                )
             }
 
             Section(Copy.Pref.feedback) {
@@ -1922,8 +2361,11 @@ struct GeneralPane: View {
                         Text(Copy.Pref.feels[$0]).tag(Settings.feels[$0])
                     }
                 } label: {
-                    Text(Copy.Pref.haptics)
-                    Text(Copy.Pref.hapticsNote)
+                    SettingsRowLabel(
+                        title: Copy.Pref.haptics,
+                        note: Copy.Pref.hapticsNote,
+                        helpBody: Copy.Pref.hapticsHelp
+                    )
                 }
                 .choices()
 
@@ -1941,8 +2383,11 @@ struct GeneralPane: View {
                         Text(Copy.Pref.feels[$0]).tag(Settings.feels[$0])
                     }
                 } label: {
-                    Text(Copy.Pref.soundFX)
-                    Text(Copy.Pref.soundFXNote)
+                    SettingsRowLabel(
+                        title: Copy.Pref.soundFX,
+                        note: Copy.Pref.soundFXNote,
+                        helpBody: Copy.Pref.soundFXHelp
+                    )
                 }
                 .choices()
 
@@ -2035,10 +2480,12 @@ struct GeneralPane: View {
             }
 
             Section(Copy.Pref.debug) {  // Perf.swift
-                Toggle(isOn: s.on(.debugMode)) {
-                    Text(Copy.Pref.debugMode)
-                    Text(Copy.Pref.debugNote)
-                }
+                SettingsToggleRow(
+                    title: Copy.Pref.debugMode,
+                    note: Copy.Pref.debugNote,
+                    helpBody: Copy.Pref.debugHelp,
+                    isOn: s.on(.debugMode)
+                )
                 if s.bool(.debugMode) {
                     Button(Copy.Pref.debugShow) {
                         haptic(.press)
@@ -2094,7 +2541,7 @@ private struct FeelTestButton: View {
         }
         .buttonStyle(.plain)
         .onHover { over in
-            withAnimation(.easeOut(duration: over ? Tokens.hoverIn : Tokens.hoverOut)) { hovering = over }
+            withAnimation(calm ? nil : .easeOut(duration: over ? Tokens.hoverIn : Tokens.hoverOut)) { hovering = over }
         }
         .accessibilityLabel("Test \(label) feedback")
     }
