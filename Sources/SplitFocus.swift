@@ -1086,11 +1086,21 @@ extension CanvasView {
     func toggleSplitWithLast() {
         if splitPair != nil {
             endSplitPair()
+            if isVoiceOverEnabledCached(), let target = window ?? NSApp {
+                NSAccessibility.post(
+                    element: target, notification: .announcementRequested,
+                    userInfo: [
+                        .announcement: "Exited split",
+                        .priority: NSAccessibilityPriorityLevel.high.rawValue,
+                    ])
+            }
             return
         }
-        let current =
-            inside ?? pointed() ?? focus
-            ?? ordered.filter { !$0.closing && !isConcealed($0) && $0.window != nil }.max(by: { $0.used < $1.used })
+        let eligible: (Tile) -> Bool = { t in
+            !t.closing && !self.isConcealed(t) && t.window != nil && t.paused != .minimized
+        }
+        let preferred = [inside, pointed(), focus].compactMap { $0 }.first(where: eligible)
+        let current = preferred ?? ordered.filter(eligible).max(by: { $0.used < $1.used })
         guard let current else {
             showToast(Copy.Toast.splitLastNeedsWindow)
             return
@@ -1101,14 +1111,18 @@ extension CanvasView {
                 id: t.id,
                 closing: t.closing,
                 concealed: isConcealed(t),
-                hasWindow: t.window != nil,
+                hasWindow: t.window != nil && t.paused != .minimized,
                 used: t.used,
                 inSameSplit: currentSplit?.has(t.id) == true)
         }
         guard let partnerID = pickLastSplitPartner(current: current.id, history: history.list, tiles: candidates),
             let partner = tiles[partnerID]
         else {
-            showToast(Copy.Toast.splitLastNeedsWindow)
+            if let currentSplit {
+                openSplit(currentSplit, on: current)
+            } else {
+                showToast(Copy.Toast.splitLastNeedsWindow)
+            }
             return
         }
         guard page == nil else {
@@ -1119,6 +1133,14 @@ extension CanvasView {
         leaveTile()
         if let p = makeSplit(current, partner, .even, mid: current.layer.position) {
             openSplit(p, on: current)
+            if isVoiceOverEnabledCached(), let target = window ?? NSApp {
+                NSAccessibility.post(
+                    element: target, notification: .announcementRequested,
+                    userInfo: [
+                        .announcement: "Split with \(baseName(partner))",
+                        .priority: NSAccessibilityPriorityLevel.high.rawValue,
+                    ])
+            }
         }
     }
     /// The view flies to a split on the canvas, and its halves fill the screen. t: the half that gets the keyboard.

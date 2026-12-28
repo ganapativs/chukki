@@ -2036,7 +2036,8 @@ extension CanvasView {
                     // your real screen). Every Chromium-family process counts: Chrome, other
                     // browsers, and each web app (own process; X: app_mode_loader, measured).
                     // The window's process comes from Accessibility.
-                    let browserApps = NSWorkspace.shared.runningApplications.filter(isChromiumApp)
+                    let runningApps = NSWorkspace.shared.runningApplications
+                    let browserApps = runningApps.filter(isChromiumApp)
                     let browserPIDs = Set(browserApps.map(\.processIdentifier))
                     let pulledPIDs: Set<pid_t> =
                         pulledSnapshot.isEmpty
@@ -2045,7 +2046,7 @@ extension CanvasView {
                             (content?.windows ?? []).compactMap { w in
                                 pulledSnapshot.contains(w.windowID) ? w.owningApplication?.processID : nil
                             })
-                    let companionApps = NSWorkspace.shared.runningApplications.filter { a in
+                    let companionApps = runningApps.filter { a in
                         !browserPIDs.contains(a.processIdentifier)
                             && CompanionAppStore.shared.shouldDiscover(
                                 app: a, optedIn: optedInSnapshot, pulledPIDs: pulledPIDs)
@@ -2296,14 +2297,15 @@ extension CanvasView {
                         info = out
                     }
                     let known = ax.filter { info[$0.key] != nil }
-                    let modalIDs: Set<CGWindowID> =
-                        companionPIDs.isEmpty
-                        ? []
-                        : Set(
-                            known.compactMap { id, el in
-                                guard let pid = owner[id], companionPIDs.contains(pid) else { return nil }
-                                return axBool(el, kAXModalAttribute) ? id : nil
-                            })
+                    var modalIDs = Set<CGWindowID>()
+                    var sheetIDs = Set<CGWindowID>()
+                    if !companionPIDs.isEmpty {
+                        for (id, el) in known {
+                            guard let pid = owner[id], companionPIDs.contains(pid) else { continue }
+                            if axBool(el, kAXModalAttribute) { modalIDs.insert(id) }
+                            if axString(el, kAXRoleAttribute) == kAXSheetRole { sheetIDs.insert(id) }
+                        }
+                    }
                     let frames = info.compactMapValues { axRect($0[1], $0[2]) }
                     let full = Set(info.filter { $0.value[3] as? Bool == true }.keys)
                     // A minimized window keeps its frame, so the place check passes
@@ -2514,7 +2516,7 @@ extension CanvasView {
                                 let frame = frames[w.windowID] ?? w.frame
                                 return CompanionAppStore.isEligibleCompanionWindow(
                                     bundleID: bid, subrole: sub, layer: w.windowLayer, frame: frame,
-                                    isSheet: false, isModal: modalIDs.contains(w.windowID),
+                                    isSheet: sheetIDs.contains(w.windowID), isModal: modalIDs.contains(w.windowID),
                                     windowID: w.windowID, optedIn: optedInSnapshot, pulled: pulledSnapshot)
                             }
                             let isWeb = owner[w.windowID].map(shims.contains) == true

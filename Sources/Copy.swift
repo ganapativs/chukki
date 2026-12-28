@@ -395,7 +395,7 @@ enum Copy {
                 "Pick a world, try trackpad and sound feedback, and start with every shortcut ready under Control-Option."
     }
     enum Switcher {
-        static let placeholder = "Search windows, tabs, or > actions"
+        static let placeholder = "Windows, tabs, or > actions"
         // over 7 windows: the pick's place in the list, as there are more than show
         static func position(_ i: Int, _ n: Int) -> String { "\(i) of \(n)" }
         static func noMatch(_ q: String) -> String { "No window matches \"\(q)\"." }
@@ -406,9 +406,8 @@ enum Copy {
         static let tabsSection = "TABS"
         static let workbenchMenu = "Workbench"
         static let noActionMatch = "No matching action."
-        static let hint =
-            "\u{21A9} Open \u{00B7} \u{2325}\u{21A9} Split \u{00B7} \u{21E7}\u{21A9} Private \u{00B7} > Actions \u{00B7} \u{21E5} Filter"
-        static let muteNeedsBridge = "Connect the Chrome extension bridge to mute individual tabs."
+        static let hint = "\u{21A9} Open \u{00B7} \u{2325}\u{21A9} Split \u{00B7} > Actions"
+        static let muteNeedsBridge = "Turn on the optional browser extension in Settings > Canvas to mute tabs."
         static let noTargetWindow = "Select or open a window first."
         static let noWipePair = "Open a second window to compare."
         static let watching = "Watching for changes."
@@ -858,29 +857,31 @@ enum Copy {
     enum Companion {
         static let sectionTitle = "Canvas Apps"
         static let sectionNote =
-            "Opt-in only. Chosen apps join Chukki on the same desktop and can split beside browsers."
+            "Only apps you turn on here join the canvas and can split beside browsers."
         static let sectionHelp =
             "Only standard windows (300x200 or larger) join the canvas. Spotlight, Paste, launchers, sheets, dialogs, and other apps stay on your desktop."
-        static let emptyState =
-            "No companion apps enabled yet. Turn on an app below or add one to split it beside browsers."
+        static let emptyState = "No canvas apps enabled yet. Turn on an app below or click Add App."
+        static let emptyStateNoCatalog = "No canvas apps enabled yet. Click Add App to pick one."
         static let addApp = "Add App\u{2026}"
-        static let addPanelTitle = "Add Companion App"
+        static let addPanelTitle = "Add Canvas App"
         static let addPanelPrompt = "Add"
         static let sendBack = "Send Back to Desktop"
         static let pullHere = "Pull Window Here"
         static let noPullable = "No eligible desktop windows to pull."
         static let notInstalled = "Not installed"
-        static let refusedBrowser = "Browsers are managed in Canvas > Browsers."
-        static let refusedSystem = "Launchers and system panels cannot join the canvas."
-        static let refusedBundle = "Could not read a bundle identifier from that app."
+        static let running = "Running"
+        static let onCanvas = "On canvas"
+        static let refusedBrowser = "Browsers are managed in Canvas > Installed browsers."
+        static let refusedSystem = "Launchers and system panels can't join the canvas."
+        static let refusedBundle = "Chukki can't add that app."
     }
     enum Context {
         static func sent(to app: String) -> String { "Sent to \(app)" }
-        static func ocrCopied(_ lines: Int) -> String { lines == 1 ? "Copied 1 line" : "Copied \(lines) lines" }
-        static let ocrEmpty = "No text found"
+        static func ocrCopied(_ lines: Int) -> String { lines == 1 ? "Copied 1 line." : "Copied \(lines) lines." }
+        static let ocrEmpty = "No text found."
         static let ocrNoWindow = "Select or hover a window first."
         static let ocrHiddenBlocked = "Show this window before copying text."
-        static let ocrFailed = "Could not read text from this window."
+        static let ocrFailed = "Couldn't read text from this window."
         static let ocrNoAccess = "Accessibility permission is needed to paste automatically."
         static let copyText = "Copy Text"
         static let dragContextTip = "Drop on a window to send"

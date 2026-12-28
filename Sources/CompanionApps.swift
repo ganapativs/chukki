@@ -40,7 +40,7 @@ final class CompanionAppStore: ObservableObject {
 
     /// Launchers, system chrome, clipboard managers, and Chukki itself are always excluded even if passed manually.
     static let hardExcludedBundleIDs: Set<String> = [
-        "com.apple.Spotlight",
+        "com.apple.spotlight",
         "com.apple.dock",
         "com.apple.controlcenter",
         "com.apple.systemuiserver",
@@ -48,8 +48,8 @@ final class CompanionAppStore: ObservableObject {
         "com.apple.finder",
         "com.wiheads.paste",
         "com.raycast.macos",
-        "com.runningwithcrayons.Alfred",
-        "com.runningwithcrayons.Alfred-3",
+        "com.runningwithcrayons.alfred",
+        "com.runningwithcrayons.alfred-3",
         "app.chukki.mac",
     ]
 
@@ -74,7 +74,11 @@ final class CompanionAppStore: ObservableObject {
 
     private let lock = NSLock()
     private var pulled = Set<CGWindowID>()
-    private var iconCache: [String: NSImage] = [:]
+    private let iconCache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 64
+        return c
+    }()
 
     var pulledWindowIDs: Set<CGWindowID> {
         lock.lock()
@@ -93,7 +97,8 @@ final class CompanionAppStore: ObservableObject {
     /// True for launchers, system UI, Chukki, offscreen test runners, and browsers owned by BrowserRegistry.
     static func isHardExcluded(bundleID: String?) -> Bool {
         guard let raw = bundleID?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else { return true }
-        if hardExcludedBundleIDs.contains(raw) || raw.hasPrefix("app.chukki.offscreen") { return true }
+        let lower = raw.lowercased()
+        if hardExcludedBundleIDs.contains(lower) || lower.hasPrefix("app.chukki.offscreen") { return true }
         return BrowserRegistry.shared.anyAdapter(for: raw) != nil
     }
 
@@ -174,7 +179,7 @@ final class CompanionAppStore: ObservableObject {
     }
 
     func shouldDiscover(app: NSRunningApplication?, optedIn: Set<String>, pulledPIDs: Set<pid_t>) -> Bool {
-        guard let app, !app.isTerminated else { return false }
+        guard let app, !app.isTerminated, app.activationPolicy == .regular else { return false }
         guard let bid = app.bundleIdentifier, !Self.isHardExcluded(bundleID: bid) else { return false }
         return optedIn.contains(bid) || pulledPIDs.contains(app.processIdentifier)
     }
@@ -252,12 +257,10 @@ final class CompanionAppStore: ObservableObject {
     }
 
     private func cachedIcon(for url: URL?, key: String) -> NSImage {
-        lock.lock()
-        if let hit = iconCache[key] {
-            lock.unlock()
+        let nsKey = key as NSString
+        if let hit = iconCache.object(forKey: nsKey) {
             return hit
         }
-        lock.unlock()
         let img: NSImage
         if let url {
             img = NSWorkspace.shared.icon(forFile: url.path)
@@ -267,9 +270,7 @@ final class CompanionAppStore: ObservableObject {
                 ?? NSWorkspace.shared.icon(for: .applicationBundle)
         }
         img.size = NSSize(width: 20, height: 20)
-        lock.lock()
-        iconCache[key] = img
-        lock.unlock()
+        iconCache.setObject(img, forKey: nsKey)
         return img
     }
 
@@ -417,13 +418,15 @@ extension CanvasView {
             let restore = NSMenuItem(
                 title: Copy.key("bringBack").title, action: #selector(bringBackItem), keyEquivalent: "")
             restore.target = self
-            restore.image = Copy.icon("arrow.down.backward.square")
+            restore.image = Copy.icon("bringBack")
             menu.addItem(restore)
             menu.addItem(.separator())
         }
         let apps = CompanionAppStore.shared
         for w in candidates.prefix(20) {
-            let label = w.title.isEmpty ? w.appName : "\(w.appName) \u{00B7} \(w.title)"
+            let shortTitle =
+                w.title.count > 48 ? String(w.title.prefix(48)) + "\u{2026}" : w.title
+            let label = shortTitle.isEmpty ? w.appName : "\(w.appName) \u{00B7} \(shortTitle)"
             let item = NSMenuItem(title: label, action: #selector(pullCompanionMenuItem(_:)), keyEquivalent: "")
             item.target = self
             item.tag = Int(w.id)
@@ -433,6 +436,6 @@ extension CanvasView {
             menu.addItem(item)
         }
         let pt = NSPoint(x: bounds.midX - 120, y: bounds.midY + 60)
-        menu.popUp(positioning: nil, at: pt, in: self)
+        menu.withIcons.popUp(positioning: nil, at: pt, in: self)
     }
 }

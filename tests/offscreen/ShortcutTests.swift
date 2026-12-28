@@ -1063,8 +1063,17 @@ func renderSwitches() {
         s.set("captureFolder", "/tmp") && s.string("captureFolder") == "/tmp"
             && !s.set("captureFolder", "relative/path") && s.string("captureFolder") == "/tmp"
             && s.set("captureFolder", "") && s.string("captureFolder") == "")
+    ok(
+        "canvasApps: normalizes, refuses excluded IDs, and clears cleanly",
+        s.set("canvasApps", " com.apple.Notes , com.apple.TextEdit,com.apple.Notes ")
+            && s.string("canvasApps") == "com.apple.Notes,com.apple.TextEdit"
+            && !s.set("canvasApps", "com.apple.finder")
+            && s.string("canvasApps") == "com.apple.Notes,com.apple.TextEdit"
+            && s.set("canvasApps", "") && s.string("canvasApps") == "")
     let all = Set(Settings.defaults.keys)
-    let named = Set(values.keys).union(["gradient", "newWindowProfile", "disabledBrowsers", "captureFolder"]).union(
+    let named = Set(values.keys).union([
+        "gradient", "newWindowProfile", "disabledBrowsers", "captureFolder", "canvasApps",
+    ]).union(
         Settings.defaults.filter { $0.value is Bool }.keys)
     ok("every setting is in this test: \(all.subtracting(named).sorted())", all.subtracting(named).isEmpty)
 

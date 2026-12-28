@@ -709,9 +709,9 @@ extension CanvasView {
         }
         syncDirectFromTile(t)
         let now = CACurrentMediaTime()
+        let typingNow = page?.id != t.id && Self.typing
         // too short to tell: it began just now, in the middle of a scroll
         if now - directFrom >= 0.5 {
-            let typingNow = page?.id != t.id && Self.typing
             let inReadPauseHold = !typingNow && now - directAt <= Self.directReadPauseHold
             directStill =
                 !inReadPauseHold && Self.rests(pictures: directN, in: now - directFrom, typing: typingNow)
@@ -720,8 +720,8 @@ extension CanvasView {
             directFrom = now
         }
         // A page's full screen waits longer: a film can stand still. Active scrolling holds 4 s across momentum
-        // pauses; idle windows release Metal after 1 s so typing returns to zero-latency CALayer.
-        let idleLimit = page?.id == t.id ? 8 : (Tile.recentScroll(within: 2.0, now: now) ? 4 : 1)
+        // pauses; idle or typing windows release Metal after 1 s so typing returns to zero-latency CALayer.
+        let idleLimit = page?.id == t.id ? 8 : (!typingNow && Tile.recentScroll(within: 2.0, now: now) ? 4 : 1)
         if directStill >= idleLimit {
             endDirect()
         }

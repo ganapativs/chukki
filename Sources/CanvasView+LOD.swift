@@ -138,15 +138,17 @@ extension CanvasView {
             t.wanted = target
             _ = t.setLOD(target, priority: true)
         }
-        if lastBatteryOn == true {
+        if lastBatteryOn == true, maxHz > 60 {
             scheduleBatteryReadingCheck(for: t, now: now)
         }
     }
 
     /// Coalesces one single-shot `asyncAfter` check at `now + 2.55 s` while focused `inside` on battery.
-    /// Never schedules a timer when plugged in, out of sight, or already resting at 60 fps.
+    /// Never schedules a timer when plugged in, on <= 60 Hz displays, out of sight, or already resting at 60 fps.
     func scheduleBatteryReadingCheck(for t: Tile, now: Double = CACurrentMediaTime()) {
-        guard !Tile.quitting, !outOfSight, !systemAsleep, inside === t, focus === t, page?.id != t.id else { return }
+        guard effectiveMaxHz > 60, !Tile.quitting, !outOfSight, !systemAsleep, inside === t, focus === t,
+            page?.id != t.id
+        else { return }
         let due = now + Self.batteryReadingDwell + 0.05
         batteryReadingDue = max(batteryReadingDue, due)
         guard !batteryReadingScheduled else { return }
@@ -663,7 +665,7 @@ extension CanvasView {
                             isRecording: t.isRecording, isPageFull: false)
                         best.fps = targetFps
                         t.batteryReadingCapped = targetFps < maxHz
-                        if !t.batteryReadingCapped, !t.isRecording, !hasLiveVideo {
+                        if maxHz > 60, !t.batteryReadingCapped, !t.isRecording, !hasLiveVideo {
                             scheduleBatteryReadingCheck(for: t, now: now - staticFor)
                         }
                     } else {

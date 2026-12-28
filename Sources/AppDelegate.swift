@@ -525,7 +525,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             if isChromiumApp(launched) {
                 self.canvas?.onBrowserLaunched(launched)
             } else if let c = self.canvas, !c.stages.isEmpty,
-                c.shouldRescueExternalApp(launched, isBrowserOrTile: c.ownsTile(launched))
+                c.shouldRescueExternalApp(
+                    launched,
+                    isBrowserOrTile: c.ownsTile(launched)
+                        || CompanionAppStore.shared.isOptedIn(launched.bundleIdentifier))
             {
                 c.rescueActivatedAppStrays(pid: launched.processIdentifier, delays: [0.15, 0.6, 1.5])
             }

@@ -1324,6 +1324,7 @@ extension CanvasView {
             window?.isOnActiveSpace == true, NSApp.isActive || familyFront
         {
             if type == .leftMouseDown {
+                pipDragGen &+= 1
                 pipDragDown = (p, pf)
                 pipDragCheckAt = 0
             } else if type == .leftMouseDragged, let down = pipDragDown, let t = pip,
@@ -1331,6 +1332,7 @@ extension CanvasView {
             {
                 pipDragCheckAt = t0
                 pipDragChecking = true
+                let gen = pipDragGen
                 let tid = t.id
                 let pressAt = down.at
                 let startFrame = down.frame
@@ -1340,7 +1342,7 @@ extension CanvasView {
                     DispatchQueue.main.async {
                         guard let self else { return }
                         self.pipDragChecking = false
-                        guard let live, self.pip === t, let activeDown = self.pipDragDown,
+                        guard self.pipDragGen == gen, let live, self.pip === t, let activeDown = self.pipDragDown,
                             activeDown.at == pressAt, activeDown.frame == startFrame,
                             Self.shouldCancelPipWindowDrag(
                                 pressAt: pressAt, currentAt: curP, startFrame: startFrame, liveFrame: live)
@@ -1350,6 +1352,7 @@ extension CanvasView {
                     }
                 }
             } else if type == .leftMouseUp, let down = pipDragDown {
+                let gen = pipDragGen
                 pipDragDown = nil
                 if let t = pip {
                     let tid = t.id
@@ -1359,7 +1362,7 @@ extension CanvasView {
                     DispatchQueue.global(qos: .userInteractive).async { [weak self] in
                         let live = pipWindowFrame(tid)
                         DispatchQueue.main.async {
-                            guard let self, let live, self.pip === t,
+                            guard let self, self.pipDragGen == gen, let live, self.pip === t,
                                 Self.shouldCancelPipWindowDrag(
                                     pressAt: pressAt, currentAt: curP, startFrame: startFrame, liveFrame: live)
                             else { return }

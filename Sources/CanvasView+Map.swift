@@ -178,28 +178,35 @@ extension CanvasView {
         scenes.target = NSApp.delegate
         m.addItem(scenes)
         let workbench = NSMenuItem(title: Copy.CommandBar.workbenchMenu, action: nil, keyEquivalent: "")
-        workbench.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)
+        workbench.image = NSImage(systemSymbolName: "wrench.and.screwdriver", accessibilityDescription: nil)
         let wbMenu = NSMenu(title: Copy.CommandBar.workbenchMenu)
         wbMenu.autoenablesItems = false
         let hasTile = !ordered.isEmpty
         let hasUnconcealed = ordered.contains { !isConcealed($0) }
-        func wbItem(_ title: String, _ symbol: String, _ action: Selector, enabled: Bool = true, cap: String? = nil) {
-            let item = wbMenu.addItem(withTitle: title, action: action, keyEquivalent: "")
+        func wbItem(
+            _ title: String, _ symbol: String, _ action: Selector, enabled: Bool = true,
+            key: String = "", mods: NSEvent.ModifierFlags = [], state: NSControl.StateValue = .off
+        ) {
+            let item = wbMenu.addItem(withTitle: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = mods
             item.target = self
             item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             item.isEnabled = enabled
-            if let cap { item.title = "\(title)  \(cap)" }
+            item.state = state
         }
-        wbItem("Tab Drawer\u{2026}", "square.on.square", #selector(wbTabDrawerItem), enabled: hasTile)
-        let lensCap = Copy.cap(
-            Copy.Key(id: "filterLenses", title: "Filter Lenses", key: "\\", mods: .hot, group: nil, symbol: nil))
-        wbItem("Filter Lenses", "line.3.horizontal.decrease.circle", #selector(wbFilterLensesItem), cap: lensCap)
+        wbItem("Tab Drawer", "square.on.square", #selector(wbTabDrawerItem), enabled: hasTile)
         wbItem(
-            "Wipe Compare\u{2026}", "rectangle.split.2x1", #selector(wbWipeCompareItem),
+            "Filter Lenses", "line.3.horizontal.decrease.circle", #selector(wbFilterLensesItem),
+            key: "\\", mods: [.control, .option])
+        wbItem(
+            "Wipe Compare", "rectangle.split.2x1", #selector(wbWipeCompareItem),
             enabled: ordered.filter { !isConcealed($0) }.count >= 2 || splitPair != nil)
-        wbItem("New Zone from Window\u{2026}", "rectangle.dashed", #selector(wbNewZoneItem), enabled: hasTile)
-        wbItem("Pin Live Cutout\u{2026}", "crop", #selector(wbPageCutoutItem), enabled: hasUnconcealed)
-        wbItem("Watch for Changes", "eye", #selector(wbToggleWatchItem), enabled: hasUnconcealed)
+        wbItem("New Zone from Window", "rectangle.dashed", #selector(wbNewZoneItem), enabled: hasTile)
+        wbItem("Pin Live Cutout", "crop", #selector(wbPageCutoutItem), enabled: hasUnconcealed)
+        let activeWatch = aimed.map { isWatchingPage($0.id) } ?? false
+        wbItem(
+            activeWatch ? "Stop Watching Page" : "Watch for Changes", "eye", #selector(wbToggleWatchItem),
+            enabled: hasUnconcealed, state: activeWatch ? .on : .off)
         workbench.submenu = wbMenu
         m.addItem(workbench)
         m.addItem(.separator())

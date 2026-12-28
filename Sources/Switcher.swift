@@ -181,6 +181,18 @@ enum ModalKind { case switcher, scenes, sheet, tour, issue, firstRun, closeConfi
 /// so the panel's glass is not glass on grey glass. A click on it closes the panel; scroll and pinch stop here, so
 /// the camera stays still under the blur. Reduce Transparency: a solid scrim (black 0.35).
 final class Backdrop: NSView {
+    private static var commandSymbols: [String: NSImage] = [:]
+    static func commandSymbol(_ name: String, pointSize: CGFloat) -> NSImage? {
+        let key = "\(name)@\(Int((pointSize * 2).rounded()))"
+        if let hit = commandSymbols[key] { return hit }
+        guard
+            let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: pointSize, weight: .semibold))
+        else { return nil }
+        commandSymbols[key] = img
+        return img
+    }
+
     var onClick: (() -> Void)?
     weak var panel: NSView?
     let isSolid: Bool
@@ -317,6 +329,18 @@ final class SwitcherRow: NSView {
         systemSymbolName: "magnifyingglass", accessibilityDescription: "Search")?
         .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
 
+    private static var commandSymbols: [String: NSImage] = [:]
+    static func commandSymbol(_ name: String, pointSize: CGFloat) -> NSImage? {
+        let key = "\(name)@\(Int((pointSize * 2).rounded()))"
+        if let hit = commandSymbols[key] { return hit }
+        guard
+            let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: pointSize, weight: .semibold))
+        else { return nil }
+        commandSymbols[key] = img
+        return img
+    }
+
     var onClick: (() -> Void)?
     var ink = NSColor.white, picked = false
 
@@ -338,7 +362,7 @@ final class SwitcherRow: NSView {
         titleField = textLabel("", Tokens.body, .white)
         detailField = textLabel("", Tokens.caption, .white)
         actionCap = textLabel("", Tokens.keyCap, .white)
-        sectionBadge = textLabel("", (9.5, .semibold, 0.5), .white)
+        sectionBadge = textLabel("", Tokens.badge, .white)
         super.init(frame: frame)
         wantsLayer = true
         layer!.cornerRadius = Tokens.Radius.button
@@ -396,18 +420,20 @@ final class SwitcherRow: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    private func applySectionHeader(_ label: String?, showDivider: Bool, fg: NSColor, on: Bool) {
+    @discardableResult
+    private func applySectionHeader(_ label: String?, showDivider: Bool, fg: NSColor, on: Bool) -> CGFloat {
+        var badgeW: CGFloat = 0
         if let label, !label.isEmpty {
             if sectionBadge.stringValue != label { sectionBadge.stringValue = label }
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold),
+                .font: Tokens.font(Tokens.badge),
                 .kern: 0.5,
-                .foregroundColor: fg.withAlphaComponent(on ? 0.82 : Tokens.inkTertiary),
+                .foregroundColor: fg.withAlphaComponent(on ? 0.90 : Tokens.inkSecondary),
             ]
             let attr = NSAttributedString(string: label, attributes: attrs)
             sectionBadge.attributedStringValue = attr
-            let w = attr.size().width.rounded(.up) + 8
-            sectionBadge.frame = NSRect(x: 312 - w, y: 28, width: w, height: 12)
+            badgeW = attr.size().width.rounded(.up) + 8
+            sectionBadge.frame = NSRect(x: 312 - badgeW, y: 16, width: badgeW, height: 12)
             sectionBadge.isHidden = false
         } else {
             sectionBadge.isHidden = true
@@ -418,6 +444,7 @@ final class SwitcherRow: NSView {
         } else {
             sectionDivider.isHidden = true
         }
+        return badgeW
     }
 
     func configure(
@@ -437,7 +464,7 @@ final class SwitcherRow: NSView {
         self.picked = on
         self.onClick = onClick
         actionCap.isHidden = true
-        applySectionHeader(sectionHeader, showDivider: showDivider, fg: fg, on: on)
+        let badgeW = applySectionHeader(sectionHeader, showDivider: showDivider, fg: fg, on: on)
 
         let t = item.tile
         var x: CGFloat = 12
@@ -475,7 +502,7 @@ final class SwitcherRow: NSView {
             } else {
                 mono.isHidden = true
             }
-            if scope == .all {
+            if scope == .all && sectionHeader == nil {
                 winBadge.contentTintColor = fg.withAlphaComponent(on ? 0.72 : Tokens.inkTertiary)
                 winBadge.isHidden = false
             } else {
@@ -489,7 +516,7 @@ final class SwitcherRow: NSView {
             let tint = tab.audible && !on ? Tokens.accent : fg
             tabPill.layer?.backgroundColor =
                 on
-                ? NSColor.white.withAlphaComponent(0.20).cgColor
+                ? fg.withAlphaComponent(0.20).cgColor
                 : (tab.audible ? Tokens.accent.withAlphaComponent(0.16) : ink.withAlphaComponent(0.08)).cgColor
             tabPill.image = tab.audible ? Self.speakerTabImage : Self.globeTabImage
             tabPill.contentTintColor = tint.withAlphaComponent(on || tab.audible ? 1 : Tokens.inkSecondary)
@@ -497,8 +524,9 @@ final class SwitcherRow: NSView {
             x += 30
         }
 
-        let badgeReserve: CGFloat = sectionHeader != nil ? 58 : 0
-        let rightEdge: CGFloat = max(120, ((scope == .all && item.browserTab == nil) ? 292 : 312) - badgeReserve)
+        let badgeReserve: CGFloat = badgeW > 0 ? badgeW + 8 : 0
+        let rightEdge: CGFloat = max(
+            120, ((scope == .all && item.browserTab == nil && sectionHeader == nil) ? 292 : 312) - badgeReserve)
         if query.isEmpty {
             if wasHighlighted || titleField.stringValue != item.name {
                 titleField.stringValue = item.name
@@ -544,16 +572,15 @@ final class SwitcherRow: NSView {
         keyCap.isHidden = true
         mono.isHidden = true
         winBadge.isHidden = true
-        applySectionHeader(sectionHeader, showDivider: showDivider, fg: fg, on: on)
+        let badgeW = applySectionHeader(sectionHeader, showDivider: showDivider, fg: fg, on: on)
 
         let tf = NSRect(x: 12, y: 11, width: 22, height: 22)
         if tabPill.frame != tf { tabPill.frame = tf }
         tabPill.layer?.backgroundColor =
             on
-            ? NSColor.white.withAlphaComponent(0.20).cgColor
+            ? fg.withAlphaComponent(0.20).cgColor
             : ink.withAlphaComponent(highContrast ? 0.16 : 0.08).cgColor
-        tabPill.image = NSImage(systemSymbolName: command.symbol, accessibilityDescription: command.title)?
-            .withSymbolConfiguration(.init(pointSize: 11.5, weight: .semibold))
+        tabPill.image = Self.commandSymbol(command.symbol, pointSize: 11.5)
         tabPill.contentTintColor = fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary)
         tabPill.isHidden = false
 
@@ -565,14 +592,14 @@ final class SwitcherRow: NSView {
             actionCap.layer?.borderWidth = highContrast ? 1 : 0
             actionCap.layer?.borderColor = highContrast ? fg.withAlphaComponent(0.50).cgColor : nil
             let cw = actionCap.intrinsicContentSize.width.rounded(.up) + 10
-            let cy: CGFloat = sectionHeader != nil ? 6 : 13
-            let cf = NSRect(x: 312 - cw, y: cy, width: cw, height: 18)
+            let cx: CGFloat = badgeW > 0 ? 312 - badgeW - 6 - cw : 312 - cw
+            let cf = NSRect(x: cx, y: 13, width: cw, height: 18)
             if actionCap.frame != cf { actionCap.frame = cf }
             actionCap.isHidden = false
-            rightEdge = 312 - cw - 8
+            rightEdge = cf.minX - 8
         } else {
             actionCap.isHidden = true
-            if sectionHeader != nil { rightEdge = 252 }
+            if badgeW > 0 { rightEdge = 312 - badgeW - 8 }
         }
 
         let cleanQ = query.trimmingCharacters(in: .whitespaces)
@@ -627,7 +654,7 @@ final class SwitcherRow: NSView {
         applySectionHeader(nil, showDivider: showDivider, fg: fg, on: on)
         tabPill.layer?.backgroundColor =
             on
-            ? NSColor.white.withAlphaComponent(0.20).cgColor
+            ? fg.withAlphaComponent(0.20).cgColor
             : Tokens.accent.withAlphaComponent(highContrast ? 0.22 : 0.14).cgColor
         tabPill.image = quickOpen.isURL ? Self.globeTabImage : Self.quickSearchImage
         tabPill.contentTintColor = on ? fg : Tokens.accent
@@ -960,7 +987,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             "", Tokens.caption, ink.withAlphaComponent(Tokens.inkTertiary), align: .center)
         scopePill = ScopePillView(frame: NSRect(x: 16, y: H - 88, width: 196, height: 24), ink: ink, initial: scope)
         super.init()
-        scopePill.onSelect = { [weak self] next in self?.setScope(next) }
+        scopePill.onSelect = { [weak self] next in self?.setScope(next, animated: true) }
         rows.onStep = { [weak self] d in self?.move(d) }
         searchIcon.frame = NSRect(x: 18, y: H - 41, width: 18, height: 18)
         searchIcon.image = Self.searchIconImage
@@ -972,7 +999,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             placeholder: Copy.Switcher.placeholder, placeholderColor: ink.withAlphaComponent(Tokens.inkTertiary),
             tracking: Tokens.switcherField.tracking)
         field.delegate = self
-        (field as? SwitcherField)?.onScopeShortcut = { [weak self] s in self?.setScope(s) }
+        (field as? SwitcherField)?.onScopeShortcut = { [weak self] s in self?.setScope(s, animated: false) }
         field.setAccessibilityLabel(Copy.Switcher.placeholder)
         field.frame = NSRect(x: 42, y: H - 54, width: 284, height: 44)
         position.frame = NSRect(x: 220, y: H - 84, width: 104, height: 16)
@@ -1015,7 +1042,9 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         previewWrap.addSublayer(preview)
         content.layer!.addSublayer(previewWrap)
 
-        quickOpenCard.frame = previewWrap.frame
+        let cardH = min(slotH, max(ph, 180))
+        let cardY = 48 + ((H - 64 - cardH) / 2).rounded()
+        quickOpenCard.frame = CGRect(x: 356, y: cardY, width: 288, height: cardH)
         quickOpenCard.wantsLayer = true
         quickOpenCard.layer!.cornerRadius = Tokens.Radius.tile
         quickOpenCard.layer!.cornerCurve = .continuous
@@ -1023,18 +1052,22 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         quickOpenCard.layer!.borderWidth = highContrast ? 1 : Tokens.hairline
         quickOpenCard.layer!.borderColor = ink.withAlphaComponent(highContrast ? 0.50 : 0.12).cgColor
         quickOpenCard.isHidden = true
-        quickOpenIcon.frame = NSRect(x: (288 - 32) / 2, y: ph - 52, width: 32, height: 32)
+        var qy = cardH - 18
+        qy -= 32
+        quickOpenIcon.frame = NSRect(x: (288 - 32) / 2, y: qy, width: 32, height: 32)
         quickOpenIcon.imageScaling = .scaleProportionallyUpOrDown
+        qy -= 10 + 38
         quickOpenHeading.maximumNumberOfLines = 2
         quickOpenHeading.lineBreakMode = .byTruncatingMiddle
-        quickOpenHeading.frame = NSRect(x: 16, y: ph - 98, width: 256, height: 38)
+        quickOpenHeading.frame = NSRect(x: 16, y: qy, width: 256, height: 38)
+        qy -= 12 + 54
         quickOpenLegend.maximumNumberOfLines = 3
-        quickOpenLegend.frame = NSRect(x: 16, y: 14, width: 256, height: 54)
+        quickOpenLegend.frame = NSRect(x: 16, y: qy, width: 256, height: 54)
         quickOpenCard.addSubview(quickOpenIcon)
         quickOpenCard.addSubview(quickOpenHeading)
         quickOpenCard.addSubview(quickOpenLegend)
 
-        commandCard.frame = previewWrap.frame
+        commandCard.frame = CGRect(x: 356, y: cardY, width: 288, height: cardH)
         commandCard.wantsLayer = true
         commandCard.layer!.cornerRadius = Tokens.Radius.tile
         commandCard.layer!.cornerCurve = .continuous
@@ -1042,7 +1075,9 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         commandCard.layer!.borderWidth = highContrast ? 1 : Tokens.hairline
         commandCard.layer!.borderColor = ink.withAlphaComponent(highContrast ? 0.50 : 0.12).cgColor
         commandCard.isHidden = true
-        commandIconWell.frame = NSRect(x: (288 - 52) / 2, y: ph - 70, width: 52, height: 52)
+        var cy = cardH - 18
+        cy -= 52
+        commandIconWell.frame = NSRect(x: (288 - 52) / 2, y: cy, width: 52, height: 52)
         commandIconWell.wantsLayer = true
         commandIconWell.layer!.cornerRadius = 14
         commandIconWell.layer!.cornerCurve = .continuous
@@ -1054,16 +1089,20 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         commandIcon.imageScaling = .scaleProportionallyDown
         commandIcon.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
         commandIconWell.addSubview(commandIcon)
-        commandHeading.frame = NSRect(x: 16, y: ph - 102, width: 256, height: 22)
-        commandSubtitle.frame = NSRect(x: 16, y: ph - 122, width: 256, height: 18)
+        cy -= 10 + 20
+        commandHeading.frame = NSRect(x: 16, y: cy, width: 256, height: 20)
+        cy -= 4 + 18
+        commandSubtitle.frame = NSRect(x: 16, y: cy, width: 256, height: 18)
+        cy -= 10 + 20
         commandCap.wantsLayer = true
         commandCap.layer!.cornerRadius = Tokens.Radius.keyCap
         commandCap.layer!.cornerCurve = .continuous
         commandCap.layer!.backgroundColor = ink.withAlphaComponent(Tokens.keyCapFill).cgColor
         commandCap.layer!.borderWidth = highContrast ? 1 : 0
         commandCap.layer!.borderColor = highContrast ? ink.withAlphaComponent(0.50).cgColor : nil
-        commandCap.frame = NSRect(x: (288 - 64) / 2, y: 34, width: 64, height: 20)
-        commandTarget.frame = NSRect(x: 16, y: 12, width: 256, height: 16)
+        commandCap.frame = NSRect(x: (288 - 64) / 2, y: cy, width: 64, height: 20)
+        cy -= 6 + 16
+        commandTarget.frame = NSRect(x: 16, y: cy, width: 256, height: 16)
         commandCard.addSubview(commandIconWell)
         commandCard.addSubview(commandHeading)
         commandCard.addSubview(commandSubtitle)
@@ -1096,10 +1135,10 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         }
     }
 
-    func setScope(_ next: SwitcherScope) {
+    func setScope(_ next: SwitcherScope, animated: Bool = true) {
         guard scope != next else { return }
         scope = next
-        scopePill.update(next, animated: true)
+        scopePill.update(next, animated: animated)
         if next == .tabs && tabItems.isEmpty && !hasLoadedTabs {
             loadTabs(force: true)
         }
@@ -1139,6 +1178,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
 
     private func buildCommands() -> [SwitcherCommand] {
         let target = targetTileForCommand()
+        let isCompanion = target.map { v.isCompanionTile($0) } ?? false
         let targetName: String? = target.map { t in
             let base = byID[t.id]?.name ?? v.baseName(t)
             return base.isEmpty ? Copy.Strip.fallback(t.number) : String(base.prefix(24))
@@ -1173,7 +1213,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
                     id: "stopRecording",
                     title: "Stop Recording",
                     subtitle: "Finish window video",
-                    symbol: "stop.circle.fill",
+                    symbol: "stop.circle",
                     shortcutCap: cap("recordVideo"),
                     keywords: "stop record video capture movie finish",
                     targetLabel: nil))
@@ -1191,17 +1231,17 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         cmds += [
             SwitcherCommand(
                 id: "ocr",
-                title: "Copy Text (OCR)",
+                title: Copy.key("ocrWindow").title,
                 subtitle: "Recognize text in window",
-                symbol: "doc.text.viewfinder",
-                shortcutCap: nil,
+                symbol: "text.viewfinder",
+                shortcutCap: cap("ocrWindow"),
                 keywords: "ocr copy text read recognize extract scan",
                 targetLabel: targetName),
             SwitcherCommand(
                 id: "toggleConceal",
                 title: concealed ? "Show Contents" : "Hide Contents",
                 subtitle: concealed ? "Reveal hidden window" : "Blur for screen share",
-                symbol: concealed ? "eye.fill" : "eye.slash.fill",
+                symbol: concealed ? "eye" : "eye.slash",
                 shortcutCap: cap("conceal"),
                 keywords: "hide show conceal reveal blur privacy share",
                 targetLabel: targetName),
@@ -1229,23 +1269,29 @@ final class Switcher: NSObject, NSTextFieldDelegate {
                 shortcutCap: nil,
                 keywords: "park archive save workspace close stash",
                 targetLabel: nil),
-            SwitcherCommand(
-                id: "switchBrowser",
-                title: "Switch Browser",
-                subtitle: "Reopen page in another browser",
-                symbol: "arrow.triangle.2.circlepath",
-                shortcutCap: nil,
-                keywords: "switch browser chrome safari firefox brave edge arc",
-                targetLabel: targetName),
-            // Distilled 1.11.0 workbench tools
-            SwitcherCommand(
-                id: "tabDrawer",
-                title: "Tab Drawer",
-                subtitle: "Browse and jump tabs",
-                symbol: "square.on.square",
-                shortcutCap: nil,
-                keywords: "tab drawer list strip tabs sidebar",
-                targetLabel: targetName),
+        ]
+        if !isCompanion {
+            cmds += [
+                SwitcherCommand(
+                    id: "switchBrowser",
+                    title: "Switch Browser",
+                    subtitle: "Reopen page in another browser",
+                    symbol: "arrow.triangle.2.circlepath",
+                    shortcutCap: nil,
+                    keywords: "switch browser chrome safari firefox brave edge arc",
+                    targetLabel: targetName),
+                // Distilled 1.11.0 workbench tools
+                SwitcherCommand(
+                    id: "tabDrawer",
+                    title: "Tab Drawer",
+                    subtitle: "Browse and jump tabs",
+                    symbol: "square.on.square",
+                    shortcutCap: nil,
+                    keywords: "tab drawer list strip tabs sidebar",
+                    targetLabel: targetName),
+            ]
+        }
+        cmds += [
             SwitcherCommand(
                 id: "filterLenses",
                 title: "Filter Lenses",
@@ -1637,14 +1683,13 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             preview.isHidden = true
             quickOpenCard.isHidden = true
             commandCard.isHidden = false
-            commandIcon.image = NSImage(systemSymbolName: cmd.symbol, accessibilityDescription: cmd.title)?
-                .withSymbolConfiguration(.init(pointSize: 22, weight: .semibold))
+            commandIcon.image = SwitcherRow.commandSymbol(cmd.symbol, pointSize: 22)
             commandHeading.stringValue = cmd.title
             commandSubtitle.stringValue = cmd.subtitle
             if let cap = cmd.shortcutCap, !cap.isEmpty {
                 commandCap.stringValue = cap
                 let cw = commandCap.intrinsicContentSize.width.rounded(.up) + 14
-                commandCap.frame = NSRect(x: (288 - cw) / 2, y: 34, width: cw, height: 20)
+                commandCap.frame = NSRect(x: (288 - cw) / 2, y: commandCap.frame.origin.y, width: cw, height: 20)
                 commandCap.isHidden = false
             } else {
                 commandCap.isHidden = true
@@ -1655,8 +1700,8 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             } else {
                 commandTarget.isHidden = true
             }
-            previewCaption.stringValue = Copy.CommandBar.actionsSection
-            previewCaption.isHidden = false
+            previewCaption.stringValue = ""
+            previewCaption.isHidden = true
         } else if isQuickOpenSelected, let qo = quickOpenItem {
             commandCard.isHidden = true
             previewWrap.isHidden = true
@@ -1753,7 +1798,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         case "parkWorkspace":
             v.parkWorkspaceItem()
         case "switchBrowser":
-            if let target, let menu = v.switchBrowserMenu(for: target) {
+            if let target, !v.isCompanionTile(target), let menu = v.switchBrowserMenu(for: target) {
                 let viewRect = v.cam.toView(target.layer.frame)
                 let pt = NSPoint(
                     x: max(20, min(v.bounds.width - 20, viewRect.midX)),
@@ -1896,22 +1941,22 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             return true
         }
         if sel == #selector(NSResponder.insertTab(_:)) {
-            setScope(scope.next())
+            setScope(scope.next(), animated: false)
             return true
         }
         if sel == #selector(NSResponder.insertBacktab(_:)) {
-            setScope(scope.prev())
+            setScope(scope.prev(), animated: false)
             return true
         }
         if mods.contains(.command), let chars = NSApp.currentEvent?.charactersIgnoringModifiers {
             if chars == "1" {
-                setScope(.all)
+                setScope(.all, animated: false)
                 return true
             } else if chars == "2" {
-                setScope(.windows)
+                setScope(.windows, animated: false)
                 return true
             } else if chars == "3" {
-                setScope(.tabs)
+                setScope(.tabs, animated: false)
                 return true
             }
         }

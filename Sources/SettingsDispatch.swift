@@ -132,7 +132,7 @@ extension CanvasView {
             // Rescue any staged windows belonging to a newly disabled browser back onto the visible screen
             // so turning a browser off never strands its real windows on a hidden display.
             let drop = tiles.values.filter { t in
-                guard let bid = t.app?.bundleIdentifier else { return false }
+                guard !isCompanionTile(t), let bid = t.app?.bundleIdentifier else { return false }
                 return !BrowserRegistry.shared.isSupported(
                     bundleID: bid, executable: t.app?.executableURL?.lastPathComponent)
             }
@@ -160,8 +160,9 @@ extension CanvasView {
             let opted = CompanionAppStore.shared.optedInBundleIDs
             let pulled = CompanionAppStore.shared.pulledWindowIDs
             let drop = tiles.values.filter { t in
-                guard let bid = t.app?.bundleIdentifier,
-                    BrowserRegistry.shared.anyAdapter(for: bid) == nil
+                guard let bid = t.app?.bundleIdentifier, !t.isWeb,
+                    BrowserRegistry.shared.anyAdapter(
+                        for: bid, executable: t.app?.executableURL?.lastPathComponent) == nil
                 else { return false }
                 return !opted.contains(bid) && !pulled.contains(t.id)
             }

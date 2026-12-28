@@ -3931,7 +3931,7 @@ struct CanvasAppsSection: View {
                 }
 
                 if !hasOptedIn {
-                    Text(Copy.Companion.emptyState)
+                    Text(items.isEmpty ? Copy.Companion.emptyStateNoCatalog : Copy.Companion.emptyState)
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -3942,6 +3942,11 @@ struct CanvasAppsSection: View {
                             RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous)
                                 .fill(Color.primary.opacity(0.04))
                         )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous)
+                                .strokeBorder(
+                                    highContrast ? Color.primary.opacity(0.45) : Color.clear, lineWidth: 1)
+                        )
                 }
 
                 if !items.isEmpty {
@@ -3951,7 +3956,7 @@ struct CanvasAppsSection: View {
                                 item: item,
                                 isHovered: hoveredID == item.id,
                                 onToggle: { enabled in
-                                    haptic(.press)
+                                    haptic(.change)
                                     CompanionAppStore.shared.setOptedIn(item.bundleID, enabled: enabled)
                                     addError = ""
                                     reload()
@@ -3980,8 +3985,9 @@ struct CanvasAppsSection: View {
                     if !addError.isEmpty {
                         Text(addError)
                             .font(.system(size: 11))
-                            .foregroundStyle(.red)
+                            .foregroundStyle(Color(nsColor: Tokens.danger(light: s.theme.light)))
                             .lineLimit(2)
+                            .accessibilityLabel(addError)
                     }
                     Spacer(minLength: 0)
                 }
@@ -4015,7 +4021,14 @@ struct CanvasAppsSection: View {
             addError = ""
             reload()
         } else {
-            addError = res.error ?? Copy.Companion.refusedSystem
+            let msg = res.error ?? Copy.Companion.refusedSystem
+            addError = msg
+            NSAccessibility.post(
+                element: NSApp as Any, notification: .announcementRequested,
+                userInfo: [
+                    .announcement: msg,
+                    .priority: NSAccessibilityPriorityLevel.high.rawValue,
+                ])
         }
     }
 }
@@ -4032,7 +4045,6 @@ private struct CanvasAppRow: View {
                 .interpolation(.high)
                 .aspectRatio(contentMode: .fit)
                 .frame(width: 20, height: 20)
-                .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
                 .opacity(item.isInstalled ? 1.0 : 0.6)
 
             VStack(alignment: .leading, spacing: 1) {
@@ -4053,11 +4065,12 @@ private struct CanvasAppRow: View {
                             )
                     }
                 }
-                Text(item.bundleID)
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                if item.isOptedIn || item.isRunning {
+                    Text(item.isOptedIn ? Copy.Companion.onCanvas : Copy.Companion.running)
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
 
             Spacer(minLength: 8)
@@ -4081,6 +4094,10 @@ private struct CanvasAppRow: View {
                 .fill(isHovered ? Color.primary.opacity(0.05) : Color.clear)
         )
         .contentShape(RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous))
+        .help(item.bundleID)
+        .onTapGesture {
+            onToggle(!item.isOptedIn)
+        }
     }
 }
 

@@ -123,7 +123,7 @@ extension CanvasView {
                 exitedFull = true
                 endFull(skipNearShade: true)
             }  // after the tile is gone: no order for its old size goes to Chrome
-            putOut(t.id, ax, pid, to, front: t === go.last)
+            putOut(t.id, ax, pid, to, front: t === go.last, clearMovedOut: pulledOnly)
         }
         if exitedFull, full == nil, splitPair == nil, fan == nil {
             glide(to: adaptCamera(lookout ?? allWindows() ?? cam))
@@ -132,7 +132,10 @@ extension CanvasView {
     }
     /// Until the window is there: a busy Chrome drops an order, and macOS does while a window leaves full
     /// screen. After 15 looks it is a tile again, never lost on the hidden display.
-    private func putOut(_ id: CGWindowID, _ ax: AXUIElement, _ pid: pid_t, _ to: CGRect, front: Bool, _ n: Int = 0) {
+    private func putOut(
+        _ id: CGWindowID, _ ax: AXUIElement, _ pid: pid_t, _ to: CGRect, front: Bool,
+        clearMovedOut: Bool = false, _ n: Int = 0
+    ) {
         guard movedOut[id] != nil, !Tile.quitting else { return }  // asked back, or closed
         guard n < 18 else {
             movedOut[id] = nil
@@ -160,11 +163,12 @@ extension CanvasView {
                             guard there else {
                                 return DispatchQueue.main.asyncAfter(deadline: .now() + (n < 5 ? 0.1 : 0.4)) {
                                     [weak self] in
-                                    self?.putOut(id, ax, pid, to, front: front, n + 1)
+                                    self?.putOut(
+                                        id, ax, pid, to, front: front, clearMovedOut: clearMovedOut, n + 1)
                                 }
                             }
                             dropHome(id)
-                            if !self.loaders.contains(where: { $0.expect == id }) {
+                            if clearMovedOut {
                                 self.movedOut[id] = nil
                                 self.outNames[id] = nil
                             }

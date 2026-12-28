@@ -400,6 +400,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var batteryReadingDue = 0.0
     var batteryReadingScheduled = false
     var pipDragChecking = false
+    var pipDragGen: UInt64 = 0
     #if HOOKS
         var testOnBatteryOverride: Bool?
     #endif

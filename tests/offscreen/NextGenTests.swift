@@ -4309,19 +4309,16 @@ func renderNextGen() {
 
     // MARK: Cross-Pillar Integration (Companion + Split-with-Last + Context Drop + Command Bar)
     do {
-        let prevPasteSink = contextPasteSink
         let prevCmdHandler = Switcher.testCommandHandler
-        defer {
-            contextPasteSink = prevPasteSink
-            Switcher.testCommandHandler = prevCmdHandler
-        }
+        defer { Switcher.testCommandHandler = prevCmdHandler }
 
         let (xWin, xView, xTiles) = makeCanvas(theme: "Graphite")
+        let prevPasteSink = xView.contextPasteSink
+        defer { xView.contextPasteSink = prevPasteSink }
         xView.concealed = []
         let browser = xTiles[0]
         let companion = xTiles[1]
         browser.tabTitle = "PR 24 Review"
-        browser.pageURL = "https://github.com/example/repo/pull/24"
         companion.appName = "Notes"
         companion.tabTitle = "Scratchpad"
         xView.history = History()
@@ -4337,12 +4334,13 @@ func renderNextGen() {
 
         // 2. Browser -> Companion Context Drop formats Markdown link, focuses target, fires paste sink once.
         var pasteCount = 0
-        contextPasteSink = { _ in pasteCount += 1 }
-        let board = NSPasteboard.general
+        xView.contextPasteSink = { _, _ in pasteCount += 1 }
+        let board = NSPasteboard(name: NSPasteboard.Name("chukki.test.xpillar.\(UUID().uuidString)"))
         board.clearContents()
         xView.sendContext(
             from: browser, to: companion,
-            payload: .markdownLink(title: "PR 24 Review", url: "https://github.com/example/repo/pull/24"))
+            payload: .markdownLink(title: "PR 24 Review", url: "https://github.com/example/repo/pull/24"),
+            pasteboard: board)
         let copied = board.string(forType: .string) ?? ""
         let xDropOK =
             pasteCount == 1
@@ -4350,20 +4348,22 @@ func renderNextGen() {
             && xView.focus === companion
 
         // 3. Unified Command Bar exposes `pullWindow` and `ocr` directly.
-        var ranCmds: [String] = []
-        Switcher.testCommandHandler = { id in ranCmds.append(id) }
-        let sw = Switcher(xView)
-        sw.query(">pull")
-        let pullCmdOK = sw.shownItems.contains(where: {
-            if case .command(let cmd) = $0 { return cmd.id == "pullWindow" }
-            return false
-        })
-        sw.query(">ocr")
-        let ocrCmdOK = sw.shownItems.contains(where: {
-            if case .command(let cmd) = $0 { return cmd.id == "ocr" }
-            return false
-        })
-        sw.close()
+        xView.openSwitcher(">pull")
+        let pullCmdOK =
+            xView.switcher?.displayRows.contains(where: {
+                if case .command(let cmd) = $0 { return cmd.id == "pullWindow" }
+                return false
+            }) ?? false
+        var ocrCmdOK = false
+        if let sw = xView.switcher {
+            sw.field.stringValue = ">ocr"
+            sw.filter()
+            ocrCmdOK = sw.displayRows.contains(where: {
+                if case .command(let cmd) = $0 { return cmd.id == "ocr" }
+                return false
+            })
+        }
+        xView.closeModal(animated: false)
         xWin.contentView = nil
         xWin.close()
         ok(

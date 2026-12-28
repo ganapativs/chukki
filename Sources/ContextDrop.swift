@@ -128,18 +128,16 @@ enum ContextDropOCR {
     }
 }
 
-private let contextDropEaseOut = CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1)
-
 /// Per-canvas transient state for context drop highlights, floating drag chip, sent pill, and testable sinks.
 final class ContextDropState {
     weak var owner: CanvasView?
     var ringLayer: CALayer?
     weak var ringTarget: Tile?
-    var dragSource: Tile?
+    weak var dragSource: Tile?
     var dragChip: NSView?
     var sentPill: NSView?
     var sentPillGen: UInt64 = 0
-    var ocrFlashLayer: CALayer?
+    var ocrFlashLayer: CAShapeLayer?
     var ocrFlashGen: UInt64 = 0
     var pasteSink: ((Tile, ContextDropPayload) -> Void)?
     var payloadResolver: ((Tile, @escaping (ContextDropPayload?) -> Void) -> Void)?
@@ -151,16 +149,19 @@ private var contextDropStates: [ObjectIdentifier: ContextDropState] = [:]
 
 extension CanvasView {
     private func contextState() -> ContextDropState {
-        contextDropStates = contextDropStates.filter { $0.value.owner != nil }
         let key = ObjectIdentifier(self)
-        if let state = contextDropStates[key] { return state }
+        if let state = contextDropStates[key], state.owner === self { return state }
+        contextDropStates = contextDropStates.filter { $0.value.owner != nil }
         let state = ContextDropState(owner: self)
         contextDropStates[key] = state
         return state
     }
 
     /// True while an explicit Option-drag context send from a standalone tile strip is active.
-    var isContextDragging: Bool { contextState().dragSource != nil }
+    var isContextDragging: Bool {
+        guard let state = contextDropStates[ObjectIdentifier(self)], state.owner === self else { return false }
+        return state.dragSource != nil
+    }
 
     /// Current tile highlighted by the context-drop accent ring, if any.
     var contextDropTarget: Tile? { contextState().ringTarget }
@@ -253,9 +254,10 @@ extension CanvasView {
             content.addSubview(tf)
             panel.wantsLayer = true
             panel.layer?.shadowColor = NSColor.black.cgColor
-            panel.layer?.shadowOpacity = th.light ? 0.16 : 0.42
+            panel.layer?.shadowOpacity = solidMaterials ? 0 : (th.light ? 0.16 : 0.42)
             panel.layer?.shadowRadius = 12
             panel.layer?.shadowOffset = CGSize(width: 0, height: -4)
+            panel.layer?.zPosition = 7
             addSubview(panel)
             state.dragChip = panel
         }
@@ -292,6 +294,7 @@ extension CanvasView {
         ring.borderColor = Tokens.accent.cgColor
         ring.backgroundColor = Tokens.accent.withAlphaComponent(0.06).cgColor
         ring.cornerCurve = .continuous
+        ring.zPosition = 4
         ring.actions = ["bounds": NSNull(), "position": NSNull(), "cornerRadius": NSNull()]
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -311,7 +314,7 @@ extension CanvasView {
         anim.fromValue = ring.presentation()?.opacity ?? ring.opacity
         anim.toValue = 1
         anim.duration = duration
-        anim.timingFunction = contextDropEaseOut
+        anim.timingFunction = easeOut
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         ring.opacity = 1
@@ -359,7 +362,7 @@ extension CanvasView {
                         ?? pageLink(addressField(w).flatMap { axString($0, kAXValueAttribute) })
                 }?.absoluteString ?? ""
             DispatchQueue.main.async {
-                guard let self, !Tile.quitting else { return }
+                guard let self, !Tile.quitting, self.tiles[target.id] === target, !target.closing else { return }
                 if urlString.isEmpty && fallbackTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     self.showToast(Copy.Context.dropNoLink)
                     return
@@ -401,24 +404,35 @@ extension CanvasView {
 
         jump(to: target)
 
-        let posted: Bool
         if let sink = contextState().pasteSink {
             sink(target, payload)
-            posted = true
+            haptic(.pass)
+            showSentMicroPill(appName: displayApp, near: target)
+            announceContext(Copy.Context.sent(to: displayApp))
+            log("context: sent \(payloadKindName(payload)) from \(source.id) to \(target.id)")
+            completion?(true)
         } else if hooks {
-            posted = false
+            haptic(.pass)
+            showSentMicroPill(appName: displayApp, near: target)
+            announceContext(Copy.Context.sent(to: displayApp))
+            log("context: sent \(payloadKindName(payload)) from \(source.id) to \(target.id)")
+            completion?(false)
         } else if AXIsProcessTrusted() {
-            posted = postPasteKeystroke()
+            haptic(.pass)
+            showSentMicroPill(appName: displayApp, near: target)
+            announceContext(Copy.Context.sent(to: displayApp))
+            log("context: sent \(payloadKindName(payload)) from \(source.id) to \(target.id)")
+            whenFocused(target) { [weak self] focused in
+                guard let self, focused, self.tiles[target.id] === target, !target.closing else {
+                    completion?(false)
+                    return
+                }
+                completion?(self.postPasteKeystroke())
+            }
         } else {
-            posted = false
             showToast(Copy.Context.ocrNoAccess)
+            completion?(false)
         }
-
-        haptic(.pass)
-        showSentMicroPill(appName: displayApp, near: target)
-        announceContext(Copy.Context.sent(to: displayApp))
-        log("context: sent \(payloadKindName(payload)) from \(source.id) to \(target.id)")
-        completion?(posted)
     }
 
     private func payloadKindName(_ payload: ContextDropPayload) -> String {
@@ -435,16 +449,15 @@ extension CanvasView {
             let formatted = ContextDropFormatter.markdownLink(title: title, url: url)
             board.setString(formatted, forType: .string)
         case .imageFile(let url):
-            let objects: [NSPasteboardWriting] = [url as NSURL]
+            let item = NSPasteboardItem()
+            item.setString(url.absoluteString, forType: .fileURL)
             if let data = try? Data(contentsOf: url) {
-                board.setData(data, forType: .png)
+                item.setData(data, forType: .png)
                 if let img = NSImage(data: data), let tiff = img.tiffRepresentation {
-                    board.setData(tiff, forType: .tiff)
+                    item.setData(tiff, forType: .tiff)
                 }
             }
-            if !objects.isEmpty {
-                board.writeObjects(objects)
-            }
+            board.writeObjects([item])
         }
     }
 
@@ -471,9 +484,9 @@ extension CanvasView {
 
         let th = Settings.shared.theme
         let text = Copy.Context.sent(to: appName)
-        let font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        let font = Tokens.font(Tokens.nameStrip)
         let textW = (text as NSString).size(withAttributes: [.font: font]).width
-        let w = min(280, max(108, textW + 40))
+        let w = min(280, max(112, textW + 42))
         let h: CGFloat = 28
         let (panel, content) = glass(NSSize(width: w, height: h), radius: h / 2)
 
@@ -491,7 +504,7 @@ extension CanvasView {
 
         panel.wantsLayer = true
         panel.layer?.shadowColor = NSColor.black.cgColor
-        panel.layer?.shadowOpacity = th.light ? 0.14 : 0.38
+        panel.layer?.shadowOpacity = solidMaterials ? 0 : (th.light ? 0.14 : 0.38)
         panel.layer?.shadowRadius = 12
         panel.layer?.shadowOffset = CGSize(width: 0, height: -4)
 
@@ -505,30 +518,27 @@ extension CanvasView {
         addSubview(panel)
         state.sentPill = panel
 
-        if calm {
-            panel.alphaValue = 0
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.14
-                ctx.timingFunction = contextDropEaseOut
-                panel.animator().alphaValue = 1
-            }
-        } else {
-            panel.alphaValue = 0
-            panel.layer?.setAffineTransform(CGAffineTransform(translationX: 0, y: -4))
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.18
-                ctx.timingFunction = contextDropEaseOut
-                panel.animator().alphaValue = 1
-                panel.layer?.setAffineTransform(.identity)
-            }
+        if !calm, let layer = panel.layer {
+            let slide = CABasicAnimation(keyPath: "transform.translation.y")
+            slide.fromValue = -4
+            slide.toValue = 0
+            slide.duration = Tokens.time(0.14)
+            slide.timingFunction = easeOut
+            layer.add(slide, forKey: "pillSlide")
+        }
+        panel.alphaValue = 0
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = Tokens.time(0.14)
+            ctx.timingFunction = easeOut
+            panel.animator().alphaValue = 1
         }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self, weak panel] in
             guard let self, let panel, self.contextState().sentPillGen == gen else { return }
             NSAnimationContext.runAnimationGroup(
                 { ctx in
-                    ctx.duration = calm ? 0.12 : 0.18
-                    ctx.timingFunction = contextDropEaseOut
+                    ctx.duration = Tokens.time(0.10)
+                    ctx.timingFunction = easeOut
                     panel.animator().alphaValue = 0
                 },
                 completionHandler: { [weak self, weak panel] in
@@ -619,11 +629,8 @@ extension CanvasView {
         board.clearContents()
         board.setString(ocr.text, forType: .string)
 
-        if let tile, tiles[tile.id] === tile {
-            flashStripScreenshotStatus(on: tile)
-            if !calm {
-                flashOCRBoxes(ocr.boxes, on: tile)
-            }
+        if let tile, tiles[tile.id] === tile, !calm {
+            flashOCRBoxes(ocr.boxes, on: tile)
         }
         haptic(.pass)
         showToast(Copy.Context.ocrCopied(ocr.lineCount))
@@ -637,45 +644,43 @@ extension CanvasView {
         let state = contextState()
         state.ocrFlashGen &+= 1
         let gen = state.ocrFlashGen
+        state.ocrFlashLayer?.removeAllAnimations()
         state.ocrFlashLayer?.removeFromSuperlayer()
 
         let rect = cam.toView(tile.layer.frame)
         guard rect.width > 4, rect.height > 4 else { return }
 
-        let overlay = CALayer()
+        let path = CGMutablePath()
+        for norm in boxes.prefix(120) {
+            let box = CGRect(
+                x: norm.minX * rect.width - 1,
+                y: norm.minY * rect.height - 1,
+                width: max(2, norm.width * rect.width + 2),
+                height: max(2, norm.height * rect.height + 2))
+            path.addRoundedRect(in: box, cornerWidth: 2, cornerHeight: 2)
+        }
+        let overlay = CAShapeLayer()
         overlay.name = "ocrFlashLayer"
         overlay.frame = rect
         overlay.cornerRadius = max(2, Chrome.radius * tile.zoom * cam.scale)
         overlay.cornerCurve = .continuous
         overlay.masksToBounds = true
+        overlay.path = path
+        overlay.lineWidth = 1
+        overlay.strokeColor = Tokens.accent.withAlphaComponent(0.65).cgColor
+        overlay.fillColor = Tokens.accent.withAlphaComponent(0.10).cgColor
         overlay.opacity = 0
-
-        let stroke = Tokens.accent.withAlphaComponent(0.65).cgColor
-        let fill = Tokens.accent.withAlphaComponent(0.10).cgColor
-        for norm in boxes.prefix(120) {
-            let box = CALayer()
-            box.frame = CGRect(
-                x: norm.minX * rect.width - 1,
-                y: norm.minY * rect.height - 1,
-                width: max(2, norm.width * rect.width + 2),
-                height: max(2, norm.height * rect.height + 2))
-            box.cornerRadius = 2
-            box.borderWidth = 1
-            box.borderColor = stroke
-            box.backgroundColor = fill
-            overlay.addSublayer(box)
-        }
         hostLayer.addSublayer(overlay)
         state.ocrFlashLayer = overlay
 
-        let anim = CAKeyframeAnimation(keyPath: "opacity")
-        anim.values = [0, 0.95, 0.85, 0]
-        anim.keyTimes = [0, 0.25, 0.60, 1.0]
-        anim.duration = 0.22
-        anim.timingFunction = contextDropEaseOut
+        let anim = CABasicAnimation(keyPath: "opacity")
+        anim.fromValue = 0.95
+        anim.toValue = 0
+        anim.duration = Tokens.time(0.22)
+        anim.timingFunction = easeOut
         overlay.add(anim, forKey: "ocrFlash")
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { [weak self, weak overlay] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { [weak self, weak overlay] in
             overlay?.removeFromSuperlayer()
             guard let self, self.contextState().ocrFlashGen == gen else { return }
             self.contextState().ocrFlashLayer = nil

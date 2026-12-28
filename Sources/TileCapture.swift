@@ -555,68 +555,55 @@ final class CaptureCardOverlay: NSView {
         card.addSubview(statusLabel)
 
         let btnY: CGFloat = 10
-        if artifact.kind == .screenshot {
-            let copyBtn = makeActionButton(
-                title: Copy.Capture.copy,
-                frame: NSRect(x: 10, y: btnY, width: 58, height: 24),
-                primary: false, light: light
-            ) { [weak self] in
-                self?.onCopy?()
-                self?.setStatus(Copy.Capture.copied)
-            }
-            let copyTextBtn = makeActionButton(
-                title: Copy.Context.copyText,
-                frame: NSRect(x: 74, y: btnY, width: 84, height: 24),
-                primary: false, light: light
-            ) { [weak self] in
-                self?.onCopyText?()
-            }
-            copyTextBtn.toolTip = Copy.tip(Copy.Context.copyText, "ocrWindow")
-            let revealBtn = makeActionButton(
-                title: Copy.Capture.reveal,
-                frame: NSRect(x: 164, y: btnY, width: 66, height: 24),
-                primary: false, light: light
-            ) { [weak self] in
-                self?.onReveal?()
-            }
-            let doneBtn = makeActionButton(
-                title: Copy.Capture.done,
-                frame: NSRect(x: 236, y: btnY, width: 58, height: 24),
-                primary: false, light: light
-            ) { [weak self] in
-                self?.onDismiss?()
-            }
-            card.addSubview(copyBtn)
-            card.addSubview(copyTextBtn)
-            card.addSubview(revealBtn)
-            card.addSubview(doneBtn)
-        } else {
-            let btnW: CGFloat = (width - 20 - 12) / 3
-            let copyBtn = makeActionButton(
-                title: Copy.Capture.copyFile,
-                frame: NSRect(x: 10, y: btnY, width: btnW, height: 24),
-                primary: false, light: light
-            ) { [weak self] in
-                self?.onCopy?()
-                self?.setStatus(Copy.Capture.copied)
-            }
-            let revealBtn = makeActionButton(
-                title: Copy.Capture.reveal,
-                frame: NSRect(x: 10 + btnW + 6, y: btnY, width: btnW, height: 24),
-                primary: false, light: light
-            ) { [weak self] in
-                self?.onReveal?()
-            }
-            let doneBtn = makeActionButton(
-                title: Copy.Capture.done,
-                frame: NSRect(x: 10 + (btnW + 6) * 2, y: btnY, width: btnW, height: 24),
-                primary: false, light: light
-            ) { [weak self] in
-                self?.onDismiss?()
-            }
-            card.addSubview(copyBtn)
-            card.addSubview(revealBtn)
-            card.addSubview(doneBtn)
+        let specs: [(title: String, frame: NSRect, tip: String?, action: () -> Void)] =
+            artifact.kind == .screenshot
+            ? [
+                (
+                    Copy.Capture.copy, NSRect(x: 10, y: btnY, width: 58, height: 24), "Copy image",
+                    { [weak self] in
+                        self?.onCopy?()
+                        self?.setStatus(Copy.Capture.copied)
+                    }
+                ),
+                (
+                    Copy.Context.copyText, NSRect(x: 74, y: btnY, width: 84, height: 24),
+                    Copy.tip(Copy.Context.copyText, "ocrWindow"),
+                    { [weak self] in self?.onCopyText?() }
+                ),
+                (
+                    Copy.Capture.reveal, NSRect(x: 164, y: btnY, width: 66, height: 24), nil,
+                    { [weak self] in self?.onReveal?() }
+                ),
+                (
+                    Copy.Capture.done, NSRect(x: 236, y: btnY, width: 58, height: 24), nil,
+                    { [weak self] in self?.onDismiss?() }
+                ),
+            ]
+            : {
+                let btnW: CGFloat = (width - 20 - 12) / 3
+                return [
+                    (
+                        Copy.Capture.copyFile, NSRect(x: 10, y: btnY, width: btnW, height: 24), nil,
+                        { [weak self] in
+                            self?.onCopy?()
+                            self?.setStatus(Copy.Capture.copied)
+                        }
+                    ),
+                    (
+                        Copy.Capture.reveal, NSRect(x: 10 + btnW + 6, y: btnY, width: btnW, height: 24), nil,
+                        { [weak self] in self?.onReveal?() }
+                    ),
+                    (
+                        Copy.Capture.done, NSRect(x: 10 + (btnW + 6) * 2, y: btnY, width: btnW, height: 24), nil,
+                        { [weak self] in self?.onDismiss?() }
+                    ),
+                ]
+            }()
+        for spec in specs {
+            let b = makeActionButton(
+                title: spec.title, frame: spec.frame, primary: false, light: light, action: spec.action)
+            b.toolTip = spec.tip
+            card.addSubview(b)
         }
 
         // Optional attached Save Popover when no default save folder is configured yet.
@@ -714,13 +701,17 @@ final class CaptureCardOverlay: NSView {
         b.press = true
         b.wantsLayer = true
         b.font = .systemFont(ofSize: 11, weight: .medium)
-        b.layer?.cornerRadius = 7
+        b.layer?.cornerRadius = Tokens.Radius.button
         b.layer?.cornerCurve = .continuous
         let bg =
             primary
             ? Tokens.accent
             : (light ? NSColor(white: 0, alpha: 0.065) : NSColor(white: 1, alpha: 0.08))
         b.layer?.backgroundColor = bg.cgColor
+        b.layer?.borderWidth = highContrast ? 1 : 0
+        b.layer?.borderColor =
+            highContrast ? (light ? NSColor(white: 0, alpha: 0.45) : NSColor(white: 1, alpha: 0.50)).cgColor : nil
+        b.hoverInk = primary ? .white : (light ? NSColor(white: 0.08, alpha: 1) : .white)
         b.contentTintColor =
             primary ? .white : (light ? NSColor(white: 0.1, alpha: 0.92) : NSColor(white: 1, alpha: 0.90))
         b.setAccessibilityLabel(title)
@@ -1256,7 +1247,11 @@ extension CanvasView {
                 }
                 DispatchQueue.main.async {
                     self.ocrImage(cg) { result in
-                        if let result, result.lineCount > 0 {
+                        guard let result else {
+                            card?.setStatus(Copy.Context.ocrFailed)
+                            return
+                        }
+                        if result.lineCount > 0 {
                             card?.setStatus(Copy.Context.ocrCopied(result.lineCount))
                         } else {
                             card?.setStatus(Copy.Context.ocrEmpty)
