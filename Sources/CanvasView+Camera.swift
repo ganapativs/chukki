@@ -491,7 +491,7 @@ extension CanvasView {
         thrown = flung()
         defer { thrown = nil }
         let target = steering?.to ?? cam
-        if catchPinch(target) { return }
+        if catchPinch(target, at: p) { return }
         if target.scale > Camera.maxScale || target.scale < Camera.minScale { return settleBand() }
         guard let s = thrown else { return }
         let v = log(s.to.scale / s.from.scale) / CGFloat(s.dt)

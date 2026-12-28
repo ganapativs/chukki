@@ -3458,6 +3458,165 @@ func renderNextGen() {
         zWin.close()
     }
 
+    // MARK: On-demand Switcher tab loading, catchPinch, and clamped intro PiP drag
+    do {
+        let wasTabs = Settings.shared.bool(.switcherTabs)
+        let wasScope = Settings.shared.string(.switcherScope)
+        let prevTabs = Switcher.testTabsProvider
+        let prevAsync = Switcher.testAsyncTabsLoader
+        defer {
+            Settings.shared.set(.switcherTabs, wasTabs)
+            Settings.shared.set(.switcherScope, wasScope)
+            Switcher.testTabsProvider = prevTabs
+            Switcher.testAsyncTabsLoader = prevAsync
+        }
+        Settings.shared.set(.switcherTabs, false)
+        Settings.shared.set(.switcherScope, "All")
+        Switcher.testTabsProvider = nil
+
+        let lock = NSLock()
+        var asyncCalls = 0
+        var gate = DispatchSemaphore(value: 0)
+        var returnTabs: [BrowserTab] = []
+        Switcher.testAsyncTabsLoader = { wid in
+            lock.lock()
+            asyncCalls += 1
+            let g = gate
+            let tabs = returnTabs.filter { $0.windowID == wid }
+            lock.unlock()
+            _ = g.wait(timeout: .now() + 2)
+            return tabs
+        }
+
+        let (otWin, otView, otTiles) = makeCanvas(theme: "Graphite")
+        otTiles[0].ax = AXUIElementCreateApplication(getpid())
+        otTiles[0].ownerPid = getpid()
+
+        // 1. All scope with switcherTabs == false performs zero background AX work.
+        otView.openSwitcher()
+        if let sw = otView.switcher {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            lock.lock()
+            let callsOnAll = asyncCalls
+            lock.unlock()
+            ok(
+                "Switcher All scope skips background tab load when switcherTabs is off",
+                callsOnAll == 0 && !sw.isLoadingTabs && sw.tabItems.isEmpty)
+
+            // 2. Switching to Tabs forces on-demand load and shows Loading tabs… until completion.
+            lock.lock()
+            returnTabs = [
+                BrowserTab(
+                    id: "od-1", windowID: otTiles[0].id, index: 0, title: "On-Demand Tab",
+                    url: "https://example.com/ondemand", active: true)
+            ]
+            lock.unlock()
+            sw.setScope(.tabs)
+            let loadingRightAway = sw.isLoadingTabs && sw.empty.stringValue == "Loading tabs\u{2026}"
+            gate.signal()
+            let deadline = Date().addingTimeInterval(2)
+            while sw.isLoadingTabs && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            lock.lock()
+            let callsAfterTabs = asyncCalls
+            lock.unlock()
+            ok(
+                "Switcher Tabs scope loads on demand even when switcherTabs is off",
+                loadingRightAway && callsAfterTabs >= 1 && !sw.isLoadingTabs
+                    && sw.shownItems.count == 1 && sw.shownItems[0].name == "On-Demand Tab"
+                    && sw.empty.stringValue.isEmpty)
+        } else {
+            ok("Switcher on-demand load setup", false)
+        }
+        otView.closeModal(animated: false)
+
+        // 3. When on-demand load genuinely finds 0 tabs, empty label reads "No open browser tabs."
+        lock.lock()
+        gate = DispatchSemaphore(value: 0)
+        returnTabs = []
+        lock.unlock()
+        otView.openSwitcher()
+        if let sw = otView.switcher {
+            sw.setScope(.tabs)
+            let sawLoading = sw.isLoadingTabs && sw.empty.stringValue == "Loading tabs\u{2026}"
+            gate.signal()
+            let deadline = Date().addingTimeInterval(2)
+            while sw.isLoadingTabs && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            ok(
+                "Switcher Tabs scope shows No open browser tabs after empty on-demand load",
+                sawLoading && !sw.isLoadingTabs && sw.empty.stringValue == "No open browser tabs.")
+        } else {
+            ok("Switcher empty tabs setup", false)
+        }
+        otView.closeModal(animated: false)
+        otWin.contentView = nil
+        otWin.close()
+
+        // 4. catchPinch(_:at:) prefers pointer hit and fills on >= 55% area OR >= 80% height at >= 85% scale.
+        let (cpWin, cpView, cpTiles) = makeCanvas(theme: "Graphite")
+        for t in cpTiles {
+            t.staged = true
+            t.paused = nil
+        }
+        // Narrow tall tile: ~34% area (500/1440 * 800/900 = 0.308) but 88.9% height (>= 0.80).
+        cpTiles[0].layer.frame = CGRect(x: 100, y: 50, width: 500, height: 800)
+        cpTiles[0].zoom = 1.0
+        cpTiles[1].layer.frame = CGRect(x: 700, y: 200, width: 300, height: 300)
+        cpTiles[1].zoom = 1.0
+        cpTiles[2].layer.isHidden = true
+        cpTiles[3].layer.isHidden = true
+        cpView.cam = Camera(scale: 1.0, offset: .zero)
+        let pointerOnTall = CGPoint(x: 250, y: 450)
+        let didFillTall = cpView.catchPinch(cpView.cam, at: pointerOnTall)
+        ok(
+            "catchPinch fills narrow tall tile at pointer when height share >= 80% even below 55% area",
+            didFillTall)
+        cpView.fly = nil
+        let didRejectSmall = cpView.catchPinch(cpView.cam, at: CGPoint(x: 850, y: 350))
+        ok("catchPinch does not fill small tile below 55% area and 80% height", !didRejectSmall)
+        let didRejectZoomOut = cpView.catchPinch(Camera(scale: 0.80, offset: .zero), at: pointerOnTall)
+        ok("catchPinch does not fill when effective scale is below 85%", !didRejectZoomOut)
+        // Area >= 55% but height < 80% (1200/1440 * 650/900 = 0.602 area, 0.722 height).
+        cpTiles[0].layer.frame = CGRect(x: 100, y: 120, width: 1200, height: 650)
+        let didFillWide = cpView.catchPinch(cpView.cam, at: CGPoint(x: 700, y: 440))
+        ok("catchPinch fills wide tile when area share >= 55% even below 80% height", didFillWide)
+        cpWin.contentView = nil
+        cpWin.close()
+
+        // 5. clampedTourPipDrag keeps mini Floating PiP strictly inside stage bounds across all 4 corners.
+        let stage = CGSize(width: 300, height: 180)
+        let card = CGSize(width: 126, height: 68)
+        let inset: CGFloat = 8
+        let maxOver: CGFloat = 5
+        var allClamped = true
+        for corner in 0..<4 {
+            for raw in [
+                CGSize(width: -10_000, height: -10_000),
+                CGSize(width: 10_000, height: 10_000),
+                CGSize(width: -10_000, height: 10_000),
+                CGSize(width: 10_000, height: -10_000),
+            ] {
+                let d = clampedTourPipDrag(
+                    raw, corner: corner, stageSize: stage, cardSize: card, inset: inset, maxOvershoot: maxOver)
+                let isRight = corner == 0 || corner == 1
+                let isTop = corner == 0 || corner == 3
+                let baseX = isRight ? stage.width - inset - card.width : inset
+                let baseY = isTop ? inset : stage.height - inset - card.height
+                let x = baseX + d.width
+                let y = baseY + d.height
+                if x < inset - maxOver || x + card.width > stage.width - inset + maxOver
+                    || y < inset - maxOver || y + card.height > stage.height - inset + maxOver
+                {
+                    allClamped = false
+                }
+            }
+        }
+        ok("clampedTourPipDrag keeps PiP strictly inside rounded stage for all corners", allClamped)
+    }
+
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)

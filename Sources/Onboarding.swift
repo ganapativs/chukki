@@ -34,7 +34,8 @@ enum OnboardingChapter: Int, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .fourDots: Copy.Tour.ch1Body
-        case .fly: Copy.Tour.ch2Body
+        case .fly:
+            "Click a title bar, tap four fingers, or press Option-Tab to zoom in. Clicks inside a tile interact directly unless \"Click inside a window to focus it\" is on."
         case .stackSplit: Copy.Tour.ch3Body
         case .tabsMusic: Copy.Tour.ch4Body
         case .tuned: Copy.Tour.ch5Body
@@ -670,6 +671,8 @@ private struct FourFingersFlyStageView: View {
     @State private var zoom: CGFloat = 1
     @State private var zoomFrom: CGFloat = 1
     @State private var pan: CGSize = .zero
+    @State private var bodyHint: String?
+    @State private var bodyHintToken = 0
 
     private let cards: [(title: String, cap: String, accent: Color, pos: CGPoint)] = [
         ("Architecture Spec", "1", .blue, CGPoint(x: -145, y: -46)),
@@ -787,7 +790,24 @@ private struct FourFingersFlyStageView: View {
                             title: c.title,
                             badge: "\(modPrefix)\(c.cap)",
                             accent: c.accent,
-                            focused: isTarget || (mode == .overview && hoveredIndex == i)
+                            focused: isTarget || (mode == .overview && hoveredIndex == i),
+                            onTitleTap: { fly(isTarget ? .overview : .nearFull(i)) },
+                            onBodyTap: {
+                                if isTarget || settings.bool(.clickFocus) {
+                                    fly(isTarget ? .overview : .nearFull(i))
+                                } else {
+                                    haptic(.pass)
+                                    bodyHintToken += 1
+                                    let tok = bodyHintToken
+                                    tourAnimate(response: 0.18, damping: 0.94) {
+                                        bodyHint = "Clicks inside work directly · click a title bar to zoom"
+                                    }
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                                        guard bodyHintToken == tok else { return }
+                                        tourAnimate(response: 0.2, damping: 0.95) { bodyHint = nil }
+                                    }
+                                }
+                            }
                         )
                         .frame(width: 200, height: 84)
                         .scaleEffect(scale)
@@ -799,10 +819,23 @@ private struct FourFingersFlyStageView: View {
                                 hoveredIndex = i
                             }
                         }
-                        .onTapGesture {
-                            fly(isTarget ? .overview : .nearFull(i))
-                        }
                     }
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if let bodyHint {
+                    Text(bodyHint)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(.regularMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: Tokens.hairline))
+                        .padding(.bottom, 6)
+                        .allowsHitTesting(false)
+                        .zIndex(20)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -814,7 +847,7 @@ private struct FourFingersFlyStageView: View {
                         if mode == .overview { zoom = min(max(zoomFrom * val, 0.6), 1.9) }
                     }
                     .onEnded { val in
-                        if mode == .overview, zoom > 1.55 {
+                        if mode == .overview, zoom > 1.35 {
                             fly(.nearFull(activeIdx))
                         } else if mode == .overview ? zoom < 0.9 : val < 0.88 {
                             fly(.overview)
@@ -839,19 +872,25 @@ private struct FourFingersFlyStageView: View {
                 }
 
                 TourActionPill(
-                    title: "Pinch Zoom",
+                    title: "Pinch to Fill",
                     symbol: "hand.pinch",
                     active: zoom > 1.05 && mode == .overview
                 ) {
-                    let to: CGFloat = zoom > 1.05 ? 1 : 1.3
-                    haptic(.snap)
-                    tourAnimate(response: 0.22, damping: 0.90) {
-                        mode = .overview
-                        zoom = to
-                        pan = .zero
+                    if mode == .overview && zoom > 1.05 {
+                        fly(.nearFull(activeIdx))
+                    } else if mode != .overview {
+                        fly(.overview)
+                    } else {
+                        haptic(.snap)
+                        tourAnimate(response: 0.22, damping: 0.90) {
+                            mode = .overview
+                            zoom = 1.3
+                            pan = .zero
+                        }
+                        zoomFrom = 1.3
                     }
-                    zoomFrom = to
                 }
+                .help("Pinching past 85% over a window that fills 55% of the view or 80% of its height snaps into it.")
 
                 TourActionPill(
                     title: "Edge-to-Edge Focus \u{00B7} \(modPrefix)\u{21A9}",
@@ -1085,7 +1124,41 @@ private struct StackSplitSnapStageView: View {
 
 // MARK: - Chapter 4: "Every tab and song in reach."
 
+/// Clamps the mini Floating PiP drag translation inside the rounded onboarding stage with subtle asymptotic
+/// rubber-band resistance near the edges so the card can never leave the box.
+func clampedTourPipDrag(
+    _ raw: CGSize, corner: Int, stageSize: CGSize,
+    cardSize: CGSize = CGSize(width: 126, height: 68),
+    inset: CGFloat = 8, maxOvershoot: CGFloat = 5
+) -> CGSize {
+    let travelX = max(0, stageSize.width - cardSize.width - inset * 2)
+    let travelY = max(0, stageSize.height - cardSize.height - inset * 2)
+    let isRight = corner == 0 || corner == 1
+    let isTop = corner == 0 || corner == 3
+    let minX = isRight ? -travelX : 0
+    let maxX = isRight ? 0 : travelX
+    let minY = isTop ? 0 : -travelY
+    let maxY = isTop ? travelY : 0
+
+    func clampWithBand(_ value: CGFloat, lo: CGFloat, hi: CGFloat) -> CGFloat {
+        if value < lo {
+            let over = lo - value
+            return lo - (over * maxOvershoot) / (over + 28)
+        }
+        if value > hi {
+            let over = value - hi
+            return hi + (over * maxOvershoot) / (over + 28)
+        }
+        return value
+    }
+    return CGSize(
+        width: clampWithBand(raw.width, lo: minX, hi: maxX),
+        height: clampWithBand(raw.height, lo: minY, hi: maxY))
+}
+
 private struct TabsAndMusicStageView: View {
+    private static let pipCardSize = CGSize(width: 126, height: 68)
+    private static let pipInset: CGFloat = 8
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var settings: Settings
     @ObservedObject var model: OnboardingModel
@@ -1252,68 +1325,83 @@ private struct TabsAndMusicStageView: View {
             // Right: Floating PiP corner flick stage + Live Animated Equalizer PlayBar
             VStack(spacing: 10) {
                 // Mini corner-flick PiP stage
-                ZStack(alignment: pipAlignment) {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color(nsColor: Tokens.placeholder(light: colorScheme == .light)).opacity(0.75))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.10), lineWidth: Tokens.hairline)
-                        )
-                    Text("Drag or click it to snap corners")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                GeometryReader { geo in
+                    ZStack(alignment: pipAlignment) {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color(nsColor: Tokens.placeholder(light: colorScheme == .light)).opacity(0.75))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: Tokens.hairline)
+                            )
+                        Text("Drag or click it to snap corners")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .allowsHitTesting(false)
 
-                    Group {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 4) {
-                                Circle().fill(Color.green).frame(width: 5, height: 5)
-                                Text("Floating PiP")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                Spacer()
-                                Image(systemName: "pip")
-                                    .font(.system(size: 9.5))
+                        Group {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 4) {
+                                    Circle().fill(Color.green).frame(width: 5, height: 5)
+                                    Text("Floating PiP")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                    Spacer()
+                                    Image(systemName: "pip")
+                                        .font(.system(size: 9.5))
+                                }
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [.indigo.opacity(0.75), .cyan.opacity(0.65)],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing)
+                                    )
+                                    .frame(height: 36)
                             }
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(
-                                    LinearGradient(
-                                        colors: [.indigo.opacity(0.75), .cyan.opacity(0.65)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing)
-                                )
-                                .frame(height: 36)
+                            .padding(7)
+                            .frame(width: Self.pipCardSize.width, height: Self.pipCardSize.height)
+                            .background(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(.regularMaterial)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)
+                            )
                         }
-                        .padding(7)
-                        .frame(width: 126)
-                        .background(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(.regularMaterial)
+                        .padding(Self.pipInset)
+                        .offset(pipDrag)
+                        .gesture(
+                            DragGesture(minimumDistance: 4, coordinateSpace: .named("pipStage"))
+                                .onChanged { val in
+                                    pipDrag = clampedTourPipDrag(
+                                        val.translation, corner: pipCorner, stageSize: geo.size,
+                                        cardSize: Self.pipCardSize, inset: Self.pipInset)
+                                }
+                                .onEnded { d in  // it flies on with your hand, as the real one
+                                    let to = d.predictedEndTranslation
+                                    snapPip(
+                                        right: abs(to.width) > 50 ? to.width > 0 : pipCorner < 2,
+                                        top: abs(to.height) > 30 ? to.height < 0 : pipCorner == 0 || pipCorner == 3)
+                                }
                         )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)
-                        )
+                        .onChange(of: pipCorner) { _, _ in
+                            if pipDrag != .zero { pipDrag = .zero }
+                        }
+                        .onDisappear { pipDrag = .zero }
+                        .onTapGesture { nextCorner() }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { nextCorner() }
+                        .accessibilityLabel("Snap floating video to next corner")
                     }
-                    .padding(8)
-                    .offset(pipDrag)
-                    .gesture(
-                        DragGesture(minimumDistance: 4)
-                            .onChanged { pipDrag = $0.translation }
-                            .onEnded { d in  // it flies on with your hand, as the real one
-                                let to = d.predictedEndTranslation
-                                snapPip(
-                                    right: abs(to.width) > 50 ? to.width > 0 : pipCorner < 2,
-                                    top: abs(to.height) > 30 ? to.height < 0 : pipCorner == 0 || pipCorner == 3)
-                            }
-                    )
-                    .onDisappear { pipDrag = .zero }
-                    .onTapGesture { nextCorner() }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityAction { nextCorner() }
-                    .accessibilityLabel("Snap floating video to next corner")
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .coordinateSpace(name: "pipStage")
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .clipped()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .zIndex(1)
 
                 // Live Equalizer PlayBar card
                 VStack(spacing: 8) {
@@ -1656,6 +1744,8 @@ private struct MiniStageWindow: View {
     let badge: String
     let accent: Color
     let focused: Bool
+    var onTitleTap: (() -> Void)?
+    var onBodyTap: (() -> Void)?
 
     var body: some View {
         let light = colorScheme == .light
@@ -1679,9 +1769,13 @@ private struct MiniStageWindow: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .background(Color.primary.opacity(0.05))
+            .contentShape(Rectangle())
+            .onTapGesture { onTitleTap?() }
 
             MiniWindowBody(accent: accent, lines: 3)
                 .padding(8)
+                .contentShape(Rectangle())
+                .onTapGesture { onBodyTap?() }
         }
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)

@@ -668,6 +668,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
     #if HOOKS
         static var testTabsProvider: ((Tile) -> [BrowserTab])?
+        static var testAsyncTabsLoader: ((CGWindowID) -> [BrowserTab])?
         static var testQuickOpenHandler: ((URL, String, Bool, Tile?) -> Void)?
     #endif
     unowned let v: CanvasView
@@ -680,6 +681,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
     // Pre-computed search indexes built once at open; AX tab rows merge asynchronously without clearing query.
     var windowItems: [SwitcherItem] = []
     var tabItems: [SwitcherItem] = []
+    private(set) var isLoadingTabs = false
     var byID: [CGWindowID: (name: String, detail: String)] = [:]
     var scope: SwitcherScope
     var shownItems: [SwitcherItem] = []
@@ -814,13 +816,20 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             return r
         }
         rebuildIndex()
-        loadTabsIfEnabled()
+        if scope == .tabs && tabItems.isEmpty {
+            loadTabs(force: true)
+        } else {
+            loadTabsIfEnabled()
+        }
     }
 
     func setScope(_ next: SwitcherScope) {
         guard scope != next else { return }
         scope = next
         scopePill.update(next, animated: true)
+        if next == .tabs && tabItems.isEmpty {
+            loadTabs(force: true)
+        }
         filter()
     }
 
@@ -862,9 +871,15 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         }
     }
 
-    /// Lazily reads open browser tab strips on `axQueue` when enabled and the MV3 ExtensionBridge is off.
+    /// Lazily reads open browser tab strips on `axQueue` when enabled (or forced on demand when the user selects
+    /// the Tabs scope) and the MV3 ExtensionBridge is off.
     func loadTabsIfEnabled() {
-        guard Settings.shared.bool(.switcherTabs) else { return }
+        loadTabs(force: false)
+    }
+
+    func loadTabs(force: Bool = false) {
+        guard force || Settings.shared.bool(.switcherTabs) else { return }
+        guard !isLoadingTabs else { return }
         #if HOOKS
             if Switcher.testTabsProvider != nil { return }
         #endif
@@ -878,13 +893,28 @@ final class Switcher: NSObject, NSTextFieldDelegate {
                     pid: $0.pid!, bundle: $0.app?.bundleIdentifier, used: $0.used
                 )
             }
-        guard !targets.isEmpty else { return }
+        guard !targets.isEmpty else {
+            isLoadingTabs = false
+            return
+        }
+        isLoadingTabs = true
         axQueue.async { [weak self] in
             var collected:
                 [(id: CGWindowID, tab: BrowserTab, winName: String, detail: String, text: String, used: Double)] = []
             for entry in targets {
-                let tabs = BrowserRegistry.shared.tabs(
-                    for: entry.id, windowTitle: entry.title, ax: entry.ax, pid: entry.pid, bundleID: entry.bundle)
+                let tabs: [BrowserTab]
+                #if HOOKS
+                    if let loader = Switcher.testAsyncTabsLoader {
+                        tabs = loader(entry.id)
+                    } else {
+                        tabs = BrowserRegistry.shared.tabs(
+                            for: entry.id, windowTitle: entry.title, ax: entry.ax, pid: entry.pid,
+                            bundleID: entry.bundle)
+                    }
+                #else
+                    tabs = BrowserRegistry.shared.tabs(
+                        for: entry.id, windowTitle: entry.title, ax: entry.ax, pid: entry.pid, bundleID: entry.bundle)
+                #endif
                 for tab in tabs {
                     let dom = tab.domain.isEmpty ? "" : tab.domain
                     let parts = ["Tab", dom, "in \(entry.winName)"].filter { !$0.isEmpty }
@@ -899,6 +929,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.indexGen == gen, self.v.switcher === self else { return }
+                self.isLoadingTabs = false
                 let alive = Dictionary(uniqueKeysWithValues: self.windowItems.map { ($0.tile.id, $0.tile) })
                 self.tabItems = collected.compactMap { row in
                     guard let tile = alive[row.id] else { return nil }
@@ -1079,7 +1110,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             total > 0
             ? ""
             : scope == .tabs && tabItems.isEmpty
-                ? "No open tabs found."
+                ? (isLoadingTabs ? "Loading tabs\u{2026}" : "No open browser tabs.")
                 : field.stringValue.isEmpty ? Copy.State.emptyTitle : Copy.Switcher.noMatch(field.stringValue)
         position.stringValue = total > fit ? Copy.Switcher.position(pick + 1, total) : ""
 
