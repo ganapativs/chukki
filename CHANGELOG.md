@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.13.0
+
+### Added
+
+- Opt-in Canvas Apps (`Settings > General > Canvas Apps`, off by default): let selected non-browser apps join the canvas alongside browsers, and pull desktop windows onto the canvas on demand with `Pull Window Here`
+- Unified Command Bar (`Control-Option-K`): instant action mode (`>`), inline `ACTIONS` results during normal search, cached symbols, keyboard-instant scope switches, and a distilled `Workbench` submenu inside the Command Pill menu
+- One-tap Split-with-Last (`Control-Option-Shift-D`): pair the active window with your most recently used eligible window in a 50/50 side-by-side split, and press again to exit
+- Tile-to-tile Context Drop: hold Option and drag a window strip (or drag a capture card thumbnail) onto another tile to copy a Markdown link or image file, focus the target, and paste once on explicit drop
+- Live-frame Vision OCR (`Control-Option-Shift-O`, plus `Copy Text` on screenshot capture cards): recognizes text in the window directly to your clipboard without auto-pasting, with automatic CPU fallback on headless macOS VMs
+
+### Better
+
+- 8-frame active-motion direct Metal scanout warmup with 150 ms read-pause hold; typing exits Metal in 1 tick after a scroll
+- Adaptive battery reading cadence (120 to 60 fps at 1.0x Retina), cached `Tile.app` per PID, generation-guarded async PiP drag frame reads, and lighter stage refreshes
+- Pre-populate Command Bar rows and lay out its backdrop and panel inside a disabled-action transaction so opening `Control-Option-K` the first time renders cleanly on Frame 0 without flicker
+- Stage the bundled optional Chrome extension outside `/Applications/Chukki.app` (`~/Library/Application Support/Chukki/extension`) with executable host script permissions so Chrome's Load Unpacked picker can select it
+
+### Fixed
+
+- Yield cooperative activation to Finder when revealing the extension folder, logs folder, or captures so Finder comes forward cleanly from a Full Screen canvas Space
+- Fix the Chrome extension Step 3 ID field so its placeholder sits inside the input box instead of wrapping beside it
+- Strip Quick Look's larger transparent shadow wrapper, clamp newly spawned overflowing Quick Look panels inside the tile, and keep `aside`/`menuPast` across screenshot exits so `Command-Shift-3/4/5` no longer shifts or slices Quick Look
+- Restore the focused tile as active (`away`) when closing the Command Bar or returning to the canvas Space so scrolling stays in the tile instead of panning the canvas
+- Fix `Canvas Apps` danger-text contrast polarity, cold-launch handling, browser-setting eviction guard, real sheet detection, and trailing double punctuation in the empty state
+- Keep the 60 Hz battery reading loop idle at 60 Hz instead of polling repeatedly, and guard `switchBrowser`/`tabDrawer` off companion tiles
+
 ## 1.12.0
 
 ### Added
