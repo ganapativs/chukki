@@ -169,7 +169,8 @@ extension CanvasView {
             .haptics,
             .clickFocus, .ripple, .saverEvery, .extensionBridge, .switcherScope, .switcherTabs,
             .autoStackMedia, .autoStackDomain, .autoColorProfile,
-            .introSeen, .firstRunHintSeen, .soundFX, .soundVolume, .autoRescueDRM:
+            .introSeen, .firstRunHintSeen, .soundFX, .soundVolume, .autoRescueDRM,
+            .captureFolder, .captureCopyClipboard, .captureVideoFPS, .captureIncludePointer:
             break
         }
     }

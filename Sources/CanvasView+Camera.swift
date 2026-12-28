@@ -338,6 +338,12 @@ extension CanvasView {
         Tile.lock.unlock()
         link?.isPaused = false
     }
+    /// Wakes the 120 Hz display link for paced frames only when a backlog exists, frames arrive at >= ~36 fps
+    /// (< 28 ms apart), or direct user input occurred recently. Leaves 15-35 fps animations/video on the zero-tick
+    /// single-hop path instead of spinning 80-90 empty `pacedRepeats` commits per second.
+    static func shouldWakePacedLink(more: Bool, sinceLastPaced: Double, recentInput: Bool) -> Bool {
+        more || sinceLastPaced < 0.028 || recentInput
+    }
     /// New pictures of the tiles, all in one commit: per tick while the link runs, and by one hop to the main
     /// thread when it sleeps (Tile.present). Reuses double-buffered static dictionaries with zero per-tick heap allocations.
     /// Returns whether paced fast-tile delivery is still active so `stepIdle` avoids a second `Tile.lock` acquisition.
@@ -400,7 +406,10 @@ extension CanvasView {
         // isolated blinking carets stay asleep.
         if !tick, !Self.onesSwap.isEmpty || more {
             let now = CACurrentMediaTime()
-            if more || now - lastPacedWakeAt < 0.08 || Tile.recentDirectInput(within: 0.5, now: now) {
+            if Self.shouldWakePacedLink(
+                more: more, sinceLastPaced: now - lastPacedWakeAt,
+                recentInput: Tile.recentDirectInput(within: 0.5, now: now))
+            {
                 wake(force: true)
             }
             if !Self.onesSwap.isEmpty { lastPacedWakeAt = now }

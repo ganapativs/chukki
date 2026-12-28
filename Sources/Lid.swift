@@ -14,8 +14,12 @@ struct LidFall {
         let before = seen.last { now - $0.at > 0.08 } ?? seen.first
         let top = seen.map(\.angle).max() ?? angle
         seen = seen.filter { now - $0.at < 1.5 } + [(now, angle)]
-        guard let drop = before.map({ $0.angle - angle }) else { return false }
-        return drop >= 9 || angle < 70 && drop >= 2 || (40..<55).contains(angle) && top - angle >= 3
+        guard let before else { return false }
+        let drop = before.angle - angle
+        let dt = max(now - before.at, 0.08)
+        let rate = Double(drop) / dt
+        return (drop >= 9 && (angle < 85 || rate >= 70.0))
+            || angle < 70 && drop >= 2 || (40..<55).contains(angle) && top - angle >= 3
     }
 }
 
@@ -200,6 +204,7 @@ extension CanvasView {
         lidFront = window?.isOnActiveSpace == true && (NSApp.isActive || familyFront)
         let ts = Array(tiles.values) + (pip.map { [$0] } ?? [])
         if !Tile.quitting {
+            stopWindowRecording()
             leaveTile()
             leavePip()
             // Tear down triple-buffered Metal drawables immediately before sleep while copying the newest frame

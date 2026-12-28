@@ -9,7 +9,7 @@ import AppKit
 enum Copy {
     /// How a command's key is held: Command combinations, the hot-key modifiers of Settings > Shortcuts
     /// (Control-Option, or Control-Option-Command), or none.
-    enum Mods { case cmd(NSEvent.ModifierFlags), hot, none }
+    enum Mods { case cmd(NSEvent.ModifierFlags), hot, hotShift, none }
     /// A command or a gesture. key: the key equivalent (a gesture: how you do it). group: its group in the
     /// shortcut sheet, nil = menus only. symbol: a gesture's SF Symbol.
     struct Key { let id: String, title: String, key: String, mods: Mods, group: String?, symbol: String? }
@@ -70,6 +70,8 @@ enum Copy {
         // Window, Help
         k("minimize", "Minimize", "m", .cmd(.command), app), k("zoom", "Zoom"),
         k("conceal", Strip.conceal, "h", .hot, windows),
+        k("screenshot", "Screenshot Window", "4", .hotShift, windows),
+        k("recordVideo", "Record Window Video", "5", .hotShift, windows),
         k("moveOut", Strip.moveOut(1), "o", .hot, windows), k("bringBack", Strip.bringBack(1), "b", .hot, windows),
         // the hot key: it works also in a tile, where Command-? is Chrome's Help
         k("shortcuts", "Keyboard Shortcuts", "/", .hot, app),
@@ -103,6 +105,7 @@ enum Copy {
         let key = k.key == "\t" ? "Tab" : k.key == "\r" ? "\u{21A9}" : k.key.count == 1 ? k.key.uppercased() : k.key
         switch k.mods {
         case .hot: return (command ? "\u{2303}\u{2325}\u{2318}" : "\u{2303}\u{2325}") + key
+        case .hotShift: return (command ? "\u{2303}\u{2325}\u{21E7}\u{2318}" : "\u{2303}\u{2325}\u{21E7}") + key
         case .cmd(let f):
             return [
                 (NSEvent.ModifierFlags.control, "\u{2303}"), (.option, "\u{2325}"), (.shift, "\u{21E7}"),
@@ -120,6 +123,9 @@ enum Copy {
         case .hot:
             return (Settings.shared.withCommand || isVoiceOverEnabledCached())
                 ? [.control, .option, .command] : [.control, .option]
+        case .hotShift:
+            return (Settings.shared.withCommand || isVoiceOverEnabledCached())
+                ? [.control, .option, .shift, .command] : [.control, .option, .shift]
         case .cmd(let f): return f
         case .none: return []
         }
@@ -162,7 +168,7 @@ enum Copy {
         "layout.recent": "clock", "layout.fill": "inset.filled.rectangle",
         "size.0": "desktopcomputer", "size.1": "laptopcomputer", "size.2": "ipad", "size.3": "iphone",
         "size.custom": "slider.horizontal.3", "size.reset": "arrow.counterclockwise",
-        "reportIssue": "ladybug",
+        "reportIssue": "ladybug", "screenshot": "camera", "recordVideo": "record.circle",
     ]
     static func icon(_ id: String) -> NSImage? {
         icons[id].flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
@@ -758,6 +764,76 @@ enum Copy {
         static let pillSystem = "System & Displays"
         static let pillLayout = "Layout & Scenes"
         static let pillCrashes = "Crash Reports"
+    }
+    enum Capture {
+        static let sectionTitle = "Screenshots and recordings"
+        static let saveLocation = "Save location"
+        static let saveLocationNote = "Shows a non-blocking save card when unset."
+        static let saveLocationHelp =
+            "Default folder for screenshots and recordings. Leave as Ask every time to pick a folder cleanly after capturing without losing open tooltips."
+        static let askEveryTime = "Ask every time"
+        static let choose = "Choose\u{2026}"
+        static let chooseFolder = "Choose Folder\u{2026}"
+        static let choosePrompt = "Choose"
+        static let choosePanelTitle = "Choose Capture Folder"
+        static let resetFolder = "Reset"
+        static let copyClipboard = "Copy screenshots to clipboard"
+        static let copyClipboardNote = "Paste directly into chat or docs after taking a screenshot."
+        static let copyClipboardHelp =
+            "Copies the captured PNG to the clipboard immediately alongside saving. Video recordings offer a Copy File button on their card."
+        static let quality = "Recording quality"
+        static let qualityNote = "Hardware H.264 (.mp4) for universal playback."
+        static let qualityHelp =
+            "30 fps keeps files small; 60 fps captures smooth scrolling and video using Apple Silicon hardware encoding."
+        static let fpsOptions = ["30 fps", "60 fps"]
+        static let includePointer = "Include pointer in screenshots"
+        static let includePointerNote = "Off keeps screenshots clean by default."
+        static let includePointerHelp =
+            "Draws the pointer onto screenshots taken inside a window. Turn off to keep screenshots cursor-free."
+        static let savePopoverTitle = "Where should captures save?"
+        static let savePopoverNote = "Captured intact. Pick once for future captures."
+        static let rememberFolder = "Save here automatically next time"
+        static let waitingFolder = "Waiting for folder choice"
+        static let saved = "Saved"
+        static let savedAndCopied = "Saved and copied"
+        static let copied = "Copied to clipboard"
+        static let copy = "Copy"
+        static let copyFile = "Copy File"
+        static let copyOnly = "Copy Only"
+        static let reveal = "Reveal"
+        static let discard = "Discard"
+        static let done = "Done"
+        static let pause = "Pause"
+        static let resume = "Resume"
+        static let stop = "Stop"
+        static let stopRecording = "Stop Recording"
+        static let screenshotWindow = "Screenshot window"
+        static let recordWindow = "Record window video"
+        static let stopRecordingTip = "Stop recording"
+        static let stopRecordingLabel = "Stop window recording"
+        static let recordingBarLabel = "Window recording controls"
+        static func stripRecordingTip(_ time: String) -> String {
+            "Recording \(time) \u{00B7} Click to stop"
+        }
+        static func stripRecordingPausedTip(_ time: String) -> String {
+            "Recording paused \(time) \u{00B7} Click to stop"
+        }
+        static let dragHint = "Drag to share into another app or Finder"
+        static let noWindow = "Select or hover a window first."
+        static let hiddenBlocked = "Show this window before capturing it."
+        static let captureFailed = "Could not capture this window right now."
+        static let writeFailed = "Could not save capture to that folder."
+        static let emptyRecording = "No frames were recorded."
+        static let recordingFailed = "Recording could not be finalized."
+        static let lowDiskSpace = "Not enough free disk space to start recording."
+        static let lowDiskStopped = "Recording stopped early because disk space is low."
+        static let voiceScreenshotReady = "Screenshot captured. Choose a save folder."
+        static let voiceScreenshotSaved = "Screenshot saved."
+        static let voiceRecordingStarted = "Recording started."
+        static let voiceRecordingReady = "Recording finished. Choose a save folder."
+        static let voiceRecordingSaved = "Recording saved."
+        static func savedFolderDefault(_ name: String) -> String { "Saved to \(name) (default)" }
+        static func savedFolderOnce(_ name: String) -> String { "Saved to \(name)" }
     }
 }
 

@@ -16,7 +16,7 @@ private let letters: [String: Int] = [
     "o": kVK_ANSI_O, "p": kVK_ANSI_P, "r": kVK_ANSI_R, "s": kVK_ANSI_S, "t": kVK_ANSI_T, "u": kVK_ANSI_U,
     "v": kVK_ANSI_V, "w": kVK_ANSI_W, "x": kVK_ANSI_X, "y": kVK_ANSI_Y, "z": kVK_ANSI_Z, "[": kVK_ANSI_LeftBracket,
     "]": kVK_ANSI_RightBracket, "/": kVK_ANSI_Slash,
-    "`": kVK_ANSI_Grave, "\r": kVK_Return,
+    "`": kVK_ANSI_Grave, "\r": kVK_Return, "4": kVK_ANSI_4, "5": kVK_ANSI_5,
 ]
 
 func renderKeys() {
@@ -27,6 +27,12 @@ func renderKeys() {
         let both = controlKey | optionKey | (command ? cmdKey : 0)
         let all = AppDelegate.hotKeyTable(both)
         for k in Copy.keys {
+            if case .hotShift = k.mods, k.key.count == 1 {
+                ok(
+                    "\(Copy.cap(k, command: command)) \(k.title) is taken",
+                    letters[k.key].map { c in all.contains { $0.0 == c && $0.1 == (both | shiftKey) } } ?? false)
+                continue
+            }
             guard case .hot = k.mods, k.key.count == 1 else { continue }
             ok(
                 "\(Copy.cap(k, command: command)) \(k.title) is taken",
@@ -1052,8 +1058,13 @@ func renderSwitches() {
         s.set("disabledBrowsers", " org.mozilla.firefox , com.brave.Browser,org.mozilla.firefox ")
             && s.string("disabledBrowsers") == "com.brave.Browser,org.mozilla.firefox"
             && s.set("disabledBrowsers", "") && s.string("disabledBrowsers") == "")
+    ok(
+        "captureFolder: accepts absolute path, refuses relative path, clears cleanly",
+        s.set("captureFolder", "/tmp") && s.string("captureFolder") == "/tmp"
+            && !s.set("captureFolder", "relative/path") && s.string("captureFolder") == "/tmp"
+            && s.set("captureFolder", "") && s.string("captureFolder") == "")
     let all = Set(Settings.defaults.keys)
-    let named = Set(values.keys).union(["gradient", "newWindowProfile", "disabledBrowsers"]).union(
+    let named = Set(values.keys).union(["gradient", "newWindowProfile", "disabledBrowsers", "captureFolder"]).union(
         Settings.defaults.filter { $0.value is Bool }.keys)
     ok("every setting is in this test: \(all.subtracting(named).sorted())", all.subtracting(named).isEmpty)
 
@@ -2097,9 +2108,9 @@ func renderSwitches() {
             testSlide = false
             ok("nothing is covered or slowed while the canvas slides in", t.wanted.fps == 120)
             // The screen's HDR level stays as it is when the canvas comes in; at plain white nothing is held.
-            v.steadyLight(now: 1, lowPower: false)
+            v.steadyLight(now: 1, lowPower: false, onBattery: false)
             ok("a plain screen gets no HDR speck", v.light == nil && v.lastSteadyLight == false)
-            v.steadyLight(now: 1.2, lowPower: false)
+            v.steadyLight(now: 1.2, lowPower: false, onBattery: false)
             if #available(macOS 26.0, *), Presenter.device != nil {
                 let firstLight = v.light
                 ok(
@@ -2108,13 +2119,13 @@ func renderSwitches() {
                         && v.light?.layer.contentsHeadroom == 1.2 && v.light?.layer.isOpaque == true
                         && v.light?.layer.frame == CGRect(x: 0, y: 0, width: 1, height: 1)
                         && v.light?.presented == false)
-                v.steadyLight(now: 1.2, lowPower: false)
+                v.steadyLight(now: 1.2, lowPower: false, onBattery: false)
                 ok(
                     "duplicate steadyLight calls are idempotent",
                     v.light === firstLight && v.lastSteadyLight == true && v.light?.layer.isHidden == false)
                 // Moving onto a different display while our layer stayed presented refuses to self-latch 1.2 EDR.
                 firstLight?.markPresentedForTest(screenID: 999_999, activeSince: CACurrentMediaTime() - 2.0)
-                v.steadyLight(now: 1.2, lowPower: false)
+                v.steadyLight(now: 1.2, lowPower: false, onBattery: false)
                 ok(
                     "SteadyLight refuses to self-latch EDR when moving onto a different display holding 1.2",
                     v.lastSteadyLight == false && v.light?.layer.isHidden == true)
@@ -2122,7 +2133,7 @@ func renderSwitches() {
                 // and hides only when out of sight.
                 let prevTestAway = testAway
                 testAway = false
-                v.steadyLight(now: 1.2, lowPower: false)
+                v.steadyLight(now: 1.2, lowPower: false, onBattery: false)
                 v.bg.isHidden = true
                 v.directTile = t
                 fingersAt = -99
@@ -2140,8 +2151,10 @@ func renderSwitches() {
                 ok(
                     "SteadyLight stays steady across Focus Direct scroll without XDR flash and hides out of sight",
                     steadyInDirect && hiddenOutOfSight && restoredInSight)
-                v.steadyLight(now: 1.2, lowPower: true)
+                v.steadyLight(now: 1.2, lowPower: true, onBattery: false)
                 ok("not in Low Power Mode", v.light?.layer.isHidden == true && v.lastSteadyLight == false)
+                v.steadyLight(now: 1.2, lowPower: false, onBattery: true)
+                ok("not on battery power", v.light?.layer.isHidden == true && v.lastSteadyLight == false)
             }
             // The grey box: macOS drew the cover of the window into the picture that you still saw.
             let page = IOSurface(properties: [
@@ -4807,8 +4820,10 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
         let savedWarp = lastWarp
         let savedWarpTo = lastWarpTo
         warpHook = { warped.append($0) }
+        cursorHook = { nil }
         defer {
             warpHook = nil
+            cursorHook = nil
             seenAt = savedSeen
             lastWarp = savedWarp
             lastWarpTo = savedWarpTo
@@ -4890,8 +4905,10 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
         let savedWarp = lastWarp
         let savedWarpTo = lastWarpTo
         warpHook = { warped.append($0) }
+        cursorHook = { nil }
         defer {
             warpHook = nil
+            cursorHook = nil
             seenAt = savedSeen
             lastWarp = savedWarp
             lastWarpTo = savedWarpTo
@@ -5004,8 +5021,10 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
         let savedWarp = lastWarp
         let savedWarpTo = lastWarpTo
         warpHook = { warped.append($0) }
+        cursorHook = { nil }
         defer {
             warpHook = nil
+            cursorHook = nil
             seenAt = savedSeen
             lastWarp = savedWarp
             lastWarpTo = savedWarpTo
@@ -5105,8 +5124,10 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
         let savedWarp = lastWarp
         let savedWarpTo = lastWarpTo
         warpHook = { warped.append($0) }
+        cursorHook = { nil }
         defer {
             warpHook = nil
+            cursorHook = nil
             seenAt = savedSeen
             lastWarp = savedWarp
             lastWarpTo = savedWarpTo
@@ -5209,8 +5230,10 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
         let savedCorner = UserDefaults.standard.object(forKey: "miniCorner")
         let savedWide = UserDefaults.standard.object(forKey: "miniWide")
         warpHook = { warped.append($0) }
+        cursorHook = { nil }
         defer {
             warpHook = nil
+            cursorHook = nil
             seenAt = savedSeen
             lastWarp = savedWarp
             lastWarpTo = savedWarpTo
@@ -5416,8 +5439,10 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
         let savedCorner = UserDefaults.standard.object(forKey: "miniCorner")
         let savedWide = UserDefaults.standard.object(forKey: "miniWide")
         warpHook = { warped.append($0) }
+        cursorHook = { nil }
         defer {
             warpHook = nil
+            cursorHook = nil
             seenAt = savedSeen
             lastWarp = savedWarp
             lastWarpTo = savedWarpTo

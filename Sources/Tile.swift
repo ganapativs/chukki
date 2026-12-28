@@ -307,6 +307,18 @@ final class Tile: NSObject, SCStreamOutput {
     let layer = CALayer()
     var mark: PickMark?  // set while it is selected (Picks.swift)
     var stream: SCStream?
+    // under Tile.lock: optional zero-overhead recording tap (nil when idle -> 0% CPU / 0 MB RAM).
+    private var recordingSink: ((_ pb: CVPixelBuffer, _ pts: CMTime, _ size: CGSize) -> Void)?
+    var isRecording: Bool {
+        Tile.lock.lock()
+        defer { Tile.lock.unlock() }
+        return recordingSink != nil
+    }
+    func setRecordingSink(_ sink: ((_ pb: CVPixelBuffer, _ pts: CMTime, _ size: CGSize) -> Void)?) {
+        Tile.lock.lock()
+        recordingSink = sink
+        Tile.lock.unlock()
+    }
     // under Tile.lock: the stream lost its window, or could not start: no new one until the window is on a
     // screen
     var lost = false
@@ -741,10 +753,14 @@ final class Tile: NSObject, SCStreamOutput {
         closer = CALayer(), shadow = CALayer()
     let mono = CALayer(), monoText = CATextLayer()  // The profile's letter after the key cap
     // Consolidated header layers: one priority `stateMark` (audio > Always-Live > saver) on the left, and
-    // 4 right-side hover actions (`hideMark`, `focusMark`, `moreMark`, `closer`) inside one collapsible box.
+    // right-side hover actions (`hideMark`, `focusMark`, `moreMark`, `closer`, plus focus-mode `shotMark`/`recMark`)
+    // inside one collapsible box. `recBadge` sits directly on `strip` so live recording status stays visible unhovered.
     let actionsBox = CALayer(), focusMark = CALayer(), moreMark = CALayer(), hideMark = CALayer(),
+        shotMark = CALayer(), recMark = CALayer(),
+        recBadge = CALayer(), recDot = CALayer(), recBadgeText = CATextLayer(),
         stateMark = CALayer(),
         browserMark = CALayer()
+    var shotConfirmGen: UInt64 = 0, shotConfirmed = false
     // the strip text's own width in screen points (name): the label is never wider, so a short title is not
     // drawn again at each zoom
     var titleW = CGFloat.greatestFiniteMagnitude
@@ -1809,6 +1825,7 @@ final class Tile: NSObject, SCStreamOutput {
         let cropTarget = miniCropTarget
         let staleCropTarget = staleMiniCropTarget
         let resetGen = captureResetGen
+        let recSink = recordingSink
         if old != nil {
             retiring = nil
             retiringEdges = nil
@@ -2033,6 +2050,9 @@ final class Tile: NSObject, SCStreamOutput {
         if mine, !gapChecked, Tile.gap(surface, sides) {
             handleGapDetected()
             return
+        }
+        if let recSink, mine {
+            recSink(pb, CMSampleBufferGetPresentationTimeStamp(sb), CGSize(width: bw, height: bh))
         }
         if hooks, old != nil, mine { log("picture: window \(id), first of the new stream") }
         // Off-main reflow probe while resizing so CanvasView.show() never calls IOSurfaceLock on main.

@@ -34,11 +34,17 @@ final class Perf {
     // the queue's
     private var file: FileHandle?, day = "", size: UInt64 = 0, waiting = Data(), flushDue = false, triedAt = -99.0
     private var screensWere = "", system = SystemLoad(), sampler: DispatchSourceTimer?, watchdog: DispatchSourceTimer?,
-        askedAt = 0.0, samplerAway = false
+        askedAt = 0.0, samplerAway = false, samplerBattery = false
     // the main thread's
     private var running = false, away = false, screensDue = false, probeRetryPending = false, probe: GlassProbe?,
         observers: [(NotificationCenter, NSObjectProtocol)] = []
     var swipeFingerCount: Int32 = 0
+    static func samplerInterval(away: Bool, onBattery: Bool) -> Double {
+        away ? 12 : (onBattery ? 6 : 2)
+    }
+    static func watchdogInterval(onBattery: Bool) -> Double {
+        onBattery ? 0.5 : 0.2
+    }
     /// True when GlassProbe may wake for a Space swipe; skips 4-finger Mission Control swipes to avoid adding
     /// cross-process Metal fences during Mission Control Space drags.
     static func shouldWakeGlassProbe(changed: Bool, fingerCount: Int32) -> Bool {
@@ -104,16 +110,34 @@ final class Perf {
             ),
         ]
         let startAway = away
+        let startBattery = onBattery()
         queue.async { [self] in
             samplerAway = startAway
+            samplerBattery = startBattery
+            let sStep = Self.samplerInterval(away: startAway, onBattery: startBattery)
+            let wStep = Self.watchdogInterval(onBattery: startBattery)
             let s = DispatchSource.makeTimerSource(queue: queue)
             if startAway {
-                s.schedule(deadline: .now() + 12, repeating: 12, leeway: .seconds(1))
+                s.schedule(deadline: .now() + sStep, repeating: sStep, leeway: .seconds(1))
             } else {
-                s.schedule(deadline: .now() + 0.2, repeating: 2, leeway: .milliseconds(100))
+                s.schedule(
+                    deadline: .now() + 0.2, repeating: sStep,
+                    leeway: .milliseconds(startBattery ? 500 : 100))
             }
             s.setEventHandler { [weak self] in
                 guard let self else { return }
+                let pluggedBattery = onBattery()
+                if !self.samplerAway && pluggedBattery != self.samplerBattery {
+                    self.samplerBattery = pluggedBattery
+                    let nextS = Self.samplerInterval(away: false, onBattery: pluggedBattery)
+                    let nextW = Self.watchdogInterval(onBattery: pluggedBattery)
+                    self.sampler?.schedule(
+                        deadline: .now() + nextS, repeating: nextS,
+                        leeway: .milliseconds(pluggedBattery ? 500 : 100))
+                    self.watchdog?.schedule(
+                        deadline: .now() + nextW, repeating: nextW,
+                        leeway: .milliseconds(pluggedBattery ? 50 : 25))
+                }
                 self.write("sys", self.system.sample(light: self.samplerAway), at: Date().timeIntervalSince1970)
             }
             s.activate()
@@ -122,8 +146,9 @@ final class Perf {
             if startAway {
                 w.schedule(deadline: .distantFuture)
             } else {
-                // 200 ms cadence catches >50 ms main-thread stalls with 4x fewer idle wakeups than 50 ms.
-                w.schedule(deadline: .now() + 1, repeating: 0.2, leeway: .milliseconds(25))
+                w.schedule(
+                    deadline: .now() + 1, repeating: wStep,
+                    leeway: .milliseconds(startBattery ? 50 : 25))
             }
             w.setEventHandler { [weak self] in self?.askMain() }
             w.activate()
@@ -154,15 +179,23 @@ final class Perf {
         } else {
             installKeyMonitor()
         }
+        let nowBattery = onBattery()
         queue.async { [self] in
             samplerAway = isAway
+            samplerBattery = nowBattery
+            let sStep = Self.samplerInterval(away: isAway, onBattery: nowBattery)
+            let wStep = Self.watchdogInterval(onBattery: nowBattery)
             if isAway {
                 watchdog?.schedule(deadline: .distantFuture)
                 askedAt = 0
-                sampler?.schedule(deadline: .now() + 12, repeating: 12, leeway: .seconds(1))
+                sampler?.schedule(deadline: .now() + sStep, repeating: sStep, leeway: .seconds(1))
             } else {
-                watchdog?.schedule(deadline: .now() + 0.5, repeating: 0.2, leeway: .milliseconds(25))
-                sampler?.schedule(deadline: .now() + 0.5, repeating: 2, leeway: .milliseconds(100))
+                watchdog?.schedule(
+                    deadline: .now() + 0.5, repeating: wStep,
+                    leeway: .milliseconds(nowBattery ? 50 : 25))
+                sampler?.schedule(
+                    deadline: .now() + 0.5, repeating: sStep,
+                    leeway: .milliseconds(nowBattery ? 500 : 100))
             }
         }
     }

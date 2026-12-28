@@ -6,6 +6,35 @@ extension CanvasView {
     /// Tracks last rejected IOSurface (id, seed) during `t.sizing != nil` so unchanged frames skip `IOSurfaceLock`.
     private static var lastProbedSurface: [CGWindowID: (id: IOSurfaceID, seed: UInt32)] = [:]
 
+    struct StripCaptureVisibility: Equatable {
+        let shot: Bool
+        let rec: Bool
+        let badge: Bool
+    }
+    /// Decides when the tile header strip shows inline screenshot/record shortcuts and the live recording badge.
+    /// Keeps Overview strips uncluttered unless a tile is actively recording.
+    static func stripCaptureVisibility(
+        focusedMode: Bool,
+        recordingThisTile: Bool,
+        concealed: Bool,
+        waking: Bool,
+        placeholder: Bool,
+        stripWidth: CGFloat,
+        half: Bool
+    ) -> StripCaptureVisibility {
+        guard !concealed, !waking, !placeholder else {
+            return StripCaptureVisibility(shot: false, rec: false, badge: false)
+        }
+        if recordingThisTile {
+            return StripCaptureVisibility(
+                shot: focusedMode && stripWidth >= (half ? 290 : 340),
+                rec: false,
+                badge: stripWidth >= 110)
+        }
+        let show = focusedMode && stripWidth >= (half ? 250 : 290)
+        return StripCaptureVisibility(shot: show, rec: show, badge: false)
+    }
+
     /// The strip above a tile (TileChrome.swift): a constant 28 points on the screen at any zoom, one layer
     /// group moved and scaled whole. `moving` is true on every frame the view moves. Redrawing the text at each
     /// change of the name's width cost ticks of 15 to 23 ms, so mid-motion the clip (the label's superlayer)
@@ -83,8 +112,23 @@ extension CanvasView {
         let showMore = W >= 180
         let showFocus = W >= 220 && !half
         let showHide = W >= (half ? 220 : 260)
-        let actionsW: CGFloat =
+        let capVis = Self.stripCaptureVisibility(
+            focusedMode: hidesFocusChrome(t),
+            recordingThisTile: activeVideoRecorder?.tileID == t.id,
+            concealed: isConcealed(t),
+            waking: isWaking(t),
+            placeholder: t.id == 0,
+            stripWidth: W,
+            half: half)
+        let baseActionsW: CGFloat =
             (showClose ? 30 : 8) + (showMore ? 22 : 0) + (showFocus ? 22 : 0) + (showHide ? 22 : 0)
+        let badgeW: CGFloat = 56
+        let capGap: CGFloat = (capVis.badge || capVis.rec || capVis.shot) ? 4 : 0
+        let capW: CGFloat =
+            capGap
+            + (capVis.badge ? badgeW : (capVis.rec ? 22 : 0))
+            + (capVis.shot ? 22 : 0)
+        let actionsW = baseActionsW + capW
         let hasStackBadge =
             t.badge != nil && fan == nil && !half && page?.id != t.id
             && (pile(t).map { $0.first === t && $0.count > 1 } ?? false)
@@ -125,11 +169,31 @@ extension CanvasView {
             rx -= 22
             t.focusMark.position.x = rx
         }
-        if showHide { t.hideMark.position.x = rx - 22 }
+        if showHide {
+            rx -= 22
+            t.hideMark.position.x = rx
+        }
+        if capVis.badge || capVis.rec || capVis.shot {
+            var cx = W - baseActionsW - 4
+            if capVis.badge {
+                cx -= badgeW
+                t.recBadge.position.x = cx
+            } else if capVis.rec {
+                cx -= 18
+                t.recMark.position.x = cx
+            }
+            if capVis.shot {
+                cx -= (capVis.badge || capVis.rec ? 4 : 0) + 18
+                t.shotMark.position.x = cx
+            }
+        }
         t.closer.blend(hidden: !showClose)
         t.moreMark.blend(hidden: !showMore)
         t.focusMark.blend(hidden: !showFocus)
         t.hideMark.blend(hidden: !showHide)
+        t.shotMark.blend(hidden: !capVis.shot)
+        t.recMark.blend(hidden: !capVis.rec)
+        t.recBadge.blend(hidden: !capVis.badge)
         if !moving, isWaking(t) { fitWakeLine(t) }
         // Dock the stack count capsule cleanly right after the visible title text (clamped clear of actions).
         if showBadge, let badge = t.badge {

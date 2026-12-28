@@ -187,7 +187,7 @@ extension CanvasView {
         t.mono.cornerRadius = 8
         t.mono.isHidden = true
         t.mono.addSublayer(t.monoText)
-        for m in [t.hideMark, t.focusMark, t.moreMark, t.stateMark] {
+        for m in [t.hideMark, t.focusMark, t.moreMark, t.shotMark, t.recMark, t.stateMark] {
             m.anchorPoint = .zero
             m.bounds = CGRect(x: 0, y: 0, width: 18, height: 16)
             m.position.y = 8
@@ -196,6 +196,25 @@ extension CanvasView {
         }
         t.stateMark.bounds.size.width = 16
         t.stateMark.isHidden = true
+        t.shotMark.isHidden = true
+        t.recMark.isHidden = true
+        t.recBadge.anchorPoint = .zero
+        t.recBadge.bounds = CGRect(x: 0, y: 0, width: 56, height: 18)
+        t.recBadge.position.y = 7
+        t.recBadge.cornerRadius = 9
+        t.recBadge.cornerCurve = .continuous
+        t.recBadge.borderWidth = 1
+        t.recBadge.isHidden = true
+        t.recDot.frame = CGRect(x: 7, y: 6, width: 6, height: 6)
+        t.recDot.cornerRadius = 3
+        t.recBadgeText.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        t.recBadgeText.fontSize = 10.5
+        t.recBadgeText.alignmentMode = .left
+        t.recBadgeText.contentsScale = scale
+        t.recBadgeText.frame = CGRect(x: 17, y: 2, width: 35, height: 14)
+        t.recBadgeText.string = "00:00"
+        t.recBadge.addSublayer(t.recDot)
+        t.recBadge.addSublayer(t.recBadgeText)
         t.browserMark.anchorPoint = .zero
         t.browserMark.bounds = CGRect(x: 0, y: 0, width: 16, height: 16)
         t.browserMark.position.y = 8
@@ -205,8 +224,11 @@ extension CanvasView {
         t.browserMark.isHidden = true
         t.focusMark.contents = headMarks["focus"]
         t.moreMark.contents = headMarks["more"]
+        t.shotMark.contents = headMarks["shot"]
+        t.recMark.contents = headMarks["rec"]
         paintHideMark(t)
-        for m in [t.hideMark, t.focusMark, t.moreMark] { m.opacity = 0 }
+        paintCaptureBadge(t)
+        for m in [t.hideMark, t.focusMark, t.moreMark, t.shotMark, t.recMark] { m.opacity = 0 }
         t.monoText.font = Tokens.font(Tokens.monoLetter)
         t.monoText.fontSize = Tokens.monoLetter.size
         t.monoText.alignmentMode = .center
@@ -223,12 +245,15 @@ extension CanvasView {
         t.actionsBox.isHidden = true
         for l in [
             t.keyCap, t.keyText, t.browserMark, t.mono, t.monoText, t.dot, clip, t.label, t.stateMark,
-            t.hideMark, t.focusMark, t.moreMark, t.closer,
+            t.recBadge, t.recDot, t.recBadgeText,
+            t.shotMark, t.recMark, t.hideMark, t.focusMark, t.moreMark, t.closer,
         ] {
             l.actions = still
-            if l === t.hideMark || l === t.focusMark || l === t.moreMark || l === t.closer {
+            if l === t.shotMark || l === t.recMark || l === t.hideMark || l === t.focusMark || l === t.moreMark
+                || l === t.closer
+            {
                 t.actionsBox.addSublayer(l)
-            } else if l !== t.keyText, l !== t.monoText, l !== t.label {
+            } else if l !== t.keyText, l !== t.monoText, l !== t.label, l !== t.recDot, l !== t.recBadgeText {
                 t.strip.addSublayer(l)
             }
         }
@@ -244,6 +269,28 @@ extension CanvasView {
     func paintHideMark(_ t: Tile) {
         t.hideMark.contents = headMarks[isConcealed(t) ? "reveal" : "conceal"]
         if inSplit(t) { paintSeamEyes() }
+    }
+    /// Styles the persistent live-recording capsule on `t.strip` with >= 4.5:1 text contrast on dark and light themes.
+    func paintCaptureBadge(_ t: Tile, hovered: Bool = false) {
+        let light = Settings.shared.theme.light
+        let dangerInk = Tokens.danger(light: light)
+        let dangerFill = Tokens.dangerFill(light: light)
+        let baseFill = dangerFill.withAlphaComponent(hovered ? (light ? 0.20 : 0.28) : (light ? 0.12 : 0.18))
+        let borderAlpha: CGFloat = highContrast ? 0.90 : (hovered ? 0.72 : 0.45)
+        t.recBadge.backgroundColor = baseFill.cgColor
+        t.recBadge.borderColor = dangerInk.withAlphaComponent(borderAlpha).cgColor
+        t.recDot.backgroundColor = dangerFill.cgColor
+        t.recBadgeText.foregroundColor = dangerInk.cgColor
+    }
+    func pressRecBadge(_ t: Tile?, _ down: Bool) {
+        guard let t else { return }
+        let k: CGFloat = down && !calm ? 0.97 : 1
+        guard t.recBadge.affineTransform().a != k else { return }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(Tokens.press)
+        CATransaction.setAnimationTimingFunction(easeOut)
+        t.recBadge.setAffineTransform(CGAffineTransform(scaleX: k, y: k))
+        CATransaction.commit()
     }
     /// Priority state-mark icon key: audio/recording > Watch for Changes > Always-Live pin > power-saver leaf.
     func stateMarkKey(_ t: Tile) -> String? {
@@ -635,6 +682,14 @@ extension CanvasView {
             case "focus": return Copy.Strip.focusMark
             case "conceal": return Copy.Strip.hideTip(isConcealed(t))
             case "more": return Copy.Tip.tileMore
+            case "shot": return Copy.tip(Copy.Capture.screenshotWindow, "screenshot")
+            case "rec": return Copy.tip(Copy.Capture.recordWindow, "recordVideo")
+            case "recBadge":
+                let time = CaptureStorage.formattedDuration(activeVideoRecorder?.elapsedSeconds ?? 0)
+                let body =
+                    activeVideoRecorder?.isPaused == true
+                    ? Copy.Capture.stripRecordingPausedTip(time) : Copy.Capture.stripRecordingTip(time)
+                return Copy.tip(body, "recordVideo")
             case "state":
                 let pinned = isPinnedLive(t)
                 if t.media == .recording { return Copy.Strip.recording }
@@ -715,7 +770,9 @@ extension CanvasView {
                     u.actionsBox.isHidden = true
                 }
             }
-            for m in [u.closer, u.moreMark, u.focusMark, u.hideMark] { m.opacity = showActions ? 1 : 0 }
+            for m in [u.closer, u.moreMark, u.focusMark, u.hideMark, u.shotMark, u.recMark] {
+                m.opacity = showActions ? 1 : 0
+            }
             CATransaction.commit()
         }
     }
@@ -775,8 +832,16 @@ extension CanvasView {
             case "more": m = t.moreMark
             case "focus": m = t.focusMark
             case "conceal": m = t.hideMark
+            case "shot": m = t.shotMark
+            case "rec": m = t.recMark
             default: break
             }
+        }
+        let nextBadge = part == "recBadge" && t?.recBadge.isHidden == false ? t : nil
+        if nextBadge !== recBadgeHoveredTile {
+            if let old = recBadgeHoveredTile { paintCaptureBadge(old, hovered: false) }
+            recBadgeHoveredTile = nextBadge
+            if let nextBadge { paintCaptureBadge(nextBadge, hovered: true) }
         }
         if m?.isHidden == true { m = nil }
         CATransaction.begin()
@@ -909,6 +974,11 @@ extension CanvasView {
                 m.addItem(bi)
             }
             if !isConcealed(t) {
+                item(Copy.key("screenshot").title, "screenshot", #selector(screenshotMenuItem(_:)), keyId: "screenshot")
+                let recHere = activeVideoRecorder?.tileID == t.id
+                item(
+                    recHere ? Copy.Capture.stopRecording : Copy.key("recordVideo").title,
+                    "recordVideo", #selector(recordMenuItem(_:)), keyId: "recordVideo")
                 let cutItem = m.addItem(
                     withTitle: "Pin Live Cutout\u{2026}", action: #selector(pinCutoutItem(_:)), keyEquivalent: "")
                 cutItem.image = NSImage(systemSymbolName: "crop", accessibilityDescription: nil)

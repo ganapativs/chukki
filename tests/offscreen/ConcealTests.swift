@@ -446,6 +446,7 @@ func renderConceal() {
         ok("at 60 events a second each is spread over two frames", abs(step(10 + 1.0 / 60) - 2) < 0.01)
         ok("at 120 over one", abs(step(10 + 1.0 / 60 + 1.0 / 120) - 1) < 0.01)
 
+        SystemPressure.resetForTesting()
         ok("late frames are no reason to take pictures away", !SystemPressure.isActive(thermal: .nominal))
         SystemPressure.noteMemoryPressure()
         ok("too little memory is", SystemPressure.isActive(thermal: .nominal))

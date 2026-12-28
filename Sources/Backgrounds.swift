@@ -1925,9 +1925,17 @@ extension CanvasView {
                 key = desk + glass
             } else {
                 let vTag = variant == 0 ? "" : " v\(variant)"
-                let keySize = finish == .sharp ? size : Backgrounds.glassHalfSize(size)
+                let rawKeySize = finish == .sharp ? size : Backgrounds.glassHalfSize(size)
+                // Quantize procedural backdrops to 8 pt buckets so 1-2 pt window/full-screen settle jitters reuse
+                // the cached bitmap instead of re-rendering a 2048 px studio backdrop.
+                let kw =
+                    th.name == "Halftone"
+                    ? Int(rawKeySize.width) : max(8, Int((rawKeySize.width / 8).rounded()) * 8)
+                let kh =
+                    th.name == "Halftone"
+                    ? Int(rawKeySize.height) : max(8, Int((rawKeySize.height / 8).rounded()) * 8)
                 key =
-                    "\(th.name) \(tint)\(vTag) \(Int(keySize.width))x\(Int(keySize.height))"
+                    "\(th.name) \(tint)\(vTag) \(kw)x\(kh)"
                     + (th.name == "Halftone"
                         ? " \(cell) @\(Int(backing))x \(at.x),\(at.y)" : " @\(Int(backing))x\(glass)")
             }
@@ -2407,6 +2415,11 @@ extension CanvasView {
             "more": mark(th.ink(Tokens.inkSecondary), "ellipsis", Copy.Tip.tileMore),
             "conceal": mark(th.ink(Tokens.inkSecondary), "eye.slash", Copy.Strip.conceal),
             "reveal": mark(th.ink(Tokens.inkSecondary), "eye", Copy.Strip.reveal),
+            "shot": mark(th.ink(Tokens.inkSecondary), "camera", Copy.Capture.screenshotWindow),
+            "shotDone": mark(
+                Tokens.semanticText(named: "Green", light: th.light), "checkmark", Copy.Capture.saved),
+            "rec": mark(th.ink(Tokens.inkSecondary), "record.circle", Copy.Capture.recordWindow),
+            "recStop": mark(Tokens.dangerFill(light: th.light), "stop.circle.fill", Copy.Capture.stopRecordingTip),
             "pin": mark(Tokens.accent, "bolt.fill", Copy.Strip.pinTip),
             "watch": mark(Tokens.tileColour(named: "Blue") ?? Tokens.accent, "eye.circle.fill", "Watching for changes"),
             "saver": mark(th.ink(Tokens.inkSecondary), "leaf.fill", Copy.Strip.saver),
@@ -2436,6 +2449,9 @@ extension CanvasView {
             t.closer.contents = closeMark
             t.focusMark.contents = headMarks["focus"]
             t.moreMark.contents = headMarks["more"]
+            t.shotMark.contents = headMarks[t.shotConfirmed ? "shotDone" : "shot"]
+            t.recMark.contents = headMarks[activeVideoRecorder?.tileID == t.id ? "recStop" : "rec"]
+            paintCaptureBadge(t)
             paintHideMark(t)
             t.frost?.paint()
             updateStateMark(t)
@@ -2866,6 +2882,7 @@ extension CanvasView {
             }
         }
         layoutToastAndCoach()
+        layoutCaptureOverlays()
         layoutModal()
     }
 

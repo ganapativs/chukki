@@ -1329,9 +1329,11 @@ extension CanvasView {
                 if !self.outOfSight {
                     self.pip.map { if $0.lod.res > 0, $0.lod.fps > 0 { $0.setLOD($0.lod, fresh: true) } }
                 }
-                log(
-                    "stage: new streams for \(targets.count) window(s) after a display change\(self.outOfSight ? " (out-of-sight anchor)" : "")"
-                )
+                if !targets.isEmpty || (!self.outOfSight && self.pip != nil) {
+                    log(
+                        "stage: new streams for \(targets.count) window(s) after a display change\(self.outOfSight ? " (out-of-sight anchor)" : "")"
+                    )
+                }
             }
         }
     }
@@ -3367,6 +3369,7 @@ extension CanvasView {
         }  // the focus it brought goes with it
         if lidPageWas?.id == t.id { lidPageWas = nil }
         systemSheetOver.remove(t.id)
+        if let rec = activeVideoRecorder, rec.tileID == t.id { stopWindowRecording() }
         t.stop()
         if let w = lids.removeValue(forKey: t.id) {
             t.setLidded(false)

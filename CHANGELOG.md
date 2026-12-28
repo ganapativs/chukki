@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.12.0
+
+### Added
+
+- Instant tooltip-proof window screenshots (`Control-Option-Shift-4`, or `Control-Option-Command-Shift-4` with VoiceOver): captures the active or hovered window directly without changing focus or dismissing open tooltips, hover states, or menus
+- Zero-extra-stream window video recording (`Control-Option-Shift-5`): records hardware H.264 `.mp4` directly from the window's existing live feed with a floating recording pill (timer, Pause/Resume, Stop), Pause/Resume timestamp continuity, low-disk-space protection, and automatic finalization on close, quit, sleep, or lid shut
+- Floating capture card and save location flow: saves immediately to your configured default folder (with optional clipboard copy and draggable preview thumbnail), or shows a non-blocking save popover (`Desktop`, `Downloads`, `Pictures / Chukki`, or `Choose Folder...`) with an option to remember your choice when unset
+- New `Screenshots and recordings` section in `Settings > General` (and searchable via `Command-F`) for default save location, clipboard copy, `30 fps` / `60 fps` recording quality, and optional pointer overlay on screenshots
+- Focus Bar camera and record buttons with live elapsed time, plus inline Focus-mode tile strip shortcuts (camera confirmation checkmark and a persistent clickable recording timer badge) and right-click / `Window` menu items
+
+### Better
+
+- Keep lid state stable while CoreAudio reports silence so offscreen windows stop flapping between covered and uncovered on Space switches and clicks
+- Run off-space deep-sleep cache clearing once per away period instead of repeating on every Space or app switch
+- Reuse procedural studio backdrop bitmaps across 1 to 2 pt window settle changes (8 pt size buckets) to avoid duplicate startup renders
+- Skip Stage Manager launch activation retries behind `loginwindow` or a closed lid, and quiet no-op 0-window display-change logs
+- Keep 15 to 35 fps idle animations and video off the 120 Hz display link when no input or frame backlog is present, cutting redundant frame repeats
+- Pause the `1.20x` XDR headroom hold (`SteadyLight`) while on battery power so WindowServer stays on the lighter SDR path, and restore it automatically when plugged in
+- Reject gentle 9 degree screen tilts at 85 degrees or wider so the lid-angle sensor stops tearing down and rebuilding the virtual display while the laptop is open
+- Throttle Debug Mode system sampling and stall watchdog timers 3x on battery power (6 s / 500 ms on battery vs 2 s / 200 ms plugged in)
+
+### Fixed
+
+- Cancel native browser header drags inside floating Document PiP popovers (such as Google Meet) and pin the PiP window back to its stage spot so dragging inside the popover never pulls the picture off center
+
 ## 1.11.0
 
 ### Added
