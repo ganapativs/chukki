@@ -2475,7 +2475,10 @@ private func lidTuck(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Void) {
     rest()
     ok("and the browser stays hidden until it is there", v.tucked == [its])
     v.untuckLater(0.02)
-    rest()
+    let untuckDeadline = Date().addingTimeInterval(1.0)
+    while !v.tucked.isEmpty, Date() < untuckDeadline {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
     ok("but not for ever, if it does not come", v.tucked.isEmpty)
     a.staged = true
     // the lid is shut: no hidden display comes, with another screen on the browsers show there

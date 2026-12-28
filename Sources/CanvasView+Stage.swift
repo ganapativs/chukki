@@ -865,6 +865,34 @@ extension CanvasView {
         Tile.areas = Dictionary(uniqueKeysWithValues: zip(stageIDs, stageBounds.each))
         invalidateRealScreenCache()
     }
+    static func shouldRecoverStagePlaces(
+        hasStages: Bool, placesEmpty: Bool, stageLayoutNeeded: Bool,
+        lidAway: Bool, systemAsleep: Bool, sessionInactive: Bool,
+        locked: Bool, waitingScreens: Bool, waitingMove: Bool, quitting: Bool
+    ) -> Bool {
+        !quitting && hasStages && (placesEmpty || stageLayoutNeeded)
+            && !lidAway && !systemAsleep && !sessionInactive && !locked
+            && !waitingScreens && !waitingMove
+    }
+
+    func ensureStagePlaces() {
+        guard
+            Self.shouldRecoverStagePlaces(
+                hasStages: !stages.isEmpty,
+                placesEmpty: places.isEmpty,
+                stageLayoutNeeded: stageLayoutNeeded,
+                lidAway: lidAway,
+                systemAsleep: systemAsleep,
+                sessionInactive: sessionInactive,
+                locked: isLockedOrSaver || screenLocked(),
+                waitingScreens: stageScreensWaiting,
+                waitingMove: stageMoveWaiting,
+                quitting: Tile.quitting)
+        else { return }
+        log("stage: resuming deferred stage layout after unlock/wake")
+        layoutStage(move: true)
+    }
+
     func layoutStage(move: Bool = false, settled: Bool = false, fromScreenChange: Bool = false) {
         let id = CGMainDisplayID()
         let ids = stageIDs
@@ -947,6 +975,7 @@ extension CanvasView {
                     || !DisplayGate.isQuiet(at: now) || now - Tile.lastSpaceChangeAt < 0.5
                     || now - fingersAt < 1.5
                 if blocked {
+                    stageLayoutNeeded = true
                     whereStages()
                     if !stageMoveDeferred {
                         stageMoveDeferred = true
@@ -956,7 +985,10 @@ extension CanvasView {
                             let t = CACurrentMediaTime()
                             guard !Tile.quitting, !self.stages.isEmpty, !self.systemAsleep, !self.sessionInactive,
                                 !lidClosed(), !self.lidAway, !self.isLockedOrSaver, !screenLocked()
-                            else { return }
+                            else {
+                                self.stageLayoutNeeded = true
+                                return
+                            }
                             let extra = max(0, 0.5 - (t - Tile.lastSpaceChangeAt), 1.5 - (t - fingersAt))
                             if extra > 0.01 {
                                 DispatchQueue.main.asyncAfter(deadline: .now() + extra + 0.05) { [weak self] in
@@ -993,7 +1025,10 @@ extension CanvasView {
             }
         }
         let s = CanvasView.tileSize
-        guard screens.count == ids.count else { return }
+        guard screens.count == ids.count else {
+            if places.isEmpty { stageLayoutNeeded = true }
+            return
+        }
         // A plain layer-backed solid window lies over each stage's desktop under normal windows so moves, resizes,
         // and clear corners show the placeholder colour with zero Retina CPU backing store in WindowServer.
         let floorColor = Tokens.placeholder(light: Settings.shared.theme.light)
@@ -1017,13 +1052,18 @@ extension CanvasView {
                 height: s.height)
         }
         if let p = page, let t = tiles[p.id] { t.region = place(t) }
-        guard new != places else { return }
+        guard new != places else {
+            if !places.isEmpty { stageLayoutNeeded = false }
+            return
+        }
         if let t = inside, page?.id != t.id { releaseInsidePreservingSeenAt(why: "off the stage") }
         let was = Dictionary(uniqueKeysWithValues: tiles.values.map { ($0.id, place($0)?.origin) })
-        if places.isEmpty {  // the first places of this run: your windows now, not at the next 2 s look
+        let wasEmpty = places.isEmpty
+        if wasEmpty {  // the first places of this run: your windows now, not at the next 2 s look
             DispatchQueue.main.async { [weak self] in self?.refresh() }
         }
         places = new
+        stageLayoutNeeded = false
         lid([])  // drop lids placed against old stage coordinates; the next rest pass re-places them safely
         // Windows that got slots before the places were known can share one: each window
         // that shares one moves to a free one.
@@ -1046,6 +1086,9 @@ extension CanvasView {
             t.staged = false
             stageIt(t)
         }  // a window whose place did not change stays put
+        if wasEmpty && Tile.stages.count != ids.count {
+            restreamStage(force: true)
+        }
         for t in tiles.values where t.staged && page?.id != t.id {
             t.region = focus !== t && !inSplit(t) && sharesPlace(t) ? nil : place(t)
         }  // alone at its place now: its picture is that part of the display again
@@ -1364,7 +1407,10 @@ extension CanvasView {
         t.stageAt = t0
         // no hidden display (the lid): layoutStage asks for every window as soon as there is one. A wait of its own for
         // each window got lost once, and the tile said "still opening" for the rest of the run
-        guard let r = place(t) else { return }
+        guard let r = place(t) else {
+            ensureStagePlaces()
+            return
+        }
         // Chrome hung or the Mac slept through the looks. No path re-stages an unstaged tile, so this one
         // tries again (row 9 of review code-3)
         guard tries < 50 else {
@@ -1751,7 +1797,15 @@ extension CanvasView {
         guard tiles[t.id] === t else { return }
         // a staged tile has its ax (reached() runs after t.ax is set), so no AX look-up here on the
         // main thread
-        guard t.staged, let ax = t.ax, let app = t.app else { return }
+        if !t.staged {
+            if place(t) == nil {
+                ensureStagePlaces()
+            } else if t.window != nil, t.paused != .minimized, CACurrentMediaTime() - t.stageAt > 1 {
+                stageIt(t)
+            }
+            return
+        }
+        guard let ax = t.ax, let app = t.app else { return }
         // If focusing an unpinned tile that shares a stage slot with an Always-Live pinned tile, move this tile
         // to an unpinned slot so focusing it never pauses the pinned window.
         if !isPinnedLive(t), !inSplit(t), !places.isEmpty,
@@ -1763,7 +1817,10 @@ extension CanvasView {
                 if let dest = place(t) { move(ax, to: dest) {} }
             }
         }
-        guard let r = place(t) else { return }
+        guard let r = place(t) else {
+            ensureStagePlaces()
+            return
+        }
         // a shared place has no region
         if let old = focus, old !== t { old.region = sharesPlace(old) && !inSplit(old) ? nil : place(old) }
         if peeking == t.id { peekEnd(t, ax) }  // Saver.swift
