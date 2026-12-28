@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.12.0
+
+### Added
+
+- Instant tooltip-proof window screenshots (`Control-Option-Shift-4`, or `Control-Option-Command-Shift-4` with VoiceOver): captures the active or hovered window directly without changing focus or dismissing open tooltips, hover states, or menus
+- Zero-extra-stream window video recording (`Control-Option-Shift-5`): records hardware H.264 `.mp4` directly from the window's existing live feed with a floating recording pill (timer, Pause/Resume, Stop), Pause/Resume timestamp continuity, low-disk-space protection, and automatic finalization on close, quit, sleep, or lid shut
+- Floating capture card and save location flow: saves immediately to your configured default folder (with optional clipboard copy and draggable preview thumbnail), or shows a non-blocking save popover (`Desktop`, `Downloads`, `Pictures / Chukki`, or `Choose Folder...`) with an option to remember your choice when unset
+- New `Screenshots and recordings` section in `Settings > General` (and searchable via `Command-F`) for default save location, clipboard copy, `30 fps` / `60 fps` recording quality, and optional pointer overlay on screenshots
+- Focus Bar camera button and right-click / `Window` menu items for taking screenshots and starting or stopping recordings
+
 ## 1.11.0
 
 ### Added
