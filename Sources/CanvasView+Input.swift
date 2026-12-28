@@ -217,6 +217,7 @@ extension CanvasView {
     }
     override func scrollWheel(with e: NSEvent) {
         Tile.noteDirectInput(scroll: true)
+        snapFocusReadingRateOnInput()
         clearSwipeFreeze()
         if e.phase == .ended || e.phase == .cancelled {
             held = false
@@ -872,6 +873,7 @@ extension CanvasView {
 
     override func keyDown(with e: NSEvent) {
         Tile.noteDirectInput(scroll: false)
+        snapFocusReadingRateOnInput()
         clearSwipeFreeze()
         if newWindowPopover != nil {
             if Int(e.keyCode) == kVK_Escape { closeNewWindowPopover(animated: true) }
@@ -1098,13 +1100,14 @@ extension CanvasView {
         return m
     }
     /// The profile names of every enabled browser that runs, for the launcher and the menu.
+    /// Runs browser discovery and AX profile reads off the main thread so `refresh()` never stalls on LaunchServices.
     func askAllBrowserProfiles() {
         let now = CACurrentMediaTime()
         guard now - browserProfilesAt > 20 else { return }
         browserProfilesAt = now
-        let running = BrowserRegistry.shared.installedBrowsers().filter { $0.isRunning && $0.pid != nil }
-        guard !running.isEmpty else { return }
         mediaQueue.async {
+            let running = BrowserRegistry.shared.installedBrowsers().filter { $0.isRunning && $0.pid != nil }
+            guard !running.isEmpty else { return }
             var found: [String: [String]] = [:]
             for b in running {
                 guard let pid = b.pid else { continue }
@@ -1112,6 +1115,7 @@ extension CanvasView {
                 let names = adapter.profiles(pid: pid).map(\.name).filter { !$0.isEmpty }
                 if !names.isEmpty { found[b.bundleID] = names }
             }
+            guard !found.isEmpty else { return }
             DispatchQueue.main.async {
                 self.browserProfiles.merge(found) { _, new in new }
                 self.newWindowPopover?.updateProfiles(self.browserProfiles)

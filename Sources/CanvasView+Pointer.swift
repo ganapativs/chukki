@@ -16,7 +16,7 @@ func liveCursorLocation() -> CGPoint? {
     #endif
     return CGEvent(source: nil)?.location
 }
-func warp(_ p: CGPoint) {
+func warp(_ p: CGPoint, from preRead: CGPoint? = nil) {
     hand?.aim(nil)  // the next frame, or goIn, says where it is then
     lastWarpTo = p
     #if HOOKS
@@ -27,7 +27,7 @@ func warp(_ p: CGPoint) {
             return
         }
     #endif
-    lastWarpFrom = CGEvent(source: nil)?.location
+    lastWarpFrom = preRead ?? CGEvent(source: nil)?.location
     let t0 = CACurrentMediaTime()
     CGWarpMouseCursorPosition(p)
     slow("warp: the jump", t0)
@@ -301,7 +301,7 @@ extension CanvasView {
         let to = cur.flatMap { onCanvas(t, $0) }
         endInside(why: why, to: to)
         if let to {
-            warp(to)
+            warp(to, from: cur)
             seenAt = to
         }
     }
@@ -572,6 +572,11 @@ extension CanvasView {
         }
         let t0 = CACurrentMediaTime()
         defer { slow("way in", t0) }
+        Tile.noteDirectInput(scroll: false, at: t0)
+        let focusChangedHere = focus !== t
+        let preWarpFrom: CGPoint? = (seenAt != .zero && !stageBounds.contains(seenAt)) ? seenAt : nil
+        // Coalesce quitHeld + fadeBars once across hold and focus transitions inside goIn.
+        inGoIn = true
         // before focusOn: its pass gives this tile its full rate, at once at rest, at 95% of a flight
         // (tick)
         hold = holdStep(hold, .enter(t))
@@ -580,14 +585,18 @@ extension CanvasView {
         let deferLOD =
             Self.shouldDeferLODOnGoIn(hasActiveStream: t.hasActiveStream, paused: t.paused, lod: t.lod)
             || Self.shouldDeferSuspendedLODOnGoIn(paused: t.paused)
-        focusOn(t, deferLOD: deferLOD)
+        focusOn(t, deferLOD: deferLOD, knownYours: true)
+        let focusCompleted = !inGoIn
+        inGoIn = false
+        if !focusChangedHere || !focusCompleted { quitHeld() }
+        if !focusCompleted { fadeBars() }
         let liveRect = place(t) ?? r
         let target = spot(t, u, v, in: liveRect)
         wake()
         arrow.position = drawn(target, t, liveRect)
         cursor.isHidden = false  // before the jump: no frame without a pointer
         resetTransparentCursorToArrow()
-        warp(target)
+        warp(target, from: preWarpFrom)
         if deferLOD, t.lod.fps == 0, !Tile.held, !t.rests {
             t.setLOD(LOD(res: 1.0, fps: effectiveMaxHz), priority: true)
         }
@@ -774,7 +783,7 @@ extension CanvasView {
         if why == "edge", inPage(to, of: f, shown(t)), let q = onCanvas(t, p, seen: false) { to = q }
         if why == "edge" { to = outward(to, of: f) }
         endInside(why: why, to: to, yours: true)
-        warp(to)
+        warp(to, from: p)
         seenAt = to
     }
 
@@ -1318,23 +1327,45 @@ extension CanvasView {
                 pipDragDown = (p, pf)
                 pipDragCheckAt = 0
             } else if type == .leftMouseDragged, let down = pipDragDown, let t = pip,
-                hypot(p.x - down.at.x, p.y - down.at.y) >= 3, t0 - pipDragCheckAt >= 0.03
+                hypot(p.x - down.at.x, p.y - down.at.y) >= 3, t0 - pipDragCheckAt >= 0.03, !pipDragChecking
             {
                 pipDragCheckAt = t0
-                if let live = pipWindowFrame(t.id),
-                    Self.shouldCancelPipWindowDrag(
-                        pressAt: down.at, currentAt: p, startFrame: down.frame, liveFrame: live)
-                {
-                    pipDragDown = nil
-                    cancelPipWindowDrag(tile: t, startFrame: down.frame, at: p)
+                pipDragChecking = true
+                let tid = t.id
+                let pressAt = down.at
+                let startFrame = down.frame
+                let curP = p
+                DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                    let live = pipWindowFrame(tid)
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        self.pipDragChecking = false
+                        guard let live, self.pip === t, let activeDown = self.pipDragDown,
+                            activeDown.at == pressAt, activeDown.frame == startFrame,
+                            Self.shouldCancelPipWindowDrag(
+                                pressAt: pressAt, currentAt: curP, startFrame: startFrame, liveFrame: live)
+                        else { return }
+                        self.pipDragDown = nil
+                        self.cancelPipWindowDrag(tile: t, startFrame: startFrame, at: curP)
+                    }
                 }
             } else if type == .leftMouseUp, let down = pipDragDown {
                 pipDragDown = nil
-                if let t = pip, let live = pipWindowFrame(t.id),
-                    Self.shouldCancelPipWindowDrag(
-                        pressAt: down.at, currentAt: p, startFrame: down.frame, liveFrame: live)
-                {
-                    pinPipToStageFrame(down.frame, tile: t)
+                if let t = pip {
+                    let tid = t.id
+                    let pressAt = down.at
+                    let startFrame = down.frame
+                    let curP = p
+                    DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                        let live = pipWindowFrame(tid)
+                        DispatchQueue.main.async {
+                            guard let self, let live, self.pip === t,
+                                Self.shouldCancelPipWindowDrag(
+                                    pressAt: pressAt, currentAt: curP, startFrame: startFrame, liveFrame: live)
+                            else { return }
+                            self.pinPipToStageFrame(startFrame, tile: t)
+                        }
+                    }
                 }
             }
             let vf = m.pipPictureFrame(in: self)

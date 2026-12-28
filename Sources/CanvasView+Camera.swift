@@ -290,6 +290,7 @@ extension CanvasView {
                 if p != self.handWas {
                     self.handWatchStill = 0
                     Tile.noteDirectInput(scroll: false)
+                    self.snapFocusReadingRateOnInput()
                     self.followHand(stagePoint: p)
                     if self.inside != nil { self.refreshCursorShape() }
                 } else {
@@ -1206,6 +1207,7 @@ extension CanvasView {
                 handStill = 0
                 handAt = at
                 Tile.noteDirectInput(scroll: false)
+                snapFocusReadingRateOnInput()
             } else {
                 handStill += 1
             }
@@ -1223,6 +1225,7 @@ extension CanvasView {
                 handStill = 0
                 handAt = at
                 Tile.noteDirectInput(scroll: false)
+                snapFocusReadingRateOnInput()
             } else {
                 handStill += 1
             }

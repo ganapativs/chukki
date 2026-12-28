@@ -5107,6 +5107,51 @@
                         liveLayer: 0, frame: CGRect(x: 1200, y: 800, width: 320, height: 120),
                         subrole: kAXStandardWindowSubrole as String, title: "") == .excludePopup,
                 "pipsHomeAction computes fresh stage spots and promoted layer-3 PiPs bypass excludedPopups")
+
+            // Pillar D: adaptive battery reading cadence (120 -> 60 fps after 2.5 s static on battery, 1.0x Retina),
+            // 8-frame active scroll/video Metal warmup, and 150 ms read-pause hold preserving typing safety.
+            assert(
+                CanvasView.adaptiveReadingFPS(
+                    maxHz: 120, onBattery: true, staticFor: 2.5, hasLiveVideo: false, isRecording: false,
+                    isPageFull: false) == 60
+                    && CanvasView.adaptiveReadingFPS(
+                        maxHz: 120, onBattery: true, staticFor: 2.49, hasLiveVideo: false, isRecording: false,
+                        isPageFull: false) == 120
+                    && CanvasView.adaptiveReadingFPS(
+                        maxHz: 120, onBattery: false, staticFor: 10.0, hasLiveVideo: false, isRecording: false,
+                        isPageFull: false) == 120
+                    && CanvasView.adaptiveReadingFPS(
+                        maxHz: 120, onBattery: true, staticFor: 10.0, hasLiveVideo: true, isRecording: false,
+                        isPageFull: false) == 120
+                    && CanvasView.adaptiveReadingFPS(
+                        maxHz: 120, onBattery: true, staticFor: 10.0, hasLiveVideo: false, isRecording: true,
+                        isPageFull: false) == 120
+                    && CanvasView.adaptiveReadingFPS(
+                        maxHz: 120, onBattery: true, staticFor: 10.0, hasLiveVideo: false, isRecording: false,
+                        isPageFull: true) == 120
+                    && CanvasView.adaptiveReadingFPS(
+                        maxHz: 60, onBattery: true, staticFor: 5.0, hasLiveVideo: false, isRecording: false,
+                        isPageFull: false) == 60,
+                "CanvasView.adaptiveReadingFPS caps static battery reading to 60 fps after 2.5 s while keeping plugged-in, video, recording, and PageFull at maxHz"
+            )
+            assert(
+                !CanvasView.runs(7, activeMotion: true) && CanvasView.runs(8, activeMotion: true)
+                    && !CanvasView.runs(26, activeMotion: false) && CanvasView.runs(30, activeMotion: false)
+                    && CanvasView.directStep(run: 5, dt: 0.120, scrolling: true, holdPause: true) == 5
+                    && CanvasView.directStep(run: 5, dt: 0.150, scrolling: true, holdPause: true) == 5
+                    && CanvasView.directStep(run: 5, dt: 0.151, scrolling: true, holdPause: true) == 0
+                    && CanvasView.directStep(run: 0, dt: 0.100, scrolling: true, holdPause: true) == 0
+                    && CanvasView.directStep(run: 5, dt: 0.025, scrolling: true, holdPause: true) == 6,
+                "CanvasView.runs enters Metal in 8 frames during active scroll/video, holds warmup across <= 150 ms read pauses, and keeps 30-frame typing safety"
+            )
+            Tile.resetDirectInputForTest()
+            let tInput = CACurrentMediaTime()
+            Tile.noteDirectInput(scroll: false, at: tInput)
+            assert(
+                abs(Tile.secondsSinceDirectInput(now: tInput + 2.75) - 2.75) < 1e-6
+                    && Tile.secondsSinceDirectInput(now: tInput - 0.1) == 0,
+                "Tile.secondsSinceDirectInput reports non-negative elapsed time since direct input")
+            Tile.resetDirectInputForTest()
         }
     }
 #endif

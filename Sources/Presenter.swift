@@ -563,9 +563,12 @@ extension CanvasView {
         }
         // Keep non-interactive 24/30/60 fps video on zero-copy CALayer.contents (dt < 15 ms), while admitting
         // Chrome scrolling across occasional 16-33 ms paint/momentum frames (dt < 35 ms) into triple-buffered Metal.
+        let scrolling = Tile.recentScroll(within: 0.5, now: now)
+        let liveVideo = t.videoAt > 0 && (t.media == .audio || moving(t))
+        let activeMotion = scrolling || liveVideo
         directRun = Self.directStep(
-            run: directRun, dt: now - directAt, scrolling: Tile.recentScroll(within: 0.5, now: now))
-        let moves = Self.runs(directRun)
+            run: directRun, dt: now - directAt, scrolling: scrolling, holdPause: activeMotion)
+        let moves = Self.runs(directRun, activeMotion: activeMotion)
         directAt = now
         directN += 1
         // Keep exact 1:1 capture pixels for focused tiles so Presenter never double-resamples Retina text, while
@@ -631,15 +634,25 @@ extension CanvasView {
         }
         return isLive
     }
+    /// Brief reading pause hold (150 ms) between scroll bursts so short pauses do not reset warmup or churn Metal.
+    static let directReadPauseHold: Double = 0.150
+
     /// Consecutive inter-frame gap rule for entering triple-buffered Metal: non-interactive video requires
     /// gaps < 15 ms (> 66 fps) so 24/30/60 fps video stays on zero-copy CALayer scanout, while active Chrome
-    /// scrolling allows gaps < 35 ms so 120 Hz scroll enters Metal cleanly across paint/momentum frames.
-    static func directStep(run: Int, dt: Double, scrolling: Bool = false) -> Int {
+    /// scrolling allows gaps < 35 ms. When `holdPause` is true (active scroll/video), brief read pauses up to
+    /// 150 ms preserve `run` without incrementing so consecutive scroll bursts enter Metal without restarting.
+    static func directStep(run: Int, dt: Double, scrolling: Bool = false, holdPause: Bool = false) -> Int {
+        guard dt >= 0 else { return 0 }
         let maxGap = scrolling ? 0.035 : 0.015
-        return dt >= 0 && dt < maxGap ? run + 1 : 0
+        if dt < maxGap { return run + 1 }
+        if holdPause, run > 0, dt <= directReadPauseHold { return run }
+        return 0
     }
-    /// Pictures that followed each other closely: enough for a scroll, a film or an animation, not for a key.
-    static func runs(_ n: Int) -> Bool { n >= 30 }
+    /// Pictures that followed each other closely: 8 frames during active scroll or live video for fast Metal
+    /// entry (~66 ms at 120 Hz), 30 frames otherwise so typing fade-ins (up to 26 frames) stay on CALayer.
+    static func runs(_ n: Int, activeMotion: Bool = false) -> Bool {
+        n >= (activeMotion ? 8 : 30)
+    }
     /// A key in the last second. macOS 27 says so half a second late, so nothing may need it for the first letter.
     static var typing: Bool { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) < 1 }
     /// Under 20 pictures a second nothing moves: fast typing is less, a film is 24. By the time that really went by: the
@@ -698,8 +711,10 @@ extension CanvasView {
         let now = CACurrentMediaTime()
         // too short to tell: it began just now, in the middle of a scroll
         if now - directFrom >= 0.5 {
+            let typingNow = page?.id != t.id && Self.typing
+            let inReadPauseHold = !typingNow && now - directAt <= Self.directReadPauseHold
             directStill =
-                Self.rests(pictures: directN, in: now - directFrom, typing: page?.id != t.id && Self.typing)
+                !inReadPauseHold && Self.rests(pictures: directN, in: now - directFrom, typing: typingNow)
                 ? directStill + 1 : 0
             directN = 0
             directFrom = now

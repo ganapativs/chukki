@@ -395,6 +395,14 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // apply(): the zoom the strips were last laid out at, and whether a label still waits for its redraw
     var stripScale: CGFloat = 0
     var exiting = false  // endInside is clearing inside (its row is written)
+    var inGoIn = false  // goIn coalesces quitHeld + fadeBars once across hold and focus updates
+    var lastBatteryOn: Bool?  // cached onBattery() from rest LOD pass (zero IOKit IPC per input event)
+    var batteryReadingDue = 0.0
+    var batteryReadingScheduled = false
+    var pipDragChecking = false
+    #if HOOKS
+        var testOnBatteryOverride: Bool?
+    #endif
     // The window that is still yours while the pointer is on the canvas (hold.away): set by every way out you
     // did not ask for (goOut, another app), cleared by a click outside it, the overview or a jump. A move or a
     // scroll over it goes back in (backIn). hold.spot: a moment out you did not ask for (leaveForAWhile).
@@ -437,15 +445,17 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             // every way out goes through endInside
             if inside == nil, let o = old, !exiting { log("out: window \(o.id) why=unknown") }
             if (inside == nil) != (old == nil) {
-                NSAnimationContext.runAnimationGroup {
-                    $0.duration = Tokens.hoverOut
-                    $0.timingFunction = easeOut
-                    coach?.animator().alphaValue = inside == nil ? 1 : 0
+                if let coach {
+                    NSAnimationContext.runAnimationGroup {
+                        $0.duration = Tokens.hoverOut
+                        $0.timingFunction = easeOut
+                        coach.animator().alphaValue = inside == nil ? 1 : 0
+                    }
                 }
                 lookTimer?.invalidate()
                 lookTimer = (inside != nil || !outOfSight) ? startLooks() : nil
                 setCanvasTouchActive(!outOfSight || inside != nil)
-                quitHeld()
+                if !inGoIn { quitHeld() }
             }
             // The tile with the keyboard captures every picture only while the pointer is in it
             // (updateLOD): a pass at rest. `wake`: only tick hides the drawn pointer, and a sleeping
@@ -464,7 +474,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 barsNear = inside != nil && (old == nil || barsNear) && nearBars(viewPoint(seenAt))
                 settled = false
                 wake()
-                fadeBars()
+                if !inGoIn { fadeBars() }
                 if inside != nil, barsUp || headUp { linger() }
             }  // on a change only: each move on the canvas sets nil again
             if inside != nil { canvasScroll = false }  // a scroll from here on began in the tile (scrollWheel)
@@ -831,7 +841,11 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         let shown = window?.isVisible == true && window?.isOnActiveSpace == true && !outOfSight
         let pointerOnCanvas: Bool = {
             guard shown, inside == nil, !movedOut.isEmpty, let me = window?.windowNumber else { return false }
-            return NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == me
+            let pt = NSEvent.mouseLocation
+            if let hit = cachedTopWindowIsCanvas(at: pt) { return hit }
+            let n = NSWindow.windowNumber(at: pt, belowWindowWithWindowNumber: 0)
+            topWindowCache = (number: n, point: CGPoint(x: pt.x, y: pt.y), at: CACurrentMediaTime())
+            return n == me
         }()
         holdQuitKey(
             Self.shouldHoldQuitKey(
@@ -904,6 +918,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         hand = Hand(self) { [weak self] in
             guard let self else { return }
             if currentFingers() < swipeFingers { self.clearSwipeFreeze() }
+            Tile.noteDirectInput(scroll: false)
+            self.snapFocusReadingRateOnInput()
             self.wake()
             self.wakeLookTimer()
         }
@@ -1245,6 +1261,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             handler: { [weak self] e in
                 if let s = self, !s.outOfSight {
                     Tile.noteDirectInput(scroll: false)
+                    s.snapFocusReadingRateOnInput()
                     if s.inside != nil { hand?.wakeFromInput() }
                     if e.type == .leftMouseDown || e.type == .rightMouseDown { s.clearSwipeFreeze() }
                 }
@@ -1277,6 +1294,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             ],
             handler: { [weak self] e in
                 Tile.noteDirectInput(scroll: false)
+                self?.snapFocusReadingRateOnInput()
                 if let s = self, s.inside != nil { hand?.wakeFromInput() }
                 if let s = self, s.swipeFreezeUntil > 0,
                     e.type == .leftMouseDown || e.type == .rightMouseDown || CACurrentMediaTime() - fingersAt > 0.25
@@ -1702,6 +1720,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 Tile.noteDirectInput(scroll: isScroll)
                 self?.clearSwipeFreeze()
                 guard let s = self else { return }
+                s.snapFocusReadingRateOnInput()
                 if !isScroll {
                     if isReturnKeyCode(e.keyCode) { s.lastHand.noteReturn(e.timestamp) }
                     if e.keyCode == 53 { s.lastEscapeAt = e.timestamp }

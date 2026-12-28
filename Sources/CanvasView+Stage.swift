@@ -1791,7 +1791,7 @@ extension CanvasView {
     }
     // The tile gets the keyboard: its window becomes Chrome's front window and Chrome the active app. The
     // canvas stays on screen (measured).
-    func focusOn(_ t: Tile, deferLOD: Bool = false) {
+    func focusOn(_ t: Tile, deferLOD: Bool = false, knownYours: Bool = false) {
         let t0 = CACurrentMediaTime()
         defer { slow("focus", t0) }
         // a tile that refresh removed is still staged: the switcher's rows and late hops can hold one (row
@@ -1835,7 +1835,7 @@ extension CanvasView {
             }
         }  // you went to a window outside the open stack (Stacks.swift)
         focus = t  // the ring and the key cap follow (TileChrome.swift)
-        if !t.isWeb, let bid = t.app?.bundleIdentifier {
+        if !t.isWeb, let bid = app.bundleIdentifier {
             NewWindowPopoverView.rememberBrowser(bundleID: bid, profile: t.incognito ? nil : t.profile)
         }
         choose([])  // you work in a window now
@@ -1851,7 +1851,7 @@ extension CanvasView {
         // landing does not take the front back from it. Asked again after each wait for Chrome: the app
         // that had the front when you asked may lose it, one you went to since may not.
         frontAt = t0
-        frontThen = yours ? NSWorkspace.shared.frontmostApplication?.processIdentifier : nil
+        frontThen = (knownYours || yours) ? NSWorkspace.shared.frontmostApplication?.processIdentifier : nil
         let still = { [weak self] in self?.mayFront(t) == true }
         let give = { [weak self] in
             guard let self else { return }
@@ -1892,6 +1892,7 @@ extension CanvasView {
         // T's window is raised over theirs at this place (keep Split Focus halves' side-by-side regions intact).
         for u in tiles.values where u !== t && !inSplit(u) && samePlace(u, t) { u.region = nil }
         raise(t)  // the tile you work in lies on top of the others
+        inGoIn = false
         fadeBars()
         pausedLooks()  // clear `.shared` on the newly raised tile BEFORE LOD evaluates stream work
         if !deferLOD {
@@ -1995,7 +1996,10 @@ extension CanvasView {
         let stagedAX = Set(tiles.values.filter { $0.staged && $0.ax != nil }.map(\.id))
         let stageNow = stageBounds
         let gen0 = stageGen
-        let yourScreen: CGRect? = realScreenFrame(visible: true)
+        // Use the canvas window's current real screen or cached real rects instead of scanning NSScreen.screens on main.
+        let yourScreen: CGRect? =
+            window?.screen.flatMap { isChukkiStage($0.displayID) ? nil : flipY($0.visibleFrame) }
+            ?? cachedRealScreenRects().first
         let seen = window?.occlusionState.contains(.visible) == true
         let inFullScreen = window?.styleMask.contains(.fullScreen) == true
         let returning = comingBack  // read here: main thread
@@ -2333,22 +2337,22 @@ extension CanvasView {
                         // review: an answer that came after the 10 s watchdog asked again
                         // is old; the new look applies
                         guard let self, !Tile.quitting, n == self.refreshN else { return }
-                        // review: read before closed tiles go, or Chrome's last tile
-                        // closing no longer jumps
-                        let wasFamily = self.familyFront
-                        // One commit: updateLOD and layoutMap committed up to 3 times, each
-                        // a wait while the window server is behind (refresh 89.9 ms at a
-                        // YouTube start, frame F2)
                         let t0 = CACurrentMediaTime()
-                        CATransaction.begin()
-                        defer {
+                        var refreshCommitted = true
+                        let commitRefresh = {
+                            guard !refreshCommitted else { return }
+                            refreshCommitted = true
                             let c0 = CACurrentMediaTime()
                             CATransaction.commit()
                             slow("refresh commit", c0)
+                        }
+                        defer {
+                            commitRefresh()
                             slow("refresh", t0)
                         }
                         self.refreshing = false
-                        // the launcher's names before its first open (it waits 20 s between asks)
+                        // Dispatch profile discovery and AX observer registration outside CATransaction so
+                        // cross-process IPC never holds a WindowServer CA commit lock open.
                         if self.browserProfiles.isEmpty { self.askAllBrowserProfiles() }
                         guard let displays else {
                             let allowed = CGPreflightScreenCaptureAccess()
@@ -2365,6 +2369,16 @@ extension CanvasView {
                             }  // due: the 2 s timer asks again
                             return
                         }
+                        self.unwatch(keep: pids)
+                        for p in pids { self.watchChrome(p, app: appByPID[p]) }
+                        // review: read before closed tiles go, or Chrome's last tile
+                        // closing no longer jumps
+                        let wasFamily = self.familyFront
+                        // One commit: updateLOD and layoutMap committed up to 3 times, each
+                        // a wait while the window server is behind (refresh 89.9 ms at a
+                        // YouTube start, frame F2)
+                        CATransaction.begin()
+                        refreshCommitted = false
                         // A fetch begun before a display change holds
                         // the old SCDisplay; it would undo restreamStage and freeze every
                         // later stream.
@@ -2526,12 +2540,6 @@ extension CanvasView {
                                 self.glide(to: all)
                             }
                         }
-                        // Chrome's notices (close, title, full screen, menus) from the
-                        // first look. A new pid after a Chrome restart gets a new observer;
-                        // the loop below asks for every tile's notices (watchClose).
-                        self.unwatch(keep: pids)
-                        // one observer per process; a web app that quit loses its observer
-                        pids.forEach { self.watchChrome($0) }
                         var titleOrMetaChanged = false
                         // Prioritize any waking tile the user clicked during launch so it stages into slot 0 first.
                         let prioritizedID = self.launchClickTarget?.id
@@ -2570,14 +2578,18 @@ extension CanvasView {
                                     incognito: isPriv, title: titles[w.windowID] ?? w.title ?? ""
                                 )
                             }
-                        let rebootHeirs = self.rebootHeirMap(
-                            candidates: rebootCandidates, excludingLiveIDs: alive)
+                        let rebootHeirs =
+                            rebootCandidates.isEmpty
+                            ? [:] : self.rebootHeirMap(candidates: rebootCandidates, excludingLiveIDs: alive)
                         var deferredColdStage: [(tile: Tile, immediate: Bool, priority: Bool)] = []
                         for w in orderedWins {
                             if let t = self.tiles[w.windowID] {
                                 let oldTitle = t.window?.title
                                 t.window = w
-                                if let p = owner[w.windowID] { t.ownerPid = p }
+                                if let p = owner[w.windowID] {
+                                    t.ownerPid = p
+                                    if let a = appByPID[p] { t.cacheApp(a, pid: p) }
+                                }
                                 var tileMetaChanged = oldTitle != w.title || t.label.string == nil
                                 if let e = known[w.windowID] {
                                     t.ax = e
@@ -2681,7 +2693,8 @@ extension CanvasView {
                                 self.hiddenBefore(
                                     title: w.title ?? "", app: w.owningApplication?.bundleIdentifier, pid: pid,
                                     started: self.hiddenGone.isEmpty
-                                        ? nil : NSRunningApplication(processIdentifier: pid)?.launchDate)
+                                        ? nil
+                                        : (appByPID[pid] ?? NSRunningApplication(processIdentifier: pid))?.launchDate)
                             {
                                 self.concealed.insert(savedKey)
                                 log("conceal: window \(w.windowID) is or may be one you hid before it closed: hidden")
@@ -2810,6 +2823,7 @@ extension CanvasView {
                                         title: titles[w.windowID] ?? w.title, bundleID: newBid))
                             t.ownerPid = pid > 0 ? pid : 0
                             if let a = appByPID[pid] {
+                                t.cacheApp(a, pid: pid)
                                 if pid != cpid { t.appName = a.localizedName }
                                 if let cached = iconByPID[pid] {
                                     t.appIcon = cached.image
@@ -2914,7 +2928,6 @@ extension CanvasView {
                         if let d = NSApp.delegate as? AppDelegate, d.hotKeys.isEmpty, self.familyFront {
                             d.onFront?(frontApp ?? NSWorkspace.shared.frontmostApplication)
                         }
-                        self.rescueStrays(strays)
                         for tid in closedSheetIDs where self.inside?.id != tid {
                             self.systemSheetOver.remove(tid)
                             if let t = self.tiles[tid] {
@@ -2926,6 +2939,8 @@ extension CanvasView {
                             maxID: maxID, alive: alive, was: was, pileChange: &pileChange, prevSeeded: prevSeeded,
                             prevZ: prevZ, prevStaged: prevStaged, prevMini: prevMini, z: z, mini: mini, apps: apps,
                             metaChanged: titleOrMetaChanged)
+                        commitRefresh()
+                        self.rescueStrays(strays)
                     }
                 }
             }
@@ -3048,6 +3063,7 @@ extension CanvasView {
     }
 
     private func rescueStrays(_ strays: [SCWindow]) {
+        guard !strays.isEmpty else { return }
         // Another app's window that opened on the hidden display (macOS opens new windows where the active window
         // is): bring it onto the canvas window's real screen using homeFrame so proportions stay inside visibleFrame.
         let home = realScreenFrame(visible: true)
@@ -3608,7 +3624,7 @@ extension CanvasView {
 
     // Chrome says so the instant it makes a window: the window you asked for goes to the hidden display right
     // then, before the 0.3 s poll, so it does not sit on your screen and jump away.
-    func watchChrome(_ pid: pid_t, fromRetry: Bool = false) {
+    func watchChrome(_ pid: pid_t, fromRetry: Bool = false, app preReadApp: NSRunningApplication? = nil) {
         guard watchers[pid] == nil else { return }
         guard Self.shouldAttemptWatch(attempts: Self.watchRetryAttempts[pid] ?? 0, fromRetry: fromRetry) else {
             return
@@ -3646,7 +3662,7 @@ extension CanvasView {
                     }
                 }, &o) == .success, let o
         else {
-            let app = NSRunningApplication(processIdentifier: pid)
+            let app = preReadApp ?? NSRunningApplication(processIdentifier: pid)
             guard kill(pid, 0) == 0, let app, app.activationPolicy != .prohibited else {
                 watchMissed.remove(pid)
                 watchMissedBackoff.removeValue(forKey: pid)

@@ -305,10 +305,12 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         let host = BrowserRegistry.shared.hostBrowser(of: raw) ?? raw
         guard BrowserRegistry.shared.anyAdapter(for: host) != nil else { return }
         let prev = defaults.string(forKey: lastBrowserKey)
-        defaults.set(host, forKey: lastBrowserKey)
+        if prev != host { defaults.set(host, forKey: lastBrowserKey) }
         if let profile, !profile.isEmpty {
-            defaults.set(profile, forKey: lastBrowserProfileKey)
-        } else if prev != host {
+            if defaults.string(forKey: lastBrowserProfileKey) != profile {
+                defaults.set(profile, forKey: lastBrowserProfileKey)
+            }
+        } else if prev != host, defaults.object(forKey: lastBrowserProfileKey) != nil {
             defaults.removeObject(forKey: lastBrowserProfileKey)
         }
     }

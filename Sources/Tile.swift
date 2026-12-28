@@ -297,9 +297,21 @@ final class Tile: NSObject, SCStreamOutput {
     // a web app's or another browser's name and icon, for the strip and the switcher (nil: a window of Chrome
     // itself)
     var appName: String?, appIcon: NSImage?
-    /// The app that owns the real window: Chrome, another Chromium browser, or a web app's own process (X). For
-    /// activate and the focus checks.
-    var app: NSRunningApplication? { pid.flatMap { NSRunningApplication(processIdentifier: $0) } }
+    /// Cached per-PID running application handle so hot main-thread paths (`goIn`, `focusOn`, `refresh`, `name`)
+    /// avoid repeated synchronous `NSRunningApplication(processIdentifier:)` LaunchServices IPCs.
+    private var cachedApp: (pid: pid_t, app: NSRunningApplication)?
+    var app: NSRunningApplication? {
+        guard let p = pid else { return nil }
+        if let hit = cachedApp, hit.pid == p, !hit.app.isTerminated { return hit.app }
+        guard let fresh = NSRunningApplication(processIdentifier: p) else { return nil }
+        cachedApp = (p, fresh)
+        return fresh
+    }
+    func cacheApp(_ app: NSRunningApplication, pid: pid_t) {
+        cachedApp = (pid, app)
+    }
+    /// Main thread: true while adaptive battery reading cadence holds this focused `inside` tile at 60 fps.
+    var batteryReadingCapped = false
     /// The window's process. ScreenCaptureKit can list a window with no app for one look, so refresh keeps the
     /// last one Accessibility gave (ownerPid).
     var ownerPid: pid_t = 0
@@ -2478,6 +2490,10 @@ final class Tile: NSObject, SCStreamOutput {
     static func recentDirectInput(within seconds: Double, now: Double = CACurrentMediaTime()) -> Bool {
         let last = directInputState.withLock { $0.inputAt }
         return now - last < seconds
+    }
+    static func secondsSinceDirectInput(now: Double = CACurrentMediaTime()) -> Double {
+        let last = directInputState.withLock { $0.inputAt }
+        return max(0, now - last)
     }
     static func recentScroll(within seconds: Double, now: Double = CACurrentMediaTime()) -> Bool {
         let last = directInputState.withLock { $0.scrollAt }

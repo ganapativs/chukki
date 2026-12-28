@@ -167,6 +167,84 @@ func renderPerf() {
         CanvasView.rests(pictures: 30, in: 1, typing: true) && !CanvasView.rests(pictures: 110, in: 1, typing: true))
     ok("a film is one when the timer comes early", !CanvasView.rests(pictures: 19, in: 0.8))
 
+    // Faster direct scanout entry: 8-frame warmup with 150 ms read-pause hold across scroll bursts.
+    var burstRun = 0
+    for _ in 0..<5 { burstRun = CanvasView.directStep(run: burstRun, dt: 0.0083, scrolling: true, holdPause: true) }
+    burstRun = CanvasView.directStep(run: burstRun, dt: 0.120, scrolling: true, holdPause: true)
+    for _ in 0..<3 { burstRun = CanvasView.directStep(run: burstRun, dt: 0.0083, scrolling: true, holdPause: true) }
+    let resetAfterLongPause = CanvasView.directStep(run: burstRun, dt: 0.200, scrolling: true, holdPause: true)
+    ok(
+        "directStep holds warmup across 120 ms read pause and activates Metal at 8 scroll frames",
+        burstRun == 8 && CanvasView.runs(burstRun, activeMotion: true) && resetAfterLongPause == 0)
+
+    // Adaptive battery reading cadence: 120 -> 60 fps after 2.5 s static on battery, 1.0x Retina kept,
+    // instant frame-0 snap-back on input, and fast goIn transition without synchronous stalls.
+    let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+    let stagePlace = CGRect(x: 2000, y: 0, width: 1440, height: 900)
+    v.places = [stagePlace]
+    v.stageBounds = Area(each: [stagePlace])
+    let ft = v.addTile(
+        id: 77_001, window: nil, size: CGSize(width: 1440, height: 900), zoom: 1,
+        centre: CGPoint(x: 720, y: 450), appearing: false)
+    ft.staged = true
+    ft.slot = 0
+    ft.region = stagePlace
+    v.cam.show(ft.layer.frame, in: v.bounds.size, margin: 1)
+    let savedWarp = warpHook
+    warpHook = { _ in }
+    defer {
+        warpHook = savedWarp
+        Tile.resetDirectInputForTest()
+    }
+    let goInMs = (0..<5).map { _ -> Double in
+        v.hold = holdStep(v.hold, .end)
+        let g0 = CACurrentMediaTime()
+        v.goIn(ft, u: 0.5, v: 0.5, click: false, fly: false)
+        return (CACurrentMediaTime() - g0) * 1000.0
+    }.min()!
+    ok(
+        String(format: "goIn transition stays fast (%.3f ms < 4 ms) with inside set", goInMs),
+        goInMs < 4.0 && v.inside === ft)
+    v.focus = ft
+    v.hold = holdStep(v.hold, .enter(ft))
+    let capHz = v.effectiveMaxHz
+    ft.lod = LOD(res: 1.0, fps: capHz)
+    v.lastMove = CACurrentMediaTime() - 1.0
+    v.testOnBatteryOverride = true
+    let nowT = CACurrentMediaTime()
+    Tile.resetDirectInputForTest()
+    Tile.noteDirectInput(scroll: false, at: nowT)
+    v.inAt = nowT
+    v.updateLOD(force: true)
+    ok(
+        "battery reading stays at full maxHz before 2.5 s static dwell",
+        ft.wanted.fps == capHz && ft.wanted.res == 1.0 && !ft.batteryReadingCapped)
+    Tile.resetDirectInputForTest()
+    Tile.noteDirectInput(scroll: false, at: nowT - 3.0)
+    v.inAt = nowT - 3.0
+    v.updateLOD(force: true)
+    let expectedStaticFps = min(capHz, 60)
+    ok(
+        "battery static reading caps focused inside tile to 60 fps while preserving 1.0x Retina",
+        ft.lod.fps == expectedStaticFps && ft.lod.res == 1.0 && ft.wanted.res == 1.0
+            && ft.batteryReadingCapped == (capHz > 60))
+    Tile.noteDirectInput(scroll: true, at: CACurrentMediaTime())
+    v.snapFocusReadingRateOnInput()
+    ok(
+        "any input snaps battery-capped focused tile back to maxHz on frame 0 at 1.0x Retina",
+        ft.lod.fps == capHz && ft.lod.res == 1.0 && !ft.batteryReadingCapped)
+    v.testOnBatteryOverride = false
+    Tile.resetDirectInputForTest()
+    Tile.noteDirectInput(scroll: false, at: nowT - 5.0)
+    v.inAt = nowT - 5.0
+    v.updateLOD(force: true)
+    ok(
+        "plugged-in static reading stays at full maxHz without capping",
+        ft.lod.fps == capHz && ft.lod.res == 1.0 && !ft.batteryReadingCapped)
+    v.hold = holdStep(v.hold, .end)
+    v.testOnBatteryOverride = nil
+    Tile.resetDirectInputForTest()
+
     // the report: a page that stood still for 30 s and then scrolled had no picture 30 s late
     let told = dir.appendingPathComponent("told", isDirectory: true)
     let teller = Perf(dir: told)
