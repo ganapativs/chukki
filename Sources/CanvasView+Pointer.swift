@@ -357,7 +357,7 @@ extension CanvasView {
     /// Captures the visible screen coordinate of the cursor in `t` before a stage, crop, size, or camera transition.
     func currentScreenPointerForReanchor(_ t: Tile) -> CGPoint? {
         guard inside === t else { return nil }
-        if let p = CGEvent(source: nil)?.location, stageBounds.contains(p),
+        if let p = liveCursorLocation(), stageBounds.contains(p),
             !Self.isWarpInFlight(
                 at: p, lastWarp: lastWarp, lastWarpTo: lastWarpTo, now: CACurrentMediaTime(),
                 lastWarpFrom: lastWarpFrom, stageBounds: stageBounds),
@@ -366,7 +366,7 @@ extension CanvasView {
             return q
         }
         if seenAt != .zero { return seenAt }
-        return CGEvent(source: nil).flatMap { onCanvas(t, $0.location) }
+        return liveCursorLocation().flatMap { onCanvas(t, $0) }
     }
 
     /// Warps the real pointer into `t`'s current stage rect so the visible cursor stays anchored at `keep`,
@@ -1314,6 +1314,29 @@ extension CanvasView {
         if pipInside, let m = mini, m.tile === pip, let pf = pipStageFrame, stageBounds.contains(p),
             window?.isOnActiveSpace == true, NSApp.isActive || familyFront
         {
+            if type == .leftMouseDown {
+                pipDragDown = (p, pf)
+                pipDragCheckAt = 0
+            } else if type == .leftMouseDragged, let down = pipDragDown, let t = pip,
+                hypot(p.x - down.at.x, p.y - down.at.y) >= 3, t0 - pipDragCheckAt >= 0.03
+            {
+                pipDragCheckAt = t0
+                if let live = pipWindowFrame(t.id),
+                    Self.shouldCancelPipWindowDrag(
+                        pressAt: down.at, currentAt: p, startFrame: down.frame, liveFrame: live)
+                {
+                    pipDragDown = nil
+                    cancelPipWindowDrag(tile: t, startFrame: down.frame, at: p)
+                }
+            } else if type == .leftMouseUp, let down = pipDragDown {
+                pipDragDown = nil
+                if let t = pip, let live = pipWindowFrame(t.id),
+                    Self.shouldCancelPipWindowDrag(
+                        pressAt: down.at, currentAt: p, startFrame: down.frame, liveFrame: live)
+                {
+                    pinPipToStageFrame(down.frame, tile: t)
+                }
+            }
             let vf = m.pipPictureFrame(in: self)
             let k = vf.width / max(pf.width, 1)
             let at = hand?.seen(at: p) ?? CGPoint(x: vf.minX + (p.x - pf.minX) * k, y: vf.maxY - (p.y - pf.minY) * k)

@@ -1329,9 +1329,11 @@ extension CanvasView {
                 if !self.outOfSight {
                     self.pip.map { if $0.lod.res > 0, $0.lod.fps > 0 { $0.setLOD($0.lod, fresh: true) } }
                 }
-                log(
-                    "stage: new streams for \(targets.count) window(s) after a display change\(self.outOfSight ? " (out-of-sight anchor)" : "")"
-                )
+                if !targets.isEmpty || (!self.outOfSight && self.pip != nil) {
+                    log(
+                        "stage: new streams for \(targets.count) window(s) after a display change\(self.outOfSight ? " (out-of-sight anchor)" : "")"
+                    )
+                }
             }
         }
     }

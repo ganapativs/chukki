@@ -389,6 +389,15 @@ extension CanvasView {
             p.staged = onStage
             if !pipSourceConfirmed { capturePipSource(for: p, initial: false) }
             let sizeChanged = p.size != f.w.frame.size
+            if !sizeChanged, let parked = pipAt, onStage,
+                hypot(f.w.frame.minX - parked.x, f.w.frame.minY - parked.y) >= 3
+            {
+                let target = CGRect(origin: parked, size: p.size)
+                pipStageFrame = target
+                p.region = target
+                axQueue.async { axSet(f.e, at: parked) }
+                log("pip: pinned drifted window \(p.id) back to stage")
+            }
             if sizeChanged || p.part != p.shown {
                 p.size = f.w.frame.size
                 if sizeChanged, mini?.tile === p { mini?.needsLayout = true }
@@ -702,12 +711,46 @@ extension CanvasView {
             seenAt = CGPoint(x: q.x, y: mainTop() - q.y)
         }
     }
+    /// True when dragging inside a floating PiP window (for example Google Meet Document PiP's own header) moved
+    /// the underlying stage window without resizing it, so Chukki should cancel the native drag and re-pin it.
+    static func shouldCancelPipWindowDrag(
+        pressAt: CGPoint, currentAt: CGPoint, startFrame: CGRect, liveFrame: CGRect
+    ) -> Bool {
+        let sameSize =
+            abs(liveFrame.width - startFrame.width) <= 2 && abs(liveFrame.height - startFrame.height) <= 2
+        guard sameSize else { return false }
+        let moved = hypot(liveFrame.minX - startFrame.minX, liveFrame.minY - startFrame.minY)
+        let handMoved = hypot(currentAt.x - pressAt.x, currentAt.y - pressAt.y)
+        return moved >= 2 && (handMoved >= 2 || moved >= 3)
+    }
+
+    /// Re-pins the floating PiP window back to its parked stage rect without disturbing its size.
+    func pinPipToStageFrame(_ target: CGRect, tile t: Tile) {
+        pipDragDown = nil
+        pipAt = target.origin
+        pipStageFrame = target
+        t.region = target
+        guard let ax = t.ax else { return }
+        axQueue.async { axSet(ax, at: target.origin) }
+    }
+
+    /// Ends a native browser header drag inside the floating PiP popover and snaps the window back to its stage rect.
+    func cancelPipWindowDrag(tile t: Tile, startFrame: CGRect, at p: CGPoint) {
+        let up = CGEvent(
+            mouseEventSource: CGEventSource(stateID: .combinedSessionState), mouseType: .leftMouseUp,
+            mouseCursorPosition: p, mouseButton: .left)
+        if let hand { hand.put(p) { up?.post(tap: .cghidEventTap) } } else { up?.post(tap: .cghidEventTap) }
+        pinPipToStageFrame(startFrame, tile: t)
+        log("pip: cancelled native header drag on window \(t.id), pinned back to stage")
+    }
+
     /// Returns the live cursor cleanly from the hidden-display PiP window back to the canvas without jumping.
     /// Pass `keepBar: true` when exiting onto the resize perimeter or header bridge so PiP chrome stays visible
     /// briefly (armed with `scheduleHoverOut()` so fast exits onto the canvas never strand chrome open).
     func leavePip(to screenPt: CGPoint? = nil, keepBar: Bool = false) {
         guard pipInside else { return }
         pipInside = false
+        pipDragDown = nil
         if keepBar {
             mini?.scheduleHoverOut()
         } else {

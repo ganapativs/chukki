@@ -375,9 +375,10 @@ final class SteadyLight {
     /// ceiling (<= 1.01 on SDR monitors); selfHolding: true when our own `SteadyLight.layer` is already presented and
     /// visible on screen, in which case `now <= level + 0.02` is self-reported and must not self-latch EDR.
     static func holds(
-        now: CGFloat, lowPower: Bool, maxPotential: CGFloat = 2.0, selfHolding: Bool = false
+        now: CGFloat, lowPower: Bool, maxPotential: CGFloat = 2.0, selfHolding: Bool = false,
+        onBattery: Bool = false
     ) -> Bool {
-        guard !lowPower && maxPotential > 1.01 else { return false }
+        guard !lowPower && !onBattery && maxPotential > 1.01 else { return false }
         if selfHolding { return now > level + 0.02 }
         return now > 1.01
     }
@@ -450,7 +451,10 @@ extension CanvasView {
     }
 
     /// The canvas comes into sight. `now`: the screen's level.
-    func steadyLight(now: CGFloat, lowPower: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled) {
+    func steadyLight(
+        now: CGFloat, lowPower: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled,
+        onBattery unplugged: Bool = onBattery()
+    ) {
         if slidingIn, !lids.isEmpty {
             unlidVisibleForSlide()
             settled = false
@@ -464,8 +468,10 @@ extension CanvasView {
         let selfHolding =
             light != nil && light?.presented == true && light?.layer.isHidden == false
             && curScreenID != light?.screenID
+        lastSteadyLightBattery = unplugged
         let on = SteadyLight.holds(
-            now: now, lowPower: lowPower, maxPotential: maxPotential, selfHolding: selfHolding)
+            now: now, lowPower: lowPower, maxPotential: maxPotential, selfHolding: selfHolding,
+            onBattery: unplugged)
         let wantHidden = !on
         if lastSteadyLight == on, !on || (light != nil && light?.wanted == on && light?.layer.isHidden == wantHidden) {
             return

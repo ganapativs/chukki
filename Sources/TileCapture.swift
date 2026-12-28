@@ -738,6 +738,7 @@ final class CaptureCardOverlay: NSView {
 final class CaptureRecordingPill: NSView {
     var onTogglePause: (() -> Void)?
     var onStop: (() -> Void)?
+    var onTick: ((TimeInterval) -> Void)?
 
     private let dotLayer = CALayer()
     private let timeLabel = NSTextField(labelWithString: "00:00")
@@ -805,7 +806,9 @@ final class CaptureRecordingPill: NSView {
 
         tickTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self else { return }
-            self.timeLabel.stringValue = CaptureStorage.formattedDuration(self.elapsedProvider())
+            let elapsed = self.elapsedProvider()
+            self.timeLabel.stringValue = CaptureStorage.formattedDuration(elapsed)
+            self.onTick?(elapsed)
         }
     }
 
@@ -888,8 +891,9 @@ extension CanvasView {
             return CGPoint(x: u, y: v)
         }()
 
-        // Instant same-frame feedback: hairline perimeter glint + haptic + optional sound.
+        // Instant same-frame feedback: hairline perimeter glint + strip checkmark status + haptic + optional sound.
         flashCaptureGlint(on: t)
+        flashStripScreenshotStatus(on: t)
         haptic(.pass)
         SoundFX.play(.snap)
 
@@ -1077,6 +1081,7 @@ extension CanvasView {
         settled = false
         updateLOD(force: true)
         showRecordingPill(for: rec)
+        syncCaptureChrome(for: t.id, rebuildFocusBar: true)
         haptic(.change)
         SoundFX.play(.press)
         announceCapture(Copy.Capture.voiceRecordingStarted)
@@ -1090,6 +1095,7 @@ extension CanvasView {
             t.setRecordingSink(nil)
         }
         removeRecordingPill()
+        syncCaptureChrome(for: rec.tileID, rebuildFocusBar: true)
         settled = false
         updateLOD(force: true)
         haptic(.pass)
@@ -1266,15 +1272,137 @@ extension CanvasView {
             })
     }
 
+    func flashStripScreenshotStatus(on t: Tile) {
+        t.shotConfirmGen &+= 1
+        let gen = t.shotConfirmGen
+        t.shotConfirmed = true
+        if !calm {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.14
+            fade.timingFunction = easeOut
+            t.shotMark.add(fade, forKey: "shotConfirm")
+        }
+        t.shotMark.contents = headMarks["shotDone"]
+        let green = Tokens.semanticText(named: "Green", light: Settings.shared.theme.light)
+        if focusBarTileID == t.id, let btn = focusBarShotBtn {
+            btn.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: Copy.Capture.saved)
+            btn.contentTintColor = green
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self, weak t] in
+            guard let self, let t, t.shotConfirmGen == gen else { return }
+            t.shotConfirmed = false
+            t.shotMark.contents = self.headMarks["shot"]
+            if self.focusBarTileID == t.id, let btn = self.focusBarShotBtn {
+                btn.image = NSImage(
+                    systemSymbolName: "camera", accessibilityDescription: Copy.Capture.screenshotWindow)
+                btn.contentTintColor = self.ink
+            }
+        }
+    }
+
+    /// Styles the Focus Bar record button for idle vs active recording with monospaced elapsed time.
+    func styleFocusBarRecButton(_ btn: Press, tileID: CGWindowID) {
+        let light = Settings.shared.theme.light
+        let rec = activeVideoRecorder?.tileID == tileID ? activeVideoRecorder : nil
+        btn.wantsLayer = true
+        if let rec {
+            let text = CaptureStorage.formattedDuration(rec.elapsedSeconds)
+            let dangerInk = Tokens.danger(light: light)
+            let dangerFill = Tokens.dangerFill(light: light)
+            btn.image = NSImage(systemSymbolName: "stop.circle.fill", accessibilityDescription: Copy.Capture.stop)
+            btn.imagePosition = .imageLeading
+            btn.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
+            btn.title = text
+            btn.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+            btn.contentTintColor = dangerInk
+            btn.ground = dangerFill.withAlphaComponent(light ? 0.14 : 0.22)
+            btn.hoverInk = dangerInk
+            btn.layer?.borderWidth = 1
+            btn.layer?.borderColor = dangerInk.withAlphaComponent(highContrast ? 0.9 : 0.45).cgColor
+            let tip =
+                rec.isPaused
+                ? Copy.Capture.stripRecordingPausedTip(text) : Copy.Capture.stripRecordingTip(text)
+            btn.toolTip = Copy.tip(tip, "recordVideo")
+            btn.setAccessibilityLabel(Copy.tip(tip, "recordVideo"))
+        } else {
+            btn.image = NSImage(
+                systemSymbolName: "record.circle", accessibilityDescription: Copy.Capture.recordWindow)
+            btn.imagePosition = .imageOnly
+            btn.symbolConfiguration = .init(pointSize: 11, weight: .medium)
+            btn.title = ""
+            btn.contentTintColor = ink
+            btn.ground = nil
+            btn.hoverInk = ink
+            btn.layer?.borderWidth = 0
+            btn.toolTip = Copy.tip(Copy.Capture.recordWindow, "recordVideo")
+            btn.setAccessibilityLabel(Copy.tip(Copy.Capture.recordWindow, "recordVideo"))
+        }
+    }
+
+    /// Refreshes strip recording badge, `recMark`, dot pulse, and Focus Bar status from the single recording timer.
+    func syncCaptureChrome(for tileID: CGWindowID, rebuildFocusBar: Bool = false) {
+        if let t = tiles[tileID] {
+            let rec = activeVideoRecorder?.tileID == tileID ? activeVideoRecorder : nil
+            t.recMark.contents = headMarks[rec != nil ? "recStop" : "rec"]
+            if let rec {
+                let text = CaptureStorage.formattedDuration(rec.elapsedSeconds)
+                if (t.recBadgeText.string as? String) != text {
+                    t.recBadgeText.string = text
+                }
+                paintCaptureBadge(t, hovered: recBadgeHoveredTile === t)
+                if rec.isPaused || calm {
+                    t.recDot.removeAnimation(forKey: "pulse")
+                    t.recDot.opacity = rec.isPaused ? 0.45 : 1.0
+                } else if t.recDot.animation(forKey: "pulse") == nil {
+                    t.recDot.opacity = 1.0
+                    let anim = CABasicAnimation(keyPath: "opacity")
+                    anim.fromValue = 1.0
+                    anim.toValue = 0.45
+                    anim.duration = 1.2
+                    anim.autoreverses = true
+                    anim.repeatCount = .infinity
+                    anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    t.recDot.add(anim, forKey: "pulse")
+                }
+            } else {
+                t.recDot.removeAnimation(forKey: "pulse")
+                t.recDot.opacity = 1.0
+                if recBadgeHoveredTile === t { recBadgeHoveredTile = nil }
+                paintCaptureBadge(t, hovered: false)
+            }
+            layoutLabel(t)
+        }
+        if rebuildFocusBar, headUp, focusBarTileID == tileID, let t = tiles[tileID] {
+            focusBar?.removeFromSuperview()
+            focusBar = nil
+            focusBarTileID = 0
+            focusBarShotBtn = nil
+            focusBarRecBtn = nil
+            headUp = false
+            showHead(t)
+            layoutCaptureOverlays()
+            return
+        }
+        if focusBarTileID == tileID, let btn = focusBarRecBtn {
+            styleFocusBarRecButton(btn, tileID: tileID)
+        }
+    }
+
     private func showRecordingPill(for rec: TileVideoRecorder) {
         removeRecordingPill()
         let pill = CaptureRecordingPill(light: Settings.shared.theme.light) { [weak rec] in
             rec?.elapsedSeconds ?? 0
         }
-        pill.onTogglePause = { [weak rec, weak pill] in
+        pill.onTick = { [weak self, weak rec] _ in
+            guard let self, let rec else { return }
+            self.syncCaptureChrome(for: rec.tileID)
+        }
+        pill.onTogglePause = { [weak self, weak rec, weak pill] in
             guard let rec else { return }
             let paused = rec.togglePause()
             pill?.updatePaused(paused)
+            self?.syncCaptureChrome(for: rec.tileID)
         }
         pill.onStop = { [weak self] in
             self?.stopWindowRecording()

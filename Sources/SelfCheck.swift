@@ -3305,6 +3305,7 @@
             !SteadyLight.holds(now: 1.2, lowPower: false, maxPotential: 1.0)
                 && !SteadyLight.holds(now: 1.2, lowPower: false, maxPotential: 1.01)
                 && SteadyLight.holds(now: 1.2, lowPower: false, maxPotential: 2.0)
+                && !SteadyLight.holds(now: 1.2, lowPower: false, maxPotential: 2.0, onBattery: true)
                 && !SteadyLight.holds(now: 1.2, lowPower: true, maxPotential: 2.0),
             "SteadyLight skips SDR displays and activates only on XDR-capable screens outside Low Power Mode")
         assert(
@@ -3618,6 +3619,107 @@
                 && capSt.set(.captureIncludePointer, true) && capSt.bool(.captureIncludePointer)
                 && capSt.set(.captureIncludePointer, false) && !capSt.bool(.captureIncludePointer),
             "Capture settings validate folders, FPS options, clipboard, and pointer flags")
+        assert(
+            CanvasView.stripCaptureVisibility(
+                focusedMode: false, recordingThisTile: false, concealed: false, waking: false,
+                placeholder: false, stripWidth: 800, half: false)
+                == .init(shot: false, rec: false, badge: false)
+                && CanvasView.stripCaptureVisibility(
+                    focusedMode: true, recordingThisTile: false, concealed: false, waking: false,
+                    placeholder: false, stripWidth: 400, half: false)
+                    == .init(shot: true, rec: true, badge: false)
+                && CanvasView.stripCaptureVisibility(
+                    focusedMode: true, recordingThisTile: false, concealed: false, waking: false,
+                    placeholder: false, stripWidth: 280, half: false)
+                    == .init(shot: false, rec: false, badge: false)
+                && CanvasView.stripCaptureVisibility(
+                    focusedMode: true, recordingThisTile: false, concealed: false, waking: false,
+                    placeholder: false, stripWidth: 260, half: true)
+                    == .init(shot: true, rec: true, badge: false)
+                && CanvasView.stripCaptureVisibility(
+                    focusedMode: true, recordingThisTile: true, concealed: false, waking: false,
+                    placeholder: false, stripWidth: 400, half: false)
+                    == .init(shot: true, rec: false, badge: true)
+                && CanvasView.stripCaptureVisibility(
+                    focusedMode: false, recordingThisTile: true, concealed: false, waking: false,
+                    placeholder: false, stripWidth: 160, half: false)
+                    == .init(shot: false, rec: false, badge: true)
+                && CanvasView.stripCaptureVisibility(
+                    focusedMode: true, recordingThisTile: true, concealed: true, waking: false,
+                    placeholder: false, stripWidth: 400, half: false)
+                    == .init(shot: false, rec: false, badge: false)
+                && CanvasView.stripCaptureVisibility(
+                    focusedMode: true, recordingThisTile: false, concealed: false, waking: true,
+                    placeholder: false, stripWidth: 400, half: false)
+                    == .init(shot: false, rec: false, badge: false)
+                && CanvasView.stripCaptureVisibility(
+                    focusedMode: true, recordingThisTile: false, concealed: false, waking: false,
+                    placeholder: true, stripWidth: 400, half: false)
+                    == .init(shot: false, rec: false, badge: false),
+            "stripCaptureVisibility gates focus-mode shortcuts and persistent recording badge")
+        assert(
+            !CanvasView.mediaFreshForCover(
+                mediaKnown: false, mediaAt: 100, lastMove: 50, hasSoundWatch: true, mediaOn: false)
+                && CanvasView.mediaFreshForCover(
+                    mediaKnown: true, mediaAt: 10, lastMove: 50, hasSoundWatch: true, mediaOn: false)
+                && !CanvasView.mediaFreshForCover(
+                    mediaKnown: true, mediaAt: 10, lastMove: 50, hasSoundWatch: true, mediaOn: true)
+                && CanvasView.mediaFreshForCover(
+                    mediaKnown: true, mediaAt: 60, lastMove: 50, hasSoundWatch: true, mediaOn: true)
+                && !CanvasView.mediaFreshForCover(
+                    mediaKnown: true, mediaAt: 10, lastMove: 50, hasSoundWatch: false, mediaOn: false)
+                && CanvasView.mediaFreshForCover(
+                    mediaKnown: true, mediaAt: 60, lastMove: 50, hasSoundWatch: false, mediaOn: false),
+            "mediaFreshForCover keeps silent soundWatch state fresh so lids do not flap")
+        assert(
+            CanvasView.shouldRearmOffSpaceSleep(alreadySuspendedAway: false, deepSleepDone: false)
+                && CanvasView.shouldRearmOffSpaceSleep(alreadySuspendedAway: true, deepSleepDone: false)
+                && CanvasView.shouldRearmOffSpaceSleep(alreadySuspendedAway: false, deepSleepDone: true)
+                && !CanvasView.shouldRearmOffSpaceSleep(alreadySuspendedAway: true, deepSleepDone: true),
+            "shouldRearmOffSpaceSleep skips repeat deep-sleep clears while already suspended away")
+        assert(
+            !CanvasView.shouldWakePacedLink(more: false, sinceLastPaced: 0.042, recentInput: false)
+                && !CanvasView.shouldWakePacedLink(more: false, sinceLastPaced: 0.033, recentInput: false)
+                && CanvasView.shouldWakePacedLink(more: false, sinceLastPaced: 0.016, recentInput: false)
+                && CanvasView.shouldWakePacedLink(more: true, sinceLastPaced: 0.2, recentInput: false)
+                && CanvasView.shouldWakePacedLink(more: false, sinceLastPaced: 0.2, recentInput: true),
+            "shouldWakePacedLink leaves 15-35 fps idle animations off the 120 Hz link")
+        assert(
+            Perf.samplerInterval(away: false, onBattery: false) == 2
+                && Perf.samplerInterval(away: false, onBattery: true) == 6
+                && Perf.samplerInterval(away: true, onBattery: false) == 12
+                && Perf.samplerInterval(away: true, onBattery: true) == 12
+                && Perf.watchdogInterval(onBattery: false) == 0.2
+                && Perf.watchdogInterval(onBattery: true) == 0.5,
+            "Perf throttles system sampler and stall watchdog on battery")
+        do {
+            var tilt108 = LidFall()
+            _ = tilt108.take(117, at: 0)
+            var tilt90 = LidFall()
+            _ = tilt90.take(99, at: 0)
+            var fastDrop = LidFall()
+            _ = fastDrop.take(118, at: 0)
+            assert(
+                !tilt108.take(108, at: 0.16) && !tilt90.take(90, at: 0.16)
+                    && fastDrop.take(107, at: 0.10),
+                "LidFall rejects gentle screen tilts at >= 85 deg while catching fast closes")
+        }
+        do {
+            let start = CGRect(x: 200, y: 200, width: 320, height: 480)
+            let resized = CGRect(x: 200, y: 200, width: 360, height: 520)
+            let dragged = CGRect(x: 160, y: 240, width: 320, height: 480)
+            assert(
+                !CanvasView.shouldCancelPipWindowDrag(
+                    pressAt: CGPoint(x: 250, y: 220), currentAt: CGPoint(x: 250, y: 220),
+                    startFrame: start, liveFrame: start)
+                    && !CanvasView.shouldCancelPipWindowDrag(
+                        pressAt: CGPoint(x: 520, y: 680), currentAt: CGPoint(x: 560, y: 720),
+                        startFrame: start, liveFrame: resized)
+                    && CanvasView.shouldCancelPipWindowDrag(
+                        pressAt: CGPoint(x: 250, y: 220), currentAt: CGPoint(x: 210, y: 260),
+                        startFrame: start, liveFrame: dragged),
+                "shouldCancelPipWindowDrag cancels Meet header drags without blocking clicks or resizes")
+        }
         UserDefaults().removePersistentDomain(forName: capSuite)
         assert(
             CanvasView.shouldRecoverStagePlaces(

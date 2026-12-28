@@ -3929,6 +3929,79 @@ func renderNextGen() {
         ok(
             "TileVideoRecorder encodes valid H.264 .mp4 across pause/resume and clears recordingSink",
             videoValid && armedOK && disarmedOK)
+
+        // 4. Focus-mode tile strip capture shortcuts, live recording badge, screenshot checkmark status, and Focus Bar.
+        let stripTile = capView.add(
+            id: 9912, window: nil2(), size: CGSize(width: 1200, height: 800), centre: CGPoint(x: 600, y: 400),
+            appearing: false)
+        stripTile.staged = true
+        capView.cam.scale = 0.25
+        capView.cam.look(at: CGPoint(x: 600, y: 400), in: capView.bounds.size)
+        capView.apply()
+        // Overview keeps capture controls hidden.
+        capView.full = nil
+        capView.focus = nil
+        capView.layoutLabel(stripTile)
+        let overviewHiddenOK =
+            stripTile.shotMark.isHidden && stripTile.recMark.isHidden && stripTile.recBadge.isHidden
+        // Near-full / Focus Mode exposes shotMark and recMark and routes headerPart hits.
+        capView.fly = nil
+        capView.focus = stripTile
+        capView.full = (stripTile.id, stripTile.size)
+        capView.cam = capView.tileView(stripTile)
+        capView.apply()
+        capView.layoutLabel(stripTile)
+        stripTile.actionsBox.isHidden = false
+        stripTile.shotMark.opacity = 1
+        stripTile.recMark.opacity = 1
+        let shotViewX = capView.cam.toView(stripTile.layer.frame).minX + stripTile.shotMark.frame.midX
+        let recViewX = capView.cam.toView(stripTile.layer.frame).minX + stripTile.recMark.frame.midX
+        let stripY = capView.cam.toView(stripTile.layer.frame).maxY + 12
+        let focusShownOK =
+            !stripTile.shotMark.isHidden && !stripTile.recMark.isHidden && stripTile.recBadge.isHidden
+            && capView.headerPart(stripTile, CGPoint(x: shotViewX, y: stripY)) == "shot"
+            && capView.headerPart(stripTile, CGPoint(x: recViewX, y: stripY)) == "rec"
+        // Screenshot flash switches shotMark to shotDone checkmark.
+        capView.flashStripScreenshotStatus(on: stripTile)
+        let shotFlashOK =
+            stripTile.shotConfirmed
+            && (stripTile.shotMark.contents as AnyObject?) === (capView.headMarks["shotDone"] as AnyObject?)
+        // Active recording replaces recMark with persistent recBadge showing "00:00".
+        let fakeRec = TileVideoRecorder(tileID: stripTile.id, title: "Strip Test", fps: 30)
+        capView.activeVideoRecorder = fakeRec
+        capView.syncCaptureChrome(for: stripTile.id)
+        let badgeViewX = capView.cam.toView(stripTile.layer.frame).minX + stripTile.recBadge.frame.midX
+        let recBadgeOK =
+            !stripTile.recBadge.isHidden && stripTile.recMark.isHidden
+            && (stripTile.recBadgeText.string as? String) == "00:00"
+            && capView.headerPart(stripTile, CGPoint(x: badgeViewX, y: stripY)) == "recBadge"
+        // Focus Bar preserves Press[0] (Exit Focus) and Press[1] (Window Menu) and includes Camera + Record.
+        capView.showHead(stripTile)
+        let barPresses: [Press] = {
+            var found: [Press] = []
+            func walk(_ v: NSView) {
+                for sub in v.subviews {
+                    if let p = sub as? Press { found.append(p) }
+                    walk(sub)
+                }
+            }
+            if let bar = capView.focusBar { walk(bar) }
+            return found
+        }()
+        let focusBarOK =
+            barPresses.count >= 5
+            && (barPresses[0].toolTip ?? "").contains(Copy.Tip.exitFocus)
+            && barPresses[1].accessibilityRole() == .menuButton
+            && capView.focusBarShotBtn != nil && capView.focusBarRecBtn != nil
+            && (capView.focusBarRecBtn?.title ?? "") == "00:00"
+        // Cleanup fake recorder without waiting for writer finish.
+        capView.activeVideoRecorder = nil
+        capView.syncCaptureChrome(for: stripTile.id)
+        capView.hideHead()
+        let recClearedOK = stripTile.recBadge.isHidden && !stripTile.recMark.isHidden
+        ok(
+            "Focus-mode strip shows shot/rec shortcuts, live recBadge, shot checkmark, and Focus Bar record button",
+            overviewHiddenOK && focusShownOK && shotFlashOK && recBadgeOK && focusBarOK && recClearedOK)
         capWin.contentView = nil
         capWin.close()
         pbAttrs.removeAll()

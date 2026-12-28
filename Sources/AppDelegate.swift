@@ -584,7 +584,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             for delay in [3.0, 6.0] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                     guard let self, !self.gone, !self.leaving else { return }
-                    if handsOff(since: up), fingersAt < up, !NSApp.isActive || !self.window.isOnActiveSpace {
+                    if handsOff(since: up), fingersAt < up, !NSApp.isActive || !self.window.isOnActiveSpace,
+                        self.canvas?.isLockedOrSaver != true, !lidClosed(),
+                        NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "com.apple.loginwindow"
+                    {
                         log("launch: lost the front after the Stage Manager change, coming back")
                         self.back()
                     }

@@ -88,6 +88,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     weak var lastActiveInside: Tile?
     weak var lastActiveHovered: Tile?
     var focusBarTileID: CGWindowID = 0
+    weak var focusBarShotBtn: Press?
+    weak var focusBarRecBtn: Press?
+    weak var recBadgeHoveredTile: Tile?
+    weak var recBadgePressedTile: Tile?
     var headGenState: UInt64 = 0
     var mapFadeGenState: UInt64 = 0
     var mapHiddenForEmpty = false
@@ -127,6 +131,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         var logAt = 0.0
         var offSpaceReport = 0
         var deepSleepGen = -1
+        var deepSleepDone = false
+        var lastSteadyLightBattery: Bool?
     }
     struct SnapState {
         var order: [CGWindowID] = []
@@ -548,6 +554,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var barsNear = false, barsUp = false, headUp = false, barsAt = 0.0, dwellAt = 0.0,
         // your press in a window, and where the window was then
         pageDown: (at: CGPoint, frame: CGRect)?,
+        // your press inside a floating PiP window, and its parked stage frame
+        pipDragDown: (at: CGPoint, frame: CGRect)?,
+        pipDragCheckAt = 0.0,
         // FocusMode.swift. focusBar: also while it goes back into the edge
         edgePast: CGFloat = 0, edgeWaits = false, focusBar: NSView?
     // CanvasView+Input.swift: where another app's drag rests; it is in a window
@@ -630,6 +639,17 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var deepSleepGen: Int {
         get { energyState.deepSleepGen }
         set { energyState.deepSleepGen = newValue }
+    }
+    var deepSleepDone: Bool {
+        get { energyState.deepSleepDone }
+        set { energyState.deepSleepDone = newValue }
+    }
+    var lastSteadyLightBattery: Bool? {
+        get { energyState.lastSteadyLightBattery }
+        set { energyState.lastSteadyLightBattery = newValue }
+    }
+    static func shouldRearmOffSpaceSleep(alreadySuspendedAway: Bool, deepSleepDone: Bool) -> Bool {
+        !(alreadySuspendedAway && deepSleepDone)
     }
     // RawL = the raw ln zoom your hand asked for in this pinch or Command-scroll (the rubber band
     // shows band(rawL)); held = fingers on the trackpad; bandAt = where the zoom was pinched, for its spring
@@ -1372,10 +1392,14 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     s.closeNewWindowPopover(animated: false)
                     s.hideGen += 1
                     if s.window?.isOnActiveSpace == false {
-                        s.awayAt = CACurrentMediaTime()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { s.handOver() }
-                        s.updateLOD(force: true)
-                        _ = s.syncVisibilityState()
+                        if Self.shouldRearmOffSpaceSleep(
+                            alreadySuspendedAway: s.suspendedAway, deepSleepDone: s.deepSleepDone)
+                        {
+                            s.awayAt = CACurrentMediaTime()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { s.handOver() }
+                            s.updateLOD(force: true)
+                            _ = s.syncVisibilityState()
+                        }
                     } else {
                         s.clearSwipeFreeze()
                         s.schedulePipsHome()
@@ -2079,6 +2103,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             t.label.contentsScale = scale
             t.browserMark.contentsScale = scale
             t.monoText.contentsScale = scale
+            t.recBadgeText.contentsScale = scale
             for c in [t.badge, t.opener] { c?.sublayers?.last?.contentsScale = scale }  // the text
         }
         invalidateCursorShapeCache()

@@ -608,6 +608,8 @@ extension CanvasView {
                 b.removeFromSuperview()
                 self?.focusBar = nil
                 self?.focusBarTileID = 0
+                self?.focusBarShotBtn = nil
+                self?.focusBarRecBtn = nil
             }
         }
         slide(b, in: false, by: bounds.maxY - b.frame.minY, then: finish)
@@ -685,11 +687,13 @@ extension CanvasView {
         let ew = 30 + ow + 12
         let hasAudio = playBar != nil
         let audioW: CGFloat = hasAudio ? 32 : 0
+        let recHere = activeVideoRecorder?.tileID == id
+        let recW: CGFloat = recHere ? 66 : 28
         let shotW: CGFloat = 28
         let moreW: CGFloat = 28
         let icon = t.appIcon ?? t.app?.icon
         let iconW: CGFloat = icon != nil ? 22 : 0
-        let rest = 4 + ew + 4 + 10 + iconW + 4 + 12 + 10 + audioW + shotW + moreW + 4 + 28 + 4
+        let rest = 4 + ew + 4 + 10 + iconW + 4 + 12 + 10 + audioW + shotW + recW + moreW + 4 + 28 + 4
         let nw = max(min(name.fittingSize.width.rounded(.up), 220, bounds.width - 32 - rest), 0)
         let W = rest + nw
         let (bar, content) = glass(NSSize(width: W, height: 36), radius: Tokens.Radius.toolbar)
@@ -759,9 +763,31 @@ extension CanvasView {
             guard let s = self, let b = s.focusBar else { return }
             s.moreMenu(from: b)
         }
+        rx -= recW
+        let recBtn = button(
+            rx, recW,
+            recHere
+                ? Copy.tip(
+                    Copy.Capture.stripRecordingTip(
+                        CaptureStorage.formattedDuration(activeVideoRecorder?.elapsedSeconds ?? 0)),
+                    "recordVideo")
+                : Copy.tip(Copy.Capture.recordWindow, "recordVideo"),
+            recHere ? "stop.circle.fill" : "record.circle"
+        ) { [weak self] in
+            if let s = self, let t = s.tiles[id] { s.toggleWindowRecording(for: t) }
+        }
+        focusBarRecBtn = recBtn
+        styleFocusBarRecButton(recBtn, tileID: id)
         rx -= shotW
-        _ = button(rx, shotW, Copy.tip("Screenshot window", "screenshot"), "camera") { [weak self] in
+        let shotBtn = button(
+            rx, shotW, Copy.tip(Copy.Capture.screenshotWindow, "screenshot"),
+            t.shotConfirmed ? "checkmark" : "camera"
+        ) { [weak self] in
             if let s = self, let t = s.tiles[id] { s.captureWindowScreenshot(for: t) }
+        }
+        focusBarShotBtn = shotBtn
+        if t.shotConfirmed {
+            shotBtn.contentTintColor = Tokens.semanticText(named: "Green", light: Settings.shared.theme.light)
         }
         if let pb = playBar {
             rx -= audioW

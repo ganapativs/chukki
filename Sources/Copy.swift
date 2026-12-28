@@ -807,8 +807,17 @@ enum Copy {
         static let resume = "Resume"
         static let stop = "Stop"
         static let stopRecording = "Stop Recording"
+        static let screenshotWindow = "Screenshot window"
+        static let recordWindow = "Record window video"
+        static let stopRecordingTip = "Stop recording"
         static let stopRecordingLabel = "Stop window recording"
         static let recordingBarLabel = "Window recording controls"
+        static func stripRecordingTip(_ time: String) -> String {
+            "Recording \(time) \u{00B7} Click to stop"
+        }
+        static func stripRecordingPausedTip(_ time: String) -> String {
+            "Recording paused \(time) \u{00B7} Click to stop"
+        }
         static let dragHint = "Drag to share into another app or Finder"
         static let noWindow = "Select or hover a window first."
         static let hiddenBlocked = "Show this window before capturing it."

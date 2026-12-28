@@ -444,6 +444,10 @@ extension CanvasView {
         if let t = dragTile, onHeader, Chrome.plate.superlayer === t.strip, Chrome.plate.opacity > 0 {
             pressPlate(true)
         }  // the action under the pointer (TileChrome.swift)
+        if let t = dragTile, onHeader, headerPart(t, convert(downAt, from: nil)) == "recBadge" {
+            recBadgePressedTile = t
+            pressRecBadge(t, true)
+        }
         if dragTile == nil, let ph = outMark(at: convert(downAt, from: nil)) {
             markDown = ph
             pressMark(ph, true)
@@ -454,12 +458,18 @@ extension CanvasView {
     func onCloseMark(_ t: Tile, _ p: CGPoint) -> Bool {
         headerPart(t, p) == "close"
     }
-    /// Which part of t's strip is at view point p: 4 right actions (`close`, `more`, `focus`, `conceal`),
-    /// then 3 left slots (`key`, `state`, `mono`), or `title`.
+    /// Which part of t's strip is at view point p: right actions (`close`, `more`, `focus`, `conceal`,
+    /// `recBadge`, `rec`, `shot`), then left slots (`key`, `state`, `icon`, `mono`), or `title`.
     func headerPart(_ t: Tile, _ p: CGPoint) -> String {
         let x = (cam.toWorld(p).x - t.layer.frame.minX) * cam.scale
+        if !t.recBadge.isHidden, t.recBadge.opacity > 0.05,
+            x >= t.recBadge.frame.minX - 2 && x <= t.recBadge.frame.maxX + 2
+        {
+            return "recBadge"
+        }
         for (part, l) in [
             ("close", t.closer), ("more", t.moreMark), ("focus", t.focusMark), ("conceal", t.hideMark),
+            ("rec", t.recMark), ("shot", t.shotMark),
             ("key", t.keyCap), ("state", t.stateMark), ("icon", t.browserMark), ("mono", t.mono),
         ] where !l.isHidden && l.opacity > 0.05 && x >= l.frame.minX - 2 && x <= l.frame.maxX + 2 {
             if part == "state", !isPinnedLive(t) { continue }
@@ -513,6 +523,10 @@ extension CanvasView {
         // a drag of the strip is no close
         if let t = dragTile, onHeader, t.closer.opacity == 0.5 { t.closer.opacity = 1 }
         pressPlate(false)
+        if let bt = recBadgePressedTile {
+            pressRecBadge(bt, false)
+            recBadgePressedTile = nil
+        }
         if !onMap, lockedDrag(p) { return }  // Lock.swift: a locked part keeps the press
         if resizing != nil {
             dragged = true
@@ -644,6 +658,10 @@ extension CanvasView {
         }
         if let t = dragTile, onHeader, t.closer.opacity == 0.5 { t.closer.opacity = 1 }
         pressPlate(false)
+        if let bt = recBadgePressedTile {
+            pressRecBadge(bt, false)
+            recBadgePressedTile = nil
+        }
         guard !dragged else {
             // the grid catches it if no guide did; it rests on whole points
             if dragTile != nil { dragEnd(free: e.modifierFlags.contains(.command)) } else { panEnded() }
@@ -686,6 +704,8 @@ extension CanvasView {
             case "more": popTileMoreMenu(t)
             case "focus": focusWindow(t)
             case "conceal": toggleConcealed([t], at: p)
+            case "shot": captureWindowScreenshot(for: t)
+            case "rec", "recBadge": toggleWindowRecording(for: t)
             case "state": if isPinnedLive(t) { togglePinLive(t) }
             default:
                 if onBadge(t, p) {

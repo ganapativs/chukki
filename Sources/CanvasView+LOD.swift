@@ -69,6 +69,18 @@ final class SolidStageWindow: NSWindow {
 /// opens its small floating window on your desktop, and macOS leaves the canvas for that desktop (about 1.03 s
 /// after the lid, in two runs). `known`: nothing of Chrome records, or the window that does is found. With the
 /// canvas out of sight the lid stays: there that small window is wanted, and nothing jumps.
+/// Media state stays fresh for covering offscreen windows while CoreAudio's `soundWatch` reports silence,
+/// since `shouldSkipLookMedia` intentionally skips polling until audio/mic starts.
+extension CanvasView {
+    static func mediaFreshForCover(
+        mediaKnown: Bool, mediaAt: Double, lastMove: Double, hasSoundWatch: Bool, mediaOn: Bool
+    ) -> Bool {
+        guard mediaKnown else { return false }
+        if hasSoundWatch && !mediaOn { return true }
+        return mediaAt > lastMove
+    }
+}
+
 func mayCover(_ media: Media, known: Bool) -> Bool { known && media != .recording }
 
 extension LOD {
@@ -387,11 +399,12 @@ extension CanvasView {
             }
             streamsCheckDue = false
             settled = true
-            if modal == nil, deepSleepGen != hideGen {
+            if modal == nil, !deepSleepDone, deepSleepGen != hideGen {
                 deepSleepGen = hideGen
                 let gen = hideGen
                 DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
                     guard let self, self.hideGen == gen, self.outOfSight else { return }
+                    self.deepSleepDone = true
                     self.clearAllTileSnaps()
                     Backgrounds.ci.clearCaches()
                     malloc_zone_pressure_relief(nil, 0)
@@ -403,6 +416,7 @@ extension CanvasView {
         // Restore light and any off-space anchor stream BEFORE modal early-return so returning to a Space while
         // Switcher/modal is open never leaves the anchor stuck at 1 frame / 60 s or dims XDR.
         deepSleepGen = -1
+        deepSleepDone = false
         syncSteadyLightForDirectScanout()
         let maxHz = effectiveMaxHz
         Tile.captureScale = tileCaptureScale
@@ -439,6 +453,12 @@ extension CanvasView {
         let views = window?.isVisible == false ? [] : fly.map { $0.near ? [$0.to] : [cam, $0.to] } ?? [cam]
         let around = bounds.insetBy(dx: -bounds.width, dy: -bounds.height)
         // Battery saver & system RAM/thermal pressure: asked once per pass at rest, never per frame.
+        let unplugged = onBattery()
+        if full, lastSteadyLightBattery != unplugged {
+            lastSteadyLightBattery = unplugged
+            steadyLight(
+                now: window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1, onBattery: unplugged)
+        }
         let saver = full && isBatterySaverActive()
         let underPressure = SystemPressure.isActive()
         let now = CACurrentMediaTime()
@@ -641,7 +661,10 @@ extension CanvasView {
                 if t.lod.fps > 0 || t.shown != nil || t.hasActiveStream {
                     t.suspendStream(keepRes: keepRes)
                 }
-                if t.staged, painted(t), mayCover(t.media, known: mediaKnown && mediaAt > lastMove) {
+                let coverFresh = Self.mediaFreshForCover(
+                    mediaKnown: mediaKnown, mediaAt: mediaAt, lastMove: lastMove,
+                    hasSoundWatch: soundWatch != nil, mediaOn: mediaOn)
+                if t.staged, painted(t), mayCover(t.media, known: coverFresh) {
                     covered.insert(t.id)
                 }
                 continue
@@ -681,7 +704,12 @@ extension CanvasView {
             }
             if full, part == 0, t !== focus, t !== mini?.tile, !t.isRecording, !probingAudioVideo, t.staged,
                 t.window != nil,
-                painted(t), mayCover(t.media, known: mediaKnown && mediaAt > lastMove)
+                painted(t),
+                mayCover(
+                    t.media,
+                    known: Self.mediaFreshForCover(
+                        mediaKnown: mediaKnown, mediaAt: mediaAt, lastMove: lastMove,
+                        hasSoundWatch: soundWatch != nil, mediaOn: mediaOn))
             {
                 covered.insert(t.id)
             }  // no part of it is in the view; lid() shares one cover per stage place when all tiles there are covered
