@@ -1240,6 +1240,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 else { return }
                 let isBrowserOrTile =
                     self.ownsTile(app) || isChromiumApp(app)
+                    || CompanionAppStore.shared.isOptedIn(app.bundleIdentifier)
                     || BrowserRegistry.shared.isSupported(
                         bundleID: app.bundleIdentifier, executable: app.executableURL?.path)
                 if isBrowserOrTile {

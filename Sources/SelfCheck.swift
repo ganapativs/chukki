@@ -5152,6 +5152,83 @@
                     && Tile.secondsSinceDirectInput(now: tInput - 0.1) == 0,
                 "Tile.secondsSinceDirectInput reports non-negative elapsed time since direct input")
             Tile.resetDirectInputForTest()
+
+            // CompanionAppStore eligibility classifier and Settings.canvasApps validation.
+            let stdSub = kAXStandardWindowSubrole as String
+            let okFrame = CGRect(x: 0, y: 0, width: 800, height: 600)
+            let tinyFrame = CGRect(x: 0, y: 0, width: 299, height: 600)
+            let tinyH = CGRect(x: 0, y: 0, width: 600, height: 199)
+            let optSet: Set<String> = ["dev.zed.Zed"]
+            let pullSet: Set<CGWindowID> = [4242]
+            assert(
+                CompanionAppStore.isEligibleCompanionWindow(
+                    bundleID: "dev.zed.Zed", subrole: stdSub, layer: 0, frame: okFrame, isSheet: false, isModal: false,
+                    optedIn: optSet, pulled: [])
+                    && CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "com.example.Notes", subrole: stdSub, layer: 0, frame: okFrame, isSheet: false,
+                        isModal: false, windowID: 4242, optedIn: [], pulled: pullSet)
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "com.example.Notes", subrole: stdSub, layer: 0, frame: okFrame, isSheet: false,
+                        isModal: false, windowID: 9999, optedIn: optSet, pulled: pullSet)
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "com.apple.Spotlight", subrole: stdSub, layer: 0, frame: okFrame, isSheet: false,
+                        isModal: false, windowID: 4242, optedIn: ["com.apple.Spotlight"], pulled: pullSet)
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "com.wiheads.paste", subrole: stdSub, layer: 0, frame: okFrame, isSheet: false,
+                        isModal: false, windowID: 4242, optedIn: ["com.wiheads.paste"], pulled: pullSet)
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "com.raycast.macos", subrole: stdSub, layer: 0, frame: okFrame, isSheet: false,
+                        isModal: false, optedIn: ["com.raycast.macos"], pulled: [])
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "com.runningwithcrayons.Alfred", subrole: stdSub, layer: 0, frame: okFrame,
+                        isSheet: false, isModal: false, optedIn: ["com.runningwithcrayons.Alfred"], pulled: [])
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "com.apple.dock", subrole: stdSub, layer: 0, frame: okFrame, isSheet: false,
+                        isModal: false, optedIn: ["com.apple.dock"], pulled: [])
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "app.chukki.mac", subrole: stdSub, layer: 0, frame: okFrame, isSheet: false,
+                        isModal: false, optedIn: ["app.chukki.mac"], pulled: [])
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "com.google.Chrome", subrole: stdSub, layer: 0, frame: okFrame, isSheet: false,
+                        isModal: false, optedIn: ["com.google.Chrome"], pulled: [])
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "dev.zed.Zed", subrole: kAXDialogSubrole as String, layer: 0, frame: okFrame,
+                        isSheet: false, isModal: false, optedIn: optSet, pulled: [])
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "dev.zed.Zed", subrole: stdSub, layer: 3, frame: okFrame, isSheet: false,
+                        isModal: false, optedIn: optSet, pulled: [])
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "dev.zed.Zed", subrole: stdSub, layer: 0, frame: okFrame, isSheet: true,
+                        isModal: false, optedIn: optSet, pulled: [])
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "dev.zed.Zed", subrole: stdSub, layer: 0, frame: okFrame, isSheet: false,
+                        isModal: true, optedIn: optSet, pulled: [])
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "dev.zed.Zed", subrole: stdSub, layer: 0, frame: tinyFrame, isSheet: false,
+                        isModal: false, optedIn: optSet, pulled: [])
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "dev.zed.Zed", subrole: stdSub, layer: 0, frame: tinyH, isSheet: false,
+                        isModal: false, optedIn: optSet, pulled: []),
+                "CompanionAppStore.isEligibleCompanionWindow strictly filters launchers, browsers, dialogs, sheets, modals, tiny, and non-opted-in windows"
+            )
+
+            let tmpName = "chukki.selfcheck.companion.\(UUID().uuidString)"
+            let tmpDefaults = UserDefaults(suiteName: tmpName)!
+            let tmpSettings = Settings(tmpDefaults)
+            defer { tmpDefaults.removePersistentDomain(forName: tmpName) }
+            assert(
+                tmpSettings.string(.canvasApps) == ""
+                    && tmpSettings.apply(line: "canvasApps=dev.zed.Zed, com.mitchellh.ghostty, dev.zed.Zed")
+                    && tmpSettings.string(.canvasApps) == "dev.zed.Zed,com.mitchellh.ghostty"
+                    && !tmpSettings.apply(line: "canvasApps=com.apple.Spotlight")
+                    && !tmpSettings.apply(line: "canvasApps=com.wiheads.paste")
+                    && !tmpSettings.apply(line: "canvasApps=com.google.Chrome")
+                    && !tmpSettings.apply(line: "canvasApps=not a bundle id")
+                    && tmpSettings.string(.canvasApps) == "dev.zed.Zed,com.mitchellh.ghostty"
+                    && tmpSettings.apply(line: "canvasApps=")
+                    && tmpSettings.string(.canvasApps) == "",
+                "Settings.canvasApps defaults empty, deduplicates valid bundle IDs, and refuses excluded or malformed values"
+            )
         }
     }
 #endif

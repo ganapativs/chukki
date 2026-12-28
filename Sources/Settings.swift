@@ -18,6 +18,7 @@ enum SettingKey: String, CaseIterable {
     case introSeen, firstRunHintSeen, soundFX, soundVolume, bgParallax, bgVariant, bgLightAngle, autoRescueDRM
     case debugMode, lastLayout
     case captureFolder, captureCopyClipboard, captureVideoFPS, captureIncludePointer
+    case canvasApps
 }
 
 final class Settings: ObservableObject {
@@ -48,6 +49,7 @@ final class Settings: ObservableObject {
         "autoRescueDRM": false, "introSeen": false, "firstRunHintSeen": false, "debugMode": false,
         "lastLayout": Layout.fill.rawValue,
         "captureFolder": "", "captureCopyClipboard": true, "captureVideoFPS": "60", "captureIncludePointer": false,
+        "canvasApps": "",
             // PlayBar.swift, Equalizer.swift, Saver.swift. halftoneAt: Halftone's light, "x,y" in 0...1 of the
             // view from its top left (no control: a click sets it)
     ]
@@ -270,6 +272,13 @@ final class Settings: ObservableObject {
                 v = e
             case "disabledBrowsers":
                 v = BrowserRegistry.formatDisabled(BrowserRegistry.parseDisabled(s))
+            case "canvasApps":
+                let tokens = s.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+                if !tokens.isEmpty, tokens.contains(where: { !CompanionAppStore.isAllowedBundleID($0) }) {
+                    return refuse(key, value)
+                }
+                v = CompanionAppStore.formatBundleIDs(tokens)
             case "switcherScope":
                 guard let sc = Settings.switcherScopes.first(where: { $0.lowercased() == s.lowercased() }) else {
                     return refuse(key, value)
@@ -406,7 +415,9 @@ final class Settings: ObservableObject {
     /// One line of settings.request: key=value. openAtLogin is refused here: a login item is a lasting change
     /// to the Mac, set in the Settings window only.
     @discardableResult func apply(line: String) -> Bool {
-        let p = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+        let p = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
         return p.count == 2 && p[0] != "openAtLogin" && set(p[0], p[1])
     }
 

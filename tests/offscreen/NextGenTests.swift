@@ -4007,6 +4007,53 @@ func renderNextGen() {
         pbAttrs.removeAll()
     }
 
+    // Companion apps search synonyms, pull/release/prune lifecycle, and zero interference with browser tiles.
+    do {
+        let companionSynonyms = ["claude", "terminal", "editor", "ide", "companion", "pull", "canvas apps"]
+        let searchOK = companionSynonyms.allSatisfy { q in
+            SettingsSearchIndex.search(q).contains(where: { $0.id == "general.canvasApps" })
+        }
+        let store = CompanionAppStore.shared
+        let testID: CGWindowID = 987654
+        _ = store.releasePulledWindow(id: testID)
+        let pullAdded = store.pullWindow(id: testID)
+        let isPulledAfterAdd = store.isPulled(testID)
+        store.prunePulled(keeping: [testID, 123456])
+        let keptWhenAlive = store.isPulled(testID)
+        store.prunePulled(keeping: [123456])
+        let prunedWhenGone = !store.isPulled(testID)
+        _ = store.pullWindow(id: testID)
+        let releasedOK = store.releasePulledWindow(id: testID) && !store.isPulled(testID)
+
+        let prevApps = Settings.shared.string(.canvasApps)
+        let refusedSpotlight = !Settings.shared.set(.canvasApps, "com.apple.Spotlight")
+        let validSet = Settings.shared.set(.canvasApps, "dev.zed.Zed,com.mitchellh.ghostty")
+        let optedOK =
+            store.isOptedIn("dev.zed.Zed")
+            && !store.isOptedIn("com.apple.Spotlight")
+            && !store.isOptedIn("com.google.Chrome")
+        Settings.shared.set(.canvasApps, prevApps)
+
+        let cv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        let browserTile = cv.addTile(
+            id: 777001, window: nil, size: CGSize(width: 900, height: 600), zoom: 1,
+            centre: CGPoint(x: 0, y: 0), appearing: false)
+        let noInterference = !cv.isCompanionTile(browserTile) && !cv.isPulledCompanionTile(browserTile)
+        let pullableSafe = cv.pullableWindows().allSatisfy { w in
+            !CompanionAppStore.isHardExcluded(bundleID: w.bundleID)
+                && w.frame.width >= CompanionAppStore.minWindowSize.width
+                && w.frame.height >= CompanionAppStore.minWindowSize.height
+        }
+        let copyNoDashes = [
+            Copy.Companion.sectionTitle, Copy.Companion.sectionNote, Copy.Companion.sectionHelp,
+            Copy.Companion.emptyState, Copy.Companion.sendBack, Copy.Companion.pullHere,
+        ].allSatisfy { !$0.contains("\u{2014}") && !$0.contains("\u{2013}") }
+        ok(
+            "Companion apps search synonyms, pull/release lifecycle, Settings validation, and browser tile isolation",
+            searchOK && pullAdded && isPulledAfterAdd && keptWhenAlive && prunedWhenGone && releasedOK
+                && refusedSpotlight && validSet && optedOK && noInterference && pullableSafe && copyNoDashes)
+    }
+
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)

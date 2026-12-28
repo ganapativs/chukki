@@ -835,6 +835,24 @@ enum Copy {
         static func savedFolderDefault(_ name: String) -> String { "Saved to \(name) (default)" }
         static func savedFolderOnce(_ name: String) -> String { "Saved to \(name)" }
     }
+    enum Companion {
+        static let sectionTitle = "Canvas Apps"
+        static let sectionNote =
+            "Opt-in only. Chosen apps join Chukki on the same desktop and can split beside browsers."
+        static let sectionHelp =
+            "Only standard windows (300x200 or larger) join the canvas. Spotlight, Paste, launchers, sheets, dialogs, and other apps stay on your desktop."
+        static let emptyState =
+            "No companion apps enabled yet. Turn on an app below or add one to split it beside browsers."
+        static let addApp = "Add App\u{2026}"
+        static let addPanelTitle = "Add Companion App"
+        static let addPanelPrompt = "Add"
+        static let sendBack = "Send Back to Desktop"
+        static let pullHere = "Pull Window Here"
+        static let notInstalled = "Not installed"
+        static let refusedBrowser = "Browsers are managed in Canvas > Browsers."
+        static let refusedSystem = "Launchers and system panels cannot join the canvas."
+        static let refusedBundle = "Could not read a bundle identifier from that app."
+    }
 }
 
 extension Copy.Mods {
