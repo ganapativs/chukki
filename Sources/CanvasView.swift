@@ -1093,6 +1093,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     [weak self] n in
                     guard let self else { return }
                     self.systemAsleep = true
+                    self.stopWindowRecording()
                     DisplayGate.markChanged()
                     suspendStreams()
                     log("sleep: \(n.name.rawValue), rested \(self.tiles.count) stream(s)")
@@ -1117,6 +1118,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             ) { [weak self] _ in
                 guard let self else { return }
                 self.isScreenLocked = true
+                self.stopWindowRecording()
                 suspendStreams()
                 log("lock: screen locked, rested \(self.tiles.count) stream(s)")
             })
@@ -1950,6 +1952,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             // missing bars; only pause NSVisualEffectView blur sampling and already-faded glass bars.
             for v in [
                 toolbar, map, playBar, zenPill, focusBar, pickBar, toast, launchPill, firstRunHint, filterLensBar,
+                captureCard, recordingPill,
             ] as [NSView?] {
                 setGlassActive(v, false, allowHideLayer: false)
             }
@@ -2200,6 +2203,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var wakingTiles: Set<ObjectIdentifier> = []
     var launchPill: LaunchPill?  // LaunchPill.swift: how many of them are live
     var firstRunHint: FirstRunHintPill?  // LaunchPill.swift: dismissible first-run help pill
+    var captureCard: CaptureCardOverlay?  // TileCapture.swift: floating preview/save card
+    var recordingPill: CaptureRecordingPill?  // TileCapture.swift: top-center recording controls
+    var activeVideoRecorder: TileVideoRecorder?  // TileCapture.swift: nil when idle (0% overhead)
     /// The windows whose contents are hidden, by window number, as the names and colours (Conceal.swift).
     var concealed = Set(UserDefaults.standard.stringArray(forKey: "concealed") ?? []) {
         didSet { if concealed != oldValue { UserDefaults.standard.set(Array(concealed), forKey: "concealed") } }

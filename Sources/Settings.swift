@@ -17,6 +17,7 @@ enum SettingKey: String, CaseIterable {
     case autoStackMedia, autoStackDomain, autoColorProfile
     case introSeen, firstRunHintSeen, soundFX, soundVolume, bgParallax, bgVariant, bgLightAngle, autoRescueDRM
     case debugMode, lastLayout
+    case captureFolder, captureCopyClipboard, captureVideoFPS, captureIncludePointer
 }
 
 final class Settings: ObservableObject {
@@ -46,8 +47,9 @@ final class Settings: ObservableObject {
         "autoStackMedia": false, "autoStackDomain": false, "autoColorProfile": false,
         "autoRescueDRM": false, "introSeen": false, "firstRunHintSeen": false, "debugMode": false,
         "lastLayout": Layout.fill.rawValue,
-        // PlayBar.swift, Equalizer.swift, Saver.swift. halftoneAt: Halftone's light, "x,y" in 0...1 of the
-        // view from its top left (no control: a click sets it)
+        "captureFolder": "", "captureCopyClipboard": true, "captureVideoFPS": "60", "captureIncludePointer": false,
+            // PlayBar.swift, Equalizer.swift, Saver.swift. halftoneAt: Halftone's light, "x,y" in 0...1 of the
+            // view from its top left (no control: a click sets it)
     ]
     /// Your own colours of a theme, "#1C070C,#3E101A,#F0B08C" (Theme.colours); "" = the theme's. One key per
     /// theme, so each keeps its own.
@@ -60,6 +62,7 @@ final class Settings: ObservableObject {
     static let lives = ["1", "2", "4"]
     static let everies = ["15", "30", "60"]  // saverEvery: seconds
     static let batterySaverModes = ["Auto", "On Battery", "Off"]
+    static let captureFPSOptions = ["30", "60"]
     static let toolbarPlaces = ["Top", "Left"]  // Top stays clear of the macOS Dock and vertical tabs
     static let focusBackdrops = ["Blur", "Dim", "Canvas"]
     static let browserEngineOptions = ["Chromium", "Chromium+Safari", "All"]
@@ -74,7 +77,7 @@ final class Settings: ObservableObject {
         "finish": Finish.allCases.map(\.rawValue),
         "browserEngines": browserEngineOptions, "switcherScope": switcherScopes, "liveWindows": lives,
         "saverEvery": everies, "hotKeyMods": mods, "batterySaver": batterySaverModes,
-        "lastLayout": Layout.allCases.map(\.rawValue),
+        "lastLayout": Layout.allCases.map(\.rawValue), "captureVideoFPS": captureFPSOptions,
     ]
     let d: UserDefaults
     @Published var loginError = ""  // the system's answer when Open at login could not be set; shown under the control
@@ -241,6 +244,14 @@ final class Settings: ObservableObject {
             case "saverEvery":
                 guard Settings.everies.contains(s) else { return refuse(key, value) }
                 v = s
+            case "captureVideoFPS":
+                guard Settings.captureFPSOptions.contains(s) else { return refuse(key, value) }
+                v = s
+            case "captureFolder":
+                guard s.isEmpty || (s as NSString).expandingTildeInPath.hasPrefix("/") else {
+                    return refuse(key, value)
+                }
+                v = s.isEmpty ? "" : (s as NSString).expandingTildeInPath
             case "toolbarPlace":
                 let mapped = s.lowercased() == "center" ? "Top" : s
                 guard let p = Settings.toolbarPlaces.first(where: { $0.lowercased() == mapped.lowercased() }) else {

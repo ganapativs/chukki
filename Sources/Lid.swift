@@ -200,6 +200,7 @@ extension CanvasView {
         lidFront = window?.isOnActiveSpace == true && (NSApp.isActive || familyFront)
         let ts = Array(tiles.values) + (pip.map { [$0] } ?? [])
         if !Tile.quitting {
+            stopWindowRecording()
             leaveTile()
             leavePip()
             // Tear down triple-buffered Metal drawables immediately before sleep while copying the newest frame

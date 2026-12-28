@@ -361,8 +361,8 @@ extension CanvasView {
                 Tile.lock.unlock()
                 let keepRes = t.lod.res > 0 ? t.lod.res : t.wanted.res
                 if keepRes > 0 { t.wanted = LOD(res: keepRes, fps: 1) }
-                if t === anchor {
-                    if !t.offSpaceSlow {
+                if t === anchor || t.isRecording {
+                    if !t.isRecording && !t.offSpaceSlow {
                         t.offSpaceSlow = true
                         if keepRes > 0 { t.lod = LOD(res: keepRes, fps: 1) }
                         t.applyOffSpaceRate(slow: true)
@@ -626,7 +626,14 @@ extension CanvasView {
                 probingAudioVideo = t.video.quietRounds < 10
                 Tile.lock.unlock()
             }
-            if singleFull, focusHasLiveStream, part == 0, t !== focus, !isMini, !probingAudioVideo, !t.rests,
+            let keepRec = t.isRecording
+            if keepRec {
+                let recTarget = Int(Settings.shared.string(.captureVideoFPS)) ?? 60
+                best.fps = max(best.fps, min(maxHz, recTarget))
+                best.res = 1.0
+            }
+            if singleFull, focusHasLiveStream, part == 0, t !== focus, !isMini, !keepRec, !probingAudioVideo,
+                !t.rests,
                 t.window != nil
             {
                 let keepRes = max(t.lod.res, 0.25)
@@ -672,7 +679,8 @@ extension CanvasView {
             {
                 resumeTiles.append(t)
             }
-            if full, part == 0, t !== focus, t !== mini?.tile, !probingAudioVideo, t.staged, t.window != nil,
+            if full, part == 0, t !== focus, t !== mini?.tile, !t.isRecording, !probingAudioVideo, t.staged,
+                t.window != nil,
                 painted(t), mayCover(t.media, known: mediaKnown && mediaAt > lastMove)
             {
                 covered.insert(t.id)

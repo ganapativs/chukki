@@ -1,5 +1,6 @@
 // End-to-end and visual verification suite for Features 1–6 (Scenes, Tab Switcher, BrowserAdapter,
 // Smart Rules, Split-View Pair Focus, ExtensionBridge) + centered vertical-tab-safe toolbar.
+import AVFoundation
 import AppKit
 import Carbon.HIToolbox
 import Darwin
@@ -3796,6 +3797,141 @@ func renderNextGen() {
             retriedStageIt && recView.places.isEmpty)
         recWin.contentView = nil
         recWin.close()
+    }
+
+    // TileCapture end-to-end tests: screenshot PNG encode/save/unconfigured popover/discard, VideoToolbox H.264 MP4
+    // recording with Pause/Resume, recordingSink cleanup, Settings search synonyms, and unique filenames.
+    do {
+        let tmpDir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("chukki-capture-test-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let prevFolder = Settings.shared.string(.captureFolder)
+        let prevClip = Settings.shared.bool(.captureCopyClipboard)
+        defer {
+            Settings.shared.set(.captureFolder, prevFolder)
+            Settings.shared.set(.captureCopyClipboard, prevClip)
+        }
+
+        // 1. Unique filename deduplication & Settings search synonyms.
+        let sampleA = tmpDir.appendingPathComponent("shot.png")
+        try? Data([1, 2, 3]).write(to: sampleA)
+        let uniqueB = CaptureStorage.uniqueURL(in: tmpDir, filename: "shot.png")
+        let shotHits = SettingsSearchIndex.search("screenshot")
+        let searchOK =
+            shotHits.contains(where: { $0.id == "general.captureCopyClipboard" })
+            && shotHits.contains(where: { $0.id == "general.captureFolder" })
+            && SettingsSearchIndex.search("tooltip").contains(where: { $0.id == "general.captureFolder" })
+            && SettingsSearchIndex.search("mp4").contains(where: { $0.id == "general.captureVideoFPS" })
+            && SettingsSearchIndex.search("clipboard").contains(where: { $0.id == "general.captureCopyClipboard" })
+        ok(
+            "CaptureStorage deduplicates filenames and SettingsSearchIndex resolves capture synonyms",
+            uniqueB.lastPathComponent == "shot (2).png" && searchOK)
+
+        // 2. Real CGImage screenshot encode -> Unconfigured temp file -> Save Popover chooses folder -> moves cleanly.
+        let (capWin, capView, _) = makeCanvas(theme: "Graphite")
+        Settings.shared.set(.captureFolder, "")
+        Settings.shared.set(.captureCopyClipboard, true)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let ctx = CGContext(
+            data: nil, width: 64, height: 48, bitsPerComponent: 8, bytesPerRow: 256,
+            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(CGColor(red: 0.2, green: 0.7, blue: 0.65, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
+        let testImg = ctx.makeImage()!
+
+        var gotUnconf: CaptureArtifact?
+        capView.encodeAndPresentScreenshot(testImg, title: "Demo Tooltip") { gotUnconf = $0 }
+        let unconfDeadline = Date().addingTimeInterval(2)
+        while gotUnconf == nil, Date() < unconfDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        let unconfTempOK =
+            gotUnconf != nil && gotUnconf!.isTemporary
+            && FileManager.default.fileExists(atPath: gotUnconf!.fileURL.path)
+            && capView.captureCard?.needsFolderChoice == true
+        // Simulate choosing tmpDir with "remember default" checked.
+        if let card = capView.captureCard, let onChoose = card.onChooseFolder {
+            onChoose(tmpDir, true)
+        }
+        let rememberedOK =
+            Settings.shared.string(.captureFolder) == tmpDir.path
+            && gotUnconf != nil && !gotUnconf!.isTemporary
+            && gotUnconf!.fileURL.deletingLastPathComponent().path == tmpDir.path
+            && gotUnconf!.bytes > 100
+        // Configured auto-save path writes straight to tmpDir without showing folder popover.
+        var gotConf: CaptureArtifact?
+        capView.encodeAndPresentScreenshot(testImg, title: "Auto Save") { gotConf = $0 }
+        let confDeadline = Date().addingTimeInterval(2)
+        while gotConf == nil, Date() < confDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        let confOK =
+            gotConf != nil && !gotConf!.isTemporary
+            && gotConf!.fileURL.deletingLastPathComponent().path == tmpDir.path
+            && capView.captureCard?.needsFolderChoice == false
+        capView.dismissCaptureCard(animated: false)
+        ok(
+            "Screenshot unconfigured popover saves + remembers default, configured auto-saves PNG",
+            unconfTempOK && rememberedOK && confOK)
+
+        // 3. Hardware H.264 TileVideoRecorder encodes synthetic frames with Pause/Resume into a valid .mp4.
+        let rec = TileVideoRecorder(tileID: 8888, title: "Synthetic Video", fps: 30)
+        var pbAttrs: [String: Any] = [
+            kCVPixelBufferCGImageCompatibilityKey as String: true,
+            kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+        ]
+        var frameIdx = 0
+        for step in 0..<12 {
+            if step == 5 {
+                _ = rec.togglePause()
+                Thread.sleep(forTimeInterval: 0.05)
+                _ = rec.togglePause()
+            }
+            var pb: CVPixelBuffer?
+            CVPixelBufferCreate(
+                kCFAllocatorDefault, 160, 120, kCVPixelFormatType_32BGRA, pbAttrs as CFDictionary, &pb)
+            if let pb {
+                CVPixelBufferLockBaseAddress(pb, [])
+                if let base = CVPixelBufferGetBaseAddress(pb) {
+                    memset(base, Int32(step * 18), CVPixelBufferGetDataSize(pb))
+                }
+                CVPixelBufferUnlockBaseAddress(pb, [])
+                let pts = CMTime(value: Int64(frameIdx), timescale: 30)
+                rec.append(pixelBuffer: pb, pts: pts, size: CGSize(width: 160, height: 120))
+                frameIdx += 1
+                Thread.sleep(forTimeInterval: 0.036)
+            }
+        }
+        var recResult: Result<(url: URL, duration: TimeInterval, size: CGSize, bytes: Int64), Error>?
+        rec.finish { recResult = $0 }
+        let recDeadline = Date().addingTimeInterval(6)
+        while recResult == nil, Date() < recDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        var videoValid = false
+        if case .success(let info)? = recResult {
+            let asset = AVURLAsset(url: info.url)
+            let gen = AVAssetImageGenerator(asset: asset)
+            gen.appliesPreferredTrackTransform = true
+            let hasFrame = (try? gen.copyCGImage(at: .zero, actualTime: nil)) != nil
+            videoValid = info.bytes > 500 && info.size == CGSize(width: 160, height: 120) && hasFrame
+            try? FileManager.default.removeItem(at: info.url)
+        }
+        // Recording tile starts nil and stays nil after stop (0% idle overhead).
+        let idleTile = Tile(id: 7777, window: nil, size: CGSize(width: 400, height: 300), origin: .zero)
+        idleTile.setRecordingSink { _, _, _ in }
+        let armedOK = idleTile.isRecording
+        idleTile.setRecordingSink(nil)
+        let disarmedOK = !idleTile.isRecording
+        ok(
+            "TileVideoRecorder encodes valid H.264 .mp4 across pause/resume and clears recordingSink",
+            videoValid && armedOK && disarmedOK)
+        capWin.contentView = nil
+        capWin.close()
+        pbAttrs.removeAll()
     }
 
     Backgrounds.clearCache()

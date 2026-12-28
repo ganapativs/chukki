@@ -16,7 +16,7 @@ private let letters: [String: Int] = [
     "o": kVK_ANSI_O, "p": kVK_ANSI_P, "r": kVK_ANSI_R, "s": kVK_ANSI_S, "t": kVK_ANSI_T, "u": kVK_ANSI_U,
     "v": kVK_ANSI_V, "w": kVK_ANSI_W, "x": kVK_ANSI_X, "y": kVK_ANSI_Y, "z": kVK_ANSI_Z, "[": kVK_ANSI_LeftBracket,
     "]": kVK_ANSI_RightBracket, "/": kVK_ANSI_Slash,
-    "`": kVK_ANSI_Grave, "\r": kVK_Return,
+    "`": kVK_ANSI_Grave, "\r": kVK_Return, "4": kVK_ANSI_4, "5": kVK_ANSI_5,
 ]
 
 func renderKeys() {
@@ -27,6 +27,12 @@ func renderKeys() {
         let both = controlKey | optionKey | (command ? cmdKey : 0)
         let all = AppDelegate.hotKeyTable(both)
         for k in Copy.keys {
+            if case .hotShift = k.mods, k.key.count == 1 {
+                ok(
+                    "\(Copy.cap(k, command: command)) \(k.title) is taken",
+                    letters[k.key].map { c in all.contains { $0.0 == c && $0.1 == (both | shiftKey) } } ?? false)
+                continue
+            }
             guard case .hot = k.mods, k.key.count == 1 else { continue }
             ok(
                 "\(Copy.cap(k, command: command)) \(k.title) is taken",
@@ -1052,8 +1058,13 @@ func renderSwitches() {
         s.set("disabledBrowsers", " org.mozilla.firefox , com.brave.Browser,org.mozilla.firefox ")
             && s.string("disabledBrowsers") == "com.brave.Browser,org.mozilla.firefox"
             && s.set("disabledBrowsers", "") && s.string("disabledBrowsers") == "")
+    ok(
+        "captureFolder: accepts absolute path, refuses relative path, clears cleanly",
+        s.set("captureFolder", "/tmp") && s.string("captureFolder") == "/tmp"
+            && !s.set("captureFolder", "relative/path") && s.string("captureFolder") == "/tmp"
+            && s.set("captureFolder", "") && s.string("captureFolder") == "")
     let all = Set(Settings.defaults.keys)
-    let named = Set(values.keys).union(["gradient", "newWindowProfile", "disabledBrowsers"]).union(
+    let named = Set(values.keys).union(["gradient", "newWindowProfile", "disabledBrowsers", "captureFolder"]).union(
         Settings.defaults.filter { $0.value is Bool }.keys)
     ok("every setting is in this test: \(all.subtracting(named).sorted())", all.subtracting(named).isEmpty)
 

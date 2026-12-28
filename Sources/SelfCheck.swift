@@ -3592,6 +3592,34 @@
         // Post-lock/post-sleep stage-layout recovery retries whenever hidden displays exist without places or a
         // deferred layout was dropped while locked, asleep, or transitioning.
         assert(
+            CaptureNaming.sanitize("  Metrics / Q4: Report\n") == "Metrics Q4 Report"
+                && CaptureNaming.sanitize(String(repeating: "a", count: 80)).count == 60
+                && CaptureNaming.makeFilename(title: "", kind: .screenshot).hasPrefix("Chukki - Window - ")
+                && CaptureNaming.makeFilename(title: "Test", kind: .screenshot).hasSuffix(".png")
+                && CaptureNaming.makeFilename(title: "Test", kind: .recording).hasSuffix(".mp4")
+                && CaptureStorage.formattedDuration(75) == "01:15"
+                && Copy.cap(Copy.key("screenshot"), command: false) == "\u{2303}\u{2325}\u{21E7}4"
+                && Copy.cap(Copy.key("screenshot"), command: true) == "\u{2303}\u{2325}\u{21E7}\u{2318}4"
+                && Copy.cap(Copy.key("recordVideo"), command: false) == "\u{2303}\u{2325}\u{21E7}5"
+                && Copy.cap(Copy.key("recordVideo"), command: true) == "\u{2303}\u{2325}\u{21E7}\u{2318}5",
+            "CaptureNaming, duration format, and .hotShift shortcuts behave cleanly")
+        let capSuite = "chukki.selfcheck.capture.\(getpid())"
+        UserDefaults().removePersistentDomain(forName: capSuite)
+        let capSt = Settings(UserDefaults(suiteName: capSuite)!)
+        assert(
+            capSt.apply(line: "captureVideoFPS=30") && capSt.string(.captureVideoFPS) == "30"
+                && !capSt.apply(line: "captureVideoFPS=120") && capSt.string(.captureVideoFPS) == "30"
+                && capSt.set(.captureVideoFPS, "60") && capSt.string(.captureVideoFPS) == "60"
+                && capSt.apply(line: "captureFolder=/tmp") && capSt.string(.captureFolder) == "/tmp"
+                && !capSt.apply(line: "captureFolder=relative/path") && capSt.string(.captureFolder) == "/tmp"
+                && capSt.set(.captureFolder, "") && capSt.string(.captureFolder).isEmpty
+                && capSt.set(.captureCopyClipboard, false) && !capSt.bool(.captureCopyClipboard)
+                && capSt.set(.captureCopyClipboard, true) && capSt.bool(.captureCopyClipboard)
+                && capSt.set(.captureIncludePointer, true) && capSt.bool(.captureIncludePointer)
+                && capSt.set(.captureIncludePointer, false) && !capSt.bool(.captureIncludePointer),
+            "Capture settings validate folders, FPS options, clipboard, and pointer flags")
+        UserDefaults().removePersistentDomain(forName: capSuite)
+        assert(
             CanvasView.shouldRecoverStagePlaces(
                 hasStages: true, placesEmpty: true, stageLayoutNeeded: false,
                 lidAway: false, systemAsleep: false, sessionInactive: false,

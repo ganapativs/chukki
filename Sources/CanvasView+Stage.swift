@@ -3367,6 +3367,7 @@ extension CanvasView {
         }  // the focus it brought goes with it
         if lidPageWas?.id == t.id { lidPageWas = nil }
         systemSheetOver.remove(t.id)
+        if let rec = activeVideoRecorder, rec.tileID == t.id { stopWindowRecording() }
         t.stop()
         if let w = lids.removeValue(forKey: t.id) {
             t.setLidded(false)

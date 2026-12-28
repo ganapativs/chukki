@@ -829,6 +829,38 @@ enum SettingsSearchIndex {
             keywords: ["volume", "sound", "loudness", "speaker", "audio", "feedback"]
         ),
         SettingsSearchEntry(
+            id: "general.captureFolder",
+            title: Copy.Capture.saveLocation,
+            subtitle: Copy.Capture.saveLocationNote,
+            paneIndex: 4,
+            section: Copy.Capture.sectionTitle,
+            keywords: ["screenshot", "record", "video", "save", "folder", "location", "path", "mp4", "png", "tooltip"]
+        ),
+        SettingsSearchEntry(
+            id: "general.captureCopyClipboard",
+            title: Copy.Capture.copyClipboard,
+            subtitle: Copy.Capture.copyClipboardNote,
+            paneIndex: 4,
+            section: Copy.Capture.sectionTitle,
+            keywords: ["screenshot", "copy", "clipboard", "paste", "png", "share"]
+        ),
+        SettingsSearchEntry(
+            id: "general.captureVideoFPS",
+            title: Copy.Capture.quality,
+            subtitle: Copy.Capture.qualityNote,
+            paneIndex: 4,
+            section: Copy.Capture.sectionTitle,
+            keywords: ["record", "video", "fps", "30", "60", "quality", "h264", "mp4", "capture"]
+        ),
+        SettingsSearchEntry(
+            id: "general.captureIncludePointer",
+            title: Copy.Capture.includePointer,
+            subtitle: Copy.Capture.includePointerNote,
+            paneIndex: 4,
+            section: Copy.Capture.sectionTitle,
+            keywords: ["pointer", "cursor", "mouse", "screenshot", "capture", "record"]
+        ),
+        SettingsSearchEntry(
             id: "general.updates",
             title: Copy.Update.daily,
             subtitle: Copy.Update.dailyNote,
@@ -3716,6 +3748,77 @@ struct GeneralPane: View {
                     }
                 }
                 .disabled(allFeedbackOff)
+            }
+
+            Section(Copy.Capture.sectionTitle) {
+                LabeledContent {
+                    HStack(spacing: 6) {
+                        Text(CaptureStorage.displayName(for: s.string(.captureFolder)))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: 180, alignment: .trailing)
+                        Button(Copy.Capture.choose) {
+                            haptic(.press)
+                            let panel = NSOpenPanel()
+                            panel.canChooseFiles = false
+                            panel.canChooseDirectories = true
+                            panel.canCreateDirectories = true
+                            panel.allowsMultipleSelection = false
+                            panel.prompt = Copy.Capture.choosePrompt
+                            panel.title = Copy.Capture.choosePanelTitle
+                            if panel.runModal() == .OK, let url = panel.url {
+                                s.set(.captureFolder, url.path)
+                            }
+                        }
+                        .controlSize(.small)
+                        if !s.string(.captureFolder).isEmpty {
+                            Button(Copy.Capture.resetFolder) {
+                                haptic(.pass)
+                                s.set(.captureFolder, "")
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                } label: {
+                    SettingsRowLabel(
+                        title: Copy.Capture.saveLocation,
+                        note: Copy.Capture.saveLocationNote,
+                        helpBody: Copy.Capture.saveLocationHelp
+                    )
+                }
+                .settingsSearchAnchor("general.captureFolder")
+
+                SettingsToggleRow(
+                    title: Copy.Capture.copyClipboard,
+                    note: Copy.Capture.copyClipboardNote,
+                    helpBody: Copy.Capture.copyClipboardHelp,
+                    isOn: s.on(.captureCopyClipboard)
+                )
+                .settingsSearchAnchor("general.captureCopyClipboard")
+
+                Picker(selection: s.pick(.captureVideoFPS)) {
+                    ForEach(Settings.captureFPSOptions.indices, id: \.self) {
+                        Text(Copy.Capture.fpsOptions[$0]).tag(Settings.captureFPSOptions[$0])
+                    }
+                } label: {
+                    SettingsRowLabel(
+                        title: Copy.Capture.quality,
+                        note: Copy.Capture.qualityNote,
+                        helpBody: Copy.Capture.qualityHelp
+                    )
+                }
+                .choices()
+                .settingsSearchAnchor("general.captureVideoFPS")
+
+                SettingsToggleRow(
+                    title: Copy.Capture.includePointer,
+                    note: Copy.Capture.includePointerNote,
+                    helpBody: Copy.Capture.includePointerHelp,
+                    isOn: s.on(.captureIncludePointer)
+                )
+                .settingsSearchAnchor("general.captureIncludePointer")
             }
 
             Section(Copy.Pref.about) {

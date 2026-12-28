@@ -2866,6 +2866,7 @@ extension CanvasView {
             }
         }
         layoutToastAndCoach()
+        layoutCaptureOverlays()
         layoutModal()
     }
 

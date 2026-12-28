@@ -10,6 +10,13 @@ extension CanvasView {
     /// control-option-backtick (the window you worked in last, and back).
     func hotKey(_ id: Int) {
         clearSwipeFreeze()
+        // Tooltip-proof capture: run BEFORE sending Escape to Chrome popups or calling leaveTile().
+        if id == 47, window?.isOnActiveSpace == true {
+            return captureWindowScreenshot()
+        }
+        if id == 48, window?.isOnActiveSpace == true {
+            return toggleWindowRecording()
+        }
         // Command-Q with the keyboard in a window showed a toast and quit nothing. You see one app, Chukki:
         // it quits, Chrome stays.
         if id == 55, let t = inside ?? focus {

@@ -909,6 +909,11 @@ extension CanvasView {
                 m.addItem(bi)
             }
             if !isConcealed(t) {
+                item(Copy.key("screenshot").title, "screenshot", #selector(screenshotMenuItem(_:)), keyId: "screenshot")
+                let recHere = activeVideoRecorder?.tileID == t.id
+                item(
+                    recHere ? Copy.Capture.stopRecording : Copy.key("recordVideo").title,
+                    "recordVideo", #selector(recordMenuItem(_:)), keyId: "recordVideo")
                 let cutItem = m.addItem(
                     withTitle: "Pin Live Cutout\u{2026}", action: #selector(pinCutoutItem(_:)), keyEquivalent: "")
                 cutItem.image = NSImage(systemSymbolName: "crop", accessibilityDescription: nil)
