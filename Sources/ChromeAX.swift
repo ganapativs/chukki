@@ -478,6 +478,9 @@ private var otherDesktops: [CGWindowID: AXUIElement] = [:]
 private var otherScanAt = 0.0
 private var otherMissed: [CGWindowID: (at: Double, n: Int)] = [:]
 private var otherFailed: Set<CGWindowID> = []
+// Cooldown for floating PiP windows that failed 3 full 5,000-try scans, keyed by last seen bounds so unmoved ghost
+// PiPs skip repeat storms across Space switches while moved or resized PiPs retry immediately.
+private var pipBackoff: [CGWindowID: (bounds: CGRect, until: Double)] = [:]
 private var otherLastWant: Set<CGWindowID> = []
 private var otherScanning = false
 private let otherLock = NSLock()
@@ -504,6 +507,11 @@ func isCanvasMediaAway() -> Bool {
 /// macOS hides AX windows and scanning would waste 15,000+ IPC tries finding nothing).
 func shouldSkipOtherDesktopScan(away: Bool, locked: Bool) -> Bool { away || locked }
 
+/// True while a failing floating PiP window stays inside its cooldown with unchanged or unavailable bounds.
+func shouldSkipBackedOffPip(now: Double, until: Double, oldBounds: CGRect, liveBounds: CGRect?) -> Bool {
+    now < until && (liveBounds == oldBounds || liveBounds == nil)
+}
+
 /// Seconds before a window missed n scans in a row is looked for again.
 func missWait(_ n: Int) -> Double { 60 * Double(1 << min(max(n - 1, 0), 5)) }
 /// Non-blocking cache lookup that kicks off the 5,000-token scan on an independent `.utility` queue when due,
@@ -520,6 +528,7 @@ func otherDesktopWindowsAsync(
     otherLock.lock()
     otherDesktops = otherDesktops.filter { want.contains($0.key) }
     otherMissed = otherMissed.filter { want.contains($0.key) || now - $0.value.at < 60 }
+    pipBackoff = pipBackoff.filter { want.contains($0.key) }
     if want != otherLastWant {
         otherFailed.removeAll()
         otherLastWant = want
@@ -532,13 +541,39 @@ func otherDesktopWindowsAsync(
         otherLock.unlock()
         return snapshot
     }
-    let due = want.subtracting(otherDesktops.keys).subtracting(otherFailed).filter { m in
+    var due = want.subtracting(otherDesktops.keys).subtracting(otherFailed).filter { m in
         otherMissed[m].map { now - $0.at >= missWait($0.n) + (rest ? 0 : 60) } ?? true
     }
     guard !due.isEmpty, !otherScanning, now - otherScanAt > 10 else {
         otherLock.unlock()
         return snapshot
     }
+    let backedOff = due.compactMap { id in pipBackoff[id].map { (id: id, bounds: $0.bounds, until: $0.until) } }
+    if !backedOff.isEmpty {
+        // Hold the scan gate across WindowServer IPC so steady polls stay lock-free and never run duplicate checks.
+        otherScanning = true
+        otherLock.unlock()
+        var dropped: [CGWindowID] = []
+        var skipped: Set<CGWindowID> = []
+        for c in backedOff {
+            let liveBounds = now < c.until ? liveFrame(c.id) : nil
+            if shouldSkipBackedOffPip(now: now, until: c.until, oldBounds: c.bounds, liveBounds: liveBounds) {
+                skipped.insert(c.id)
+            } else {
+                dropped.append(c.id)
+            }
+        }
+        otherLock.lock()
+        for id in dropped { pipBackoff[id] = nil }
+        due.subtract(skipped)
+        if due.isEmpty {
+            otherScanAt = now
+            otherScanning = false
+            otherLock.unlock()
+            return snapshot
+        }
+    }
+    let scanDue = due
     otherScanAt = now
     otherScanning = true
     otherLock.unlock()
@@ -550,7 +585,7 @@ func otherDesktopWindowsAsync(
         var notFound: [CGWindowID] = []
         var abortedAway = false
         for (pid, ids) in wanted {
-            var missing = due.intersection(ids)
+            var missing = scanDue.intersection(ids)
             guard !missing.isEmpty else { continue }
             var token = Data(count: 20)
             token.replaceSubrange(0..<4, with: withUnsafeBytes(of: pid) { Data($0) })
@@ -582,6 +617,7 @@ func otherDesktopWindowsAsync(
             otherDesktops[id] = e
             otherMissed[id] = nil
             otherFailed.remove(id)
+            pipBackoff[id] = nil
         }
         if !abortedAway {
             for id in notFound {
@@ -598,14 +634,22 @@ func otherDesktopWindowsAsync(
             // Query WindowServer outside `otherLock` so main-thread `clearOtherDesktopFailures()` never blocks on IPC,
             // and never permanently suppress floating PiP windows whose Spaces can change on return.
             var permanentFails: [CGWindowID] = []
+            var newPipBackoffs: [CGWindowID: CGRect] = [:]
             for id in failCandidates {
                 let live = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first
-                if live.flatMap(pipOwner) == nil { permanentFails.append(id) }
+                if live.flatMap(pipOwner) == nil {
+                    permanentFails.append(id)
+                } else {
+                    newPipBackoffs[id] = live.flatMap(wsFrame) ?? .zero
+                }
             }
-            if !permanentFails.isEmpty {
+            if !permanentFails.isEmpty || !newPipBackoffs.isEmpty {
                 otherLock.lock()
                 for id in permanentFails where otherDesktops[id] == nil && (otherMissed[id]?.n ?? 0) >= 3 {
                     otherFailed.insert(id)
+                }
+                for (id, bounds) in newPipBackoffs where otherDesktops[id] == nil && (otherMissed[id]?.n ?? 0) >= 3 {
+                    pipBackoff[id] = (bounds, finishedAt + 300)
                 }
                 otherLock.unlock()
             }
@@ -617,8 +661,8 @@ func otherDesktopWindowsAsync(
     }
     return snapshot
 }
-/// Clears off-Space AX lookup failures and backoff timers when returning to Chukki's Space so stranded windows and
-/// floating PiPs retry immediately.
+/// Clears off-Space AX lookup failures and backoff timers when returning to Chukki's Space so stranded windows
+/// retry immediately, while preserving `pipBackoff` so unmoved ghost PiPs do not trigger repeat 5,000-try storms.
 func clearOtherDesktopFailures() {
     otherLock.lock()
     otherFailed.removeAll()
@@ -638,6 +682,21 @@ func clearOtherDesktopFailures() {
         otherLock.lock()
         defer { otherLock.unlock() }
         return (otherFailed.count, otherMissed.count, otherScanAt)
+    }
+    func testSeedPipBackoff(_ id: CGWindowID, bounds: CGRect, until: Double) {
+        otherLock.lock()
+        pipBackoff[id] = (bounds, until)
+        otherLock.unlock()
+    }
+    func testPipBackoffCount() -> Int {
+        otherLock.lock()
+        defer { otherLock.unlock() }
+        return pipBackoff.count
+    }
+    func testClearPipBackoff() {
+        otherLock.lock()
+        pipBackoff.removeAll()
+        otherLock.unlock()
     }
 #endif
 /// Read-only lookup into the shared other-desktop AX cache without mutating it or tripping the 10 s global scan gate.

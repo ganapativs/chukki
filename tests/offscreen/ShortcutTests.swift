@@ -5623,6 +5623,29 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
             "pipsHome consumes pipFirst on .moveToStage and clearOtherDesktopFailures clears otherMissed/scanAt",
             pipsHomeMovedOK && clearedBackoff)
 
+        // (c2) Ghost PiP cooldown skips unmoved or absent bounds, retries when expired or moved, and survives Space reset.
+        let oldPipRect = CGRect(x: 100, y: 120, width: 320, height: 180)
+        let movedPipRect = CGRect(x: 140, y: 120, width: 320, height: 180)
+        let skipStillBackedOff = shouldSkipBackedOffPip(
+            now: 100, until: 400, oldBounds: oldPipRect, liveBounds: oldPipRect)
+        let skipNilLiveBounds = shouldSkipBackedOffPip(
+            now: 100, until: 400, oldBounds: oldPipRect, liveBounds: nil)
+        let retryWhenExpired = !shouldSkipBackedOffPip(
+            now: 400, until: 400, oldBounds: oldPipRect, liveBounds: oldPipRect)
+        let retryWhenMoved = !shouldSkipBackedOffPip(
+            now: 100, until: 400, oldBounds: oldPipRect, liveBounds: movedPipRect)
+        testClearPipBackoff()
+        testSeedPipBackoff(9799, bounds: oldPipRect, until: CACurrentMediaTime() + 300)
+        let pipBackoffBeforeClear = testPipBackoffCount()
+        clearOtherDesktopFailures()
+        let pipBackoffAfterClear = testPipBackoffCount()
+        testClearPipBackoff()
+        let pipBackoffAfterReset = testPipBackoffCount()
+        ok(
+            "shouldSkipBackedOffPip handles cooldown/bounds and pipBackoff survives clearOtherDesktopFailures",
+            skipStillBackedOff && skipNilLiveBounds && retryWhenExpired && retryWhenMoved
+                && pipBackoffBeforeClear == 1 && pipBackoffAfterClear == 1 && pipBackoffAfterReset == 0)
+
         // (d) pageEnd(onRestored:) sequences follow-up transitions strictly after restorePageOrigin completes.
         let pageTile = v.add(
             id: 9743, window: nil2(), size: CGSize(width: 1100, height: 700), centre: .zero, appearing: false)
