@@ -470,11 +470,7 @@ extension CanvasView {
         }
         focusSuppressor.mark(pid: target.pid, tileID: target.id, duration: 0.85, now: now)
         if isUnder(target) { bringTop(target) }
-        if full != nil && full?.id != target.id {
-            enterFull(target)
-        } else {
-            jump(to: target)
-        }
+        jump(to: target)
         log("handoff: jumped to window \(target.id) (\(reason.rawValue))")
     }
 

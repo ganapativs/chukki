@@ -382,8 +382,12 @@ extension CanvasView {
         warp(q)
         seenAt = keep
         let map = handMap(t, r)
-        arrow.position = map.onGlass(map.drawn(q))
-        if hand == nil { cursor.position = arrow.position }
+        let pos = map.onGlass(map.drawn(q))
+        if let hand {
+            hand.setPosition(pos)
+        } else {
+            cursor.position = pos
+        }
         cursor.isHidden = false
         hand?.aim(map)
         return q
@@ -593,7 +597,12 @@ extension CanvasView {
         let liveRect = place(t) ?? r
         let target = spot(t, u, v, in: liveRect)
         wake()
-        arrow.position = drawn(target, t, liveRect)
+        let pos = drawn(target, t, liveRect)
+        if let hand {
+            hand.setPosition(pos)
+        } else {
+            cursor.position = pos
+        }
         cursor.isHidden = false  // before the jump: no frame without a pointer
         resetTransparentCursorToArrow()
         warp(target, from: preWarpFrom)
@@ -615,6 +624,11 @@ extension CanvasView {
             }
         }
     }
+    /// Narrower 2 pt edge band in Near-Full so brushing a scrollbar or sidebar does not bounce out of the tile;
+    /// Overview and Split keep the 4 pt band for resize grips and Focus/PageFull keep their own rules.
+    func pageEdgeBand(for t: Tile) -> CGFloat {
+        !fills(t) && splitPair == nil && cam.near(tileView(t)) ? nearFullEdgeBand : edgeBand
+    }
     /// A point of the window on the stage, never on Chrome's resize border.
     private func spot(_ t: Tile, _ u: CGFloat, _ v: CGFloat, in r: CGRect) -> CGPoint {
         let x = min(max(u, 0), 1) * r.width
@@ -625,7 +639,7 @@ extension CanvasView {
                 y: r.minY + min(max(y, 1), max(1, r.height - 2)))
         }
         let whole = edgeToEdge(t)
-        let e = edgeBand + 1
+        let e = pageEdgeBand(for: t) + 1
         return CGPoint(
             x: r.minX + (whole ? edgeIn(x, r.width) : min(max(x, e), r.width - e)),
             y: r.minY + (whole ? edgeIn(y, r.height) : min(max(y, e), r.height - e)))
@@ -738,8 +752,10 @@ extension CanvasView {
                 edgeReleaseAt: edgeReleaseAt, edgeX: edgeReleaseX, edgeY: edgeReleaseY)
         else { return false }
         let f = screenRect(t)
+        let band = pageEdgeBand(for: t)
         guard f.contains(p),
-            edge || page?.id == t.id || (edgeToEdge(t) ? !atCorner(p, of: f, shown(t)) : inPage(p, of: f, shown(t))),
+            edge || page?.id == t.id
+                || (edgeToEdge(t) ? !atCorner(p, of: f, shown(t)) : inPage(p, of: f, shown(t), band: band)),
             let w = window,
             // the cheap test first: this runs on every move while away is set
             w.isOnActiveSpace, drag == nil, tiles[t.id] === t, t.staged, t.paused == nil, modal == nil,
@@ -790,7 +806,9 @@ extension CanvasView {
         guard var to = onCanvas(t, p) else { return endInside(why: why, yours: true) }
         // For 1.5 ms after an added move, Hand.seen is the last frame's place, still inside for a fast
         // hand: the pointer landed in the window and went in again. p is past the edge.
-        if why == "edge", inPage(to, of: f, shown(t)), let q = onCanvas(t, p, seen: false) { to = q }
+        if why == "edge", inPage(to, of: f, shown(t), band: pageEdgeBand(for: t)), let q = onCanvas(t, p, seen: false) {
+            to = q
+        }
         if why == "edge" { to = outward(to, of: f) }
         endInside(why: why, to: to, yours: true)
         warp(to, from: p)
@@ -803,18 +821,33 @@ extension CanvasView {
         case release(why: String)
     }
 
+    /// True when a PageFull tile's stage rect `r` is flush with its hidden display `d` on an edge and `at` sits
+    /// within 1 pt of that flush `bounds` edge, where the cursor cannot push past `d` by 5 pt.
+    static func isAtFlushPageEdge(at: CGPoint, bounds: CGRect, place r: CGRect, stage d: CGRect) -> Bool {
+        let flushLeft = abs(r.minX - d.minX) <= 1 && at.x <= bounds.minX + 1.05
+        let flushRight = abs(r.maxX - d.maxX) <= 1 && at.x >= bounds.maxX - 1.05
+        let flushTop = abs(r.minY - d.minY) <= 1 && at.y >= bounds.maxY - 1.05
+        let flushBottom = abs(r.maxY - d.maxY) <= 1 && at.y <= bounds.minY + 1.05
+        return flushLeft || flushRight || flushTop || flushBottom
+    }
+
     /// Stage-reachable physical edge release rule: preserves Focus Mode's top-edge Focus Bar (`immersed && !headUp`),
     /// releases immediately on top push once `headUp` is visible, and releases on bottom/left/right (or non-immersed
-    /// top) after pushing `past >= 5 pt` (reachable within the 8 pt stage margin in Focus and Split) for `>= 120 ms`.
+    /// top) after pushing `past >= 5 pt` (or sitting within `<= 1 pt` of a flush PageFull stage edge) for `>= 120 ms`.
     static func edgeReleaseDecision(
-        at: CGPoint, bounds: CGRect, past: CGFloat, immersed: Bool, headUp: Bool, dwellElapsed: Double?
+        at: CGPoint, bounds: CGRect, past: CGFloat, immersed: Bool, headUp: Bool, dwellElapsed: Double?,
+        flushEdge: Bool = false
     ) -> EdgeReleaseDecision {
-        let isTop = at.y >= bounds.maxY - 0.5
+        let isTop = at.y >= bounds.maxY - (flushEdge ? 1.05 : 0.5)
         if isTop {
             if headUp { return .release(why: "top") }
             if immersed { return .none }
         }
-        guard past >= 5 else { return .none }
+        let nearFlushEdge =
+            flushEdge
+            && (at.x <= bounds.minX + 1.05 || at.x >= bounds.maxX - 1.05
+                || at.y <= bounds.minY + 1.05 || at.y >= bounds.maxY - 1.05)
+        guard past >= 5 || nearFlushEdge else { return .none }
         if let elapsed = dwellElapsed, elapsed >= 0.12 {
             return .release(why: isTop ? "top" : "edge")
         }
@@ -830,17 +863,17 @@ extension CanvasView {
         var to = clampedScreenPoint
         var ex: CGFloat?
         var ey: CGFloat?
-        if at.x <= bounds.minX + 0.5 {
+        if at.x <= bounds.minX + 1.05 {
             if fullScreen || abs(windowScreenRect.minX - screenFrame.minX) <= 2 { to.x = screenFrame.minX }
             ex = to.x
-        } else if at.x >= bounds.maxX - 0.5 {
+        } else if at.x >= bounds.maxX - 1.05 {
             if fullScreen || abs(windowScreenRect.maxX - screenFrame.maxX) <= 2 { to.x = screenFrame.maxX - 1 }
             ex = to.x
         }
-        if at.y <= bounds.minY + 0.5 {
+        if at.y <= bounds.minY + 1.05 {
             if fullScreen || abs(windowScreenRect.maxY - screenFrame.maxY) <= 2 { to.y = screenFrame.maxY - 1 }
             ey = to.y
-        } else if at.y >= bounds.maxY - 0.5 {
+        } else if at.y >= bounds.maxY - 1.05 {
             if fullScreen || abs(windowScreenRect.minY - screenFrame.minY) <= 2 { to.y = screenFrame.minY }
             ey = to.y
         }
@@ -1047,8 +1080,10 @@ extension CanvasView {
             page?.id == t.id && pageWideCrop != nil
             ? (stageBounds.at(CGPoint(x: r.midX, y: r.midY)) ?? r)
             : stageRect(t)
+        // Disable 4/3 edgeOut stretch whenever a menu spills past the tile so drawn cursor stays 1:1 with spillFrame.
+        let useEdgeOut = edgeToEdge(t) && t.reach == nil && !menuOverflow.isNonZero
         return HandMap(
-            r: r, v: cam.toView(t.layer.frame), b: bounds, k: cam.scale * t.zoom, whole: edgeToEdge(t),
+            r: r, v: cam.toView(t.layer.frame), b: bounds, k: cam.scale * t.zoom, whole: useEdgeOut,
             stage: base.map { d in t.reach?.union(d) ?? d } ?? .zero)
     }
     /// The pointer at stage point p, drawn at `at`, is past the part of the window that is Chrome's.
@@ -1057,7 +1092,8 @@ extension CanvasView {
         if page?.id == t.id { return !r.contains(p) }
         let v = cam.toView(t.layer.frame)
         let k = shown(t)
-        return edgeToEdge(t) ? !r.contains(p) || atCorner(at, of: v, k) : !inPage(at, of: v, k)
+        return edgeToEdge(t)
+            ? !r.contains(p) || atCorner(at, of: v, k) : !inPage(at, of: v, k, band: pageEdgeBand(for: t))
     }
     /// How large t is shown now.
     func shown(_ t: Tile) -> CGFloat { cam.scale * t.zoom }
@@ -1196,31 +1232,55 @@ extension CanvasView {
         if let cur = curHovered, cur !== prevInside, cur !== prevHovered { cur.setPointerActive(true) }
     }
 
+    /// Unified zero-allocation hit-test across all floating canvas HUD overlays and chrome.
+    /// `toastCrossOnly`: when true (pointer tracking), non-actionable toasts only claim their dismiss button so
+    /// moving across passive toast text does not eject the pointer from a live tile.
+    func hitOverlayBar(at p: NSPoint, toastCrossOnly: Bool = false) -> Bool {
+        func barHit(_ v: NSView?) -> Bool {
+            guard let v, !v.isHidden, v.alphaValue > 0.01 else { return false }
+            return v.frame.contains(p)
+        }
+        if headZone?.contains(p) == true { return true }
+        if splitSeam.map({ !$0.isHidden && $0.alphaValue > 0.01 && $0.takes($0.convert(p, from: self)) }) == true {
+            return true
+        }
+        if barHit(toolbar) || barHit(playBar) || barHit(coach) || barHit(pickBar) || barHit(fpsBox) || barHit(zenPill)
+            || barHit(newWindowPopover) || barHit(tabDrawerPopover) || barHit(captureCard) || barHit(recordingPill)
+            || barHit(filterLensBar) || barHit(firstRunHint) || barHit(launchPill)
+            || barHit(cutoutCropOverlay()) || barHit(wipeCompareOverlay) || barHit(quickPeekOverlay)
+        {
+            return true
+        }
+        if let t = toast, !t.isHidden, t.alphaValue > 0.01 {
+            if !toastCrossOnly || toastActs {
+                if t.frame.contains(p) { return true }
+            } else if t.frame.insetBy(dx: -4, dy: -4).contains(p),
+                let cross = t.descendants.last(where: { $0 is Press }),
+                cross.convert(cross.bounds, to: self).insetBy(dx: -4, dy: -4).contains(p)
+            {
+                return true
+            }
+        }
+        for v in subviews where !v.isHidden && v.alphaValue > 0.01 {
+            if (v is PageCutoutView || v is PageWatchBadge) && v.frame.contains(p) { return true }
+        }
+        return false
+    }
+
     /// What is under view point `at` (under(), Geometry.swift), and the tile when it is one. own: a titled
     /// window of this app (Settings) in front of the canvas. Zero-allocation fast path for both `tiles == false`
     /// and `tiles == true` (`mouseMoved` and `pointer()` at up to 120 Hz).
     func underPointer(_ at: CGPoint, tiles: Bool = true) -> (Under, Tile?) {
-        func barHit(_ v: NSView?) -> Bool {
-            guard let v, !v.isHidden, v.alphaValue > 0.01 else { return false }
-            return v.frame.contains(at)
-        }
         if AuxTitledWindowCache.shared.containsInFront(at, of: window, in: self)
             || (mini?.takesPointer(at: at) == true)
         {
             return (.own, nil)
         }
-        if barHit(toolbar) || barHit(map) || barHit(playBar) || barHit(zenPill) || barHit(newWindowPopover)
-            || (toastActs && barHit(toast)) || (headZone?.contains(at) == true) || (headRim?.contains(at) == true)
-            || (splitSeam.map { !$0.isHidden && $0.alphaValue > 0.01 && $0.takes($0.convert(at, from: self)) }
-                == true)
+        if (map.map { !$0.isHidden && $0.alphaValue > 0.01 && $0.frame.contains(at) } == true)
+            || (headRim?.contains(at) == true)
+            || hitOverlayBar(at: at, toastCrossOnly: true)
         {
             return (.bar, nil)
-        }
-        if !toastActs, let t = toast, !t.isHidden, t.alphaValue > 0.01,
-            t.frame.insetBy(dx: -4, dy: -4).contains(at),
-            let cross = t.descendants.last(where: { $0 is Press })
-        {
-            if cross.convert(cross.bounds, to: self).insetBy(dx: -4, dy: -4).contains(at) { return (.bar, nil) }
         }
         guard tiles else { return (.empty, nil) }
         let ordered = zOrdered
@@ -1448,6 +1508,11 @@ extension CanvasView {
                 {
                     closeNewWindowPopover(animated: true)
                 }
+                if let pop = tabDrawerPopover, !pop.frame.contains(pt),
+                    onBars(pt) || mini?.takesPointer(at: pt) == true
+                {
+                    closeTabDrawer(animated: true, restoreFocus: false)
+                }
                 barPressed =
                     onBars(pt) || mini?.takesPointer(at: pt) == true || isOnFocusedHeaderAction(at: pt)
             } else if mine, type == .leftMouseUp || type == .rightMouseDown {
@@ -1462,6 +1527,9 @@ extension CanvasView {
                     toolButtons.first.map({ $0.convert($0.bounds, to: self).contains(pt) }) != true
                 {
                     closeNewWindowPopover(animated: true)
+                }
+                if type == .rightMouseDown, let pop = tabDrawerPopover, !pop.frame.contains(pt) {
+                    closeTabDrawer(animated: true, restoreFocus: false)
                 }
                 // the end of a drag by the browser's header is no click outside, whoever saw it first (endLostPress)
                 if !onMap, !wasBar, type == .rightMouseDown || !pressOver, drag?.carried != true, !onBars(pt),
@@ -1531,8 +1599,14 @@ extension CanvasView {
         // canvas's edge or past it there is nothing to go out to. Without this the pointer went out at the
         // window's edge, landed 2 points inside the canvas and so inside the tile, and the next move took
         // it in again, in and out on every move.
-        // half a point: the last row of a window that fills the screen is the screen's edge, not a way out
-        if !onView(at), !held(t), type != .leftMouseUp {  // a mouse-up always ends its press, below
+        let flushPageEdge =
+            page?.id == t.id
+            && (stageBounds.at(CGPoint(x: r.midX, y: r.midY)).map {
+                Self.isAtFlushPageEdge(at: at, bounds: bounds, place: r, stage: $0)
+            } ?? false)
+        // Half a point: the last row of a window that fills the screen is the screen's edge, not a way out;
+        // a mouse-up always ends its press below.
+        if (!onView(at) || flushPageEdge), !held(t), !holdsPointer(popups, p, place: r), type != .leftMouseUp {
             // held: in full screen the window covers the hidden display and the pointer may be anywhere
             // on it.
             let past = max(bounds.minX - at.x, at.x - bounds.maxX, bounds.minY - at.y, at.y - bounds.maxY, 0.01)
@@ -1541,7 +1615,8 @@ extension CanvasView {
             if type == .mouseMoved, NSEvent.pressedMouseButtons == 0 {
                 let elapsed = edgeDwellStart > 0 ? t0 - edgeDwellStart : nil
                 switch Self.edgeReleaseDecision(
-                    at: at, bounds: bounds, past: past, immersed: immersed, headUp: headUp, dwellElapsed: elapsed)
+                    at: at, bounds: bounds, past: past, immersed: immersed, headUp: headUp, dwellElapsed: elapsed,
+                    flushEdge: flushPageEdge)
                 {
                 case .release(let why):
                     return goOutAtExactEdge(t, p, at: at, why: why)
@@ -1554,13 +1629,19 @@ extension CanvasView {
                                 NSEvent.pressedMouseButtons == 0,
                                 let curP = CGEvent(source: nil)?.location, let curR = self.place(t)
                             else { return }
-                            let curAt = self.drawn(curP, t, curR)
+                            let curQ = hand?.paced(curP) ?? curP
+                            let curAt = self.drawn(curQ, t, curR)
                             let curPast = max(
                                 self.bounds.minX - curAt.x, curAt.x - self.bounds.maxX,
                                 self.bounds.minY - curAt.y, curAt.y - self.bounds.maxY, 0)
+                            let curFlush =
+                                self.page?.id == t.id
+                                && (self.stageBounds.at(CGPoint(x: curR.midX, y: curR.midY)).map {
+                                    Self.isAtFlushPageEdge(at: curAt, bounds: self.bounds, place: curR, stage: $0)
+                                } ?? false)
                             if case .release(let why) = Self.edgeReleaseDecision(
                                 at: curAt, bounds: self.bounds, past: curPast, immersed: self.immersed,
-                                headUp: self.headUp, dwellElapsed: 0.12)
+                                headUp: self.headUp, dwellElapsed: 0.12, flushEdge: curFlush)
                             {
                                 self.goOutAtExactEdge(t, curP, at: curAt, why: why)
                             }
@@ -1575,16 +1656,18 @@ extension CanvasView {
                 edgeDwellStart = 0
             }
             dwell(at)  // FocusMode.swift
-            if type == .leftMouseDown || type == .rightMouseDown {
-                pressedPage()
-                if type == .leftMouseDown, !r.contains(p), let q = edgeHome(t) {
-                    log(
-                        "pointer: a press while your hand pushed past the edge, the click goes where you see the pointer"
-                    )
-                    return madeClick(at: q) { self.inside === t }
+            if !onView(at) {
+                if type == .leftMouseDown || type == .rightMouseDown {
+                    pressedPage()
+                    if type == .leftMouseDown, !r.contains(p), let q = edgeHome(t) {
+                        log(
+                            "pointer: a press while your hand pushed past the edge, the click goes where you see the pointer"
+                        )
+                        return madeClick(at: q) { self.inside === t }
+                    }
                 }
+                return pullBack(t, past: past)
             }
-            return pullBack(t, past: past)
         }
         edgePast = 0
         edgeDwellStart = 0
@@ -1844,7 +1927,12 @@ extension CanvasView {
                 return panel != nil
             }
             // none: it opened on your screen, or the key is nobody's
-            guard let panel else { return DispatchQueue.main.async { self?.launching = false } }
+            guard let panel else {
+                return DispatchQueue.main.async {
+                    self?.launching = false
+                    self?.restoreFocusAnchorIfNeeded(reactivate: true)
+                }
+            }
             DispatchQueue.main.sync {
                 self?.leaveTile(why: "system key")
             }
@@ -1862,7 +1950,11 @@ extension CanvasView {
             log("panel: \(panel.name) opened on the hidden display, \(closed ? "opened again" : "it did not close")")
             DispatchQueue.main.async {
                 self?.launching = false
-                if let a = again { self?.bringHome(a.id, a.pid, a.frame, a.name) }
+                if let a = again {
+                    self?.bringHome(a.id, a.pid, a.frame, a.name)
+                } else {
+                    self?.restoreFocusAnchorIfNeeded(reactivate: true)
+                }
             }
         }
     }
@@ -1977,7 +2069,14 @@ extension CanvasView {
         menuOverflow = there ? overflow : .zero
         let to = tileView(t)
         aside = menuOverflow.isNonZero ? to : nil
+        asideTileID = menuOverflow.isNonZero ? t.id : nil
         if there, !(fly?.to ?? cam).near(to) { glide(to: to) }
+    }
+    /// Shared visibility predicate between stray-panel rescue (`movingHomeIDs` / `bringHome`) and in-tile stage
+    /// capture (`over`): any third-party panel on the hidden display that does not qualify here is rescued home
+    /// so compact pills never vanish uncaptured and unrescued.
+    static func canCaptureThirdPartyInTile(frame: CGRect, layer: Int, tileMap: HandMap) -> Bool {
+        layer <= 101 && frame.width > 60 && frame.height > 60 && tileMap.shows(frame)
     }
     /// Chrome's full-screen top toolbar (layer 0, <= 120 pt) and Esc toast (layer 999) belong inside the video's
     /// full-screen Space and should not flip `t.wide` mid-playback.
@@ -2027,7 +2126,10 @@ extension CanvasView {
             // Identify stray panels before scanning `over` so third-party launchers/clipboard shelves being moved
             // off the hidden display never flip the tile into stage-capture mode.
             let strays = strayPanels(list, on: hidden, not: pids)
-            let movingHomeIDs = Set(strays.filter { $0.auth || !tileMap.shows($0.frame) }.map(\.id))
+            let movingHomeIDs = Set(
+                strays.filter {
+                    $0.auth || !Self.canCaptureThirdPartyInTile(frame: $0.frame, layer: $0.layer, tileMap: tileMap)
+                }.map(\.id))
             var appCache: [pid_t: (path: String, bundleID: String?)] = [:]
             // What lies over the window and is not in its own surface: Chrome's menus and lists,
             // system XPC sheets (Open/Save file picker, AutoFill, Passkey, Input Methods, Dictation),
@@ -2078,7 +2180,9 @@ extension CanvasView {
                     } else {
                         // Ignore tiny third-party HUDs/tooltips, high-layer overlays, and panels extending beyond
                         // the tile view so unrelated utility overlays never thrash stage capture.
-                        guard layer <= 101, b.width > 60, b.height > 60, tileMap.shows(b) else { return nil }
+                        guard Self.canCaptureThirdPartyInTile(frame: b, layer: layer, tileMap: tileMap) else {
+                            return nil
+                        }
                     }
                     alien = true
                 }
@@ -2207,7 +2311,9 @@ extension CanvasView {
                 self.strayAt = self.strayAt.filter { $0.value > CACurrentMediaTime() }
                 for s in strays
                 where CACurrentMediaTime() > self.strayAt[s.id] ?? 0
-                    && (s.auth || self.inside !== t || !self.handMap(t, r).shows(s.frame))
+                    && (s.auth || self.inside !== t
+                        || !Self.canCaptureThirdPartyInTile(
+                            frame: s.frame, layer: s.layer, tileMap: self.handMap(t, r)))
                 {
                     self.strayAt[s.id] = CACurrentMediaTime() + 0.5
                     self.bringHome(s.id, s.pid, s.frame, s.name)
@@ -2302,7 +2408,7 @@ func strayPanels(
         let bid = running?.bundleIdentifier
         return path != nil || bid != nil ? (path, bid) : nil
     }
-) -> [(id: CGWindowID, pid: pid_t, frame: CGRect, name: String, auth: Bool)] {
+) -> [(id: CGWindowID, pid: pid_t, frame: CGRect, layer: Int, name: String, auth: Bool)] {
     let me = getpid()
     return list.compactMap { w in
         guard let n = w[kCGWindowNumber as String] as? CGWindowID,
@@ -2324,6 +2430,6 @@ func strayPanels(
                 !path.contains("/Input Methods/")
             else { return nil }
         }
-        return (n, o, b, name, auth)
+        return (n, o, b, l, name, auth)
     }
 }

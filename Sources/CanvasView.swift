@@ -90,6 +90,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var focusBarTileID: CGWindowID = 0
     weak var focusBarShotBtn: Press?
     weak var focusBarRecBtn: Press?
+    weak var focusBarPlayBtn: Press?
     weak var recBadgeHoveredTile: Tile?
     weak var recBadgePressedTile: Tile?
     var headGenState: UInt64 = 0
@@ -486,8 +487,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             }
             if old !== inside {
                 popups = []  // the 0.2 s look's list is of the tile you were in
-                if let a = aside, let o = old, !systemSheetOver.contains(o.id) {
-                    (menuOverflow, aside) = (.zero, nil)
+                if let a = aside, let o = old, !systemSheetOver.contains(o.id),
+                    asideTileID == nil || asideTileID == o.id
+                {
+                    (menuOverflow, aside, asideTileID) = (.zero, nil, nil)
                     if (fly?.to ?? cam).near(a) { glide(to: tileView(o)) }
                 }
             }
@@ -711,8 +714,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var topWindowFetching = false
     // one observer per Chromium-family process; closeWatched: tiles whose window tells us when it goes
     var watchers: [pid_t: AXObserver] = [:], closeWatched: Set<CGWindowID> = []
-    // Chrome's windows that are not tiles, from the 0.2 s look while the pointer is in a tile; last two: setAside.
-    var popups: [(frame: CGRect, layer: Int)] = [], menuOverflow = MenuOverflow(), aside: Camera?
+    // Chrome's windows that are not tiles, from the 0.2 s look while the pointer is in a tile; last three: setAside.
+    var popups: [(frame: CGRect, layer: Int)] = [], menuOverflow = MenuOverflow(), aside: Camera?,
+        asideTileID: CGWindowID?
     var menuPast: CGFloat {
         get { menuOverflow.right }
         set { menuOverflow.right = newValue }
@@ -1324,7 +1328,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         syncActiveInputMonitors(active: !outOfSight && !NSApp.isHidden)
         ownedNCObservers.append(
             NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil)
-            { [weak self] _ in DispatchQueue.main.async { self?.endPress() } })  // after its command ran
+            { [weak self] _ in
+                DispatchQueue.main.async {
+                    self?.endPress()
+                    self?.focusBarMenuEnded()
+                }
+            })  // after its command ran
         // A finger gesture ends the window as yours, also when the pointer is already past its edge or out
         // for a moment (away, resume): no hover goes back in. Touches of 3 or 4 fingers that were no tap
         // took the pointer out and ended the window's hold (away), so the next scroll moved the canvas. The
@@ -1748,7 +1757,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                         if s.splitPair != nil, s.linkedScrollEnabled,
                             e.cgEvent?.getIntegerValueField(.eventSourceUserData) != CanvasView.linkedScrollEventTag
                         {
-                            _ = s.forwardLinkedScroll(deltaY: e.scrollingDeltaY, from: t)
+                            _ = s.forwardLinkedScroll(
+                                deltaY: e.scrollingDeltaY, from: t, precise: e.hasPreciseScrollingDeltas)
                         }
                         s.refreshCursorShape()
                         s.wake()
@@ -1793,13 +1803,14 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 self.screenSettleNeeded = true
                 return
             }
+            let activeTile = self.full.flatMap { self.tiles[$0.id] } ?? self.viewed
             self.updateBackingScale()
             self.adaptToCurrentDisplay()
             self.syncDisplayLinkRate()
             self.steadyLight(now: self.window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1)
             if let sp = self.splitPair {
                 self.layoutSplitPair(sp, animated: false)
-            } else if let t = self.viewed {
+            } else if let t = activeTile, self.tiles[t.id] === t {
                 self.refill(t)
             } else if self.full == nil, self.fan == nil, self.fly == nil, self.steering == nil,
                 !self.tiles.isEmpty, self.cam.scale > self.nearReach
@@ -2031,7 +2042,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             // Phase 1 (+0 ms): lightweight visual resume + anchor/visible LOD so Space landing never stalls on IPC.
             fadeBars()
             if headUp { setGlassActive(focusBar, true) }
-            for v in [pickBar, toast, launchPill, firstRunHint, filterLensBar] as [NSView?] {
+            for v in [pickBar, toast, launchPill, firstRunHint, filterLensBar, captureCard, recordingPill] as [NSView?]
+            {
                 if let v, !v.isHidden, v.alphaValue > 0.01 { setGlassActive(v, true, allowHideLayer: false) }
             }
             layoutClock()
@@ -2285,6 +2297,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var modal: (kind: ModalKind, backdrop: Backdrop, panel: NSView, top: CGFloat?)?, modalAt = 0.0, switcher: Switcher?,
         scenesPanel: ScenesPanel?, closeConfirm: CloseConfirmController?, closeProbeSeq: UInt64 = 0,
         closeProbes: [UInt64: Set<CGWindowID>] = [:], newWindowPopover: NewWindowPopoverView?
+    weak var newWindowPreviousResponder: NSResponder?
     weak var tour: OnboardingModel?  // open: the four-finger tap and the hot keys are its own (Onboarding.swift)
     var issueSession: IssueReportSession?  // deleted automatically when the Report Issue sheet closes
     /// Tracks a Safari/browser tile whose Touch ID or password unlock prompt (coreautha/SecurityAgent) took focus,

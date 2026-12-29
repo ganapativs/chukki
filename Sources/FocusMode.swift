@@ -70,7 +70,7 @@ extension CanvasView {
     /// now. false: nothing to do, the caller goes on as usual.
     @discardableResult func clickFocus(_ t: Tile) -> Bool {
         guard HotSettings.shared.clickFocus, t.staged, t.window != nil, !places.isEmpty, !fills(t), page == nil,
-            modal == nil, tiles[t.id] === t, inLockedView(t), !inSplit(t)
+            modal == nil, fan == nil, tiles[t.id] === t, inLockedView(t), !inSplit(t)
         else { return false }
         log("focus: by a click on window \(t.id)")
         leaveTile()
@@ -295,6 +295,8 @@ extension CanvasView {
         fitPicture(t)
         CATransaction.commit()
     }
+    /// Internal only for `focusWindow(_:)` and `jump(to:)`; callers must use `focusWindow(_:)` or `jump(to:)` so
+    /// Focus Mode never enters a split-brain state without updating camera and focus.
     func enterFull(_ t: Tile) {
         endRename(commit: true)
         if splitPair != nil { endSplitPair(stay: true) }
@@ -592,6 +594,7 @@ extension CanvasView {
         headUp = true
         headGenState &+= 1
         setGlassActive(bar, true)
+        layoutCaptureOverlays()
         log("title: over the page")
         slide(bar, in: true, by: bounds.maxY - bar.frame.minY)
         linger()
@@ -601,6 +604,7 @@ extension CanvasView {
         headUp = false
         headGenState &+= 1
         let gen = headGenState
+        layoutCaptureOverlays()
         log("title: gone")
         let finish: () -> Void = { [weak self] in
             if self?.headGenState == gen, self?.headUp == false, self?.focusBar === b {
@@ -610,11 +614,28 @@ extension CanvasView {
                 self?.focusBarTileID = 0
                 self?.focusBarShotBtn = nil
                 self?.focusBarRecBtn = nil
+                self?.focusBarPlayBtn = nil
             }
         }
         slide(b, in: false, by: bounds.maxY - b.frame.minY, then: finish)
         // Occluded or off-screen windows may not flush NSAnimationContext completions; guarantee cleanup.
         DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.panelClose + 0.05, execute: finish)
+    }
+    /// After a Focus Bar menu closes while `inside == nil`, schedule a 1.4 s auto-hide if the pointer sits outside
+    /// `headZone`, since `linger()` only runs while `inside != nil`.
+    func focusBarMenuEnded(at screenPoint: CGPoint? = nil, delay: Double = 1.4) {
+        guard headUp, inside == nil else { return }
+        let at = viewPoint(screenPoint ?? liveCursorLocation() ?? seenAt)
+        guard headZone?.contains(at) != true else { return }
+        let now = CACurrentMediaTime()
+        barsAt = now
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.barsAt == now, self.headUp, self.inside == nil else { return }
+            let cur = self.viewPoint(screenPoint ?? liveCursorLocation() ?? seenAt)
+            if self.headZone?.contains(cur) != true {
+                self.hideHead()
+            }
+        }
     }
     /// A panel comes out of the screen's edge it belongs to, or goes back into it, from where you see it now: a
     /// change of mind half way turns it round. by: how far off it starts (up is positive). Reduce Motion: the
@@ -662,11 +683,43 @@ extension CanvasView {
     /// With the title out, the last 4 points at the top: the pointer is the canvas's there, so one more push
     /// goes on to the Mac's menu bar.
     var headRim: CGRect? { headUp ? CGRect(x: 0, y: bounds.maxY - 4, width: bounds.width, height: 4) : nil }
-    /// Menu-bar clearance reserved at the top edge in Focus Mode: only needed in full screen on displays without a
-    /// camera notch, since notched displays place the menu bar in the notch row and windowed canvases sit below it.
+    /// Pure top offset for centered Focus chrome: clears `notchOverlap` on notched full-screen displays and reserves
+    /// menu-bar height on notchless full-screen displays; stays 0 when windowed below the menu bar.
+    static func focusHeadBarTopOffset(
+        fullScreen: Bool, safeAreaTop: CGFloat, notchOverlap: CGFloat,
+        menuBarHeight: CGFloat = NSStatusBar.system.thickness
+    ) -> CGFloat {
+        if notchOverlap > 0 { return notchOverlap }
+        return fullScreen && safeAreaTop == 0 ? menuBarHeight + 6 : 0
+    }
+    /// Menu-bar and camera-notch clearance reserved at the top edge in Focus Mode for centered top chrome.
     var focusHeadBarTopOffset: CGFloat {
-        window?.styleMask.contains(.fullScreen) == true && (window?.screen?.safeAreaInsets.top ?? 0) == 0
-            ? NSStatusBar.system.thickness + 6 : 0
+        Self.focusHeadBarTopOffset(
+            fullScreen: window?.styleMask.contains(.fullScreen) == true,
+            safeAreaTop: window?.screen?.safeAreaInsets.top ?? 0,
+            notchOverlap: notchOverlap)
+    }
+    /// Synchronizes the Focus Bar's compact play/pause control with the active `PlayBar` track and disables it
+    /// when the track cannot be reached directly.
+    func syncFocusBarPlayState() {
+        guard let btn = focusBarPlayBtn else { return }
+        guard let pb = playBar else {
+            btn.isEnabled = false
+            btn.alphaValue = 0.35
+            return
+        }
+        let playingNow = pb.track.on
+        let reachable = reaches(pb.track)
+        let tip = pb.track.title.isEmpty ? Copy.Tip.nowPlaying : "\(pb.track.title) - \(Copy.Tip.nowPlaying)"
+        btn.isEnabled = reachable
+        btn.alphaValue = reachable ? 1 : 0.35
+        btn.toolTip = tip
+        btn.setAccessibilityLabel(tip)
+        btn.image = NSImage(
+            systemSymbolName: playingNow ? "pause.fill" : "play.fill",
+            accessibilityDescription: Copy.Tip.nowPlaying)?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
+        btn.contentTintColor = playingNow ? Tokens.accent : ink
     }
     /// Repositions the Focus Bar vertically so notch vs notchless menu-bar clearance stays exact across displays.
     func layoutHeadBar() {
@@ -796,23 +849,18 @@ extension CanvasView {
         }
         if let pb = playBar {
             rx -= audioW
-            var playingNow = pb.track.on
-            weak var weakBtn: Press?
             let pbBtn = button(
                 rx, audioW, pb.track.title.isEmpty ? Copy.Tip.nowPlaying : "\(pb.track.title) - \(Copy.Tip.nowPlaying)",
-                playingNow ? "pause.fill" : "play.fill"
+                pb.track.on ? "pause.fill" : "play.fill"
             ) { [weak self] in
-                guard let s = self, let pb = s.playBar else { return }
+                guard let s = self, let pb = s.playBar, s.reaches(pb.track) else { return }
                 s.playPause(pb.track)
-                playingNow.toggle()
-                weakBtn?.image = NSImage(
-                    systemSymbolName: playingNow ? "pause.fill" : "play.fill",
-                    accessibilityDescription: Copy.Tip.nowPlaying)?
-                    .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
-                weakBtn?.contentTintColor = playingNow ? Tokens.accent : s.ink
+                s.syncFocusBarPlayState()
             }
-            weakBtn = pbBtn
-            pbBtn.contentTintColor = playingNow ? Tokens.accent : ink
+            focusBarPlayBtn = pbBtn
+            syncFocusBarPlayState()
+        } else {
+            focusBarPlayBtn = nil
         }
         // In full screen on a notchless display the Mac's menu bar drops over the canvas top when the pointer reaches
         // the edge, so the Focus Bar sits just below it.

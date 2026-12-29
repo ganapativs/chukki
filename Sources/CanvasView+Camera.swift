@@ -1144,14 +1144,43 @@ extension CanvasView {
     var keysTile: Tile? {
         inside ?? (!NSApp.isActive && familyFront && window?.isOnActiveSpace == true ? focus : nil)
     }
+    /// Restores `hold = .away(t, nil)` (and optionally reactivates `t.app` when Chukki is frontmost) for the active
+    /// Focus, Split, or Near-Full tile after a transient overlay, launcher, popover, or aborted lid close ends.
+    @discardableResult
+    func restoreFocusAnchorIfNeeded(reactivate: Bool = true) -> Tile? {
+        guard !Tile.quitting, inside == nil, modal == nil, newWindowPopover == nil, renaming == nil, fly == nil else {
+            return nil
+        }
+        let candidate: Tile?
+        if let sp = splitPair {
+            candidate = focus.flatMap { sp.has($0.id) ? $0 : nil } ?? tiles[sp.left] ?? tiles[sp.right]
+        } else if let fid = full?.id {
+            candidate = tiles[fid]
+        } else if let f = focus, centred === f || cam.near(tileView(f)) {
+            candidate = f
+        } else {
+            candidate = nil
+        }
+        guard let t = candidate, tiles[t.id] === t, !t.closing, t.staged, t.paused == nil, !isConcealed(t) else {
+            return nil
+        }
+        if hold == .free {
+            hold = holdStep(hold, .paused(t, nil))
+        }
+        if reactivate, NSApp.isActive, window?.isOnActiveSpace != false {
+            t.app?.activate()
+        }
+        return t
+    }
     /// macOS is about to show a panel of its own (Spotlight, the app switcher). With Chrome active its window makes
     /// the stage the active display (log: "menu bar on stage") and the panel opens there, unseen. Leaving the tile
-    /// cleanly clears `away` so hovering Spotlight never jumps back into the stage, and activating this app puts
-    /// the panel on your screen.
+    /// and activating this app puts the panel on your screen; keeping the focus anchor ready lets scrolling and
+    /// `backIn` resume immediately once the panel closes.
     func systemPanelHere(_ why: String) {
         leaveTile(why: why)
         if pipInside { leavePip() }
         NSApp.activate(ignoringOtherApps: true)
+        restoreFocusAnchorIfNeeded(reactivate: false)
     }
 
     /// Checks system shortcuts (Cmd+Tab, Cmd+Space, Ctrl+Arrow) and screenshot chords (Cmd+Shift+3/4/5) sub-frame.
