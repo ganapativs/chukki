@@ -269,7 +269,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 it("forward", #selector(historyForward)), it("all", #selector(allWindows)), nil,
                 it("zoomIn", #selector(zoomIn)), it("zoomOut", #selector(zoomOut)), it("fit", #selector(fitFocus)),
                 it("focus", #selector(focusThis)), it("splitFocus", #selector(splitFocusItem)),
-                it("swapSplit", #selector(swapSplitItem)), nil,
+                it("splitLast", #selector(splitLastItem)),
+                it("swapSplit", #selector(swapSplitItem)),
+                it("linkedScroll", #selector(toggleLinkedScrollItem)),
+                it("reloadBoth", #selector(reloadBothItem)), nil,
+                it("filterLenses", #selector(toggleFilterLensesItem)),
                 it("grid", #selector(toggleGrid)), it("snap", #selector(toggleSnap)),
                 it("guides", #selector(toggleGuides)), it("zen", #selector(toggleZen)), nil, video,
                 it("meter", #selector(toggleMeter)),
@@ -294,6 +298,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             am.items.first { $0.representedObject as? String == id }?.submenu = m
         }
         let sizes = NSMenuItem(title: Copy.Strip.sizes, action: nil, keyEquivalent: "")
+        sizes.image = Copy.icon("size")
         sizes.submenu = NSMenu(title: Copy.Strip.sizes)  // critique 6: filled for the window with the keyboard
         let wm = sub(
             Copy.Menu.window,
@@ -480,7 +485,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             // workbench window focused, your keys would go to a window nobody sees. So the canvas comes
             // back, asked off the main thread. Only by your hand (Command-Tab, Return in a launcher, a click in
             // the Dock or on a link in another app); your own Chrome windows leave the canvas where it is.
-            if !self.gone, self.awayFromYou, isChromiumApp(app), !NSEvent.modifierFlags.contains(.control),
+            if !self.gone, self.awayFromYou, isChromiumApp(app) || self.canvas?.ownsTile(app) == true,
+                !NSEvent.modifierFlags.contains(.control),
                 now - fingersAt > 1.5, let pid = app?.processIdentifier
             {
                 if isReturnKeyDown() { self.canvas?.lastHand.noteReturn(now) }
@@ -1318,7 +1324,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc func lockItem() { canvas?.toggleLock() }
     @objc func toggleZen() { canvas?.toggleZenMode() }
     @objc func splitFocusItem() { canvas?.focusSplitPair() }
+    @objc func splitLastItem() { canvas?.toggleSplitWithLast() }
     @objc func swapSplitItem() { canvas?.swapSplitPair() }
+    @objc func toggleLinkedScrollItem() { _ = canvas?.toggleLinkedScroll() }
+    @objc func reloadBothItem() { canvas?.reloadBothSplitPanes() }
+    @objc func toggleFilterLensesItem() { canvas?.toggleFilterLensBar() }
     @objc func showScenes() { canvas?.openScenes() }
     @objc func applySmartRulesItem() { canvas?.applySmartRules(interactive: true) }
     @objc func fanItem() {
@@ -1415,6 +1425,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         case #selector(swapSplitItem): return canvas?.aimedSplit != nil
         case #selector(splitFocusItem):
             i.title = canvas?.splitPair != nil ? Copy.Strip.leaveSplit : Copy.key("splitFocus").title
+        case #selector(splitLastItem):
+            return canvas.map { $0.splitPair != nil || $0.ordered.count >= 2 } ?? false
+        case #selector(toggleLinkedScrollItem):
+            i.state = canvas?.linkedScrollEnabled == true ? .on : .off
+            return canvas?.splitPair != nil
+        case #selector(reloadBothItem):
+            return canvas?.splitPair != nil
+        case #selector(toggleFilterLensesItem):
+            i.state = canvas?.filterLensBar != nil ? .on : .off
         default: break
         }
         return true
@@ -1452,7 +1471,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
     func menuNeedsUpdate(_ m: NSMenu) {
         let mods: NSEvent.ModifierFlags =
-            Settings.shared.withCommand ? [.control, .option, .command] : [.control, .option]
+            Settings.shared.effectiveWithCommand ? [.control, .option, .command] : [.control, .option]
         switch m.title {
         case Copy.Menu.colour:
             m.removeAllItems()
@@ -1464,18 +1483,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 ? #selector(CanvasView.swapWithItem(_:))
                 : m.title == Copy.Strip.splitWith
                     ? #selector(CanvasView.splitWithItem(_:)) : #selector(CanvasView.stackWithItem(_:))
-            // no window with the keyboard: "No Window"
-            canvas.map { v in v.focus.map { v.stackItems(for: $0, act) } ?? v.colourItems(for: nil) }?
+            // no window targeted: "No Window"
+            canvas.map { v in subjects.first.map { v.stackItems(for: $0, act) } ?? v.colourItems(for: nil) }?
                 .forEach(m.addItem)
         default:  // Window
             let none = NSMenu(title: Copy.Strip.sizes)
-            canvas?.colourItems(for: nil).forEach(none.addItem)  // no window with the keyboard: "No Window"
+            canvas?.colourItems(for: nil).forEach(none.addItem)  // no window targeted: "No Window"
             m.items.first { $0.title == Copy.Strip.sizes }?.submenu =
-                canvas.flatMap { v in v.focus.map(v.sizeMenu) } ?? none
+                canvas.flatMap { v in subjects.first.map(v.sizeMenu) } ?? none
             for i in m.items where i.action == #selector(jumpItem(_:)) { m.removeItem(i) }
             for t in canvas?.ordered ?? [] {
+                let raw = (canvas?.baseName(t) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = raw.isEmpty ? Copy.Strip.fallback(t.number) : String(raw.prefix(70))
                 let i = m.addItem(
-                    withTitle: String((t.label.string as? String ?? "").drop { !$0.isLetter }.prefix(70)),
+                    withTitle: title,
                     action: #selector(jumpItem(_:)), keyEquivalent: t.number <= 9 ? "\(t.number)" : "")
                 i.keyEquivalentModifierMask = mods
                 i.tag = Int(t.id)

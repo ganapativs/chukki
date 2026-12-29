@@ -15,7 +15,7 @@ private let letters: [String: Int] = [
     "n": kVK_ANSI_N,
     "o": kVK_ANSI_O, "p": kVK_ANSI_P, "r": kVK_ANSI_R, "s": kVK_ANSI_S, "t": kVK_ANSI_T, "u": kVK_ANSI_U,
     "v": kVK_ANSI_V, "w": kVK_ANSI_W, "x": kVK_ANSI_X, "y": kVK_ANSI_Y, "z": kVK_ANSI_Z, "[": kVK_ANSI_LeftBracket,
-    "]": kVK_ANSI_RightBracket, "/": kVK_ANSI_Slash,
+    "]": kVK_ANSI_RightBracket, "/": kVK_ANSI_Slash, "\\": kVK_ANSI_Backslash,
     "`": kVK_ANSI_Grave, "\r": kVK_Return, "4": kVK_ANSI_4, "5": kVK_ANSI_5,
 ]
 
@@ -802,6 +802,72 @@ func renderKeys() {
             v.fly != nil && v.idle == 0 && v.full?.id == t[0].id)
         v.endFull()
         v.fly = nil
+    }
+    // Regressions: effectiveWithCommand, Copy/QuickShortcuts hygiene, Window menu title preservation,
+    // subjects.first menu targeting, and new View/Arrange/Help menu items & icons.
+    do {
+        ok(
+            "effectiveWithCommand reflects withCommand || VoiceOver",
+            Settings.shared.effectiveWithCommand == (Settings.shared.withCommand || isVoiceOverEnabledCached()))
+        let qOff = Copy.quickShortcuts(command: false)
+        let qOn = Copy.quickShortcuts(command: true)
+        ok(
+            "Quick shortcuts have zero en/em dashes, no duplicate Close Selected, and follow effectiveWithCommand",
+            qOff.allSatisfy {
+                !$0.title.contains("\u{2013}") && !$0.title.contains("\u{2014}")
+                    && !$0.cap.contains("\u{2013}") && !$0.cap.contains("\u{2014}")
+            }
+                && !qOff.contains(where: { $0.title.contains("Close Selected") })
+                && qOff.contains(where: { $0.title == "Go to Window" })
+                && qOff.contains(where: { $0.cap == "\u{2318}1-7" })
+                && qOff.first(where: { $0.id == "quick.filterLenses" })?.cap == "\u{2303}\u{2325}\\"
+                && qOn.first(where: { $0.id == "quick.filterLenses" })?.cap == "\u{2303}\u{2325}\u{2318}\\")
+        ok(
+            "Copy.keys has zero en/em dashes",
+            Copy.keys.allSatisfy {
+                !$0.title.contains("\u{2013}") && !$0.title.contains("\u{2014}")
+                    && !$0.key.contains("\u{2013}") && !$0.key.contains("\u{2014}")
+            })
+        ok(
+            "Meter.chrome is Browser, arrangeStyleHelp is dynamic, and Chrome-only bridge copy is accurate",
+            Copy.Meter.chrome == "Browser"
+                && Copy.Pref.arrangeStyleHelp.contains(Copy.cap(Copy.key("layout.fill")))
+                && Copy.Pref.extBridgeNote.contains("Google Chrome only")
+                && Copy.CommandBar.muteNeedsBridge.contains("Google Chrome"))
+        for iconID in ["size", "applyRules", "tour", "filterLenses", "linkedScroll", "reloadBoth", "splitLast"] {
+            ok("menu icon \(iconID) resolves", Copy.icon(iconID) != nil)
+        }
+        // Window menu preserves leading numbers/symbols and falls back cleanly for blank titles.
+        rest()
+        v.tileNames[String(t[0].id)] = "1Password"
+        v.tileNames[String(t[1].id)] = "[WIP] PR #42"
+        v.tileNames[String(t[2].id)] = "404"
+        v.tileNames[String(t[3].id)] = ""
+        let winMenu = NSMenu(title: Copy.Menu.window)
+        let sizesItem = NSMenuItem(title: Copy.Strip.sizes, action: nil, keyEquivalent: "")
+        sizesItem.submenu = NSMenu(title: Copy.Strip.sizes)
+        winMenu.addItem(sizesItem)
+        d.menuNeedsUpdate(winMenu)
+        let jumpTitles = Dictionary(
+            uniqueKeysWithValues: winMenu.items.filter { $0.action == #selector(AppDelegate.jumpItem(_:)) }
+                .map { ($0.tag, $0.title) })
+        ok(
+            "Window menu preserves titles starting with numbers or symbols",
+            jumpTitles[Int(t[0].id)] == "1Password" && jumpTitles[Int(t[1].id)] == "[WIP] PR #42"
+                && jumpTitles[Int(t[2].id)] == "404" && jumpTitles[Int(t[3].id)] == Copy.Strip.fallback(t[3].number))
+        // Window Size and Stack With follow subjects.first (e.g. selected tile when focus is nil).
+        v.focus = nil
+        v.hover(nil)
+        v.choose([t[0].id])
+        d.menuNeedsUpdate(winMenu)
+        let stackMenu = NSMenu(title: Copy.Strip.stackWith)
+        d.menuNeedsUpdate(stackMenu)
+        ok(
+            "Window Size and Stack With target subjects.first when focus is nil",
+            sizesItem.submenu?.items.first?.title != Copy.Strip.noWindow
+                && stackMenu.items.first?.title != Copy.Strip.noWindow)
+        v.choose([])
+        for x in t.prefix(4) { v.tileNames.removeValue(forKey: String(x.id)) }
     }
     ok("nothing of this came on your screen or took your keys", !win.isVisible && !NSApp.isActive)
     d.window = nil

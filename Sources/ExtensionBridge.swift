@@ -353,7 +353,7 @@ final class ExtensionBridge: ObservableObject {
         src.setCancelHandler { close(fd) }
         src.resume()
         acceptSource = src
-        publish(running: true, connected: false, count: 0, status: "Waiting for extension")
+        publish(running: true, connected: false, count: 0, status: "Waiting for Chrome extension")
         log("bridge: listening on \(socketURL.lastPathComponent)")
         return true
     }
@@ -447,7 +447,7 @@ final class ExtensionBridge: ObservableObject {
                 readBuffer.append(contentsOf: chunk[0..<n])
                 drainBuffer()
             } else if n == 0 {
-                closeClientLocked(publishStatus: "Waiting for extension")
+                closeClientLocked(publishStatus: "Waiting for Chrome extension")
                 break
             } else {
                 if errno == EINTR { continue }
@@ -665,7 +665,7 @@ final class ExtensionBridge: ObservableObject {
         send(.discardTab(id: nextID(), tabId: tabID))
     }
 
-    /// Writes the Chromium native messaging host manifest pointing to `extension/host/chukki-bridge-host.py`.
+    /// Writes the Google Chrome native messaging host manifest pointing to `extension/host/chukki-bridge-host.py`.
     static func installNativeHostManifest(
         at url: URL = nativeHostManifestURL,
         hostScriptPath: String? = nil,
@@ -682,7 +682,7 @@ final class ExtensionBridge: ObservableObject {
             return .failure(
                 NSError(
                     domain: "app.chukki.bridge", code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "Provide your loaded Chrome extension ID origin."]))
+                    userInfo: [NSLocalizedDescriptionKey: "Provide your loaded Google Chrome extension ID origin."]))
         }
         let host: String = {
             if let hostScriptPath { return hostScriptPath }

@@ -25,18 +25,18 @@ struct MusicPane: View {
                     isDisabled: !s.bool(.playBar)
                 )
                 .settingsSearchAnchor("music.equalizer")
-                HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 8) {
                     SettingsRowLabel(
                         title: Copy.Pref.eqColours,
                         note: Copy.Pref.eqColoursNote,
                         helpBody: Copy.Pref.eqColoursHelp
                     )
-                    Spacer(minLength: 8)
                     Picker("", selection: s.pick(.eqColours)) {
                         ForEach(Inks.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
                     }
                     .labelsHidden()
-                    .choices()
+                    .pickerStyle(.segmented)
+                    .controlSize(.regular)
                     .disabled(!on)
                     .opacity(on ? 1 : 0.45)
                 }
