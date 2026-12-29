@@ -348,8 +348,10 @@ extension CanvasView {
         dwellAt = 0
         log("focus: over for window \(f.id)")
         hideHead()
-        solid(false)
-        if !skipNearShade { updateNearShade() }
+        if page?.id != f.id {
+            solid(false)
+            if !skipNearShade { updateNearShade() }
+        }
         if let t = tiles[f.id] {
             if page?.id == f.id {
                 page?.was = f.was

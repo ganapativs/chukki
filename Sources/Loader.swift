@@ -307,6 +307,7 @@ extension CanvasView {
     /// Click-to-prioritize a waking launch placeholder: records target for slot-0 staging, gives a calm accent
     /// ring (0.45 opacity) and plays one light `.press` haptic. Never triggers canvas ripple.
     func prioritizeWakingTile(_ t: Tile, at p: CGPoint) {
+        revealLaunchPillIfNeeded()
         let targetID = t.id != 0 ? t.id : t.expect
         guard targetID != 0 else { return }
         let r = cam.toView(t.layer.frame)
@@ -813,7 +814,15 @@ extension CanvasView {
                 now: now, lastSpaceChangeAt: Tile.lastSpaceChangeAt, lastFingersAt: fingersAt,
                 hasStage: !stages.isEmpty, deferredForFullScreen: AppDelegate.deferStageForFullScreenLaunch,
                 stageLaunchRemaining: DisplayGate.remainingForStageLaunch(at: now))
-        else { return }
+        else {
+            if pass < 3, !sneakDue(limit: 1).isEmpty {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                    self?.sneakPictures(
+                        again: true, pass: pass + 1, taken: taken, left: max(left, 1), settled: true)
+                }
+            }
+            return
+        }
         let strip =
             (NSApp.delegate as? AppDelegate)?.switchedStageManager == true
             || UserDefaults.standard.bool(forKey: "stageManagerWasOn")
@@ -972,7 +981,10 @@ extension CanvasView {
         t.layer.addSublayer(l)
         t.sneak = l
         fitSneak(t)
-        if let v = t.veil { v.zPosition = 2 }
+        if let v = t.veil {
+            v.zPosition = 2
+            if isWaking(t), t.paused == nil { v.opacity = 0.04 }
+        }
         CATransaction.commit()
         if !calm {
             let a = CABasicAnimation(keyPath: "opacity")

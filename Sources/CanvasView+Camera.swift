@@ -761,6 +761,23 @@ extension CanvasView {
         if let p = split(of: t) { return openSplit(p, on: t) }
         // Exiting Split Focus before jumping prevents flying to a tile hidden by solid(true). From the picture you see.
         if splitPair != nil { endSplitPair(stay: true) }
+        if let p = page, p.id != t.id, let pt = tiles[p.id] {
+            closeFilm(pt)
+            pt.hold(nil)
+            pagesOut(quick: true) { [weak self, weak pt, weak t] ok in
+                guard let self, let pt, self.page?.id == pt.id else { return }
+                if ok {
+                    self.pageEnd(pt) { [weak self, weak t] in
+                        guard let self, let t, self.tiles[t.id] === t else { return }
+                        self.jump(to: t, felt: felt)
+                    }
+                } else {
+                    pt.hold(0)
+                    self.uncoverPage()
+                }
+            }
+            return
+        }
         // focus is a mode: it stays while you go from window to window, and ends when you leave it
         if full != nil, full?.id != t.id { enterFull(t) }
         fullBefore = nil
@@ -863,6 +880,17 @@ extension CanvasView {
         return allView() ?? out
     }
 
+    func overviewTargetCamera(from now: Camera, allowLookout: Bool = true) -> Camera? {
+        let savedLookout: Camera? = {
+            guard allowLookout, fan == nil, viewHome == nil, let saved = lookout else { return nil }
+            let clamped = clampCameraScale(saved)
+            if tiles.count == 1, let only = tiles.values.first, clamped.near(tileView(only)) { return nil }
+            guard !now.near(clamped), showsVisibleTile(at: clamped) else { return nil }
+            return clamped
+        }()
+        return fanView() ?? viewHome ?? savedLookout ?? allWindows()
+    }
+
     /// Pure overview transition (separated from window visibility check so offscreen tests can exercise it).
     func performOverview() {
         // Exiting Split Focus returns straight to the pre-split camera (or locked `viewHome`) without overwriting
@@ -876,6 +904,15 @@ extension CanvasView {
             return
         }
         guard fan != nil || viewHome != nil || allPlaces != nil else { return }
+        if let p = page, let pt = tiles[p.id] {
+            if pageExitToOverview { return }
+            haptic(.change)
+            hover(nil)
+            leaveTile(why: "overview")
+            fullBefore = full?.id ?? fullBefore ?? p.id
+            exitPageToOverview(pt)
+            return
+        }
         let now = fly?.to ?? cam
         // Already resting on the locked overview with nothing pointed at: pulse the lock softly.
         if let home = viewHome, full == nil, now.near(home) {
@@ -891,14 +928,7 @@ extension CanvasView {
         endFull(skipNearShade: true)
         // Return directly to the exact zoomed/panned Overview camera saved in `lookout` when leaving Focus Mode
         // or Near-Full; a second tap from Overview then has `lookout == nil` and falls through to `allWindows()`.
-        let savedLookout: Camera? = {
-            guard fan == nil, viewHome == nil, let saved = lookout else { return nil }
-            let clamped = clampCameraScale(saved)
-            if tiles.count == 1, let only = tiles.values.first, clamped.near(tileView(only)) { return nil }
-            guard !now.near(clamped), showsVisibleTile(at: clamped) else { return nil }
-            return clamped
-        }()
-        guard let all = fanView() ?? viewHome ?? savedLookout ?? allWindows() else {
+        guard let all = overviewTargetCamera(from: now) else {
             return
         }  // an open stack, or the locked overview camera when Pan/Zoom is locked, else saved lookout, else all windows
         // Judged by where the view is going, so Option-Tab twice quickly turns the flight back
@@ -931,7 +961,12 @@ extension CanvasView {
         if tiles.count == 1, let t = tiles.values.first, c.near(tileView(t)) { return allView(r) }
         let v = c.toView(r)
         let w = bounds.width
-        let h = bounds.height - CanvasView.header  // a title over the top row
+        let isTop = HotSettings.shared.toolbarPlace != "Left"
+        let topReserve: CGFloat =
+            isTop
+            ? (toolbar.map { !$0.isHidden ? max(0, bounds.height - $0.frame.minY + 8) : 0 } ?? 0)
+            : 0
+        let h = bounds.height - topReserve - CanvasView.header  // top toolbar plus a title over the top row
         guard v.width <= w, v.height <= h else { return allView(r) }
         c.offset.x += (max(0, -v.minX) - max(0, v.maxX - w)).rounded(.awayFromZero)
         c.offset.y += (max(0, -v.minY) - max(0, v.maxY - h)).rounded(.awayFromZero)
@@ -948,7 +983,13 @@ extension CanvasView {
             (window == nil && Settings.shared.bool(.fullScreen)
                 && canvasScreen().map { abs(bounds.height - $0.frame.height) < 2 } == true)
             ? (canvasScreen()?.safeAreaInsets.top ?? 0) : 0
-        let topClear = (isTop ? (topSafeInset() + 34 + 14) : 48) + notchFallback
+        let topBarClear: CGFloat =
+            isTop
+            ? max(
+                centeredTopSafeInset() + (toolbar?.frame.height ?? 34) + 14,
+                toolbar.map { !$0.isHidden ? bounds.height - $0.frame.minY + 14 : 0 } ?? 0)
+            : 48
+        let topClear = topBarClear + notchFallback
         let bottomClear = !isTop ? CanvasView.aboveBar + 8 : 48
         let room = CGRect(
             x: 48, y: bottomClear, width: max(bounds.width - 96, 120),
@@ -1058,7 +1099,7 @@ extension CanvasView {
                 Perf.shared.frame(
                     now, gap: since, work: c0 - now, commit: CACurrentMediaTime() - c0, period: frameDur, doing: moves)
             }
-            if inside != nil {
+            if inside != nil || pipInside {
                 // Reuse stageCursor when the commit was fast (< 4 ms) to avoid a duplicate CGEvent.location IPC;
                 // only re-read after a slow WindowServer commit so fast hand motion stays current.
                 followHand(stagePoint: CACurrentMediaTime() - c0 < 0.004 ? stageCursor : nil)
@@ -1230,9 +1271,10 @@ extension CanvasView {
         let shotHit = mods && shotKeysDown()
         if shotHit, !shotKeysSent {
             let now = CACurrentMediaTime()
-            shotGuardUntil = max(shotGuardUntil, now + 0.6)
+            shotGuardUntil = max(shotGuardUntil, now + 1.0)
             keysWas = true
             armShotCornerGuard()
+            if pipInside { leavePip() }
             if let t = inside, let p = CGEvent(source: nil)?.location {
                 log("screenshot: command-shift-3/4/5 in window \(t.id), pointer back on the canvas")
                 leaveForAWhile(t, p) { goOut(t, p, why: "screenshot") }

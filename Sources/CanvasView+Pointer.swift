@@ -482,7 +482,9 @@ extension CanvasView {
             hold = holdStep(hold, .spotDone)
             return
         }  // another app stayed in front: forget the spot, and the window list below every 2 s
-        guard CACurrentMediaTime() >= shotGuardUntil, !shotKeysDown(), NSEvent.pressedMouseButtons == 0 else {
+        guard !shotCornerActive, CACurrentMediaTime() >= shotGuardUntil, !shotKeysDown(),
+            NSEvent.pressedMouseButtons == 0
+        else {
             return
         }
         // Run 30: this app came to the front before its Space was on screen. Not yet: wait (the Space
@@ -541,10 +543,12 @@ extension CanvasView {
     // u, v = where in the tile, 0...1 from its top-left. From then on every move, click, scroll and key is
     // Chrome's own.
     func goIn(_ t: Tile, u: CGFloat, v: CGFloat, click allowed: Bool = true, fly: Bool = true) {
+        guard !shotCornerActive, CACurrentMediaTime() >= shotGuardUntil, !shotKeysDown() else { return }
         guard t.paused != .concealed else { return }  // a page you cannot see gets no pointer (Conceal.swift)
         guard t.staged, let r = place(t) else {
             log("in: window \(t.id) is not at its place on the stage yet: no way in")
             guard t.window != nil else { return showToast(Copy.Toast.stillOpening) }
+            if launchPill != nil { revealLaunchPillIfNeeded() }
             // you go in as soon as it is there (reached): after a lid close that is a moment. Only a longer wait says so
             let now = CACurrentMediaTime()
             goInSoon = (t.id, u, v, now, cam)
@@ -735,9 +739,9 @@ extension CanvasView {
     /// Foreign floating overlays are rejected via live `NSWindow.windowNumber(at:) == me` rather than stale `panels`.
     static func mayAttemptBackIn(
         at p: CGPoint, now: Double, shotGuardUntil: Double, shotKeysHeld: Bool, pressedButtons: Int,
-        edgeReleaseAt: Double, edgeX: CGFloat?, edgeY: CGFloat?
+        edgeReleaseAt: Double, edgeX: CGFloat?, edgeY: CGFloat?, shotCornerActive: Bool = false
     ) -> Bool {
-        now >= shotGuardUntil && !shotKeysHeld && pressedButtons == 0
+        !shotCornerActive && now >= shotGuardUntil && !shotKeysHeld && pressedButtons == 0
             && !isInEdgeReleaseGrace(at: p, now: now, releasedAt: edgeReleaseAt, edgeX: edgeX, edgeY: edgeY)
     }
 
@@ -749,7 +753,8 @@ extension CanvasView {
             Self.mayAttemptBackIn(
                 at: p, now: now, shotGuardUntil: shotGuardUntil, shotKeysHeld: shotKeysDown(),
                 pressedButtons: NSEvent.pressedMouseButtons,
-                edgeReleaseAt: edgeReleaseAt, edgeX: edgeReleaseX, edgeY: edgeReleaseY)
+                edgeReleaseAt: edgeReleaseAt, edgeX: edgeReleaseX, edgeY: edgeReleaseY,
+                shotCornerActive: shotCornerActive)
         else { return false }
         let f = screenRect(t)
         let band = pageEdgeBand(for: t)
@@ -941,15 +946,24 @@ extension CanvasView {
         shotCornerActive = false
     }
 
-    /// Runs a lightweight 30 Hz corner clamp ONLY while an interactive macOS screenshot (`Cmd+Shift+3/4/5`) is
+    /// Clears lingering screenshot guard state once Chukki itself receives a real mouse press (proving no
+    /// interactive macOS screenshot crosshair is intercepting input), unless screenshot keys are actively held.
+    func clearStaleShotGuardOnCanvasClick(shotKeysHeld: Bool = shotKeysDown()) {
+        guard !shotKeysHeld else { return }
+        shotGuardUntil = 0
+        shotProbeUntil = 0
+        if shotCornerActive || shotCornerTimer != nil { stopShotCornerGuard() }
+    }
+
+    /// Runs a lightweight 120 Hz corner clamp ONLY while an interactive macOS screenshot (`Cmd+Shift+3/4/5`) is
     /// starting or active (even when out of sight), self-cancelling to 0 idle wakeups as soon as capture ends.
-    func armShotCornerGuard() {
-        shotCornerActive = true
-        shotCornerCheckAt = CACurrentMediaTime()
+    func armShotCornerGuard(probeOnly: Bool = false) {
+        if !probeOnly { shotCornerActive = true }
         guard shotCornerTimer == nil else { return }
+        shotCornerCheckAt = CACurrentMediaTime()
         var checking = false
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + .milliseconds(33), repeating: .milliseconds(33), leeway: .milliseconds(5))
+        timer.schedule(deadline: .now() + .milliseconds(8), repeating: .milliseconds(8), leeway: .milliseconds(2))
         timer.setEventHandler { [weak self] in
             guard let self, !Tile.quitting, !self.stageBounds.isEmpty,
                 !self.systemAsleep, !self.sessionInactive, !self.isLockedOrSaver
@@ -959,7 +973,9 @@ extension CanvasView {
             }
             let now = CACurrentMediaTime()
             if self.inside != nil || self.pipInside {
-                if now >= self.shotGuardUntil, !shotKeysDown() { self.stopShotCornerGuard() }
+                if now >= self.shotGuardUntil, now >= self.shotProbeUntil, !shotKeysDown() {
+                    self.stopShotCornerGuard()
+                }
                 return
             }
             if let p = CGEvent(source: nil)?.location, self.stageBounds.contains(p) {
@@ -970,9 +986,10 @@ extension CanvasView {
                 {
                     return
                 }
-                self.clampPointerOffStage(p, jumped: lastWarp > 0, warpAt: lastWarp)
+                // Always clamp to the nearest real-display point so active screenshot drags stay pinned to the edge.
+                self.clampPointerOffStage(p, jumped: false)
             }
-            if !checking, now - self.shotCornerCheckAt >= 0.35 {
+            if !checking, now - self.shotCornerCheckAt >= 0.25 {
                 checking = true
                 self.shotCornerCheckAt = now
                 let areas = realScreenAreas()
@@ -983,12 +1000,14 @@ extension CanvasView {
                         checking = false
                         guard let self else { return }
                         self.shotCornerActive = active
-                        if !active, CACurrentMediaTime() >= self.shotGuardUntil, !shotKeysDown() {
+                        if !active, CACurrentMediaTime() >= self.shotGuardUntil,
+                            CACurrentMediaTime() >= self.shotProbeUntil, !shotKeysDown()
+                        {
                             self.stopShotCornerGuard()
                         }
                     }
                 }
-            } else if !self.shotCornerActive, now >= self.shotGuardUntil, !shotKeysDown() {
+            } else if !self.shotCornerActive, now >= self.shotGuardUntil, now >= self.shotProbeUntil, !shotKeysDown() {
                 self.stopShotCornerGuard()
             }
         }
@@ -1327,6 +1346,17 @@ extension CanvasView {
         windowPoint: CGPoint, preReadStage: CGPoint?, sourcePID: Int64 = 0
     ) {
         if pipBusy { return }  // Pip.swift: the pointer is in the small window for a click and comes back by itself
+        if !mine, type == .flagsChanged, modifiers.isSuperset(of: [.command, .shift]),
+            !stages.isEmpty, !systemAsleep, !sessionInactive, !isLockedOrSaver
+        {
+            if shotKeysDown() {
+                shotGuardUntil = max(shotGuardUntil, CACurrentMediaTime() + 1.0)
+                armShotCornerGuard()
+            } else if outOfSight {
+                shotProbeUntil = max(shotProbeUntil, CACurrentMediaTime() + 0.8)
+                armShotCornerGuard(probeOnly: true)
+            }
+        }
         // While Chukki is out of sight and no tile or PiP owns the pointer, skip global clicks/modifiers from other
         // apps before querying CGEvent.location (`lastHand.note` already ran in the monitor callback).
         if !mine, inside == nil, !pipInside, outOfSight { return }
@@ -1821,14 +1851,19 @@ extension CanvasView {
         t.fireDate = Date(timeIntervalSinceNow: (urgent || soon) ? 0.05 : 0.2)
     }
     func startLooks() -> Timer {
-        // Outside a tile, 2 s safety fallback catches a pointer lost on the hidden display while local monitors handle
-        // normal canvas motion. Inside a tile, step dynamically via `lookTimerInterval` (10 Hz only for menus/header
-        // drags, 5 Hz post-click/popups, 2 Hz active with no popup, 0.5 Hz idle) so main-thread wakeups drop ~40-50%.
-        let baseInterval = inside == nil ? 2.0 : 0.2
+        // Outside a tile (and not inside PiP), 2 s safety fallback catches a pointer lost on the hidden display
+        // while local monitors handle normal canvas motion. Inside a tile or floating PiP, keep active polling so
+        // PiP drag cancellation always fires promptly.
+        let baseInterval = (inside == nil && !pipInside) ? 2.0 : 0.2
         let l = Timer.scheduledTimer(withTimeInterval: baseInterval, repeats: true) { [weak self] timer in
             guard let s = self else { return }
             if s.inside == nil {
-                if !s.outOfSight { s.followHand() }
+                if s.pipInside {
+                    s.followHand()
+                    timer.fireDate = Date(timeIntervalSinceNow: 0.1)
+                } else if !s.outOfSight {
+                    s.followHand()
+                }
                 return
             }
             let now = CACurrentMediaTime()
@@ -2142,9 +2177,13 @@ extension CanvasView {
                     (w[kCGWindowOwnerName as String] as? String) != "Window Server"
                 else { return nil }  // the menu bar, the recording dot
                 let layer = (w[kCGWindowLayer as String] as? Int) ?? 0
+                // Exclude macOS interactive screenshot overlays from tile stage-capture so Cmd+Shift+4 never flips wide.
+                if isInteractiveScreenCaptureWindow(w, screenAreas: screenAreas) { return nil }
                 // Skips link bubbles, window buttons, and small hover tooltips (layer != 101, <= 40 pt tall) so
                 // hovering links or UI icons never flips the tile into stage-capture mode.
                 if o == pid, layer != 101, b.height <= 40 { return nil }
+                // Ignore huge browser-owned fullscreen/backdrop helper surfaces (e.g. layer 500 across the whole stage).
+                if o == pid, layer >= 500, b.width > r.width * 1.5 || b.height > r.height * 1.5 { return nil }
                 if isPageFull, Self.isPageFullHelperOverlay(sameOwner: o == pid, layer: layer, height: b.height) {
                     return nil
                 }
@@ -2161,11 +2200,13 @@ extension CanvasView {
                             return v
                         }()
                     let owner = (w[kCGWindowOwnerName as String] as? String) ?? ""
+                    let isAuth = isSystemAuthOwner(name: owner, bundleID: info.bundleID)
+                    // Exclude non-auth system status-bar overlays at layer > 1000 (e.g. MenuBarAgent).
+                    if layer > 1000, !isAuth { return nil }
                     // Always preserve system XPC services (Open/Save panel, AutoFill, Passkey, Dictation, Emoji,
                     // Input Methods) and system auth prompts over the tile.
                     let isSystemOverlay =
-                        info.path.hasPrefix("/System/") || info.path.contains("/Input Methods/")
-                        || isSystemAuthOwner(name: owner, bundleID: info.bundleID)
+                        info.path.hasPrefix("/System/") || info.path.contains("/Input Methods/") || isAuth
                     if isSystemOverlay {
                         systemOverlayPopups.append((b, layer))
                         if isOpenSavePanelOwner(name: owner, path: info.path, bundleID: info.bundleID) {

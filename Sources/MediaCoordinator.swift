@@ -742,7 +742,9 @@ extension CanvasView {
                     // The title of now: Chrome sends no notice when a sound ends, and the kept one said
                     // "Audio playing" for good.
                     resolvedOf = soundSaid(title: title, tabs: names)
-                    inFront = titleAudio != nil
+                    inFront =
+                        titleAudio != nil
+                        || (resolvedOf.map { !$0.isEmpty && titlesMatch(title, $0) } ?? false)
                     m = mediaSaid(title: title, tabs: names)
                 }
                 // Attribute active call/microphone recording (e.g. Google Meet) across all 7 browsers & locales.
@@ -1469,12 +1471,13 @@ extension CanvasView {
     /// Fast post-onset VideoPart + DRM black-box burst so video covers, MiniPlayer crops, and protected-video rescue
     /// lock in within ~0.35-1.2 s instead of waiting for 1 Hz report cycles.
     private func startOnsetVideoAndDRMScan(_ t: Tile, gen: UInt64) {
-        guard !isMediaAway else { return }
+        guard !isMediaAway, t.isWeb || t.frontAudio else { return }
         for delay in [0.06, 0.13, 0.21, 0.30, 0.40, 0.52, 0.65, 0.80, 1.00] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak t] in
                 let now = CACurrentMediaTime()
                 guard let self, let t, !Tile.quitting, !self.isMediaAway, self.mediaState.onsetGen[t.id] == gen,
-                    self.tiles[t.id] === t, t.media == .audio, t.paused == nil, t.song?.cover == nil,
+                    self.tiles[t.id] === t, t.media == .audio, t.isWeb || t.frontAudio, t.paused == nil,
+                    t.song?.cover == nil,
                     self.fly == nil, self.drag == nil,
                     now - t.shapedAt >= 0.5, Tile.cachedInputIdle(at: now).scroll >= 0.6
                 else { return }
@@ -1510,7 +1513,7 @@ extension CanvasView {
                     guard v.rounds >= 1, !v.part.isNull else { return }
                     DispatchQueue.main.async { [weak self, weak t] in
                         guard let self, let t, !Tile.quitting, self.mediaState.onsetGen[t.id] == gen,
-                            self.tiles[t.id] === t, t.media == .audio
+                            self.tiles[t.id] === t, t.media == .audio, t.isWeb || t.frontAudio
                         else { return }
                         if t.videoAt == 0 { log("mini: window \(t.id) plays a video") }
                         t.videoAt = CACurrentMediaTime()

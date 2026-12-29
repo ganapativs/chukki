@@ -672,7 +672,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // followFrame's next move back; a screenshot tool's window, and Command-Shift-3/4/5 down, at the last look
     // (lookMenus). shotGuardUntil / shotCornerTimer seal the Cmd+Shift+3/4/5 race and corner clamp.
     var homeAt = 0.0, capWas = false, keysWas = false
-    var shotGuardUntil = 0.0, shotKeysSent = false
+    var shotGuardUntil = 0.0, shotProbeUntil = 0.0, shotKeysSent = false
     var shotCornerTimer: DispatchSourceTimer?
     var shotCornerCheckAt = 0.0, shotCornerActive = false
     var edgeReleaseAt = 0.0, edgeReleaseX: CGFloat?, edgeReleaseY: CGFloat?, edgeDwellStart = 0.0
@@ -746,7 +746,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     }
     // PageFilm.swift & PageFull.swift: cinema transition cover, pre-fullscreen origin, wide-stage crop, and Space timing
     var pageCover: PageCover?, pageGlidePending: CGWindowID?
-    var pageOrigin: PageOrigin?, pageSpaceChangedAt = 0.0, pageWideCrop: CGRect?, pageExiting: CGWindowID?
+    var pageOrigin: PageOrigin?, pageSpaceChangedAt = 0.0, pageWideCrop: CGRect?, pageExiting: CGWindowID?,
+        pageExitToOverview = false
     // Lightweight 30 Hz edge/bar/cursor-shape watcher while Hand draws the 120 Hz cursor off-main (CanvasView+Camera.swift)
     var handWatchTimer: DispatchSourceTimer?, handWatchStill = 0
     var isScreenLocked = false
@@ -1026,6 +1027,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                         _ = s.syncVisibilityState()
                     } else {
                         s.clearSwipeFreeze()
+                        if s.shotCornerTimer != nil { s.shotCornerCheckAt = 0 }
                         s.schedulePipsHome()
                         let restored = s.syncVisibilityState()
                         if !restored, !s.outOfSight, !s.systemAsleep { s.updateLOD(force: true) }
@@ -1437,6 +1439,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                         }
                     } else {
                         s.clearSwipeFreeze()
+                        if s.shotCornerTimer != nil { s.shotCornerCheckAt = 0 }
                         s.schedulePipsHome()
                         let restored = s.syncVisibilityState()
                         s.consumePendingHandoff()

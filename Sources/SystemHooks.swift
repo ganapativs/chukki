@@ -83,14 +83,60 @@ var onTap4: (() -> Void)?
 func shotStarts(_ keys: Bool, _ keysWas: Bool, _ cap: Bool, _ capWas: Bool) -> Bool {
     (keys && !keysWas) || (cap && !capWas && !keysWas)
 }
+private let captureAppCacheLock = NSLock()
+private var captureAppCache: [pid_t: (bundleID: String?, path: String?)] = [:]
+
 /// True when `w` belongs to an active interactive macOS screenshot session (`/usr/sbin/screencapture` or a
-/// full-screen `screencaptureui` overlay covering > 50% of a screen), ignoring the 5 s floating preview thumbnail
-/// and small recording indicator pill.
-func isInteractiveScreenCaptureWindow(_ w: [String: Any], screenAreas: [CGFloat]) -> Bool {
-    guard let owner = (w[kCGWindowOwnerName as String] as? String)?.lowercased() else { return false }
+/// full-screen/high-layer `screencaptureui` overlay, which macOS 26/27 reports as owner `"Screenshot"` at layer 500),
+/// ignoring the 5 s floating preview thumbnail and small recording indicator pill.
+func isInteractiveScreenCaptureWindow(
+    _ w: [String: Any],
+    screenAreas: [CGFloat],
+    bundleIDForPID: ((pid_t) -> String?)? = nil,
+    pathForPID: ((pid_t) -> String?)? = nil
+) -> Bool {
+    let owner = (w[kCGWindowOwnerName as String] as? String)?.lowercased() ?? ""
     if owner == "screencapture" { return true }
-    guard owner.contains("screencapture") else { return false }
+    let ownerMatchesUI = owner.contains("screencapture") || owner == "screenshot"
+    var bid: String?
+    var path: String?
+    if !ownerMatchesUI || bundleIDForPID != nil || pathForPID != nil {
+        if let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid > 0 {
+            if bundleIDForPID != nil || pathForPID != nil {
+                bid = bundleIDForPID?(pid)?.lowercased()
+                path = pathForPID?(pid)?.lowercased()
+            } else {
+                captureAppCacheLock.lock()
+                let cached = captureAppCache[pid]
+                captureAppCacheLock.unlock()
+                if let cached {
+                    bid = cached.bundleID
+                    path = cached.path
+                } else {
+                    let app = NSRunningApplication(processIdentifier: pid)
+                    let resolvedBid = app?.bundleIdentifier?.lowercased()
+                    let resolvedPath =
+                        processExecutablePath(pid, runningAppPath: { _ in app?.bundleURL?.path })?.lowercased()
+                    captureAppCacheLock.lock()
+                    if captureAppCache.count > 128 { captureAppCache.removeAll(keepingCapacity: true) }
+                    captureAppCache[pid] = (resolvedBid, resolvedPath)
+                    captureAppCacheLock.unlock()
+                    bid = resolvedBid
+                    path = resolvedPath
+                }
+            }
+        }
+    }
+    if path?.hasSuffix("/screencapture") == true { return true }
+    let isCaptureUI =
+        ownerMatchesUI
+        || bid == "com.apple.screencaptureui"
+        || path?.contains("screencaptureui.app") == true
+    guard isCaptureUI else { return false }
     guard let f = wsFrame(w), f.width > 0, f.height > 0 else { return false }
+    if let layer = w[kCGWindowLayer as String] as? Int, layer >= 500, f.width >= 400, f.height >= 400 {
+        return true
+    }
     let area = f.width * f.height
     return screenAreas.contains { $0 > 0 && area > $0 * 0.5 }
 }

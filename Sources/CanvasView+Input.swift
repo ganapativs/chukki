@@ -442,6 +442,7 @@ extension CanvasView {
     }
     override func mouseDown(with e: NSEvent) {
         clearOverviewFocus()
+        clearStaleShotGuardOnCanvasClick()
         // a click from the real mouse, not from the test
         if e.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) != Int64(getpid()) { realClicks += 1 }
         // a press catches a coast where it is. A flight goes on: a click on a window bends it with its

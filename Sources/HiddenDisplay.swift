@@ -269,6 +269,16 @@ enum DisplayGate {
     static func elapsed(at now: Double = CACurrentMediaTime()) -> Double { now - lastChange }
     static func remaining(at now: Double = CACurrentMediaTime()) -> Double { max(0, quietSeconds - elapsed(at: now)) }
     static func isQuiet(at now: Double = CACurrentMediaTime()) -> Bool { elapsed(at: now) > quietSeconds }
+    /// True when no hardware display reconfiguration (2.6 s) or full-screen transition (1.5 s) is within its
+    /// quiet window, ignoring our own brand-new virtual stage's `_lastStageCreated` stamp so initial corner
+    /// placement right after `makeStage()` does not self-block for 2.6 s.
+    static func isHardwareQuiet(at now: Double = CACurrentMediaTime()) -> Bool {
+        lock.lock()
+        let hw = _lastHardware
+        let fs = _lastFullScreen
+        lock.unlock()
+        return now >= hw + quietSeconds && now >= fs + fullScreenQuietSeconds
+    }
     /// Remaining wait before creating the launch virtual stage: 1.5 s past full-screen entry, 2.0 s past stage
     /// creation, and full 2.6 s past any real hardware display, lid, wake, or teardown change.
     static func remainingForStageLaunch(at now: Double = CACurrentMediaTime()) -> Double {
@@ -402,6 +412,26 @@ func isOwnStageCreationTopologyChange(
         sawStageDelta = true
     }
     return sawStageDelta
+}
+/// True when `from -> to` display shapes changed only by adding or moving our own virtual stage(s)
+/// (`stageIDs`) without changing any real hardware display, removing any display, or resizing a stage.
+func isOwnStageCreateOrMoveShapes(
+    from previous: [CGDirectDisplayID: CGRect],
+    to current: [CGDirectDisplayID: CGRect],
+    stageIDs: [CGDirectDisplayID],
+    isStage: (CGDirectDisplayID) -> Bool = isChukkiStage
+) -> Bool {
+    guard !stageIDs.isEmpty else { return false }
+    guard previous.filter({ !isStage($0.key) }) == current.filter({ !isStage($0.key) }) else { return false }
+    guard Set(previous.keys).isSubset(of: Set(current.keys)) else { return false }
+    let stageSet = Set(stageIDs)
+    var sawDelta = false
+    for (id, rect) in current where previous[id] != rect {
+        guard stageSet.contains(id), isStage(id) else { return false }
+        if let prev = previous[id], prev.size != rect.size { return false }
+        sawDelta = true
+    }
+    return sawDelta
 }
 /// Every online display with its bounds, pixel dimensions, refresh rate, and active mode ID.
 func displayTopology() -> [CGDirectDisplayID: DisplayTopologyEntry] {

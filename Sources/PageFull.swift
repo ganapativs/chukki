@@ -109,6 +109,7 @@ extension CanvasView {
         pageOrigin = origin
         pageExiting = nil
         pageWideCrop = nil
+        pageExitToOverview = false
 
         // Suspend Split model state immediately without popping chrome on frame 0; visual hides run inside
         // `snapBehindPageCurtain(t)` once the opaque cinema curtain covers the screen.
@@ -365,6 +366,7 @@ extension CanvasView {
     /// follows on Chrome's word.
     func askPageOut(_ t: Tile) {
         log("full screen: window \(t.id) asked out, focus is over")
+        pageExitToOverview = false
         if focus === t { closeFilm(t) } else { uncoverPage() }
         t.hold(nil)
         pagesOut(quick: true) { [weak self, weak t] ok in
@@ -374,6 +376,27 @@ extension CanvasView {
             if ok {
                 self.pageEnd(t)
             } else {
+                t.hold(0)
+                self.uncoverPage()
+            }
+        }
+    }
+    /// Exits a page's full screen straight to Overview behind the opaque cinema black curtain so `solid(true)`
+    /// never fights `endFull`'s `solid(false)` and the Overview camera is computed after `t.size` is restored.
+    func exitPageToOverview(_ t: Tile) {
+        guard page?.id == t.id else { return }
+        pageExitToOverview = true
+        closeFilm(t)
+        t.hold(nil)
+        pagesOut(quick: true) { [weak self, weak t] ok in
+            guard let self, let t, self.page?.id == t.id else {
+                self?.pageExitToOverview = false
+                return
+            }
+            if ok {
+                self.pageEnd(t)
+            } else {
+                self.pageExitToOverview = false
                 t.hold(0)
                 self.uncoverPage()
             }
@@ -487,7 +510,9 @@ extension CanvasView {
         }
         let keepSeen = currentScreenPointerForReanchor(t)
         let savedOrigin = pageOrigin
-        let there = focus === t && (pageGlidePending == t.id || (fly?.to ?? cam).near(tileView(t)))
+        let goingOverview = pageExitToOverview
+        pageExitToOverview = false
+        let there = goingOverview || (focus === t && (pageGlidePending == t.id || (fly?.to ?? cam).near(tileView(t))))
         let enterCovered = pageCover?.closing == false
         let exitStartAt = CACurrentMediaTime()
 
@@ -518,7 +543,8 @@ extension CanvasView {
                 onRestored?()
                 return
             }
-            self.restorePageOrigin(savedOrigin, fallback: p, for: t, there: there, keepSeen: keepSeen)
+            self.restorePageOrigin(
+                savedOrigin, fallback: p, for: t, there: there, keepSeen: keepSeen, toOverview: goingOverview)
             self.finishCloseFilm(t, exitStartAt: exitStartAt)
             onRestored?()
         }
@@ -540,7 +566,7 @@ extension CanvasView {
 
     private func restorePageOrigin(
         _ origin: PageOrigin?, fallback p: (id: CGWindowID, was: CGSize, mine: Bool), for t: Tile, there: Bool,
-        keepSeen: CGPoint?
+        keepSeen: CGPoint?, toOverview: Bool = false
     ) {
         let keep = currentScreenPointerForReanchor(t) ?? keepSeen
         let origin =
@@ -552,7 +578,7 @@ extension CanvasView {
         let isWhole: Bool
         switch origin {
         case .focus(let origWas):
-            if there {
+            if there && !toOverview {
                 rawSize = bounds.isEmpty ? p.was : focusSize
                 isWhole = true
             } else {
@@ -560,7 +586,7 @@ extension CanvasView {
                 isWhole = split(of: t) != nil
             }
         case .split(let pair, let was, _, _, _):
-            if tiles[pair.left] != nil, tiles[pair.right] != nil, splits.contains(where: pair.same) {
+            if !toOverview, tiles[pair.left] != nil, tiles[pair.right] != nil, splits.contains(where: pair.same) {
                 let s = halves(pair.ratio)
                 rawSize = t.id == pair.left ? s.left : s.right
                 isWhole = true
@@ -586,21 +612,197 @@ extension CanvasView {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        switch origin {
-        case .focus(let origWas):
-            if there {
-                full = (t.id, origWas)
+        if toOverview {
+            if full?.id == t.id {
+                full = nil
+                dwellAt = 0
+                hideHead()
+            }
+            if splitPair != nil {
+                detachSplitSeam()
+                splitPair = nil
+            }
+            solid(false)
+            if case .split(let pair, _, _, let mid, let zoom) = origin {
+                if let lt = tiles[pair.left], let rt = tiles[pair.right], splits.contains(where: pair.same) {
+                    dropHold(lt)
+                    dropHold(rt)
+                    fitted[lt.id] = nil
+                    fitted[rt.id] = nil
+                    let lPos = leftSpot(pair, mid: mid, zoom: zoom)
+                    setSize(lt, zoom: zoom, centre: lPos)
+                    if let b = besideLeft(pair) { setSize(rt, zoom: b.zoom, centre: b.at) }
+                    for h in [lt, rt] {
+                        h.layer.isHidden = false
+                        h.shadow.isHidden = false
+                        h.strip.isHidden = false
+                    }
+                } else {
+                    dropHold(t)
+                    fitted[t.id] = nil
+                    setSize(t, zoom: zoom, centre: mid)
+                    t.layer.isHidden = false
+                    t.shadow.isHidden = false
+                    t.strip.isHidden = isHiddenCard(t)
+                }
+            } else if case .stack(_, _, let wasFan, let fittedZoom) = origin {
+                fitted[t.id] = fittedZoom
+                if let f = wasFan, fan != nil {
+                    setSize(t, zoom: fittedZoom?.fit ?? t.zoom, centre: t.layer.position)
+                    shade.isHidden = false
+                    for id in f.pile {
+                        if let c = tiles[id] {
+                            c.layer.isHidden = false
+                            c.shadow.isHidden = false
+                            c.strip.isHidden = false
+                        }
+                    }
+                    dimOthers(fan)
+                } else {
+                    setSize(t, zoom: fittedZoom?.fit ?? ownZoom(t), centre: t.layer.position)
+                }
+            } else {
                 setSize(t, zoom: t.zoom, centre: t.layer.position)
                 t.layer.isHidden = false
-                t.shadow.isHidden = true
-                t.strip.isHidden = true
-                solid(true)
-                syncFocusTileScanout(t)
-                cam = tileView(t)
-                fly = nil
-                steering = nil
-                apply()
-            } else {
+                t.shadow.isHidden = false
+                t.strip.isHidden = isHiddenCard(t)
+            }
+        } else {
+            switch origin {
+            case .focus(let origWas):
+                if there {
+                    full = (t.id, origWas)
+                    setSize(t, zoom: t.zoom, centre: t.layer.position)
+                    t.layer.isHidden = false
+                    t.shadow.isHidden = true
+                    t.strip.isHidden = true
+                    solid(true)
+                    syncFocusTileScanout(t)
+                    cam = tileView(t)
+                    fly = nil
+                    steering = nil
+                    apply()
+                } else {
+                    if full?.id == t.id {
+                        full = nil
+                        dwellAt = 0
+                        hideHead()
+                    }
+                    if full == nil, splitPair == nil { solid(false) }
+                    setSize(t, zoom: t.zoom, centre: t.layer.position)
+                    if !bg.isHidden {
+                        t.layer.isHidden = false
+                        t.shadow.isHidden = false
+                        t.strip.isHidden = isHiddenCard(t)
+                    }
+                }
+            case .split(let pair, _, let from, let mid, let zoom):
+                if full?.id == t.id {
+                    full = nil
+                    dwellAt = 0
+                    hideHead()
+                }
+                let adaptedFrom = adaptCamera(from)
+                if there {
+                    splitState.from = adaptedFrom
+                    splitState.mid = mid
+                    splitState.zoom = zoom
+                    if let lt = tiles[pair.left], let rt = tiles[pair.right], splits.contains(where: pair.same) {
+                        splitPair = pair
+                        // Layout before liveHalves so `l.want` reflects the current screen geometry before `place(rt)` runs.
+                        layoutSplitPair(pair, animated: false)
+                        liveHalves(lt, rt)
+                        // Sizes already match restored split geometry; drop any redundant holdPart overlays.
+                        dropHold(lt)
+                        dropHold(rt)
+                        solid(true)
+                        for h in [lt, rt] {
+                            h.layer.backgroundColor = .black
+                            syncFocusTileScanout(h)
+                        }
+                        let other = t === lt ? rt : lt
+                        if let ax = other.ax {
+                            focusQueue.async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) }
+                        }
+                    } else {
+                        detachSplitSeam()
+                        splitPair = nil
+                        if full == nil { solid(false) }
+                        fitted[t.id] = nil
+                        setSize(t, zoom: ownZoom(t), centre: t.layer.position)
+                        cam = adaptedFrom
+                        fly = nil
+                        steering = nil
+                        apply()
+                    }
+                } else {
+                    if splitPair == nil { detachSplitSeam() }
+                    if full == nil, splitPair == nil { solid(false) }
+                    if let lt = tiles[pair.left], let rt = tiles[pair.right], splits.contains(where: pair.same) {
+                        if splitPair?.same(pair) != true {
+                            dropHold(lt)
+                            dropHold(rt)
+                            fitted[lt.id] = nil
+                            fitted[rt.id] = nil
+                            let lPos = leftSpot(pair, mid: mid, zoom: zoom)
+                            setSize(lt, zoom: zoom, centre: lPos)
+                            if let b = besideLeft(pair) { setSize(rt, zoom: b.zoom, centre: b.at) }
+                            if !bg.isHidden {
+                                for h in [lt, rt] {
+                                    h.layer.isHidden = false
+                                    h.shadow.isHidden = false
+                                    h.strip.isHidden = false
+                                }
+                            }
+                        }
+                    } else {
+                        dropHold(t)
+                        fitted[t.id] = nil
+                        setSize(t, zoom: zoom, centre: mid)
+                        if !bg.isHidden {
+                            t.layer.isHidden = false
+                            t.shadow.isHidden = false
+                            t.strip.isHidden = isHiddenCard(t)
+                        }
+                    }
+                }
+            case .stack(_, let savedCam, let wasFan, let fittedZoom):
+                if full?.id == t.id {
+                    full = nil
+                    dwellAt = 0
+                    hideHead()
+                }
+                if full == nil, splitPair == nil { solid(false) }
+                if splitPair?.has(t.id) != true { fitted[t.id] = fittedZoom }
+                if let f = wasFan, fan != nil {
+                    setSize(t, zoom: fittedZoom?.fit ?? t.zoom, centre: t.layer.position)
+                    if !bg.isHidden {
+                        shade.isHidden = false
+                        for id in f.pile {
+                            if let c = tiles[id] {
+                                c.layer.isHidden = false
+                                c.shadow.isHidden = false
+                                c.strip.isHidden = false
+                            }
+                        }
+                        dimOthers(fan)
+                    }
+                    if there {
+                        cam = adaptCamera(savedCam)
+                        fly = nil
+                        steering = nil
+                        apply()
+                    }
+                } else {
+                    setSize(t, zoom: fittedZoom?.fit ?? ownZoom(t), centre: t.layer.position)
+                    if there {
+                        cam = adaptCamera(savedCam)
+                        fly = nil
+                        steering = nil
+                        apply()
+                    }
+                }
+            case .overview(_, let savedCam, let nearFull):
                 if full?.id == t.id {
                     full = nil
                     dwellAt = 0
@@ -613,131 +815,12 @@ extension CanvasView {
                     t.shadow.isHidden = false
                     t.strip.isHidden = isHiddenCard(t)
                 }
-            }
-        case .split(let pair, _, let from, let mid, let zoom):
-            if full?.id == t.id {
-                full = nil
-                dwellAt = 0
-                hideHead()
-            }
-            let adaptedFrom = adaptCamera(from)
-            if there {
-                splitState.from = adaptedFrom
-                splitState.mid = mid
-                splitState.zoom = zoom
-                if let lt = tiles[pair.left], let rt = tiles[pair.right], splits.contains(where: pair.same) {
-                    splitPair = pair
-                    // Layout before liveHalves so `l.want` reflects the current screen geometry before `place(rt)` runs.
-                    layoutSplitPair(pair, animated: false)
-                    liveHalves(lt, rt)
-                    // Sizes already match restored split geometry; drop any redundant holdPart overlays.
-                    dropHold(lt)
-                    dropHold(rt)
-                    solid(true)
-                    for h in [lt, rt] {
-                        h.layer.backgroundColor = .black
-                        syncFocusTileScanout(h)
-                    }
-                    let other = t === lt ? rt : lt
-                    if let ax = other.ax {
-                        focusQueue.async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) }
-                    }
-                } else {
-                    detachSplitSeam()
-                    splitPair = nil
-                    if full == nil { solid(false) }
-                    fitted[t.id] = nil
-                    setSize(t, zoom: ownZoom(t), centre: t.layer.position)
-                    cam = adaptedFrom
-                    fly = nil
-                    steering = nil
-                    apply()
-                }
-            } else {
-                if splitPair == nil { detachSplitSeam() }
-                if full == nil, splitPair == nil { solid(false) }
-                if let lt = tiles[pair.left], let rt = tiles[pair.right], splits.contains(where: pair.same) {
-                    if splitPair?.same(pair) != true {
-                        dropHold(lt)
-                        dropHold(rt)
-                        fitted[lt.id] = nil
-                        fitted[rt.id] = nil
-                        let lPos = leftSpot(pair, mid: mid, zoom: zoom)
-                        setSize(lt, zoom: zoom, centre: lPos)
-                        if let b = besideLeft(pair) { setSize(rt, zoom: b.zoom, centre: b.at) }
-                        if !bg.isHidden {
-                            for h in [lt, rt] {
-                                h.layer.isHidden = false
-                                h.shadow.isHidden = false
-                                h.strip.isHidden = false
-                            }
-                        }
-                    }
-                } else {
-                    dropHold(t)
-                    fitted[t.id] = nil
-                    setSize(t, zoom: zoom, centre: mid)
-                    if !bg.isHidden {
-                        t.layer.isHidden = false
-                        t.shadow.isHidden = false
-                        t.strip.isHidden = isHiddenCard(t)
-                    }
-                }
-            }
-        case .stack(_, let savedCam, let wasFan, let fittedZoom):
-            if full?.id == t.id {
-                full = nil
-                dwellAt = 0
-                hideHead()
-            }
-            if full == nil, splitPair == nil { solid(false) }
-            if splitPair?.has(t.id) != true { fitted[t.id] = fittedZoom }
-            if let f = wasFan, fan != nil {
-                setSize(t, zoom: fittedZoom?.fit ?? t.zoom, centre: t.layer.position)
-                if !bg.isHidden {
-                    shade.isHidden = false
-                    for id in f.pile {
-                        if let c = tiles[id] {
-                            c.layer.isHidden = false
-                            c.shadow.isHidden = false
-                            c.strip.isHidden = false
-                        }
-                    }
-                    dimOthers(fan)
-                }
                 if there {
-                    cam = adaptCamera(savedCam)
+                    cam = nearFull ? tileView(t) : adaptCamera(savedCam)
                     fly = nil
                     steering = nil
                     apply()
                 }
-            } else {
-                setSize(t, zoom: fittedZoom?.fit ?? ownZoom(t), centre: t.layer.position)
-                if there {
-                    cam = adaptCamera(savedCam)
-                    fly = nil
-                    steering = nil
-                    apply()
-                }
-            }
-        case .overview(_, let savedCam, let nearFull):
-            if full?.id == t.id {
-                full = nil
-                dwellAt = 0
-                hideHead()
-            }
-            if full == nil, splitPair == nil { solid(false) }
-            setSize(t, zoom: t.zoom, centre: t.layer.position)
-            if !bg.isHidden {
-                t.layer.isHidden = false
-                t.shadow.isHidden = false
-                t.strip.isHidden = isHiddenCard(t)
-            }
-            if there {
-                cam = nearFull ? tileView(t) : adaptCamera(savedCam)
-                fly = nil
-                steering = nil
-                apply()
             }
         }
         CATransaction.commit()
@@ -766,6 +849,16 @@ extension CanvasView {
                 dressStrips()
                 updateNearShade()
             }
+        }
+
+        if toOverview, let target = overviewTargetCamera(from: cam) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            cam = target
+            fly = nil
+            steering = nil
+            apply()
+            CATransaction.commit()
         }
 
         t.region = place(t)

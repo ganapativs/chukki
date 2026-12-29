@@ -41,7 +41,8 @@ final class MiniPlayer: NSView {
     private(set) var optionHover = false, dragCursorPushed = false
     private var drawn = 0, lateOnes = 0, since = 0.0  // frames of this drag, for its row
     var letGoAt = 0.0  // when a drag of it ended (endPress)
-    private var grab: (at: CGPoint, frame: CGRect, x: CGFloat, y: CGFloat, option: Bool)?, dragged = false,
+    private var grab: (at: CGPoint, frame: CGRect, x: CGFloat, y: CGFloat, option: Bool, carried: Bool)?,
+        dragged = false,
         onPipBar = false,
         trail: [(t: Double, p: CGPoint)] = []  // x, y: the edge in the hand, -1, 0 or 1
     private var lastPipShadowSize = CGSize.zero, lastShadowPicRect = CGRect.null, lastCornerPicRect = CGRect.null,
@@ -1048,7 +1049,7 @@ final class MiniPlayer: NSView {
             pipBarVisible: pipBarShown || pipBar.alphaValue > 0.05)
         onPipBar = isPip && (zone == .pipBar || zone == .pipBridge)
         let resizeDir: (dx: CGFloat, dy: CGFloat)? = (onPipBar || option) ? nil : zone.resizeDirection
-        grab = (e.locationInWindow, frame, resizeDir?.dx ?? 0, resizeDir?.dy ?? 0, option)
+        grab = (e.locationInWindow, frame, resizeDir?.dx ?? 0, resizeDir?.dy ?? 0, option, false)
         activeResize = resizeDir
         updateCornerCues(animated: true)
         dragged = false
@@ -1074,19 +1075,57 @@ final class MiniPlayer: NSView {
         trail = trail.suffix(5) + [(e.timestamp, e.locationInWindow)]
         c.wake()  // the frame moves it (follow), not the event
     }
+    /// Hands off a native browser drag started inside an adopted floating PiP directly into a smooth MiniPlayer
+    /// move drag so dragging the PiP across the canvas snaps it to whichever corner you drop it in.
+    func beginCarriedMoveDrag(fromScreen screenPt: CGPoint) {
+        guard let c = canvas, let w = window else { return }
+        if let l = layer, let p = l.presentation(), l.animationKeys()?.contains("throwX") == true {
+            l.removeAnimation(forKey: "throwX")
+            l.removeAnimation(forKey: "throwY")
+            setFrameOrigin(p.frame.origin)
+        }
+        let appKitScreen = NSPoint(x: screenPt.x, y: mainTop() - screenPt.y)
+        let winPt = w.convertPoint(fromScreen: appKitScreen)
+        let now = CACurrentMediaTime()
+        grab = (winPt, frame, 0, 0, false, true)
+        onPipBar = false
+        activeResize = nil
+        dragged = true
+        drawn = 0
+        lateOnes = 0
+        since = now
+        trail = [(now, winPt)]
+        if !dragCursorPushed {
+            dragCursorPushed = true
+            NSCursor.closedHand.push()
+        }
+        applyDragLift(true)
+        updateCornerCues(animated: true)
+        c.wake()
+    }
     /// Once a frame while it is in your hand (tick), in that frame's one commit, at the pointer's place then.
     /// Setting the view's frame on each mouse event made the drag rough: events come at their own times, so a
     /// frame showed two steps and the next one none. A move is the layer's transform only; the view gets its
     /// frame when you let go.
     func follow(late: Bool, at overrideWindowPoint: CGPoint? = nil) {
         guard let g = grab, dragged, let c = canvas, let w = window else { return }
-        if overrideWindowPoint == nil, NSEvent.pressedMouseButtons & 1 == 0 {
-            cancelDrag()
-            return
+        let p = overrideWindowPoint ?? w.convertPoint(fromScreen: NSEvent.mouseLocation)
+        if overrideWindowPoint == nil {
+            if g.carried {
+                if !c.handHolds() {
+                    finishDrag(atWindowPoint: p, timestamp: CACurrentMediaTime())
+                    return
+                }
+            } else if NSEvent.pressedMouseButtons & 1 == 0 {
+                cancelDrag()
+                return
+            }
         }
         drawn += 1
         if late, drawn > 1 { lateOnes += 1 }
-        let p = overrideWindowPoint ?? w.convertPoint(fromScreen: NSEvent.mouseLocation)
+        if g.carried {
+            trail = trail.suffix(5) + [(CACurrentMediaTime(), p)]
+        }
         let d = CGPoint(x: p.x - g.at.x, y: p.y - g.at.y)
         guard g.x != 0 || g.y != 0 else {
             CATransaction.begin()
@@ -1124,13 +1163,13 @@ final class MiniPlayer: NSView {
     override func mouseUp(with e: NSEvent) {
         guard let g = grab else { return }
         let wasOnBar = onPipBar
-        grab = nil
-        onPipBar = false
-        popDragCursorIfNeeded()
-        applyDragLift(false)
-        activeResize = nil
-        updateCornerCues(animated: true)
-        guard dragged, let c = canvas else {
+        guard dragged, canvas != nil else {
+            grab = nil
+            onPipBar = false
+            popDragCursorIfNeeded()
+            applyDragLift(false)
+            activeResize = nil
+            updateCornerCues(animated: true)
             let p = convert(e.locationInWindow, from: nil)
             let isResizeOrOption = g.x != 0 || g.y != 0 || g.option
             if let c = canvas, tile === c.pip {
@@ -1148,14 +1187,23 @@ final class MiniPlayer: NSView {
             }
             return
         }
+        finishDrag(atWindowPoint: e.locationInWindow, timestamp: e.timestamp)
+    }
+    func finishDrag(atWindowPoint endPt: CGPoint, timestamp: Double) {
+        guard let g = grab, let c = canvas else { return }
+        grab = nil
+        onPipBar = false
+        dragged = false
+        popDragCursorIfNeeded()
+        applyDragLift(false)
+        activeResize = nil
+        updateCornerCues(animated: true)
         letGoAt = CACurrentMediaTime()  // endPress
         if g.x == 0, g.y == 0 {  // where you see it is where it is
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             layer!.setAffineTransform(.identity)
-            setFrameOrigin(
-                NSPoint(
-                    x: g.frame.minX + e.locationInWindow.x - g.at.x, y: g.frame.minY + e.locationInWindow.y - g.at.y))
+            setFrameOrigin(NSPoint(x: g.frame.minX + endPt.x - g.at.x, y: g.frame.minY + endPt.y - g.at.y))
             CATransaction.commit()
         }
         log(
@@ -1165,10 +1213,8 @@ final class MiniPlayer: NSView {
         // speed of the hand. Only move drags update the saved corner; resizing keeps its anchored corner.
         var v = CGPoint.zero
         if g.x == 0, g.y == 0 {
-            if let a = trail.first(where: { e.timestamp - $0.t < 0.1 }), e.timestamp - a.t > 0.005 {
-                v = CGPoint(
-                    x: (e.locationInWindow.x - a.p.x) / (e.timestamp - a.t),
-                    y: (e.locationInWindow.y - a.p.y) / (e.timestamp - a.t))
+            if let a = trail.first(where: { timestamp - $0.t < 0.1 }), timestamp - a.t > 0.005 {
+                v = CGPoint(x: (endPt.x - a.p.x) / (timestamp - a.t), y: (endPt.y - a.p.y) / (timestamp - a.t))
             }
             UserDefaults.standard.set(
                 (frame.midX + v.x * 0.5 > c.bounds.midX ? 1 : 0) + (frame.midY + v.y * 0.5 > c.bounds.midY ? 2 : 0),
@@ -1273,26 +1319,28 @@ func miniContentsRect(videoPart r: CGRect, tileContentsRect cr: CGRect) -> CGRec
 }
 
 /// Pure gate for auto-popping MiniPlayer when a window plays audio off-view.
-/// Always allows floating PiP; suppresses decorative sidebar Canvas loops & card grids on dedicated music players
-/// (`hasSongCover == true`), and rejects edge-pinned narrow portrait panels on general pages while keeping centered
-/// Shorts/Reels/TikTok working.
-func shouldAllowAutoMini(hasSongCover: Bool, isPip: Bool, videoPart: CGRect, tileSize: CGSize) -> Bool {
+/// Always allows floating PiP; requires a detected valid video crop box for non-PiP auto-MiniPlayer so an
+/// unrelated foreground website is never shown whole, suppresses decorative sidebar Canvas loops & card grids on
+/// dedicated music players (`hasSongCover == true`), and rejects edge-pinned narrow portrait panels on general pages
+/// while keeping centered Shorts/Reels/TikTok working.
+func shouldAllowAutoMini(
+    hasSongCover: Bool, isPip: Bool, videoPart: CGRect, tileSize: CGSize, isWeb: Bool = true
+) -> Bool {
     if isPip { return true }
     let tw = max(tileSize.width, 1)
     let th = max(tileSize.height, 1)
     let r = videoPart
-    let hasBox = !r.isNull && r.width > 0 && r.height > 0
+    guard !r.isNull, r.width > 0, r.height > 0 else { return false }
     let w = r.width * tw
     let h = r.height * th
-    let aspect = hasBox ? w / max(h, 1) : 0
-    let area = hasBox ? r.width * r.height : 0
+    let aspect = w / max(h, 1)
+    let area = r.width * r.height
+    guard w >= 240, h >= 135, (0.4...2.6).contains(aspect) else { return false }
+    if !isWeb, r.minX <= 0.01, r.minY <= 0.01, r.width >= 0.98, r.height >= 0.98 { return false }
     if hasSongCover {
-        return hasBox && w >= 240 && h >= 135 && aspect >= 1.15 && r.width >= 0.45 && area >= 0.25
+        return aspect >= 1.15 && r.width >= 0.45 && area >= 0.25
     }
-    if hasBox {
-        if w < 240 || h < 135 { return false }
-        if aspect < 0.7 && (r.minX > 0.55 || r.maxX < 0.45) && r.width < 0.42 { return false }
-    }
+    if aspect < 0.7 && (r.minX > 0.55 || r.maxX < 0.45) && r.width < 0.42 { return false }
     return true
 }
 
@@ -1326,19 +1374,21 @@ extension CanvasView {
             if titleChanged {
                 invalidateStaleMediaForTitleChange(t, newPage: title)
             }
-            if sizeChanged {
+            if sizeChanged || titleChanged {
                 t.videoPart = .null
                 t.videoAt = 0
+                if t === mini?.tile { settled = false }
             }
+            let frontVideoEligible = t.media == .audio && (t.isWeb || t.frontAudio)
             Tile.lock.lock()
             if away {
                 t.watched = false
             } else {
-                if contentChanged {
+                if contentChanged || (t.media == .audio && !frontVideoEligible) {
                     t.video = VideoPart()
                     t.videoGen &+= 1
                 }
-                if offView, t.media == .audio, !fullVideo, t.videoPart.isNull, t.video.quietRounds >= 10,
+                if offView, frontVideoEligible, !fullVideo, t.videoPart.isNull, t.video.quietRounds >= 10,
                     meta?.offViewRetried == false
                 {
                     t.video = VideoPart()
@@ -1346,9 +1396,8 @@ extension CanvasView {
                     t.videoWatchMeta = (title: title, size: t.size, offViewRetried: true)
                 }
                 // Stop 8 Hz IOSurface scans once the video box is stable (3 rounds) or an audio-only tab stays still
-                // (10 s), and never scan while the video is in full screen. Keep watching regardless of MiniPlayer
-                // setting because PlayBar thumbnails, PageFilm, MediaCoordinator, and DRM checks also read `t.video`.
-                t.watched = t.media == .audio && !fullVideo && t.video.stableRounds < 3 && t.video.quietRounds < 10
+                // (10 s), and never scan while the video is in full screen or when audio comes from a background tab.
+                t.watched = frontVideoEligible && !fullVideo && t.video.stableRounds < 3 && t.video.quietRounds < 10
             }
             let v = t.video
             if t.media == .quiet, now - t.quietAt > 10, t !== mini?.tile {
@@ -1361,9 +1410,15 @@ extension CanvasView {
                 miniClosed.remove(t.id)
                 if !busy { lookProtected(t) }
             }
-            if t.media == .audio, v.rounds > 1 || (v.rounds >= 1 && !v.part.isNull) {
+            if frontVideoEligible, v.rounds > 1 || (v.rounds >= 1 && !v.part.isNull) {
                 if t.videoAt == 0 { log("mini: window \(t.id) plays a video") }
                 t.videoAt = now
+            } else if t.media == .audio && !frontVideoEligible {
+                if t.videoAt > 0 || !t.videoPart.isNull {
+                    t.videoAt = 0
+                    t.videoPart = .null
+                    if t === mini?.tile { settled = false }
+                }
             } else if t.media == .quiet, t !== mini?.tile {
                 if t.videoAt > 0 { videoHeld = t.id }
                 t.videoAt = 0
@@ -1398,11 +1453,14 @@ extension CanvasView {
         let curMini = mini
         let can = tiles.values.filter { t in
             t.videoAt > 0
+                && !t.videoPart.isNull
+                && (t.isWeb || t.frontAudio || (curMini != nil && t === curMini?.tile && curMini!.pausedHere))
                 && (t.media == .audio
                     || (curMini != nil && t === curMini?.tile && (curMini!.pausedHere || now - t.quietAt < 10)))
                 && (t.media != .recording || !t.videoPart.isNull)
                 && shouldAllowAutoMini(
-                    hasSongCover: t.song?.cover != nil, isPip: t === pip, videoPart: t.videoPart, tileSize: t.size)
+                    hasSongCover: t.song?.cover != nil, isPip: t === pip, videoPart: t.videoPart, tileSize: t.size,
+                    isWeb: t.isWeb)
                 && !miniClosed.contains(t.id) && t.window != nil && t.staged && !t.closing && t.paused == nil
                 && inView(t) < 0.35
         }

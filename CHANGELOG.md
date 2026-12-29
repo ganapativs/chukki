@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.13.1
+
+### Added
+
+- `Capture Screen (Real Display)` in the `Window` menu and Command Bar (`Control-Option-K`) to capture a single real display cleanly without including Chukki's hidden stage display
+
+### Better
+
+- Speed up initial launch wake-up by avoiding a redundant 2.6 s stage-placement wait and post-move hardware-gate stall, softening the waking veil once crisp window previews arrive, and keeping the waking pill hidden unless previews are missing or you click a waking window
+
+### Fixed
+
+- Keep the pointer off the hidden stage during macOS `Command-Shift-4` screenshots (including macOS 26/27 `Screenshot` overlays) and stop full-screen screenshot or system overlays from triggering false canvas menu churn
+- Keep tile clicks responsive after taking or dragging a screenshot on another desktop by ignoring small high-layer screenshot thumbnails and helpers, clearing stale screenshot guards on real canvas clicks, and retrying browser activation when returning from another app
+- Fix floating PiP windows disappearing during native drags by tracking pointer state while inside PiP, handing drags cleanly to MiniPlayer, re-pinning after native drags, and adopting newly spawned floating PiP windows immediately
+- Stop automatic MiniPlayer/PiP from showing an unrelated foreground tab when audio plays in a background tab (including browsers with vertical tabs)
+- Eliminate the resize flicker when using a 4-finger zoom-out gesture directly out of page full screen (`PageFull`)
+- Keep top-row window headers clear of the centered top toolbar after Magic Fit, Fit All, and Overview (including split tiles and notched displays)
+
 ## 1.13.0
 
 ### Added

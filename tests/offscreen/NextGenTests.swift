@@ -4997,6 +4997,233 @@ func renderNextGen() {
             keptAwayOnLidFall && restoredOnUntuck && overviewStaysFree)
     }
 
+    // PiP/MiniPlayer accuracy and screenshot stage guard regressions.
+    do {
+        let wc = CanvasView(frame: NSRect(x: 0, y: 0, width: 1440, height: 900))
+        let wt = Tile(id: 99201, window: nil, size: CGSize(width: 1280, height: 900), origin: .zero)
+        wt.staged = true
+        wt.videoWatchMeta = (title: "Video Tab", size: wt.size, offViewRetried: false)
+        wt.tabTitle = "Video Tab"
+        wt.media = .audio
+        wt.frontAudio = false
+        wt.videoPart = CGRect(x: 0.1, y: 0.1, width: 0.6, height: 0.6)
+        wt.videoAt = CACurrentMediaTime()
+        wc.tiles[wt.id] = wt
+        wc.cam = Camera(scale: 1, offset: CGPoint(x: 5000, y: 5000))
+        wc.watchMini()
+        wc.updateMini()
+        let bgTabBlocked = wt.videoAt == 0 && wt.videoPart.isNull && wc.mini == nil
+
+        // Tab switch clears videoPart/videoAt and auto-MiniPlayer gate requires valid front-tab crop.
+        wt.frontAudio = true
+        let cropPart = CGRect(x: 0.1, y: 0.15, width: 0.65, height: 0.55)
+        wt.videoPart = cropPart
+        wt.videoAt = CACurrentMediaTime()
+        wt.videoWatchMeta = (title: "Video Tab", size: wt.size, offViewRetried: false)
+        let allowedFrontCrop = shouldAllowAutoMini(
+            hasSongCover: false, isPip: false, videoPart: cropPart, tileSize: wt.size, isWeb: false)
+        let cropRect = miniContentsRect(
+            videoPart: cropPart, tileContentsRect: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let miniShownCropped = allowedFrontCrop && cropRect.width < 0.7 && cropRect.height < 0.6
+        wt.tabTitle = "Different Website"
+        wc.watchMini()
+        wc.updateMini()
+        let tabSwitchDismissed = wt.videoAt == 0 && wt.videoPart.isNull && wc.mini == nil
+
+        // Carried drag commits cleanly to the target corner without dropping MiniPlayer.
+        let (pwWin, pwView, pwTiles) = makeCanvas(theme: "Graphite")
+        let t = pwTiles[0]
+        t.staged = true
+        t.size = CGSize(width: 1280, height: 900)
+        t.media = .audio
+        t.frontAudio = true
+        t.videoPart = cropPart
+        t.videoAt = CACurrentMediaTime()
+        let m = MiniPlayer(t, pwView)
+        m.picture.contentsRect = cropRect
+        let f = pwView.miniFrame(m)
+        m.placed = f
+        m.frame = f
+        pwView.mini = m
+        pwView.addSubview(m)
+        let prevCorner = UserDefaults.standard.object(forKey: "miniCorner")
+        let startFrame = m.frame
+        let startScreen = CGPoint(x: startFrame.midX, y: mainTop() - startFrame.midY)
+        m.beginCarriedMoveDrag(fromScreen: startScreen)
+        let destWinPt = CGPoint(x: 120, y: 120)
+        m.follow(late: false, at: destWinPt)
+        m.finishDrag(atWindowPoint: destWinPt, timestamp: CACurrentMediaTime() + 0.05)
+        let carriedOK = pwView.mini === m && !m.held && m.placed.width > 0 && m.placed.height > 0
+        pwView.mini = nil
+        m.removeFromSuperview()
+        if let prevCorner {
+            UserDefaults.standard.set(prevCorner, forKey: "miniCorner")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "miniCorner")
+        }
+
+        // Screenshot guard blocks both mayAttemptBackIn and goIn.
+        pwView.shotCornerActive = true
+        let backInBlocked = !CanvasView.mayAttemptBackIn(
+            at: CGPoint(x: 400, y: 400), now: CACurrentMediaTime(), shotGuardUntil: 0,
+            shotKeysHeld: false, pressedButtons: 0, edgeReleaseAt: 0, edgeX: nil, edgeY: nil,
+            shotCornerActive: pwView.shotCornerActive)
+        pwView.goIn(t, u: 0.5, v: 0.5, click: false, fly: false)
+        let goInBlocked = pwView.inside == nil
+        pwView.shotCornerActive = false
+
+        pwWin.contentView = nil
+        pwWin.close()
+        ok(
+            "background tab blocks auto-MiniPlayer, tab switch dismisses it, carried drag commits, and screenshot guard blocks re-entry",
+            bgTabBlocked && miniShownCropped && tabSwitchDismissed && carriedOK && backInBlocked && goInBlocked)
+    }
+
+    // PageFull 4-finger zoom-out exits cleanly behind the cinema curtain without flashing solid(false) or flying with fullscreen size.
+    do {
+        let (pfWin, pfView, pfTiles) = makeCanvas(theme: "Graphite")
+        let t = pfTiles[0]
+        let origSize = CGSize(width: 1120, height: 760)
+        t.size = CGSize(width: 1808, height: 1135)
+        t.staged = true
+        pfView.focus = t
+        pfView.full = (t.id, origSize)
+        pfView.page = (t.id, origSize, false)
+        pfView.pageOrigin = .focus(was: origSize)
+        pfView.solid(true)
+        pfView.cam = pfView.tileView(t)
+
+        pfView.performOverview()
+        let curtainArmed =
+            pfView.pageExitToOverview && pfView.pageCover?.closing == true && pfView.bg.isHidden
+            && pfView.fly == nil
+
+        var didRestore = false
+        pfView.pageEnd(t) { didRestore = true }
+        let deadline = Date(timeIntervalSinceNow: PageCover.exitBlack + 0.35)
+        while !didRestore && Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+        }
+        let allTarget = pfView.allWindows()
+        let restoredOverview =
+            didRestore && pfView.page == nil && pfView.full == nil && !pfView.pageExitToOverview
+            && abs(t.size.width - origSize.width) < 1 && abs(t.size.height - origSize.height) < 1
+            && !pfView.bg.isHidden
+            && (allTarget.map { pfView.cam.near($0) } ?? pfView.showsVisibleTile(at: pfView.cam))
+            && !pfView.cam.near(pfView.tileView(t))
+
+        pfWin.contentView = nil
+        pfWin.close()
+        ok(
+            "PageFull 4-finger zoom-out stays behind curtain without solid flicker and restores Overview atomically",
+            curtainArmed && restoredOverview)
+    }
+
+    // LaunchPill starts visually quiet for fast startups, reveals on click interaction, and dismisses cleanly.
+    do {
+        let (lpWin, lpView, _) = makeCanvas(theme: "Graphite")
+        let ph = Tile(id: 0, window: nil, size: CGSize(width: 1120, height: 760), origin: .zero)
+        ph.expect = 99301
+        ph.layer.frame = CGRect(x: 0, y: 0, width: 1120, height: 760)
+        lpView.loaders = [ph]
+        lpView.setWaking(ph, true)
+        lpView.cam = Camera(scale: 1, offset: .zero)
+        lpView.startLaunchPill()
+        let startsQuiet = lpView.launchPill != nil && (lpView.launchPill?.alphaValue ?? 1) < 0.01
+        lpView.prioritizeWakingTile(ph, at: CGPoint(x: 200, y: 200))
+        let revealedOnClick = (lpView.launchPill?.alphaValue ?? 0) > 0.01
+        lpView.finishWaking(ph, animated: false)
+        let completedOK = lpView.launchPill == nil
+        lpWin.contentView = nil
+        lpWin.close()
+        ok(
+            "LaunchPill starts visually quiet, reveals on waking tile click, and dismisses when waking finishes",
+            startsQuiet && revealedOnClick && completedOK)
+    }
+
+    // Magic Fit (fillScreen), allView(), and allWindows() keep top-row tile headers clear of the centered top toolbar
+    // across 5 regular tiles and a split tile in the top row.
+    do {
+        UserDefaults.standard.setVolatileDomain(
+            ["theme": "Graphite", "toolbarPlace": "Top"], forName: UserDefaults.argumentDomain)
+        let (fitWin, fitView, fitTiles) = makeCanvas(theme: "Graphite")
+        fitView.layoutToolbar()
+        let extra = fitView.add(
+            id: 205, window: nil2(), size: CGSize(width: 1120, height: 760), centre: CGPoint(x: 4800, y: 0),
+            appearing: false)
+        extra.number = 5
+        extra.used = 50
+        fitView.fillScreen()
+        let barMinY = fitView.toolbar?.frame.minY ?? fitView.bounds.height
+        let fitCam = fitView.fly?.to ?? fitView.cam
+        let regularClear = fitView.tiles.values.allSatisfy {
+            fitCam.toView($0.layer.frame).maxY + CanvasView.header <= barMinY - 8
+        }
+        let allViewCam = fitView.allView()!
+        let allViewClear = fitView.tiles.values.allSatisfy {
+            allViewCam.toView($0.layer.frame).maxY + CanvasView.header <= barMinY - 8
+        }
+        fitView.lookout = fitCam
+        let allWinCam = fitView.allWindows()!
+        let allWinClear = fitView.tiles.values.allSatisfy {
+            allWinCam.toView($0.layer.frame).maxY + CanvasView.header <= barMinY - 8
+        }
+        fitView.fly = nil
+        _ = fitView.makeSplit(fitTiles[1], fitTiles[2], .even, mid: fitTiles[1].layer.position)
+        answer(fitView, [fitTiles[1], fitTiles[2]])
+        fitView.fillScreen()
+        let splitCam = fitView.fly?.to ?? fitView.cam
+        let splitClear = fitView.tiles.values.allSatisfy {
+            splitCam.toView($0.layer.frame).maxY + CanvasView.header <= barMinY - 8
+        }
+        fitWin.contentView = nil
+        fitWin.close()
+        ok(
+            "Magic Fit, allView, and allWindows keep top-row tile headers (including split) clear of top toolbar",
+            regularClear && allViewClear && allWinClear && splitClear)
+    }
+
+    // sneak() lowers the waking veil so crisp preview screenshots are not greyed out while keeping shimmer mounted.
+    do {
+        let (snWin, snView, _) = makeCanvas(theme: "Graphite")
+        let ph = Tile(id: 0, window: nil, size: CGSize(width: 960, height: 640), origin: .zero)
+        ph.expect = 99302
+        ph.layer.frame = CGRect(x: 0, y: 0, width: 960, height: 640)
+        snView.loaders = [ph]
+        snView.setWaking(ph, true)
+        let img = mockup(0, ph.size)
+        snView.sneak(img, over: ph)
+        let veilLow = (ph.veil?.opacity ?? 1) < 0.1
+        let shimmerKept = ph.shimmer?.superlayer === ph.layer
+        snWin.contentView = nil
+        snWin.close()
+        ok(
+            "sneak lowers waking veil opacity below 0.1 while keeping shimmer mounted",
+            veilLow && shimmerKept)
+    }
+
+    // clearStaleShotGuardOnCanvasClick clears lingering screenshot guard state on real canvas click when keys are up.
+    do {
+        let (sgWin, sgView, _) = makeCanvas(theme: "Graphite")
+        sgView.stageBounds = Area(each: [CGRect(x: 2000, y: 2000, width: 1000, height: 800)])
+        sgView.armShotCornerGuard()
+        sgView.shotGuardUntil = CACurrentMediaTime() + 1.0
+        sgView.shotProbeUntil = CACurrentMediaTime() + 0.8
+        sgView.clearStaleShotGuardOnCanvasClick(shotKeysHeld: true)
+        let keptWhenHeld =
+            sgView.shotCornerActive && sgView.shotCornerTimer != nil && sgView.shotGuardUntil > 0
+            && sgView.shotProbeUntil > 0
+        sgView.clearStaleShotGuardOnCanvasClick(shotKeysHeld: false)
+        let clearedWhenUp =
+            !sgView.shotCornerActive && sgView.shotCornerTimer == nil && sgView.shotGuardUntil == 0
+            && sgView.shotProbeUntil == 0
+        sgWin.contentView = nil
+        sgWin.close()
+        ok(
+            "clearStaleShotGuardOnCanvasClick preserves guard while keys held and clears stale guard on click",
+            keptWhenHeld && clearedWhenUp)
+    }
+
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
