@@ -345,6 +345,15 @@ extension CanvasView {
     static func shouldWakePacedLink(more: Bool, sinceLastPaced: Double, recentInput: Bool) -> Bool {
         more || sinceLastPaced < 0.028 || recentInput
     }
+    /// Keeps Overview at rest on zero-tick single-hop delivery and keeps static battery reading off the 120 Hz link
+    /// when there is no camera motion, recent input, or frame backlog.
+    static func allowPacedLinkWake(
+        inside: Bool, moving: Bool, onBattery: Bool, more: Bool, recentInput: Bool
+    ) -> Bool {
+        if !inside && !moving { return false }
+        if onBattery && !moving && !recentInput && !more { return false }
+        return true
+    }
     /// New pictures of the tiles, all in one commit: per tick while the link runs, and by one hop to the main
     /// thread when it sleeps (Tile.present). Reuses double-buffered static dictionaries with zero per-tick heap allocations.
     /// Returns whether paced fast-tile delivery is still active so `stepIdle` avoids a second `Tile.lock` acquisition.
@@ -407,9 +416,12 @@ extension CanvasView {
         // isolated blinking carets stay asleep.
         if !tick, !Self.onesSwap.isEmpty || more {
             let now = CACurrentMediaTime()
+            let recentInput = Tile.recentDirectInput(within: 0.5, now: now)
             if Self.shouldWakePacedLink(
-                more: more, sinceLastPaced: now - lastPacedWakeAt,
-                recentInput: Tile.recentDirectInput(within: 0.5, now: now))
+                more: more, sinceLastPaced: now - lastPacedWakeAt, recentInput: recentInput),
+                Self.allowPacedLinkWake(
+                    inside: inside != nil, moving: fly != nil || steering != nil || drag != nil,
+                    onBattery: lastBatteryOn == true, more: more, recentInput: recentInput)
             {
                 wake(force: true)
             }

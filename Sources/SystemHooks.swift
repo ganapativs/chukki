@@ -104,6 +104,7 @@ var tapFrom = 0.0
 var tapMost: Int32 = 0
 var tapMoved: Float = 0
 var tapAt: [Int32: (x: Float, y: Float)] = [:]
+var prevTouchAt: [Int32: (x: Float, y: Float)] = [:]  // under tapLock
 var swipeSent = false  // under tapLock: each trackpad calls on its own thread
 var gestureSwiped = false  // under tapLock: true once this gesture triggered a swipe so lifting never fires onTap4
 var pinchSent = false  // under tapLock
@@ -144,6 +145,7 @@ func setCanvasTouchActive(_ on: Bool) {
         pinchSent = false
         tapMost = 0
         tapAt.removeAll(keepingCapacity: true)
+        prevTouchAt.removeAll(keepingCapacity: true)
         pinchFrom = (0, 0)
         tapLock.unlock()
     }
@@ -210,6 +212,11 @@ func isOpenSavePanelOwner(name: String? = nil, path: String? = nil, bundleID: St
     return fields.contains {
         $0.contains("openandsavepanelservice") || $0.contains("savepanel") || $0.contains("openpanel")
     }
+}
+/// Stamps direct input on initial touch-down or when an active finger moves past trackpad micro-jitter, so a
+/// stationary resting finger does not keep resetting the 2.5 s battery reading dwell.
+func shouldStampDirectInput(touchCount: Int32, prevFingers: Int32, padNeed: Int32, maxDelta: Float) -> Bool {
+    touchCount > 0 && touchCount < padNeed && (prevFingers == 0 || maxDelta > 0.0015)
 }
 /// The finger rule: 3 or more moving fingers leave the tile (a swipe between desktops); a resting thumb with a
 /// two-finger scroll is 2 moving and stays. Pure, so the self-check and do=fingers test the trackpad thread's rule.
@@ -310,14 +317,18 @@ func watchFingers() {
         let padNeed = swipeFingersForDevice(pad: pad)
         tapLock.lock()
         defer { tapLock.unlock() }
-        if n == 0 { swipeFrom[pad] = nil }
+        if n == 0 {
+            swipeFrom[pad] = nil
+            prevTouchAt.removeAll(keepingCapacity: true)
+        }
         if n > 0 {
-            if n < padNeed { Tile.noteDirectInput(scroll: n == 2) }
+            let prevFingers = fingers
             if fingers == 0 {
                 tapFrom = at
                 tapMost = 0
                 tapMoved = 0
                 tapAt = [:]
+                prevTouchAt.removeAll(keepingCapacity: true)
                 swipeSent = false
                 gestureSwiped = false
                 pinchSent = false
@@ -333,6 +344,7 @@ func watchFingers() {
             var deltas: [(dx: Float, dy: Float)] = []
             if checkSwipe { deltas.reserveCapacity(min(Int(n), 5)) }
             var spots: [(x: Float, y: Float)] = []
+            var maxDelta: Float = 0
             for i in 0..<min(Int(n), 5) {
                 guard let f = touches.map({ $0 + i * 96 }) else {
                     tapMoved = 9
@@ -345,9 +357,16 @@ func watchFingers() {
                     tapMoved = 9
                     break
                 }
+                if let prev = prevTouchAt[id] {
+                    maxDelta = max(maxDelta, hypot(x - prev.x, y - prev.y))
+                }
+                prevTouchAt[id] = (x, y)
                 if let s = tapAt[id] { tapMoved = max(tapMoved, hypot(x - s.x, y - s.y)) } else { tapAt[id] = (x, y) }
                 if checkSwipe, let delta = swipeDelta(pad: pad, n: n, id: id, x: x, y: y) { deltas.append(delta) }
                 spots.append((x, y))
+            }
+            if shouldStampDirectInput(touchCount: n, prevFingers: prevFingers, padNeed: padNeed, maxDelta: maxDelta) {
+                Tile.noteDirectInput(scroll: n == 2)
             }
             // A thumb or palm resting on the trackpad during a two-finger scroll counted as 3 fingers
             // and took the pointer out of the window. Now only fingers moving together in one direction leave.
