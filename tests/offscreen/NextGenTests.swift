@@ -4617,6 +4617,318 @@ func renderNextGen() {
             keepsOK && anchorRestoredOK && captureBarsOK && barBackOK && overviewDefocusedOK)
     }
 
+    // MARK: Focus, Pointer, Split, Input, and Touch UX Regressions
+    do {
+        // 1. executeHandoff in Focus Mode and Overview Shift+Return both transition camera + focus cleanly.
+        let (hWin, hView, hTiles) = makeCanvas(theme: "Graphite")
+        hView.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1117)]
+        let ha = hTiles[0]
+        let hb = hTiles[1]
+        ha.staged = true
+        hb.staged = true
+        hView.focusWindow(ha)
+        hView.fly = nil
+        hView.cam = hView.tileView(ha)
+        hView.apply()
+        hView.executeHandoff(to: hb, reason: .externalActivation)
+        let handoffFocusOK =
+            hView.full?.id == hb.id
+            && (hView.fly?.to ?? hView.cam).near(hView.tileView(hb))
+            && !(hView.fly?.to ?? hView.cam).near(hView.tileView(ha))
+        hView.endFull(skipNearShade: true)
+        hView.fly = nil
+        hView.cam = hView.allView() ?? hView.cam
+        hView.apply()
+        hView.overviewFocusID = ha.id
+        let shiftRet = hView.handleOverviewKey(code: kVK_Return, mods: .shift, appActive: true)
+        let shiftRetOK =
+            shiftRet && hView.full?.id == ha.id
+            && (hView.fly?.to ?? hView.cam).near(hView.tileView(ha))
+        hView.endFull(skipNearShade: true)
+        hb.paused = .concealed
+        hView.overviewFocusID = hb.id
+        _ = hView.handleOverviewKey(code: kVK_Return, mods: .shift, appActive: true)
+        let concealedGuardOK = hView.full == nil && (hView.fly?.to ?? hView.cam).near(hView.tileView(hb))
+        hb.paused = nil
+        hWin.contentView = nil
+        hWin.close()
+        ok(
+            "executeHandoff in Focus Mode and Overview Shift+Return update camera, focus, and guards",
+            handoffFocusOK && shiftRetOK && concealedGuardOK)
+
+        // 2. FocusMode: notchOverlap top offset, capture overlay relayout on showHead/hideHead,
+        // syncFocusBarPlayState, clickFocus fan/Near-Full title guard, and menu-end auto-hide.
+        let notchOffOK =
+            CanvasView.focusHeadBarTopOffset(fullScreen: true, safeAreaTop: 38, notchOverlap: 38, menuBarHeight: 24)
+            == 38
+            && CanvasView.focusHeadBarTopOffset(fullScreen: false, safeAreaTop: 38, notchOverlap: 0, menuBarHeight: 24)
+                == 0
+            && CanvasView.focusHeadBarTopOffset(fullScreen: true, safeAreaTop: 0, notchOverlap: 0, menuBarHeight: 24)
+                == 30
+        let (fWin, fView, fTiles) = makeCanvas(theme: "Graphite")
+        fView.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1117)]
+        let ft = fTiles[0]
+        ft.staged = true
+        fView.focus = ft
+        fView.full = (ft.id, ft.size)
+        fView.cam = fView.tileView(ft)
+        fView.apply()
+        let recPill = CaptureRecordingPill(light: false, elapsedProvider: { 0 })
+        fView.recordingPill = recPill
+        fView.addSubview(recPill)
+        fView.layoutCaptureOverlays()
+        let pillYHidden = recPill.frame.origin.y
+        let track = Track(title: "Track", app: "com.test.app", tile: nil, on: true, at: 1, deaf: true)
+        let pb = PlayBar(track, fView)
+        fView.playBar = pb
+        fView.showHead(ft)
+        let pillYShown = recPill.frame.origin.y
+        let playBtnDisabled = fView.focusBarPlayBtn != nil && fView.focusBarPlayBtn?.isEnabled == false
+        let reachableTrack = Track(title: "Track", app: "com.test.app", tile: nil, on: true, at: 1, deaf: false)
+        pb.show(reachableTrack)
+        fView.syncFocusBarPlayState()
+        let playBtnEnabled = fView.focusBarPlayBtn?.isEnabled == true
+        fView.hideHead()
+        let pillYRestored = recPill.frame.origin.y
+        let pillMovedOK = pillYShown < pillYHidden && abs(pillYRestored - pillYHidden) < 1
+        // clickFocus rejects open fan and Near-Full title clicks stay safe for double-click rename.
+        fView.endFull(skipNearShade: true)
+        fView.fly = nil
+        let prevClickFocus = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        var cfDom = prevClickFocus
+        cfDom["clickFocus"] = true
+        UserDefaults.standard.setVolatileDomain(cfDom, forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+        fView.fan = Fan(
+            pile: [ft.id], anchor: .zero, from: fView.cam, home: fView.cam, view: fView.bounds.size, pick: 0)
+        let fanBlockedOK = !fView.clickFocus(ft)
+        fView.fan = nil
+        fView.cam = fView.tileView(ft)
+        fView.apply()
+        fView.layoutLabel(ft)
+        let stripPt = CGPoint(
+            x: fView.cam.toView(ft.layer.frame).minX + ft.label.frame.minX + 12,
+            y: fView.cam.toView(ft.layer.frame).maxY + CanvasView.header / 2)
+        let md = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: stripPt, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 1)!
+        let mu = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: stripPt, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 1)!
+        fView.mouseDown(with: md)
+        fView.mouseUp(with: mu)
+        let nearFullTitleSafeOK = fView.full == nil
+        UserDefaults.standard.setVolatileDomain(prevClickFocus, forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+        fWin.contentView = nil
+        fWin.close()
+        ok(
+            "FocusMode: notch top offset, capture overlay shift, PlayBar sync, and clickFocus fan/Near-Full guards",
+            notchOffOK && pillMovedOK && playBtnDisabled && playBtnEnabled && fanBlockedOK && nearFullTitleSafeOK)
+
+        // 3. hitOverlayBar covers floating HUDs and routes underPointer(.bar) cleanly.
+        let (oWin, oView, _) = makeCanvas(theme: "Graphite")
+        let oPill = CaptureRecordingPill(light: false, elapsedProvider: { 0 })
+        oPill.frame = NSRect(x: 400, y: 780, width: 160, height: 34)
+        oView.recordingPill = oPill
+        oView.addSubview(oPill)
+        let lensBar = FilterLensBar(frame: NSRect(x: 200, y: 600, width: 240, height: 36))
+        lensBar.alphaValue = 1
+        lensBar.isHidden = false
+        oView.addSubview(lensBar)
+        let hitPillOK =
+            oView.hitOverlayBar(at: NSPoint(x: 450, y: 795))
+            && oView.underPointer(CGPoint(x: 450, y: 795)).0 == .bar
+        oView.recordingPill = nil
+        oPill.removeFromSuperview()
+        lensBar.removeFromSuperview()
+        oWin.contentView = nil
+        oWin.close()
+        ok("hitOverlayBar and underPointer cover floating capture and HUD overlays", hitPillOK)
+
+        // 4. edgeOut stays linear outside [edgeBand, w - edgeBand], handMap disables whole during menu overflow,
+        // and asideTileID tracks ownership.
+        let linearOutOK =
+            abs(edgeOut(-100, 1440) - (-104)) < 0.001
+            && abs(edgeOut(1540, 1440) - 1544) < 0.001
+            && abs(edgeOut(edgeIn(0, 1440), 1440) - 0) < 0.001
+            && abs(edgeOut(edgeIn(1440, 1440), 1440) - 1440) < 0.001
+        let (eWin, eView, eTiles) = makeCanvas(theme: "Graphite")
+        let et = eTiles[0]
+        et.size = eView.bounds.size
+        et.layer.bounds = CGRect(origin: .zero, size: eView.bounds.size)
+        eView.focus = et
+        eView.full = (et.id, et.size)
+        eView.cam = eView.tileView(et)
+        eView.apply()
+        let stageR = CGRect(x: 4000, y: 4000, width: et.size.width, height: et.size.height)
+        let wholeNormal = eView.handMap(et, stageR).whole
+        eView.menuOverflow = MenuOverflow(right: 120)
+        let wholeDuringOverflow = eView.handMap(et, stageR).whole
+        eView.menuOverflow = .zero
+        et.reach = stageR.insetBy(dx: -100, dy: 0)
+        let wholeDuringReach = eView.handMap(et, stageR).whole
+        et.reach = nil
+        eView.hold = .inside(et)
+        eView.setAside(et, MenuOverflow(right: 80))
+        let asideOwnedOK = eView.asideTileID == et.id
+        eView.setAside(et, .zero)
+        let asideClearedOK = eView.asideTileID == nil
+        eWin.contentView = nil
+        eWin.close()
+        ok(
+            "edgeOut stays linear outside tile bounds, handMap disables whole during menu spill, and asideTileID tracks owner",
+            linearOutOK && wholeNormal && !wholeDuringOverflow && !wholeDuringReach && asideOwnedOK && asideClearedOK)
+
+        // 5. PageFull flush edge release, Near-Full 2 pt edgeBand, Split-half Quick Look center-clamp,
+        // and shared third-party panel capture/rescue predicate.
+        let pBounds = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        let stageD = CGRect(x: 4000, y: 4000, width: 1728, height: 1117)
+        let atRightFlush = CGPoint(x: 1727, y: 500)
+        let atBottomFlush = CGPoint(x: 864, y: 1)
+        let flushOK =
+            CanvasView.isAtFlushPageEdge(at: atRightFlush, bounds: pBounds, place: stageD, stage: stageD)
+            && CanvasView.isAtFlushPageEdge(at: atBottomFlush, bounds: pBounds, place: stageD, stage: stageD)
+            && !CanvasView.isAtFlushPageEdge(
+                at: atRightFlush, bounds: pBounds, place: stageD.insetBy(dx: 20, dy: 20), stage: stageD)
+            && CanvasView.edgeReleaseDecision(
+                at: atRightFlush, bounds: pBounds, past: 0, immersed: false, headUp: false, dwellElapsed: 0.05,
+                flushEdge: true) == .armDwell
+            && CanvasView.edgeReleaseDecision(
+                at: atRightFlush, bounds: pBounds, past: 0, immersed: false, headUp: false, dwellElapsed: 0.12,
+                flushEdge: true) == .release(why: "edge")
+        let tileF = CGRect(x: 0, y: 0, width: 1400, height: 900)
+        let nearBandOK =
+            inPage(CGPoint(x: 3, y: 450), of: tileF, 1, band: nearFullEdgeBand)
+            && !inPage(CGPoint(x: 3, y: 450), of: tileF)
+        let splitHalf = CGRect(x: 4000, y: 4000, width: 860, height: 1041)
+        let wideQL = CGRect(x: 4300, y: 4100, width: 1000, height: 600)
+        let clampedWide = clampOverlayIntoTile(wideQL, inside: splitHalf)
+        let splitQLOK =
+            clampedWide.map { abs($0.midX - splitHalf.midX) <= 1 && clampOverlayIntoTile($0, inside: splitHalf) == nil }
+            == true
+        let mapForCapture = HandMap(r: stageD, v: pBounds, b: pBounds, k: 1, whole: false, stage: stageD)
+        let compactPill = CGRect(x: 4200, y: 4200, width: 220, height: 44)
+        let largePopover = CGRect(x: 4200, y: 4200, width: 220, height: 120)
+        let thirdPartyOK =
+            !CanvasView.canCaptureThirdPartyInTile(frame: compactPill, layer: 25, tileMap: mapForCapture)
+            && !CanvasView.canCaptureThirdPartyInTile(frame: largePopover, layer: 200, tileMap: mapForCapture)
+            && CanvasView.canCaptureThirdPartyInTile(frame: largePopover, layer: 25, tileMap: mapForCapture)
+        ok(
+            "PageFull flush edge release, Near-Full 2 pt edgeBand, Split-half Quick Look clamp, and third-party capture predicate",
+            flushOK && nearBandOK && splitQLOK && thirdPartyOK)
+
+        // 6. SplitSeamView narrow unhovered hit band, center-grip click-to-cycle, and linkedScroll reset on exit.
+        let sSeam = SplitSeamView(frame: NSRect(x: 0, y: 0, width: SplitSeamView.viewWidth, height: 900))
+        sSeam.relayout()
+        let midX = sSeam.bounds.midX
+        let narrowHitOK =
+            !sSeam.takes(NSPoint(x: midX + 6, y: 200))
+            && sSeam.takes(NSPoint(x: midX + 3, y: 200))
+        var ratioCycles = 0
+        sSeam.onRatioChange = { _ in ratioCycles += 1 }
+        let offCenterDown = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: NSPoint(x: midX, y: 100), modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        let offCenterUp = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: NSPoint(x: midX, y: 100), modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        sSeam.mouseDown(with: offCenterDown)
+        sSeam.mouseUp(with: offCenterUp)
+        let offCenterIgnored = ratioCycles == 0
+        let gripDown = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: NSPoint(x: midX, y: sSeam.bounds.midY), modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        let gripUp = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: NSPoint(x: midX, y: sSeam.bounds.midY), modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        sSeam.mouseDown(with: gripDown)
+        sSeam.mouseUp(with: gripUp)
+        let gripCycled = ratioCycles == 1
+        let (spWin, spView, spTiles) = makeCanvas(theme: "Graphite")
+        spView.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1117)]
+        spTiles[0].staged = true
+        spTiles[1].staged = true
+        let spPair = SplitPair(
+            left: spTiles[0].id, right: spTiles[1].id, leftWas: spTiles[0].size, rightWas: spTiles[1].size,
+            leftZoom: 1, rightZoom: 1, ratio: .even)
+        spView.splitPair = spPair
+        spView.linkedScrollEnabled = true
+        let restoredSplit = spView.restoreFocusAnchorIfNeeded(reactivate: false)
+        let splitAnchorOK = restoredSplit === spTiles[0] && spView.away === spTiles[0]
+        spView.endSplitPair(animated: false)
+        let linkedResetOK = !spView.linkedScrollEnabled
+        spWin.contentView = nil
+        spWin.close()
+        ok(
+            "SplitSeamView protects adjacent scrollbars, restricts cycle click to grip, restores anchor, and resets linked scroll",
+            narrowHitOK && offCenterIgnored && gripCycled && splitAnchorOK && linkedResetOK)
+
+        // 7. Input guards (Focus/PageFull drag guard, Pan-locked marquee boxBegin, state hover + narrow recBadge)
+        // and Hand/SystemHooks (activeRestInterval cap, per-device swipeFingersNeeded, gestureSwiped, aligned swipe).
+        let (iWin, iView, iTiles) = makeCanvas(theme: "Graphite")
+        let it = iTiles[0]
+        it.staged = true
+        iView.focus = it
+        iView.full = (it.id, it.size)
+        iView.dragTile = it
+        iView.downAt = CGPoint(x: 300, y: 300)
+        let dragEv = NSEvent.mouseEvent(
+            with: .leftMouseDragged, location: CGPoint(x: 340, y: 340), modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        iView.mouseDragged(with: dragEv)
+        let fullDragBlocked = iView.drag == nil
+        iView.endFull(skipNearShade: true)
+        iView.dragTile = nil
+        iView.setLock([.pan])
+        iView.downAt = CGPoint(x: 100, y: 100)
+        iView.dragged = false
+        iView.mouseDragged(with: dragEv)
+        let panLockedBoxOK = iView.box != nil
+        iView.boxEnd()
+        iView.setLock([])
+        // headerPart: stateMark hover works on non-pinned tiles; narrow recBadge behind leftUsed does not steal hits.
+        iView.cam = iView.tileView(it)
+        iView.apply()
+        it.stateMark.isHidden = false
+        it.stateMark.opacity = 1
+        it.stateMark.frame = CGRect(x: 32, y: 8, width: 16, height: 16)
+        it.label.position.x = 60
+        let tileViewMinX = iView.cam.toView(it.layer.frame).minX
+        let tileViewTopY = iView.cam.toView(it.layer.frame).maxY + 12
+        let stateHoverOK =
+            !iView.isPinnedLive(it)
+            && iView.headerPart(it, CGPoint(x: tileViewMinX + 40, y: tileViewTopY)) == "state"
+        it.recBadge.isHidden = false
+        it.recBadge.opacity = 1
+        it.recBadge.frame = CGRect(x: 20, y: 7, width: 56, height: 18)
+        let narrowBadgeBlocked = iView.headerPart(it, CGPoint(x: tileViewMinX + 40, y: tileViewTopY)) != "recBadge"
+        iWin.contentView = nil
+        iWin.close()
+
+        let restCapOK =
+            Hand.activeRestInterval(idleFor: 10.0) <= 0.08 && Hand.restInterval(idleFor: 10.0) == 0.25
+        let builtInSuite = UserDefaults(suiteName: "chukki.test.builtin.dev")!
+        let btSuite = UserDefaults(suiteName: "chukki.test.bt.dev")!
+        builtInSuite.removePersistentDomain(forName: "chukki.test.builtin.dev")
+        btSuite.removePersistentDomain(forName: "chukki.test.bt.dev")
+        btSuite.set(true, forKey: "TrackpadThreeFingerDrag")
+        let perDeviceOK =
+            swipeFingersNeeded(isBuiltIn: true, builtIn: builtInSuite, bluetooth: btSuite) == 3
+            && swipeFingersNeeded(isBuiltIn: false, builtIn: builtInSuite, bluetooth: btSuite) == 4
+        builtInSuite.removePersistentDomain(forName: "chukki.test.builtin.dev")
+        btSuite.removePersistentDomain(forName: "chukki.test.bt.dev")
+        let gestureOK =
+            !isTap4(most: 4, moved: 0.03, held: 0.15, swiped: true)
+            && isTap4(most: 4, moved: 0.03, held: 0.15, swiped: false)
+            && consistentSwipeMovingCount([(0.02, 0.001), (0.022, -0.001), (0.019, 0.002), (0.021, 0)]) == 4
+            && consistentSwipeMovingCount([(0.016, 0.005), (-0.016, 0.005), (0.005, -0.016), (-0.005, -0.016)]) < 3
+        ok(
+            "Input drag/box/headerPart guards and Hand/SystemHooks rest cap, per-device swipe, and gesture coherence",
+            fullDragBlocked && panLockedBoxOK && stateHoverOK && narrowBadgeBlocked && restCapOK && perDeviceOK
+                && gestureOK)
+    }
+
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)

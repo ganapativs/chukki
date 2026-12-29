@@ -259,6 +259,7 @@ extension CanvasView {
                 self.picturesKept = false
                 self.settled = false
                 self.streamsCheckDue = true
+                self.restoreFocusAnchorIfNeeded(reactivate: true)
                 self.wake()
                 log("lid: too late, the hidden display stays (\(why))")
                 // a lid that stops halfway changes no display, and nothing else lays out the places again
