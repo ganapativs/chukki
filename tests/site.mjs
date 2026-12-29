@@ -52,6 +52,7 @@ await Promise.all(SIZES.map(async ([width, height]) => {
     await p.keyboard.press('Escape'); await want('and out again', c => c.t == 1 && !c.free)
     await p.click('#more'); await want('a click goes into the features', c => c.t == 5)
     await p.click('#stage', {position: {x: 4, y: 4}}); await p.keyboard.press('Home'); for (let i = 0; i < 3; i++) await p.keyboard.press('ArrowDown'); await still(p)
+    if (!(await p.getAttribute('#stage', 'aria-owns')).includes('sarmaya')) bad.push('a screen reader gets the windows before the headline')
     await p.click('#pause'); if (!await p.evaluate(() => document.querySelector('#reel').paused)) bad.push('the film does not pause')
     await p.keyboard.press('End'); await want('End', c => c.t == 6)
     const sc = await p.evaluate(() => document.documentElement.scrollHeight / innerHeight); if (sc > 5) bad.push(`${sc.toFixed(1)} screens of scroll`)

@@ -4,7 +4,7 @@
 
 <h1 align="center">Chukki</h1>
 
-<p align="center">All your browser windows, live, on one big canvas.</p>
+<p align="center">All your browser windows on one big canvas.</p>
 
 <p align="center"><a href="https://ganapativs.github.io/chukki">ganapativs.github.io/chukki</a></p>
 
@@ -41,10 +41,10 @@ Chukki asks for two permissions when you first open it.
 
 | Permission | What it is for |
 | --- | --- |
-| Screen Recording | Showing your windows live, taking screenshots and recordings of them, and hearing browser sound for the equalizer |
+| Screen Recording | Showing your windows, taking screenshots and recordings of them, and hearing browser sound for the equalizer |
 | Accessibility | Moving browser windows, and passing your clicks and keys to them |
 
-There is no account and no telemetry. Once a day Chukki asks GitHub whether there is a newer release. It makes no other network request, and you can turn this one off in Settings > General.
+There is no account and no telemetry. Once a day Chukki asks GitHub whether there is a newer release. That check and the update itself are the only things it uses the network for, and you can turn the check off in Settings > General.
 
 When there is a new release, click Update. Chukki closes, updates and opens again in about 20 seconds, and macOS keeps the two permissions.
 
@@ -80,15 +80,15 @@ A split stays together on the canvas and opens on the whole screen. Drag the lin
 
 ![A Chrome window and a Safari window side by side](assets/screenshots/split.webp)
 
-For a bigger group, select the windows and put a zone around them, with a name and a colour. You can drag or hide the whole zone at once, or have it hide itself when you share your screen.
+For a bigger group, select the windows and put a zone around them, with a name and a colour. You can drag or hide the whole zone at once, or have it hide itself while a browser window is in a call or recording.
 
-Scenes (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>J</kbd>) save a layout and bring it back, even after a restart. You can also park a workspace, which saves its windows and closes them until you wake it.
+Scenes (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>J</kbd>) save a layout and bring it back, even after a restart. You can also park a workspace: Chukki saves the page you have open in each window, closes the windows, and opens those pages again when you wake it. Other tabs in them do not come back, and private or hidden windows are left alone.
 
 ### Find things
 
-The Command Bar searches your windows, your open tabs and Chukki's own commands. Type `>` to see only the commands. Paste an address to open it, or press <kbd>Option</kbd> <kbd>Return</kbd> to open it in a split.
+The Command Bar searches your windows and Chukki's own commands. Type `>` to see only the commands. Pick Tabs to search every open tab. Paste an address to open it, or press <kbd>Option</kbd> <kbd>Return</kbd> to open it in a split.
 
-![The Command Bar with matching windows, tabs and actions](assets/screenshots/command.webp)
+![The Command Bar with the windows and tabs that match](assets/screenshots/command.webp)
 
 Click `+` for a new window in any browser or profile, private or not. If you copied a few links, press <kbd>Command</kbd> <kbd>V</kbd> on the empty canvas to open them all.
 
@@ -102,9 +102,9 @@ Chukki can take a screenshot of one window, or record it as a video. Menus and t
 
 To send a page to someone, or to an AI chat in another window, hold <kbd>Option</kbd> and drag its title onto that window. Chukki pastes the link there.
 
-You can also pin a live cutout, which is a small card that shows one part of a page while you work elsewhere. Or ask Chukki to watch a page and tell you when it changes.
+You can also pin a cutout, a small card that shows one part of a page while you work elsewhere. Or ask Chukki to watch a page and tell you when it changes. Both follow the window, so pin that window as Always Live to have them up to date.
 
-![Six windows on the canvas, and a live cutout of the jellyfish page in the corner](assets/screenshots/cutout.webp)
+![Six windows on the canvas, and a cutout of the jellyfish page in the corner](assets/screenshots/cutout.webp)
 
 ### Calls and quiet time
 

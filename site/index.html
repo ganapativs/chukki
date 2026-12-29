@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Chukki, for people with too many browser windows</title>
-<meta name="description" content="A free Mac app that puts your Chrome, Safari, Firefox, Brave, Edge and Dia windows on one big canvas, all live. Tap with four fingers to go into one.">
+<meta name="description" content="A free Mac app that puts your Chrome, Safari, Firefox, Brave, Edge and Dia windows on one big canvas. Tap with four fingers to go into one.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="The tab you want is somewhere behind this window.">
 <meta property="og:description" content="Chukki is a free Mac app that lays your browser windows out on one big canvas, so you can see where you left it.">
@@ -195,7 +195,7 @@ html:not(.fly) #endtext{flex:1 1 300px;min-width:0;max-width:460px}
     <div>
       <h1>The tab you want is somewhere behind this window.</h1>
       <div class="foot">
-        <p>Chukki puts all your browser windows on one big canvas, live. No more guessing with Command-Tab.</p>
+        <p>Chukki puts all your browser windows on one big canvas, and you work in them right there.</p>
         <div class="cta"><a class="btn" href="https://github.com/ganapativs/chukki/releases/latest/download/Chukki.dmg">Download for Mac</a><a class="quietlink" href="https://github.com/ganapativs/chukki">GitHub</a></div>
       </div>
     </div>
@@ -203,7 +203,7 @@ html:not(.fly) #endtext{flex:1 1 300px;min-width:0;max-width:460px}
 
   <section id="all" class="cap">
     <h2>Oh, there it is.</h2>
-    <p>This is all of them at once, and every one is live. Leave them in a mess if you like.<span class="flying"> Click one to go in<span class="keys">, or press a number</span>.</span></p>
+    <p>All of them at once. Leave them in a mess if you like, they stay where you put them.<span class="flying"> Click one to go in<span class="keys">, or press a number</span>.</span></p>
   </section>
 
   <div id="pics">
@@ -230,7 +230,7 @@ html:not(.fly) #endtext{flex:1 1 300px;min-width:0;max-width:460px}
     <video class="tile reel" id="reel" controls muted loop playsinline preload="none" width="1062" height="666" poster="assets/tour.webp" aria-label="A recording of Chukki with windows from five browsers. Someone goes into a window, scrolls, comes back out, then moves, resizes and stacks a few of them, puts two side by side, hides one and opens the launcher."><source src="assets/tour.mp4" type="video/mp4"></video>
     <div class="cap" id="filmcap">
       <h2>These are your actual windows.</h2>
-      <p>Chukki uses the browsers you already have, so you're still logged in and your extensions still work. This one is a recording of the app. The rest of this page is only pretending. <button type="button" id="pause" class="flying">Pause the film</button></p>
+      <p>Chukki uses the browsers you already have, so you're still logged in and your extensions still work. This one is a recording of the app. The rest of this page is only pretending. <button type="button" id="pause" class="flying">Play the film</button></p>
     </div>
   </section>
 
@@ -243,20 +243,20 @@ html:not(.fly) #endtext{flex:1 1 300px;min-width:0;max-width:460px}
     <h2>Then get some work done.</h2>
     <div class="bento">
       <figure><img src="assets/split.webp" width="1500" height="640" loading="lazy" fetchpriority="low" alt="OpenStreetMap in Chrome and Wikipedia's article on Hampi in Safari, side by side"><figcaption>Two windows, side by side<kbd>⌃⌥D</kbd></figcaption></figure>
-      <figure><img src="assets/command.webp" width="1080" height="640" loading="lazy" fetchpriority="low" alt="The Command Bar with Hampi typed in it, showing windows, tabs and actions that match"><figcaption>Find a window, a tab or a command<kbd>⌃⌥K</kbd></figcaption></figure>
-      <figure><img src="assets/cutout.webp" width="860" height="640" loading="lazy" fetchpriority="low" alt="A small card with a jellyfish, cut out of an aquarium's page, floating over other windows"><figcaption>Pin a live piece of a page</figcaption></figure>
+      <figure><img src="assets/command.webp" width="1080" height="640" loading="lazy" fetchpriority="low" alt="The Command Bar with Hampi typed in it, showing the windows and tabs that match"><figcaption>Find a window, a tab or a command<kbd>⌃⌥K</kbd></figcaption></figure>
+      <figure><img src="assets/cutout.webp" width="860" height="640" loading="lazy" fetchpriority="low" alt="A small card with a jellyfish, cut out of an aquarium's page, floating over other windows"><figcaption>Pin a piece of a page</figcaption></figure>
       <figure><img src="assets/capture.webp" width="860" height="640" loading="lazy" fetchpriority="low" alt="The card that comes up after a screenshot of one window, with Copy and Copy Text on it"><figcaption>Shoot or film one window<kbd>⌃⌥⇧4</kbd></figcaption></figure>
       <div class="private">
         <h3>It has no idea who you are.</h3>
-        <p>No account and no telemetry. The only thing it asks the internet is whether there's an update.</p>
+        <p>No account and no telemetry. It only talks to GitHub, to check for updates and get them.</p>
       </div>
     </div>
     <ul>
       <li><strong>Copy text from a picture</strong>It reads the words in a window, also in images and video, and copies them.</li>
       <li><strong>Hide a window</strong>Frosted glass over the one that nobody on the call should see.</li>
-      <li><strong>Come back tomorrow</strong>Group windows in zones, save the layout, or park them and wake them later.</li>
+      <li><strong>Come back tomorrow</strong>Save a layout and bring it back. Or park the windows and wake them later.</li>
       <li><strong>Other apps, too</strong>Let Slack, Figma or your terminal onto the canvas, if you like.</li>
-      <li><strong>Watch a page</strong>Chukki tells you when a page changes, or when it stops changing.</li>
+      <li><strong>Watch a page</strong>Keep a window live, and Chukki tells you when the page changes.</li>
       <li><strong>13 backgrounds, or yours</strong>From plain black to your own photos, sharp or as frosted glass.</li>
     </ul>
   </section>
@@ -393,7 +393,8 @@ function fly(){
      which dies away, so a flight can change its mind in the air. A finger on the glass (or the scroll bar) moves t itself,
      and tau follows it along the path. A pinch or a drag moves free, and off follows that. */
   let paused=false; const pause=$('#pause')
-  pause.onclick=()=>{paused=!paused;pause.textContent=paused?'Play the film':'Pause the film';paused?reel.pause():reel.play().catch(()=>{})}
+  pause.onclick=()=>{paused=!reel.paused;paused?reel.pause():reel.play().catch(()=>{})}
+  reel.onplay=()=>pause.textContent='Pause the film'; reel.onpause=()=>pause.textContent='Play the film'
   let peek=null, t=0, tau=0, tauV=0, off=[0,0,0,0], offV=[0,0,0,0], free=null, freeTile=null
   let cam=[0,0,1,0], camV=[0,0,0,0], hold=9, flight=null, landed=true, state='', stop=-1, raf=0, last=0, expect=0
   const spring=(x,v,to,w,dt)=>{const d=x-to,c=v+w*d,e=Math.exp(-w*dt);return [to+(d+c*dt)*e,(v-w*c*dt)*e]}
@@ -617,6 +618,7 @@ function fly(){
   for(const p of document.querySelectorAll('.pic')){p.tabIndex=0;p.setAttribute('role','button');p.setAttribute('aria-label','Go into '+p.innerText.trim())}
   stage.addEventListener('focusin',e=>{
     if(!e.target.matches(':focus-visible'))return
+    if(e.target==pause)return go(3)
     const tile=e.target.closest('.tile')
     if(e.target.closest('#endtext'))go(LAST); else if(tile&&tile.id!=current())tile.classList.contains('pic')?go(1):focus(tile.id)
   })
@@ -626,7 +628,7 @@ function fly(){
   function relayout(){flight=null;layout();state='';if(!free){off=[0,0,0,0];offV=[0,0,0,0]}wake()}
   dark.addEventListener('change',()=>draw())
 
-  stage.setAttribute('aria-owns','home all tap filmcap reel stackcap pics more endtext') // read in the order of the story
+  stage.setAttribute('aria-owns','home all tap filmcap reel stackcap '+[...document.querySelectorAll('.pic')].map(p=>p.id).join(' ')+' more endtext') // read in the order of the story
   reel.controls=false; history.scrollRestoration='manual'; rw=innerWidth
   const at=new URLSearchParams(location.search).get('t')
   if(at!=null){root.classList.add('shot');t=tau=gesture=clamp(+at||0,0,1)*LAST;touched=true}
