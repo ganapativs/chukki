@@ -961,7 +961,12 @@ extension CanvasView {
         if tiles.count == 1, let t = tiles.values.first, c.near(tileView(t)) { return allView(r) }
         let v = c.toView(r)
         let w = bounds.width
-        let h = bounds.height - CanvasView.header  // a title over the top row
+        let isTop = HotSettings.shared.toolbarPlace != "Left"
+        let topReserve: CGFloat =
+            isTop
+            ? (toolbar.map { !$0.isHidden ? max(0, bounds.height - $0.frame.minY + 8) : 0 } ?? 0)
+            : 0
+        let h = bounds.height - topReserve - CanvasView.header  // top toolbar plus a title over the top row
         guard v.width <= w, v.height <= h else { return allView(r) }
         c.offset.x += (max(0, -v.minX) - max(0, v.maxX - w)).rounded(.awayFromZero)
         c.offset.y += (max(0, -v.minY) - max(0, v.maxY - h)).rounded(.awayFromZero)
@@ -978,7 +983,13 @@ extension CanvasView {
             (window == nil && Settings.shared.bool(.fullScreen)
                 && canvasScreen().map { abs(bounds.height - $0.frame.height) < 2 } == true)
             ? (canvasScreen()?.safeAreaInsets.top ?? 0) : 0
-        let topClear = (isTop ? (topSafeInset() + 34 + 14) : 48) + notchFallback
+        let topBarClear: CGFloat =
+            isTop
+            ? max(
+                centeredTopSafeInset() + (toolbar?.frame.height ?? 34) + 14,
+                toolbar.map { !$0.isHidden ? bounds.height - $0.frame.minY + 14 : 0 } ?? 0)
+            : 48
+        let topClear = topBarClear + notchFallback
         let bottomClear = !isTop ? CanvasView.aboveBar + 8 : 48
         let room = CGRect(
             x: 48, y: bottomClear, width: max(bounds.width - 96, 120),

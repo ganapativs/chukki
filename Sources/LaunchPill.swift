@@ -94,6 +94,11 @@ final class LaunchPill: NSView {
 }
 
 extension CanvasView {
+    /// Decides when a still-hidden LaunchPill should auto-reveal: after 2.2 s if any visible waking tile still
+    /// lacks a screenshot preview, or after 6.0 s as a fallback for genuine stalls.
+    static func shouldAutoRevealLaunchPill(missingSneakCount: Int, elapsed: Double) -> Bool {
+        missingSneakCount > 0 ? elapsed >= 2.2 : elapsed >= 6.0
+    }
     func startLaunchPill() {
         let due = loaders.filter {
             isWaking($0) && !$0.layer.isHidden && cam.toView($0.layer.frame).intersects(bounds)
@@ -118,10 +123,25 @@ extension CanvasView {
         p.alphaValue = 0
         addSubview(p)
         launchPill = p
-        // Keep the launch pill invisible during fast (< 2.2 s) startups; reveal if waking stalls or on click.
+        // Keep the launch pill invisible during fast startups; reveal at 2.2 s only if any visible waking tile
+        // still lacks a screenshot preview, or on click.
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self, weak p] in
             guard let self, let p, self.launchPill === p else { return }
-            self.revealLaunchPillIfNeeded()
+            let missing = (self.loaders + self.tiles.values).filter { t in
+                self.isWaking(t) && p.ids.contains(t.id != 0 ? t.id : t.expect)
+                    && t.sneak == nil && t.layer.contents == nil && !t.layer.isHidden
+                    && self.cam.toView(t.layer.frame).intersects(self.bounds)
+            }.count
+            if Self.shouldAutoRevealLaunchPill(missingSneakCount: missing, elapsed: 2.2) {
+                self.revealLaunchPillIfNeeded()
+            }
+        }
+        // Fallback reveal for genuine stalls even when screenshots are already showing.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) { [weak self, weak p] in
+            guard let self, let p, self.launchPill === p else { return }
+            if Self.shouldAutoRevealLaunchPill(missingSneakCount: 0, elapsed: 6.0) {
+                self.revealLaunchPillIfNeeded()
+            }
         }
         // Every wait ends: a window that is gone leaves at 10 s (showSaved), and nothing holds this line longer.
         DispatchQueue.main.asyncAfter(deadline: .now() + 14) { [weak self, weak p] in

@@ -573,8 +573,9 @@ extension CanvasView {
                 guard let self else { return }
                 self.stageMoveWaiting = false
                 guard !Tile.quitting, self.stageGen == gen, self.stageIDs == ids else { return }
+                let hadPlaces = !self.places.isEmpty
                 self.layoutStage()
-                self.restreamStage(force: true)
+                if hadPlaces || Tile.stages.count != ids.count { self.restreamStage(force: true) }
             }
             return
         }
@@ -1008,7 +1009,9 @@ extension CanvasView {
                     whereStages()
                     if !stageMoveDeferred {
                         stageMoveDeferred = true
-                        DisplayGate.whenQuiet { [weak self] in
+                        let retryWait: (@escaping () -> Void) -> Void =
+                            isInitial ? DisplayGate.whenQuietForStageLaunch : DisplayGate.whenQuiet
+                        retryWait { [weak self] in
                             guard let self else { return }
                             self.stageMoveDeferred = false
                             let t = CACurrentMediaTime()
@@ -1018,14 +1021,18 @@ extension CanvasView {
                                 self.stageLayoutNeeded = true
                                 return
                             }
+                            let initPlace = self.places.isEmpty && self.dying.isEmpty
                             let extra = max(0, 0.5 - (t - Tile.lastSpaceChangeAt), 1.5 - (t - fingersAt))
                             if extra > 0.01 {
                                 DispatchQueue.main.asyncAfter(deadline: .now() + extra + 0.05) { [weak self] in
-                                    self?.layoutStage(move: true, fromScreenChange: true)
+                                    guard let self else { return }
+                                    self.layoutStage(
+                                        move: true, fromScreenChange: true,
+                                        initialPlacement: self.places.isEmpty && self.dying.isEmpty)
                                 }
                                 return
                             }
-                            self.layoutStage(move: true, fromScreenChange: true)
+                            self.layoutStage(move: true, fromScreenChange: true, initialPlacement: initPlace)
                         }
                     }
                     return
@@ -1228,11 +1235,8 @@ extension CanvasView {
         displaysSeen = now
         if shapesChanged {
             let ownStageCreateOnly =
-                dying.isEmpty && !stageIDs.isEmpty
-                && prevShapes.filter { !isChukkiStage($0.key) } == now.filter { !isChukkiStage($0.key) }
-                && Set(prevShapes.keys).isSubset(of: Set(now.keys))
-                && prevShapes.allSatisfy { now[$0.key] == $0.value }
-                && now.keys.filter { prevShapes[$0] == nil }.allSatisfy { stageIDs.contains($0) }
+                dying.isEmpty && (places.isEmpty || stageScreensWaiting || stageMoveWaiting)
+                && isOwnStageCreateOrMoveShapes(from: prevShapes, to: now, stageIDs: stageIDs)
             if ownStageCreateOnly {
                 DisplayGate.markStageCreated()
             } else {
@@ -1252,7 +1256,7 @@ extension CanvasView {
             let available = Set(NSScreen.screens.map(\.displayID))
             if stageIDs.allSatisfy(available.contains) {
                 stageScreensWaiting = false
-                layoutStage(move: true)
+                layoutStage(move: true, initialPlacement: places.isEmpty && dying.isEmpty)
                 if !dying.isEmpty, !isWaitingForStageMove { restreamStage(force: true) }
                 return
             }

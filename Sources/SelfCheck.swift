@@ -4060,6 +4060,35 @@
                     isStage: stagePred),
             "isOwnStageCreationTopologyChange matches pure stage creation and rejects removals, resizes, and hardware changes"
         )
+        let builtinShape = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        let stageShapeA = CGRect(x: 1728, y: 1117, width: 3616, height: 1135)
+        let stageShapeB = CGRect(x: 1728, y: 1080, width: 3616, height: 1135)
+        let stageShapeResized = CGRect(x: 1728, y: 1117, width: 1808, height: 1135)
+        let extShape = CGRect(x: 1728, y: 0, width: 3840, height: 2160)
+        assert(
+            isOwnStageCreateOrMoveShapes(
+                from: [1: builtinShape], to: [1: builtinShape, 20: stageShapeA], stageIDs: [20], isStage: stagePred)
+                && isOwnStageCreateOrMoveShapes(
+                    from: [1: builtinShape, 20: stageShapeA], to: [1: builtinShape, 20: stageShapeB],
+                    stageIDs: [20], isStage: stagePred)
+                && !isOwnStageCreateOrMoveShapes(
+                    from: [1: builtinShape, 20: stageShapeA],
+                    to: [1: builtinShape.offsetBy(dx: 10, dy: 0), 20: stageShapeB],
+                    stageIDs: [20], isStage: stagePred)
+                && !isOwnStageCreateOrMoveShapes(
+                    from: [1: builtinShape], to: [1: builtinShape, 3: extShape, 20: stageShapeA],
+                    stageIDs: [20], isStage: stagePred)
+                && !isOwnStageCreateOrMoveShapes(
+                    from: [1: builtinShape, 20: stageShapeA], to: [1: builtinShape],
+                    stageIDs: [20], isStage: stagePred)
+                && !isOwnStageCreateOrMoveShapes(
+                    from: [1: builtinShape, 20: stageShapeA], to: [1: builtinShape, 20: stageShapeResized],
+                    stageIDs: [20], isStage: stagePred)
+                && !isOwnStageCreateOrMoveShapes(
+                    from: [1: builtinShape, 20: stageShapeA], to: [1: builtinShape, 21: stageShapeA],
+                    stageIDs: [20], isStage: stagePred),
+            "isOwnStageCreateOrMoveShapes matches own stage add/move and rejects real display moves, adds, removals, or resizes"
+        )
 
         // Ears gate, GlassProbe 4-finger Mission Control guard, glassHalfSize 1084/1085 dedup, watchMissed backoff,
         // songOf cache, and OOS setLive deferral.
@@ -4167,6 +4196,11 @@
                     now: 10.0, lastSpaceChangeAt: 5.0, lastFingersAt: 0, hasStage: false, deferredForFullScreen: false,
                     stageLaunchRemaining: 0) ?? 0) >= 0.35,
             "sneakPicturesDelay defers past Space/swipe/windowed-stage creation and skips imminent makeStage")
+        assert(
+            !CanvasView.shouldAutoRevealLaunchPill(missingSneakCount: 0, elapsed: 2.2)
+                && CanvasView.shouldAutoRevealLaunchPill(missingSneakCount: 1, elapsed: 2.2)
+                && CanvasView.shouldAutoRevealLaunchPill(missingSneakCount: 0, elapsed: 6.0),
+            "shouldAutoRevealLaunchPill stays hidden at 2.2 s when previews exist, reveals when missing or at 6.0 s")
         assert(
             Hand.restInterval(idleFor: 0.0) == 0.03
                 && Hand.restInterval(idleFor: 1.9) == 0.03

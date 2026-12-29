@@ -413,6 +413,26 @@ func isOwnStageCreationTopologyChange(
     }
     return sawStageDelta
 }
+/// True when `from -> to` display shapes changed only by adding or moving our own virtual stage(s)
+/// (`stageIDs`) without changing any real hardware display, removing any display, or resizing a stage.
+func isOwnStageCreateOrMoveShapes(
+    from previous: [CGDirectDisplayID: CGRect],
+    to current: [CGDirectDisplayID: CGRect],
+    stageIDs: [CGDirectDisplayID],
+    isStage: (CGDirectDisplayID) -> Bool = isChukkiStage
+) -> Bool {
+    guard !stageIDs.isEmpty else { return false }
+    guard previous.filter({ !isStage($0.key) }) == current.filter({ !isStage($0.key) }) else { return false }
+    guard Set(previous.keys).isSubset(of: Set(current.keys)) else { return false }
+    let stageSet = Set(stageIDs)
+    var sawDelta = false
+    for (id, rect) in current where previous[id] != rect {
+        guard stageSet.contains(id), isStage(id) else { return false }
+        if let prev = previous[id], prev.size != rect.size { return false }
+        sawDelta = true
+    }
+    return sawDelta
+}
 /// Every online display with its bounds, pixel dimensions, refresh rate, and active mode ID.
 func displayTopology() -> [CGDirectDisplayID: DisplayTopologyEntry] {
     var n: UInt32 = 0

@@ -1079,7 +1079,6 @@ extension CanvasView {
         guard !o.isEmpty, let box = few ? around(o) : allTiles else { return }
         let gap = Tokens.fillGap
         let clear = clearRoom(gap)
-        let bottom = clear.minY
         let room = clear.size
         let big = (o.first { $0 === focus } ?? o.max { $0.used < $1.used }).flatMap { f in o.firstIndex { $0 === f } }
         let whole = { (t: Tile) -> CGSize in
@@ -1140,7 +1139,7 @@ extension CanvasView {
         var c = cam
         c.scale = 1
         c.look(at: mid, in: bounds.size)
-        c.offset.y += (bottom - gap) / 2
+        c.offset.y += clear.midY - bounds.height / 2
         c.pin(CGRect(origin: CGPoint(x: left, y: top), size: .zero))
         glide(to: c)
     }
@@ -1222,10 +1221,10 @@ extension CanvasView {
     /// The part of the view clear of the Command Pill (and top-right Minimap when enabled).
     func clearRoom(_ air: CGFloat) -> CGRect {
         let isTop = HotSettings.shared.toolbarPlace != "Left"
-        let topBar = isTop ? (toolbar.map { !$0.isHidden ? bounds.height - $0.frame.minY + 8 : 0 } ?? 0) : 0
+        let topBar = isTop ? (toolbar.map { !$0.isHidden ? bounds.height - $0.frame.minY + 12 : 0 } ?? 0) : 0
         let topMap =
             (HotSettings.shared.showMap
-                ? map.map { !$0.isHidden ? bounds.height - $0.frame.minY + 8 : 0 } : nil) ?? 0
+                ? map.map { !$0.isHidden ? bounds.height - $0.frame.minY + 12 : 0 } : nil) ?? 0
         let top = max(air, topBar, topMap)
         let bottom =
             !isTop ? (toolbar.map { !$0.isHidden ? $0.frame.maxY + 8 : air } ?? air) : air

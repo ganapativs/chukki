@@ -5141,6 +5141,67 @@ func renderNextGen() {
             startsQuiet && revealedOnClick && completedOK)
     }
 
+    // Magic Fit (fillScreen), allView(), and allWindows() keep top-row tile headers clear of the centered top toolbar
+    // across 5 regular tiles and a split tile in the top row.
+    do {
+        UserDefaults.standard.setVolatileDomain(
+            ["theme": "Graphite", "toolbarPlace": "Top"], forName: UserDefaults.argumentDomain)
+        let (fitWin, fitView, fitTiles) = makeCanvas(theme: "Graphite")
+        fitView.layoutToolbar()
+        let extra = fitView.add(
+            id: 205, window: nil2(), size: CGSize(width: 1120, height: 760), centre: CGPoint(x: 4800, y: 0),
+            appearing: false)
+        extra.number = 5
+        extra.used = 50
+        fitView.fillScreen()
+        let barMinY = fitView.toolbar?.frame.minY ?? fitView.bounds.height
+        let fitCam = fitView.fly?.to ?? fitView.cam
+        let regularClear = fitView.tiles.values.allSatisfy {
+            fitCam.toView($0.layer.frame).maxY + CanvasView.header <= barMinY - 8
+        }
+        let allViewCam = fitView.allView()!
+        let allViewClear = fitView.tiles.values.allSatisfy {
+            allViewCam.toView($0.layer.frame).maxY + CanvasView.header <= barMinY - 8
+        }
+        fitView.lookout = fitCam
+        let allWinCam = fitView.allWindows()!
+        let allWinClear = fitView.tiles.values.allSatisfy {
+            allWinCam.toView($0.layer.frame).maxY + CanvasView.header <= barMinY - 8
+        }
+        fitView.fly = nil
+        _ = fitView.makeSplit(fitTiles[1], fitTiles[2], .even, mid: fitTiles[1].layer.position)
+        answer(fitView, [fitTiles[1], fitTiles[2]])
+        fitView.fillScreen()
+        let splitCam = fitView.fly?.to ?? fitView.cam
+        let splitClear = fitView.tiles.values.allSatisfy {
+            splitCam.toView($0.layer.frame).maxY + CanvasView.header <= barMinY - 8
+        }
+        fitWin.contentView = nil
+        fitWin.close()
+        ok(
+            "Magic Fit, allView, and allWindows keep top-row tile headers (including split) clear of top toolbar",
+            regularClear && allViewClear && allWinClear && splitClear)
+    }
+
+    // sneak() lowers the waking veil so crisp preview screenshots are not greyed out while keeping shimmer mounted.
+    do {
+        let (snWin, snView, _) = makeCanvas(theme: "Graphite")
+        let ph = Tile(id: 0, window: nil, size: CGSize(width: 960, height: 640), origin: .zero)
+        ph.expect = 99302
+        ph.layer.frame = CGRect(x: 0, y: 0, width: 960, height: 640)
+        snView.loaders = [ph]
+        snView.setWaking(ph, true)
+        let img = mockup(0, ph.size)
+        snView.sneak(img, over: ph)
+        let veilLow = (ph.veil?.opacity ?? 1) < 0.1
+        let shimmerKept = ph.shimmer?.superlayer === ph.layer
+        snWin.contentView = nil
+        snWin.close()
+        ok(
+            "sneak lowers waking veil opacity below 0.1 while keeping shimmer mounted",
+            veilLow && shimmerKept)
+    }
+
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
