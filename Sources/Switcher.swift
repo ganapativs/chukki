@@ -1180,7 +1180,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         var cmds: [SwitcherCommand] = [
             SwitcherCommand(
                 id: "splitLast",
-                title: v.splitPair != nil ? "Exit Split" : "Split with Last",
+                title: v.splitPair != nil ? "Exit Split" : "Split with Last Window",
                 subtitle: v.splitPair != nil ? "Return to canvas" : "50/50 side-by-side",
                 symbol: "square.split.2x1",
                 shortcutCap: cap("splitLast"),
@@ -1306,7 +1306,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
                 targetLabel: nil),
             SwitcherCommand(
                 id: "pageCutout",
-                title: "Page Cutout",
+                title: "Pin Live Cutout",
                 subtitle: "Pin a live cropped region",
                 symbol: "crop",
                 shortcutCap: nil,
@@ -1335,7 +1335,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
                 title: Copy.Companion.pullHere,
                 subtitle: "Adopt a desktop window onto the canvas",
                 symbol: "arrow.down.backward.square",
-                shortcutCap: cap("bringBack"),
+                shortcutCap: nil,
                 keywords: "pull bring back desktop window companion app restore",
                 targetLabel: nil))
         return cmds
@@ -1501,7 +1501,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
                 if case .url = classified { return true }
                 return false
             }()
-            if scope != .tabs && !trimmed.isEmpty && !isURLQuery {
+            if !trimmed.isEmpty && !isURLQuery && (scope != .tabs || shownItems.isEmpty) {
                 let cmdOrder = commandBarOrder(allCommands, q)
                 shownCommands = cmdOrder.prefix(3).map { allCommands[$0] }
             } else {
@@ -1657,8 +1657,16 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             : isCommandMode
                 ? Copy.CommandBar.noActionMatch
                 : scope == .tabs && tabItems.isEmpty
-                    ? (isLoadingTabs ? "Loading tabs\u{2026}" : "No open browser tabs.")
-                    : field.stringValue.isEmpty ? Copy.State.emptyTitle : Copy.Switcher.noMatch(field.stringValue)
+                    ? (isLoadingTabs
+                        ? "Loading tabs\u{2026}"
+                        : field.stringValue.isEmpty
+                            ? "No open browser tabs."
+                            : "No tab matches \"\(field.stringValue)\" (Tabs scope).")
+                    : field.stringValue.isEmpty
+                        ? "No windows yet. Type a URL, search, or > for actions."
+                        : scope == .all
+                            ? Copy.Switcher.noMatch(field.stringValue)
+                            : "\(Copy.Switcher.noMatch(field.stringValue)) (\(scope.rawValue) scope)"
         position.stringValue =
             isCommandMode
             ? (total > fit
@@ -1733,7 +1741,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             split
             ? (v.focus ?? v.ordered.first(where: \.staged))
             : nil
-        v.closeModal()
+        v.closeModal(restoreFocus: false)
         #if HOOKS
             if let handler = Switcher.testQuickOpenHandler {
                 handler(qo.url, qo.browserID, incognito, anchor)
@@ -1753,7 +1761,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
     private func executeCommand(_ cmd: SwitcherCommand) {
         let v = self.v
         let target = targetTileForCommand()
-        v.closeModal()
+        v.closeModal(restoreFocus: false)
         #if HOOKS
             if let handler = Switcher.testCommandHandler {
                 handler(cmd.id)
@@ -1776,12 +1784,18 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         case "rename":
             if let target { v.rename(target) } else { v.showToast(Copy.CommandBar.noTargetWindow) }
         case "muteTab":
-            if BrowserRegistry.shared.isBridgeConnected,
-                let audible = ExtensionBridge.shared.audibleTabs().first
-            {
-                _ = ExtensionBridge.shared.toggleMute(audible.id)
-            } else {
+            if !BrowserRegistry.shared.isBridgeConnected {
                 v.showToast(Copy.CommandBar.muteNeedsBridge)
+            } else {
+                let audible = ExtensionBridge.shared.audibleTabs()
+                let chosen =
+                    target.flatMap { t in audible.first(where: { $0.windowID == t.id }) }
+                    ?? audible.first
+                if let chosen {
+                    _ = ExtensionBridge.shared.toggleMute(chosen.id)
+                } else {
+                    v.showToast("No tab is playing audio.")
+                }
             }
         case "parkWorkspace":
             v.parkWorkspaceItem()
@@ -1833,7 +1847,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         log(
             "switcher: go to \(tab == nil ? "window" : "tab in window") \(t.id)\(focusMode ? " (focus)" : ""), scope \(scope.rawValue), row \(pick + 1) of \(shownItems.count)"
         )
-        v.closeModal()
+        v.closeModal(restoreFocus: false)
         if focusMode { v.focusWindow(t) } else { v.jump(to: t) }
         if let tab, let pid = t.pid {
             let ax = t.ax
@@ -1859,7 +1873,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         let target = item.tile
         let tab = item.browserTab
         let v = self.v
-        v.closeModal()
+        v.closeModal(restoreFocus: false)
         if let existing = v.split(of: target) {
             v.openSplit(existing, on: target)
         } else if let anchor = (v.focus.flatMap { $0 !== target ? $0 : nil })
@@ -1873,6 +1887,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             v.showToast(Copy.Toast.pageStays)
             return
         } else {
+            v.showToast("Not enough room to split. Switched to window.")
             v.jump(to: target)
         }
         if let tab, let pid = target.pid {
@@ -1901,6 +1916,11 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             } else {
                 // AX-discovered tabs have no safe close handle: never fall through and close the whole parent window.
                 haptic(.limit)
+                let message = "Cannot close this tab from here. Turn on the optional browser extension in Settings."
+                v.showToast(message)
+                NSAccessibility.post(
+                    element: panel, notification: .announcementRequested,
+                    userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
             }
             return
         }
@@ -1963,7 +1983,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         case #selector(NSResponder.cancelOperation(_:)):
             let v = self.v
             let back = wasApp
-            v.closeModal()
+            v.closeModal(restoreFocus: back == nil)
             log("switcher: closed with Escape")
             back?.activate()
         default: return false
@@ -2031,7 +2051,10 @@ extension CanvasView {
         let priorTile = inside ?? away
         closeNewWindowPopover(animated: false)
         closeTabDrawer(animated: false, restoreFocus: false)
-        closeModal(animated: false)
+        cancelCutoutCrop()
+        dismissWipeCompare()
+        dismissQuickPeek()
+        closeModal(animated: false, restoreFocus: false)
         endDirect(keep: true)
         leavePip()
         hideNearShade()
@@ -2063,8 +2086,8 @@ extension CanvasView {
         panel.alphaValue = quick ? 1 : 0  // The switcher shows and closes with no motion.
         b.wantsLayer = true
         panel.wantsLayer = true
-        b.layer?.zPosition = 8
-        panel.layer?.zPosition = 9
+        b.layer?.zPosition = 60
+        panel.layer?.zPosition = 61
         addSubview(b)
         addSubview(panel)
         modal = (kind, b, panel, top)
@@ -2142,7 +2165,7 @@ extension CanvasView {
     /// Closes the modal panel: it and the backdrop fade (140 ms), the lens comes back. The pictures come back
     /// with the next pass at rest (the 0.1 s timer), or with the flight that follows (glide's pass), never by a
     /// stream change in the middle of a move.
-    func closeModal(animated: Bool = true) {
+    func closeModal(animated: Bool = true, restoreFocus: Bool = true) {
         guard let m = modal else { return }
         modal = nil
         let cachedPreviews = switcher?.modalPreviewCache ?? [:]
@@ -2196,10 +2219,11 @@ extension CanvasView {
         } else {
             window?.makeFirstResponder(self)
         }
-        if hold == .free, let t = restoreTile, tiles[t.id] === t, t.staged, t.paused == nil,
-            focus === t, full?.id == t.id || centred === t || cam.near(tileView(t))
+        if restoreFocus, hold == .free, let t = restoreTile, tiles[t.id] === t, t.staged, t.paused == nil,
+            focus === t, full?.id == t.id || inSplit(t) || centred === t || cam.near(tileView(t))
         {
             hold = .away(t, nil)
+            if window?.isVisible == true { t.app?.activate() }
         }
         let views: [NSView] = [m.backdrop, m.panel]
         if animated, m.kind != .switcher {

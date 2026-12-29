@@ -144,6 +144,7 @@ final class CutoutCropOverlay: NSView {
     let targetRect: CGRect
     var onCommit: ((CGRect) -> Void)?
     var onCancel: (() -> Void)?
+    var onTooSmall: (() -> Void)?
 
     private let scrimLayer = CAShapeLayer()
     private let borderLayer = CAShapeLayer()
@@ -306,9 +307,11 @@ final class CutoutCropOverlay: NSView {
     }
 
     func commitIfValid() {
+        let hadDrag = selection.width > 1 || selection.height > 1
         guard let norm = PageCutout.normalizeCropRect(selection, in: targetRect) else {
             selection = .zero
             updateShapes()
+            if hadDrag { onTooSmall?() }
             return
         }
         haptic(.land)
@@ -727,6 +730,9 @@ extension CanvasView {
             }
         }
         overlay.onCancel = { [weak self] in self?.cancelCutoutCrop() }
+        overlay.onTooSmall = { [weak self] in
+            self?.showToast("Drag a larger area (at least 80 \u{00D7} 60 pt).")
+        }
         addSubview(overlay)
         window?.makeFirstResponder(overlay)
         cutoutHost(for: self).cropOverlay = overlay

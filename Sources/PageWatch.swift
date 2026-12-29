@@ -184,7 +184,7 @@ final class PageWatchBadge: NSView {
         layer!.cornerRadius = 11
         layer!.cornerCurve = .continuous
         layer!.borderWidth = Tokens.hairline
-        layer!.zPosition = 12
+        layer!.zPosition = 6
 
         dot.bounds = CGRect(x: 0, y: 0, width: 6, height: 6)
         dot.cornerRadius = 3

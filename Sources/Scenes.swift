@@ -440,6 +440,13 @@ final class SceneStore {
         scenes.removeAll { $0.id == id }
         save()
     }
+
+    func insert(_ scene: CanvasScene, at index: Int) {
+        scenes.removeAll { $0.id == scene.id }
+        let clamped = min(max(0, index), scenes.count)
+        scenes.insert(scene, at: clamped)
+        save()
+    }
 }
 
 /// Renders a miniature procedural preview of a saved Scene's actual tile geometry and colours.
@@ -543,20 +550,28 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
     ]
     unowned let v: CanvasView
     let store: SceneStore
+    var wasApp: NSRunningApplication?
     let panel: NSView, field = NSTextField(), rows: SwitcherRows, empty: NSView, hintBar: NSTextField
     let parkBtn: Press
     let saveBtn: Press
+    private let iconView: NSImageView
+    private let iconTray: NSView
+    private let topLine: NSBox
+    private let bottomLine: NSBox
     private let iconThumb = CALayer()
     private var iconButtons: [Press] = []
     private var selectedIcon = "sparkles"
     private(set) var pick = 0
     private(set) var focusStop: FocusStop = .field
     private var rowHeight: CGFloat = 58
+    private var currentRowSlots: Int
 
     init(_ v: CanvasView, store: SceneStore = .shared) {
         self.v = v
         self.store = store
-        let n = CGFloat(min(max(store.scenes.count, 3), 5))
+        let rowSlots = min(max(store.scenes.count, 3), 5)
+        self.currentRowSlots = rowSlots
+        let n = CGFloat(rowSlots)
         let H = 104 + 58 * n
         let (p, content) = glass(NSSize(width: 640, height: H), radius: Tokens.Radius.switcher)
         let ink = v.ink
@@ -581,7 +596,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         emptyWrap.addSubview(emptySub)
         empty = emptyWrap
         hintBar = textLabel(
-            "\u{21A9} Restore / Wake   \u{21E5} Cycle Controls   \u{2318}\u{232B} Delete   \u{238B} Dismiss",
+            "\u{2191}\u{2193} Select   \u{21A9} Restore / Wake   \u{21E5} Controls   \u{2318}\u{232B} Delete (empty field)   \u{238B} Dismiss",
             Tokens.caption, ink.withAlphaComponent(Tokens.inkTertiary))
         hintBar.alignment = .center
 
@@ -589,19 +604,22 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         var saveAction: (() -> Void)?
         parkBtn = Press(title: "Park\u{2026}") { parkAction?() }
         saveBtn = Press(title: "Save") { saveAction?() }
+        iconView = NSImageView(frame: NSRect(x: 18, y: H - 42, width: 20, height: 20))
+        iconTray = NSView(frame: NSRect(x: 326, y: H - 46, width: 144, height: 28))
+        topLine = NSBox(frame: NSRect(x: 0, y: H - 64, width: 640, height: 1))
+        bottomLine = NSBox(frame: NSRect(x: 0, y: 28, width: 640, height: 1))
 
         super.init()
         parkAction = { [weak self] in self?.parkFromField() }
         saveAction = { [weak self] in self?.createFromField() }
         rows.onStep = { [weak self] d in self?.move(d) }
 
-        let icon = NSImageView(frame: NSRect(x: 18, y: H - 42, width: 20, height: 20))
-        icon.image = Copy.icon("scenes")?
+        iconView.image = Copy.icon("scenes")?
             .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
-        icon.imageScaling = .scaleNone
-        icon.imageAlignment = .alignCenter
-        icon.contentTintColor = Tokens.accent
-        content.addSubview(icon)
+        iconView.imageScaling = .scaleNone
+        iconView.imageAlignment = .alignCenter
+        iconView.contentTintColor = Tokens.accent
+        content.addSubview(iconView)
 
         configureCenteredInput(
             field, font: Tokens.font(Tokens.switcherField), textColor: ink.withAlphaComponent(Tokens.inkPrimary),
@@ -613,7 +631,6 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         content.addSubview(field)
 
         // Unified continuous capsule tray holding 5 circular SF Symbol icon choices with a sliding accent thumb.
-        let iconTray = NSView(frame: NSRect(x: 326, y: H - 46, width: 144, height: 28))
         iconTray.wantsLayer = true
         iconTray.layer!.cornerRadius = 14
         iconTray.layer!.cornerCurve = .continuous
@@ -683,16 +700,14 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         saveBtn.setAccessibilityLabel("Save scene")
         content.addSubview(saveBtn)
 
-        let across = NSBox(frame: NSRect(x: 0, y: H - 64, width: 640, height: 1))
-        across.boxType = .separator
+        topLine.boxType = .separator
         if highContrast {
-            across.boxType = .custom
-            across.borderWidth = 0
-            across.fillColor = ink.withAlphaComponent(0.50)
+            topLine.boxType = .custom
+            topLine.borderWidth = 0
+            topLine.fillColor = ink.withAlphaComponent(0.50)
         }
-        content.addSubview(across)
+        content.addSubview(topLine)
 
-        let bottomLine = NSBox(frame: NSRect(x: 0, y: 28, width: 640, height: 1))
         bottomLine.boxType = .separator
         if highContrast {
             bottomLine.boxType = .custom
@@ -706,6 +721,24 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         content.addSubview(empty)
         content.addSubview(hintBar)
         show()
+    }
+
+    private func relayoutHeightIfNeeded() {
+        let wantSlots = min(max(store.scenes.count, 3), 5)
+        guard wantSlots != currentRowSlots else { return }
+        currentRowSlots = wantSlots
+        let n = CGFloat(wantSlots)
+        let H = 104 + rowHeight * n
+        panel.frame.size = NSSize(width: 640, height: H)
+        iconView.frame.origin.y = H - 42
+        field.frame.origin.y = H - 54
+        iconTray.frame.origin.y = H - 46
+        parkBtn.frame.origin.y = H - 46
+        saveBtn.frame.origin.y = H - 46
+        topLine.frame.origin.y = H - 64
+        rows.frame = NSRect(x: 12, y: 34, width: 616, height: rowHeight * n)
+        empty.frame = NSRect(x: 40, y: 34, width: 560, height: rowHeight * n)
+        v.layoutModal()
     }
 
     private func paintIconChips(animated: Bool = true) {
@@ -778,9 +811,9 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
     private func parkFromField() {
         let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalName = name.isEmpty ? "Parked \(store.scenes.count + 1)" : name
-        field.stringValue = ""
         v.parkScene(named: finalName, icon: selectedIcon, store: store) { [weak self] parkedScene in
             guard let self, let parkedScene else { return }
+            self.field.stringValue = ""
             self.pick = 0
             self.focusStop = .field
             self.show()
@@ -806,6 +839,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
     }
 
     func show() {
+        relayoutHeightIfNeeded()
         rows.subviews.forEach { $0.removeFromSuperview() }
         let list = store.scenes
         empty.isHidden = !list.isEmpty
@@ -921,7 +955,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
                 guard let self else { return }
                 if scene.parked {
                     let canvas = self.v
-                    canvas.closeModal()
+                    canvas.closeModal(restoreFocus: false)
                     canvas.wakeScene(scene)
                 } else {
                     self.v.saveScene(named: scene.name, icon: scene.icon, id: scene.id, store: self.store)
@@ -983,7 +1017,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         guard store.scenes.indices.contains(pick) else { return }
         let scene = store.scenes[pick]
         let v = self.v
-        v.closeModal()
+        v.closeModal(restoreFocus: false)
         if scene.parked {
             v.wakeScene(scene)
         } else {
@@ -1030,7 +1064,10 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
                 }
             }
         case #selector(NSResponder.cancelOperation(_:)):
-            v.closeModal()
+            let v = self.v
+            let back = wasApp
+            v.closeModal(restoreFocus: back == nil)
+            back?.activate()
         default: return false
         }
         return true
@@ -1218,8 +1255,32 @@ extension CanvasView {
     }
 
     func deleteScene(id: String, store: SceneStore = .shared) {
+        guard let idx = store.scenes.firstIndex(where: { $0.id == id }) else { return }
+        let removed = store.scenes[idx]
         store.delete(id: id)
         haptic(.press)
+        showToast("Deleted \"\(removed.name)\"", action: "Undo") { [weak self] in
+            store.insert(removed, at: idx)
+            self?.scenesPanel?.show()
+            haptic(.snap)
+        }
+        registerSceneDeleteUndo(removed, index: idx, store: store)
+    }
+
+    private func registerSceneDeleteUndo(_ scene: CanvasScene, index: Int, store: SceneStore) {
+        undoStep("Delete Scene") {
+            $0.registerUndo(withTarget: self) { v in
+                store.insert(scene, at: index)
+                v.scenesPanel?.show()
+                v.undoStep("Delete Scene") {
+                    $0.registerUndo(withTarget: v) { v2 in
+                        store.delete(id: scene.id)
+                        v2.scenesPanel?.show()
+                        v2.registerSceneDeleteUndo(scene, index: index, store: store)
+                    }
+                }
+            }
+        }
     }
 
     private func pendingWakeBox() -> PendingWakeBox {
@@ -1434,12 +1495,8 @@ extension CanvasView {
             opened += 1
             if let openHandler {
                 openHandler(url, bundle, profile)
-            } else if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) {
-                let cfg = NSWorkspace.OpenConfiguration()
-                cfg.activates = false
-                NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: cfg)
             } else {
-                NSWorkspace.shared.open(url)
+                wakeSceneURL(url, bundleID: bundle, profile: profile)
             }
         }
 
@@ -1529,9 +1586,69 @@ extension CanvasView {
         return true
     }
 
+    private func wakeSceneURL(_ url: URL, bundleID: String, profile: String?) {
+        guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+            NSWorkspace.shared.open(url)
+            return
+        }
+        let openInApp = {
+            let cfg = NSWorkspace.OpenConfiguration()
+            cfg.activates = false
+            NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: cfg)
+        }
+        guard let rawProfile = profile?.trimmingCharacters(in: .whitespacesAndNewlines), !rawProfile.isEmpty else {
+            openInApp()
+            return
+        }
+        let adapter = BrowserRegistry.shared.anyAdapter(for: bundleID) ?? ChromiumAdapter()
+        let switchProfile: (pid_t) -> Bool = { pid in
+            if adapter.openProfile(rawProfile, incognito: false, pid: pid, bundleID: bundleID) {
+                return true
+            }
+            let match = adapter.profiles(pid: pid).first {
+                $0.name.caseInsensitiveCompare(rawProfile) == .orderedSame
+            }
+            if let match {
+                return AXUIElementPerformAction(match.item, kAXPressAction as CFString) == .success
+            }
+            return false
+        }
+        if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first {
+            let pid = running.processIdentifier
+            axQueue.async {
+                let switched = switchProfile(pid)
+                if switched { Thread.sleep(forTimeInterval: 0.25) }
+                DispatchQueue.main.async { openInApp() }
+            }
+            return
+        }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = false
+        NSWorkspace.shared.openApplication(at: appURL, configuration: cfg) { app, _ in
+            guard let pid = app?.processIdentifier else {
+                DispatchQueue.main.async { openInApp() }
+                return
+            }
+            func tryMenu(_ attempt: Int) {
+                axQueue.asyncAfter(deadline: .now() + 0.25) {
+                    if switchProfile(pid) {
+                        Thread.sleep(forTimeInterval: 0.25)
+                        DispatchQueue.main.async { openInApp() }
+                    } else if attempt < 20 {
+                        tryMenu(attempt + 1)
+                    } else {
+                        DispatchQueue.main.async { openInApp() }
+                    }
+                }
+            }
+            tryMenu(0)
+        }
+    }
+
     func openScenes(_ store: SceneStore = .shared) {
         if modal?.kind == .scenes { return closeModal() }
         let sp = ScenesPanel(self, store: store)
+        sp.wasApp = familyFront ? NSWorkspace.shared.frontmostApplication : nil
         openModal(.scenes, sp.panel, top: 0.22)
         scenesPanel = sp
         NSApp.activate(ignoringOtherApps: true)
