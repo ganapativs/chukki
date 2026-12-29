@@ -4969,6 +4969,34 @@ func renderNextGen() {
             angleGateOK && narrowGateOK && deferredBeforeSensor)
     }
 
+    // Sleep/lock/lid/unlock focus anchor retention: lid fall keeps .away instead of dropping to .free,
+    // and untuck() restores Near-Full focus anchor without locking Overview.
+    do {
+        let (lkWin, lkView, lkTiles) = makeCanvas(theme: "Graphite")
+        let t = lkTiles[0]
+        t.staged = true
+        lkView.focus = t
+        lkView.full = nil
+        lkView.cam = lkView.tileView(t)
+        lkView.hold = .inside(t)
+        lkView.leaveTile(why: "no stage", yours: true)
+        let keptAwayOnLidFall = lkView.away === t && lkView.locked === t
+
+        lkView.hold = .free
+        lkView.untuck()
+        let restoredOnUntuck = lkView.away === t && lkView.locked === t
+
+        lkView.hold = .free
+        lkView.cam = lkView.allView()!
+        lkView.untuck()
+        let overviewStaysFree = lkView.hold == .free
+        lkWin.contentView = nil
+        lkWin.close()
+        ok(
+            "lid fall and untuck retain Near-Full focus anchor while keeping Overview free",
+            keptAwayOnLidFall && restoredOnUntuck && overviewStaysFree)
+    }
+
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)

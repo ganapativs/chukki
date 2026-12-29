@@ -1615,8 +1615,10 @@ extension CanvasView {
         Self.lastAXSizeLock.lock()
         Self.lastAXSize.removeValue(forKey: t.id)
         Self.lastAXSizeLock.unlock()
+        let wasStaged = t.staged
         t.staged = true
         untuckWhenPlaced()  // Lid.swift
+        if !wasStaged, focus === t { restoreFocusAnchorIfNeeded(reactivate: false) }
         goInNow(t)
         consumePendingStageHandoff(for: t)
         newShape(t)
