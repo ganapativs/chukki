@@ -329,7 +329,9 @@ func watchFingers() {
             // no touch is ever a tap (log row "moved 9"). At most 5 touches are read: a tap has 4, so a
             // short buffer of another layout is never read past its end.
             if n > 5 { tapMoved = 9 }
+            let checkSwipe = n >= padNeed
             var deltas: [(dx: Float, dy: Float)] = []
+            if checkSwipe { deltas.reserveCapacity(min(Int(n), 5)) }
             var spots: [(x: Float, y: Float)] = []
             for i in 0..<min(Int(n), 5) {
                 guard let f = touches.map({ $0 + i * 96 }) else {
@@ -344,18 +346,20 @@ func watchFingers() {
                     break
                 }
                 if let s = tapAt[id] { tapMoved = max(tapMoved, hypot(x - s.x, y - s.y)) } else { tapAt[id] = (x, y) }
-                if let delta = swipeDelta(pad: pad, n: n, id: id, x: x, y: y) { deltas.append(delta) }
+                if checkSwipe, let delta = swipeDelta(pad: pad, n: n, id: id, x: x, y: y) { deltas.append(delta) }
                 spots.append((x, y))
             }
-            let moving = consistentSwipeMovingCount(deltas)
             // A thumb or palm resting on the trackpad during a two-finger scroll counted as 3 fingers
             // and took the pointer out of the window. Now only fingers moving together in one direction leave.
-            if fingersLeave(moving, need: padNeed), !swipeSent {
-                swipeSent = true
-                gestureSwiped = true
-                DispatchQueue.main.async {
-                    onFingers?(moving)
-                    if Perf.on { Perf.shared.swiping() }
+            if checkSwipe {
+                let moving = consistentSwipeMovingCount(deltas)
+                if fingersLeave(moving, need: padNeed), !swipeSent {
+                    swipeSent = true
+                    gestureSwiped = true
+                    DispatchQueue.main.async {
+                        onFingers?(moving)
+                        if Perf.on { Perf.shared.swiping() }
+                    }
                 }
             }
             if !pinchSent, pinches(spots) {

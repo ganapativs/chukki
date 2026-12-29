@@ -474,7 +474,7 @@ extension CanvasView {
                 closeTabDrawer(animated: true, restoreFocus: false)
             }
             dragTile = nil
-            return endRename(commit: true)
+            return endRename(commit: true, restoreFocus: false)
             // the toolbar's padding, the toast's text, the coach line: the press is theirs (mouseUp and
             // mouseDragged then do nothing)
         }

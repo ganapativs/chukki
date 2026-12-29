@@ -470,4 +470,13 @@ extension CanvasView {
     func pageWatchBadge(for tileID: CGWindowID) -> PageWatchBadge? {
         watchHost(for: self).badges[tileID]
     }
+
+    func hitPageWatchBadge(at p: NSPoint) -> Bool {
+        let badges = watchHost(for: self).badges
+        guard !badges.isEmpty else { return false }
+        for badge in badges.values where !badge.isHidden && badge.alphaValue > 0.01 && badge.frame.contains(p) {
+            return true
+        }
+        return false
+    }
 }

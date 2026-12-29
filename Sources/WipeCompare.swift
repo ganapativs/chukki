@@ -363,12 +363,13 @@ final class WipeCompareOverlay: NSView {
             state.nudge(by: step)
             layoutCurtain()
             return true
-        case 49, 15,
-            29 where !mods.contains(.command):  // Space, R, 0
+        case 49, 15, 29:  // Space, R, 0
+            guard mods.isDisjoint(with: [.command, .control, .option]) else { return false }
             setRatio(0.50, animated: true)
             haptic(.snap)
             return true
-        case 1 where !mods.contains(.command):  // S
+        case 1:  // S
+            guard mods.isDisjoint(with: [.command, .control, .option]) else { return false }
             state.swap()
             onSwap?()
             haptic(.change)

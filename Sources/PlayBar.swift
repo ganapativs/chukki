@@ -708,7 +708,7 @@ final class PlayBar: NSView {
         }
         content.frame = bounds
         content.layer!.cornerRadius = qR
-        if sizeChanged {
+        if sizeChanged && !moving {
             if #available(macOS 26.0, *), panel is NSGlassEffectView {
             } else {
                 machine(content, Settings.shared.theme)
@@ -1585,6 +1585,7 @@ extension CanvasView {
         defer {
             playBar?.others(all)
             playBar?.hear()
+            syncFocusBarPlayState()
             syncKeyClock()
             syncZenStatus()
             layoutCaptureOverlays()

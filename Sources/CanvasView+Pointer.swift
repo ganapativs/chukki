@@ -1261,9 +1261,7 @@ extension CanvasView {
                 return true
             }
         }
-        for v in subviews where !v.isHidden && v.alphaValue > 0.01 {
-            if (v is PageCutoutView || v is PageWatchBadge) && v.frame.contains(p) { return true }
-        }
+        if hitPageCutout(at: p) || hitPageWatchBadge(at: p) { return true }
         return false
     }
 
@@ -1930,7 +1928,6 @@ extension CanvasView {
             guard let panel else {
                 return DispatchQueue.main.async {
                     self?.launching = false
-                    self?.restoreFocusAnchorIfNeeded(reactivate: true)
                 }
             }
             DispatchQueue.main.sync {
@@ -1952,8 +1949,6 @@ extension CanvasView {
                 self?.launching = false
                 if let a = again {
                     self?.bringHome(a.id, a.pid, a.frame, a.name)
-                } else {
-                    self?.restoreFocusAnchorIfNeeded(reactivate: true)
                 }
             }
         }

@@ -1761,7 +1761,8 @@ final class Switcher: NSObject, NSTextFieldDelegate {
     private func executeCommand(_ cmd: SwitcherCommand) {
         let v = self.v
         let target = targetTileForCommand()
-        v.closeModal(restoreFocus: false)
+        let inPlace = ["screenshot", "recordVideo", "stopRecording", "ocr", "muteTab", "pageWatch"].contains(cmd.id)
+        v.closeModal(restoreFocus: inPlace)
         #if HOOKS
             if let handler = Switcher.testCommandHandler {
                 handler(cmd.id)
@@ -1887,7 +1888,10 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             v.showToast(Copy.Toast.pageStays)
             return
         } else {
-            v.showToast("Not enough room to split. Switched to window.")
+            v.showToast(
+                !v.splitHasRoom()
+                    ? "Not enough room to split. Switched to window."
+                    : "No second window to split with. Switched to window.")
             v.jump(to: target)
         }
         if let tab, let pid = target.pid {
@@ -2049,7 +2053,7 @@ extension CanvasView {
                 rawResponder
             }
         let priorTile = inside ?? away
-        closeNewWindowPopover(animated: false)
+        closeNewWindowPopover(animated: false, restoreFocus: false)
         closeTabDrawer(animated: false, restoreFocus: false)
         cancelCutoutCrop()
         dismissWipeCompare()
@@ -2063,7 +2067,7 @@ extension CanvasView {
         held = false
         rawL = nil
         leaveTile()
-        endRename(commit: true)
+        endRename(commit: true, restoreFocus: false)
         peekAt(nil)
         let b = obtainBackdrop(solid: solidMaterials, light: HotSettings.shared.themeLight)
         let poolEntry = Self.pooledBackdrops[ObjectIdentifier(self)]

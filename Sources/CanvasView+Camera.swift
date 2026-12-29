@@ -1174,13 +1174,12 @@ extension CanvasView {
     }
     /// macOS is about to show a panel of its own (Spotlight, the app switcher). With Chrome active its window makes
     /// the stage the active display (log: "menu bar on stage") and the panel opens there, unseen. Leaving the tile
-    /// and activating this app puts the panel on your screen; keeping the focus anchor ready lets scrolling and
-    /// `backIn` resume immediately once the panel closes.
+    /// and activating this app puts the panel on your screen; leave hold free so mouse movement cannot dismiss the
+    /// opening system panel by jumping back into Chrome.
     func systemPanelHere(_ why: String) {
         leaveTile(why: why)
         if pipInside { leavePip() }
         NSApp.activate(ignoringOtherApps: true)
-        restoreFocusAnchorIfNeeded(reactivate: false)
     }
 
     /// Checks system shortcuts (Cmd+Tab, Cmd+Space, Ctrl+Arrow) and screenshot chords (Cmd+Shift+3/4/5) sub-frame.

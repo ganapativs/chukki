@@ -539,7 +539,7 @@ extension CanvasView {
         let targetCam = fly?.to ?? cam
         let r = targetCam.toView(target.layer.frame)
         let x = min(max(12, r.midX - w / 2), max(12, bounds.width - w - 12))
-        let topPad = topSafeInset()
+        let topPad = centeredTopSafeInset()
         var maxY = max(12, bounds.height - h - topPad)
         let lo = x - 8
         let hi = x + w + 8

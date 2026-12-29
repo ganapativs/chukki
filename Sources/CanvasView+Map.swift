@@ -137,7 +137,7 @@ extension CanvasView {
         guard let tools = toolbar else { return }
         let isTop = Settings.shared.string(.toolbarPlace) != "Left"
         let x: CGFloat = isTop ? ((bounds.width - tools.frame.width) / 2).rounded() : Shelf.edge
-        let y: CGFloat = isTop ? bounds.height - topSafeInset() - tools.frame.height : Shelf.edge
+        let y: CGFloat = isTop ? bounds.height - centeredTopSafeInset() - tools.frame.height : Shelf.edge
         let at = NSPoint(x: max(Shelf.edge, x), y: max(Shelf.edge, y))
         if tools.frame.origin != at { tools.setFrameOrigin(at) }
         tools.autoresizingMask = isTop ? [.minXMargin, .maxXMargin, .minYMargin] : []

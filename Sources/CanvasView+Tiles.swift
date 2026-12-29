@@ -124,7 +124,7 @@ extension CanvasView {
         let showHide = W >= (half ? 220 : 260)
         let showBack = showFocus && (centred === t || fills(t)) && splitPair == nil
         let recordingThis = activeVideoRecorder?.tileID == t.id
-        let fullBadgeW = max(56, t.recBadgeText.bounds.width > 0 ? max(56, t.recBadge.bounds.width) : 56)
+        let fullBadgeW = max(56, t.recBadgeText.bounds.width > 0 ? t.recBadgeText.bounds.width + 21 : 56)
         let capVis = Self.stripCaptureVisibility(
             focusedMode: hidesFocusChrome(t),
             recordingThisTile: recordingThis,
@@ -379,7 +379,7 @@ extension CanvasView {
         )
     }
     @objc func renamed(_ f: NSTextField) { endRename(commit: true) }  // return
-    func endRename(commit: Bool) {
+    func endRename(commit: Bool, restoreFocus: Bool = true) {
         guard let f = renaming else { return }
         renaming = nil  // first: taking the field away ends its editing, which can call this again
         var n = f.stringValue.trimmingCharacters(in: .whitespaces)
@@ -392,7 +392,7 @@ extension CanvasView {
         }
         if modal == nil, newWindowPopover == nil {
             window?.makeFirstResponder(self)
-            restoreFocusAnchorIfNeeded(reactivate: true)
+            if restoreFocus { restoreFocusAnchorIfNeeded(reactivate: true) }
         }
         f.isEnabled = false
         sink(f, Tokens.hoverIn, to: 0)

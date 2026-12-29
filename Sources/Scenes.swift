@@ -551,7 +551,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
     unowned let v: CanvasView
     let store: SceneStore
     var wasApp: NSRunningApplication?
-    let panel: NSView, field = NSTextField(), rows: SwitcherRows, empty: NSView, hintBar: NSTextField
+    let panel: NSView, content: NSView, field = NSTextField(), rows: SwitcherRows, empty: NSView, hintBar: NSTextField
     let parkBtn: Press
     let saveBtn: Press
     private let iconView: NSImageView
@@ -576,6 +576,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         let (p, content) = glass(NSSize(width: 640, height: H), radius: Tokens.Radius.switcher)
         let ink = v.ink
         panel = p
+        self.content = content
         panel.setAccessibilityRole(.sheet)
         panel.setAccessibilityLabel("Scenes")
         rows = SwitcherRows(frame: NSRect(x: 12, y: 34, width: 616, height: 58 * n))
@@ -730,6 +731,11 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         let n = CGFloat(wantSlots)
         let H = 104 + rowHeight * n
         panel.frame.size = NSSize(width: 640, height: H)
+        content.frame = panel.bounds
+        if #available(macOS 26.0, *), panel is NSGlassEffectView {
+        } else {
+            machine(content, Settings.shared.theme)
+        }
         iconView.frame.origin.y = H - 42
         field.frame.origin.y = H - 54
         iconTray.frame.origin.y = H - 46
@@ -1596,7 +1602,10 @@ extension CanvasView {
             cfg.activates = false
             NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: cfg)
         }
-        guard let rawProfile = profile?.trimmingCharacters(in: .whitespacesAndNewlines), !rawProfile.isEmpty else {
+        // Safari's openProfile opens a blank Start Page window before the URL; keep Safari URL wakes direct.
+        guard bundleID != "com.apple.Safari",
+            let rawProfile = profile?.trimmingCharacters(in: .whitespacesAndNewlines), !rawProfile.isEmpty
+        else {
             openInApp()
             return
         }
@@ -1615,10 +1624,11 @@ extension CanvasView {
         }
         if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first {
             let pid = running.processIdentifier
-            axQueue.async {
+            let wakeQ = DispatchQueue(label: "chukki.scene.wake.\(bundleID)")
+            wakeQ.async {
                 let switched = switchProfile(pid)
-                if switched { Thread.sleep(forTimeInterval: 0.25) }
-                DispatchQueue.main.async { openInApp() }
+                let delay = switched ? 0.25 : 0
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { openInApp() }
             }
             return
         }
@@ -1629,11 +1639,11 @@ extension CanvasView {
                 DispatchQueue.main.async { openInApp() }
                 return
             }
+            let wakeQ = DispatchQueue(label: "chukki.scene.wake.\(bundleID)")
             func tryMenu(_ attempt: Int) {
-                axQueue.asyncAfter(deadline: .now() + 0.25) {
+                wakeQ.asyncAfter(deadline: .now() + 0.25) {
                     if switchProfile(pid) {
-                        Thread.sleep(forTimeInterval: 0.25)
-                        DispatchQueue.main.async { openInApp() }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { openInApp() }
                     } else if attempt < 20 {
                         tryMenu(attempt + 1)
                     } else {

@@ -176,6 +176,7 @@ struct SettingsFocusRingModifier: ViewModifier {
                         .strokeBorder(show ? Color.accentColor : Color.clear, lineWidth: 1.5)
                 }
             }
+            .allowsHitTesting(false)
     }
 }
 
@@ -3372,7 +3373,12 @@ struct CanvasPane: View {
         default:
             break
         }
-        search.requestedExpandSection = nil
+        let token = search.highlightToken
+        DispatchQueue.main.async {
+            if self.search.highlightToken == token {
+                self.search.requestedExpandSection = nil
+            }
+        }
         Panes.refit()
     }
 

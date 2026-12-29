@@ -900,5 +900,17 @@ extension CanvasView {
 
     func pageCutoutsCount() -> Int { cutoutHost(for: self).order.count }
     func pageCutoutView(id: UUID) -> PageCutoutView? { cutoutHost(for: self).views[id] }
+
+    func hitPageCutout(at p: NSPoint) -> Bool {
+        let host = cutoutHost(for: self)
+        if let crop = host.cropOverlay, !crop.isHidden, crop.alphaValue > 0.01, crop.frame.contains(p) {
+            return true
+        }
+        guard !host.views.isEmpty else { return false }
+        for view in host.views.values where !view.isHidden && view.alphaValue > 0.01 && view.frame.contains(p) {
+            return true
+        }
+        return false
+    }
     func cutoutCropOverlay() -> CutoutCropOverlay? { cutoutHost(for: self).cropOverlay }
 }

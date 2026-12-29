@@ -912,11 +912,12 @@ final class MiniPlayer: NSView {
         pendingPipEnterPoint = viewPoint
         guard pipEnterWork == nil, canvas?.pipInside != true else { return }
         let work = DispatchWorkItem { [weak self] in
-            guard let self, let c = self.canvas, !self.held, !self.optionHover,
+            guard let self else { return }
+            self.pipEnterWork = nil
+            guard let c = self.canvas, !self.held, !self.optionHover,
                 c.pipInside != true, !NSEvent.modifierFlags.contains(.option),
                 let pt = self.pendingPipEnterPoint
             else { return }
-            self.pipEnterWork = nil
             let local = self.convert(pt, from: c)
             let zone = Self.classifyHit(
                 local: local, bounds: self.bounds, isPip: true, pipBarFrame: self.pipBar.frame,

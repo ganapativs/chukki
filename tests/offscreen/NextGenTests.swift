@@ -2057,7 +2057,7 @@ func renderNextGen() {
             pb.wordsWant > 40)
         pb.alphaValue = 1
         let wide = pbView.bounds
-        pbView.bounds.size.width = 480  // no room for the words: they fold
+        pbView.bounds.size.width = 160  // no room for the words: they fold
         pb.place()
         let wordsAt = pb.words
         pbView.fly = Fly(from: pbView.cam, to: pbView.cam, view: pbView.bounds.size, at: CACurrentMediaTime())

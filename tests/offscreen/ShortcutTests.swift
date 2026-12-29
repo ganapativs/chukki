@@ -591,7 +591,10 @@ func renderKeys() {
     v.layoutToolbar()
     ok(
         "toolbarPlace Top centers Command Pill at top edge",
-        v.toolbar.map { abs($0.frame.midX - v.bounds.midX) < 2 && $0.frame.maxY > v.bounds.height - 40 } ?? false)
+        v.toolbar.map {
+            abs($0.frame.midX - v.bounds.midX) < 2
+                && abs($0.frame.maxY - (v.bounds.height - v.centeredTopSafeInset())) < 2
+        } ?? false)
     let migSuite = "chukki.migrate"
     UserDefaults().removePersistentDomain(forName: migSuite)
     let migS = Settings(UserDefaults(suiteName: migSuite)!)
