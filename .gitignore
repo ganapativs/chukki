@@ -4,6 +4,7 @@ run.log
 film/
 *.png
 !assets/**/*.png
+!site/assets/*.png
 *.trace
 *.request
 .DS_Store
