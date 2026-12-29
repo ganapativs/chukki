@@ -1495,8 +1495,19 @@
                 && shouldAllowAutoMini(
                     hasSongCover: true, isPip: true,
                     videoPart: CGRect(x: 0.65, y: 0.10, width: 0.30, height: 0.75),
-                    tileSize: CGSize(width: 1280, height: 900)),
-            "shouldAllowAutoMini suppresses music-player sidebars/grids and edge portrait loops")
+                    tileSize: CGSize(width: 1280, height: 900))
+                && !shouldAllowAutoMini(
+                    hasSongCover: false, isPip: false, videoPart: .null,
+                    tileSize: CGSize(width: 1280, height: 900))
+                && shouldAllowAutoMini(
+                    hasSongCover: false, isPip: true, videoPart: .null,
+                    tileSize: CGSize(width: 400, height: 225))
+                && !shouldAllowAutoMini(
+                    hasSongCover: false, isPip: false,
+                    videoPart: CGRect(x: 0, y: 0, width: 1, height: 1),
+                    tileSize: CGSize(width: 1280, height: 900), isWeb: false),
+            "shouldAllowAutoMini suppresses music-player sidebars/grids, edge portrait loops, null boxes, and uncropped browser windows"
+        )
 
         // Split/resize invalidation and updateMini crop-sync while miniCrop is pending.
         let mc = CanvasView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800))
@@ -1510,6 +1521,23 @@
         assert(
             mt.videoPart.isNull && mt.videoAt == 0,
             "watchMini clears stale videoPart and videoAt immediately on size change")
+        mt.videoWatchMeta = (title: "Video Tab", size: mt.size, offViewRetried: false)
+        mt.tabTitle = "Other Tab"
+        mt.videoPart = CGRect(x: 0.1, y: 0.1, width: 0.6, height: 0.6)
+        mt.videoAt = 100
+        mc.watchMini()
+        assert(
+            mt.videoPart.isNull && mt.videoAt == 0,
+            "watchMini clears stale videoPart and videoAt immediately on tab title change")
+        mt.media = .audio
+        mt.frontAudio = false
+        assert(!mt.isWeb)
+        mt.videoPart = CGRect(x: 0.1, y: 0.1, width: 0.6, height: 0.6)
+        mt.videoAt = 100
+        mc.watchMini()
+        assert(
+            mt.videoPart.isNull && mt.videoAt == 0 && !mt.watched,
+            "watchMini never watches or keeps videoAt for background-tab browser audio")
         // Verify miniContentsRect applies while m.picture still holds the uncropped tile surface even with miniCrop set.
         let cropRect = miniContentsRect(
             videoPart: CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.5),
@@ -3968,8 +3996,22 @@
             assert(
                 abs(DisplayGate.remainingForStreamStart(at: 501.2) - 0.8) < 0.001
                     && DisplayGate.remainingForStreamStart(at: 502.05) == 0
-                    && abs(DisplayGate.remaining(at: 502.0) - 0.6) < 0.001,
-                "DisplayGate stage creation enforces 2.0 s stream start floor and 2.6 s general quiet window")
+                    && abs(DisplayGate.remaining(at: 502.0) - 0.6) < 0.001
+                    && DisplayGate.isHardwareQuiet(at: 500.1),
+                "DisplayGate stage creation enforces 2.0 s stream start floor, 2.6 s general quiet window, and keeps isHardwareQuiet true"
+            )
+            DisplayGate.markChanged(at: 500.2, real: true)
+            assert(
+                !DisplayGate.isHardwareQuiet(at: 500.5) && DisplayGate.isHardwareQuiet(at: 502.9),
+                "DisplayGate.isHardwareQuiet honors 2.6 s real hardware changes")
+            assert(
+                realCaptureDisplayIndex(
+                    activeDisplayIDs: [1, 2, 99], targetID: 1, vendorOf: { $0 == 99 ? 0x7AB : 0x610 }) == 1
+                    && realCaptureDisplayIndex(
+                        activeDisplayIDs: [1, 2, 99], targetID: 2, vendorOf: { $0 == 99 ? 0x7AB : 0x610 }) == 2
+                    && realCaptureDisplayIndex(
+                        activeDisplayIDs: [1, 2, 99], targetID: 99, vendorOf: { $0 == 99 ? 0x7AB : 0x610 }) == nil,
+                "realCaptureDisplayIndex maps real displays to 1-based indexes and rejects virtual stage displays")
 
             // DisplayGate.remainingForStreamStart() ignores non-real XDR brightness-fade marks while honoring
             // 2.0 s stage-create and 2.6 s hardware quiet windows (and matches remainingForStageLaunch).
@@ -4525,18 +4567,34 @@
 
         // 2. isInteractiveScreenCaptureWindow: interactive tool & full-screen overlay vs floating preview thumbnail.
         let areas: [CGFloat] = [1728 * 1117]
-        func capWin(_ owner: String, w: CGFloat, h: CGFloat) -> [String: Any] {
+        func capWin(_ owner: String, w: CGFloat, h: CGFloat, layer: Int = 0, pid: pid_t = 0) -> [String: Any] {
             [
                 kCGWindowOwnerName as String: owner,
+                kCGWindowOwnerPID as String: pid,
+                kCGWindowLayer as String: layer,
                 kCGWindowBounds as String: CGRect(x: 0, y: 0, width: w, height: h).dictionaryRepresentation,
             ]
         }
         assert(
             isInteractiveScreenCaptureWindow(capWin("screencapture", w: 100, h: 100), screenAreas: areas)
                 && isInteractiveScreenCaptureWindow(capWin("screencaptureui", w: 1728, h: 1117), screenAreas: areas)
+                && isInteractiveScreenCaptureWindow(
+                    capWin("Screenshot", w: 5344, h: 2252, layer: 500), screenAreas: areas)
+                && isInteractiveScreenCaptureWindow(
+                    capWin("LocalizedShot", w: 500, h: 500, layer: 500, pid: 4242), screenAreas: areas,
+                    bundleIDForPID: { $0 == 4242 ? "com.apple.screencaptureui" : nil })
+                && !isInteractiveScreenCaptureWindow(capWin("Screenshot", w: 260, h: 160, layer: 0), screenAreas: areas)
                 && !isInteractiveScreenCaptureWindow(capWin("screencaptureui", w: 260, h: 160), screenAreas: areas)
                 && !isInteractiveScreenCaptureWindow(capWin("Finder", w: 1728, h: 1117), screenAreas: areas),
-            "isInteractiveScreenCaptureWindow matches active capture overlays and ignores the floating thumbnail")
+            "isInteractiveScreenCaptureWindow matches macOS Screenshot layer-500 overlays and ignores thumbnails")
+        assert(
+            !CanvasView.mayAttemptBackIn(
+                at: CGPoint(x: 500, y: 500), now: 10, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 0,
+                edgeReleaseAt: 0, edgeX: nil, edgeY: nil, shotCornerActive: true)
+                && CanvasView.mayAttemptBackIn(
+                    at: CGPoint(x: 500, y: 500), now: 10, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 0,
+                    edgeReleaseAt: 0, edgeX: nil, edgeY: nil, shotCornerActive: false),
+            "mayAttemptBackIn blocks tile re-entry while shotCornerActive is true")
 
         // 3. HandMap.holds: rejects points off-stage under up:true staggered displays and empty stages.
         let stageR = CGRect(x: 1728, y: 1117, width: 1808, height: 1135)

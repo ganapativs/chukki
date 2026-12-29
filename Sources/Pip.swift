@@ -463,29 +463,38 @@ extension CanvasView {
         // their pictures leave it out (Tile.others)
         for x in tiles.values where places[x.slot % places.count].contains(p) { x.newcomer = true }
         streamsCheckDue = true
-        axQueue.async { [weak self, weak t] in
+        func applyLanded(attempt: Int) {
+            guard !Tile.quitting else { return }
+            let landed = pipWindowFrame(t.id) ?? axFrame(e) ?? target
+            DispatchQueue.main.async { [weak self, weak t] in
+                guard let self, let t, !Tile.quitting, self.pip === t else { return }
+                let onStage = isPipOnStage(landed, stage: self.stageBounds)
+                if !onStage, attempt == 0 {
+                    axQueue.asyncAfter(deadline: .now() + 0.20) {
+                        guard !Tile.quitting else { return }
+                        axSet(e, at: p)
+                        axQueue.asyncAfter(deadline: .now() + 0.08) { applyLanded(attempt: 1) }
+                    }
+                    return
+                }
+                self.pipStageFrame = landed
+                let sizeChanged = t.size != landed.size
+                t.size = landed.size
+                if sizeChanged, self.mini?.tile === t { self.mini?.needsLayout = true }
+                t.region = onStage ? landed : nil
+                t.staged = onStage
+                if !self.outOfSight, !self.miniClosed.contains(t.id), self.mini?.tile === t {
+                    t.setLOD(
+                        LOD(res: self.miniLOD(t).res, fps: min(self.effectiveMaxHz, 60)), fresh: t.part != t.shown)
+                }
+                self.settled = false
+                self.wake()
+            }
+        }
+        axQueue.async {
             axSet(e, at: p)
             // Schedule post-move read asynchronously so axQueue never blocks other AX operations for 80 ms.
-            axQueue.asyncAfter(deadline: .now() + 0.08) {
-                guard let t else { return }
-                let landed = pipWindowFrame(t.id) ?? axFrame(e) ?? target
-                DispatchQueue.main.async {
-                    guard let self, !Tile.quitting, self.pip === t else { return }
-                    self.pipStageFrame = landed
-                    let sizeChanged = t.size != landed.size
-                    t.size = landed.size
-                    if sizeChanged, self.mini?.tile === t { self.mini?.needsLayout = true }
-                    let onStage = isPipOnStage(landed, stage: self.stageBounds)
-                    t.region = onStage ? landed : nil
-                    t.staged = onStage
-                    if !self.outOfSight, !self.miniClosed.contains(t.id), self.mini?.tile === t {
-                        t.setLOD(
-                            LOD(res: self.miniLOD(t).res, fps: min(self.effectiveMaxHz, 60)), fresh: t.part != t.shown)
-                    }
-                    self.settled = false
-                    self.wake()
-                }
-            }
+            axQueue.asyncAfter(deadline: .now() + 0.08) { applyLanded(attempt: 0) }
         }
     }
     /// Keeps Hand's 120 FPS cursor passthrough aligned whenever MiniPlayer or the parked PiP stage frame resizes or moves.
@@ -652,7 +661,8 @@ extension CanvasView {
     /// Hands the live macOS cursor to the real floating PiP window on the hidden display for native 120 fps
     /// hover, CSS tooltips, popups, clicks, and scrolling.
     func enterPip(at viewPoint: CGPoint, in m: MiniPlayer) {
-        guard let t = pip, modal == nil, !m.held, !pipBusy, !pipInside,
+        guard !shotCornerActive, CACurrentMediaTime() >= shotGuardUntil, !shotKeysDown(),
+            let t = pip, modal == nil, !m.held, !pipBusy, !pipInside,
             window?.isOnActiveSpace == true, NSApp.isActive || familyFront, fly == nil,
             !NSEvent.modifierFlags.contains(.option),
             let pf = pipStageFrame ?? pipWindowFrame(t.id), pf.width > 10, pf.height > 10,
@@ -726,29 +736,72 @@ extension CanvasView {
 
     /// Re-pins the floating PiP window back to its parked stage rect without disturbing its size.
     func pinPipToStageFrame(_ target: CGRect, tile t: Tile) {
-        pipDragDown = nil
-        pipAt = target.origin
-        pipStageFrame = target
-        t.region = target
-        guard let ax = t.ax else { return }
-        axQueue.async { axSet(ax, at: target.origin) }
+        repinPipAfterNativeDrag(tile: t, startFrame: target)
     }
 
-    /// Ends a native browser header drag inside the floating PiP popover and snaps the window back to its stage rect.
+    /// Re-pins a floating PiP window after cancelling a native drag, waiting briefly so Chrome exits its drag loop
+    /// before restoring `startFrame.origin`, then verifying once 180 ms later.
+    func repinPipAfterNativeDrag(tile t: Tile, startFrame: CGRect) {
+        pipDragDown = nil
+        pipAt = startFrame.origin
+        pipStageFrame = startFrame
+        t.region = startFrame
+        guard let ax = t.ax else { return }
+        let tid = t.id
+        axQueue.asyncAfter(deadline: .now() + 0.04) { [weak self, weak t] in
+            guard !Tile.quitting else { return }
+            axSet(ax, at: startFrame.origin)
+            axQueue.asyncAfter(deadline: .now() + 0.14) {
+                guard !Tile.quitting, let live = pipWindowFrame(tid),
+                    hypot(live.minX - startFrame.minX, live.minY - startFrame.minY) >= 3
+                else { return }
+                axSet(ax, at: startFrame.origin)
+                DispatchQueue.main.async {
+                    guard let self, let t, self.pip === t else { return }
+                    self.pipAt = startFrame.origin
+                    self.pipStageFrame = startFrame
+                    t.region = startFrame
+                    self.settled = false
+                    self.wake()
+                }
+            }
+        }
+    }
+
+    /// Ends a native browser header drag inside the floating PiP popover, re-pins the real stage window, and hands
+    /// off cleanly to a carried MiniPlayer drag when the physical mouse button is still held.
     func cancelPipWindowDrag(tile t: Tile, startFrame: CGRect, at p: CGPoint) {
+        let visibleScreenPt = seenAt
         let up = CGEvent(
             mouseEventSource: CGEventSource(stateID: .combinedSessionState), mouseType: .leftMouseUp,
             mouseCursorPosition: p, mouseButton: .left)
         if let hand { hand.put(p) { up?.post(tap: .cghidEventTap) } } else { up?.post(tap: .cghidEventTap) }
-        pinPipToStageFrame(startFrame, tile: t)
+        leavePip(to: visibleScreenPt, keepBar: true, repinIfDragged: false)
+        repinPipAfterNativeDrag(tile: t, startFrame: startFrame)
+        if handHolds(), visibleScreenPt != .zero, let m = mini, m.tile === t {
+            m.beginCarriedMoveDrag(fromScreen: visibleScreenPt)
+        }
         log("pip: cancelled native header drag on window \(t.id), pinned back to stage")
     }
 
     /// Returns the live cursor cleanly from the hidden-display PiP window back to the canvas without jumping.
     /// Pass `keepBar: true` when exiting onto the resize perimeter or header bridge so PiP chrome stays visible
     /// briefly (armed with `scheduleHoverOut()` so fast exits onto the canvas never strand chrome open).
-    func leavePip(to screenPt: CGPoint? = nil, keepBar: Bool = false) {
+    func leavePip(to screenPt: CGPoint? = nil, keepBar: Bool = false, repinIfDragged: Bool = true) {
         guard pipInside else { return }
+        if repinIfDragged, let down = pipDragDown, let t = pip {
+            let tid = t.id
+            let startFrame = down.frame
+            DispatchQueue.global(qos: .userInteractive).async { [weak self, weak t] in
+                guard let live = pipWindowFrame(tid),
+                    hypot(live.minX - startFrame.minX, live.minY - startFrame.minY) >= 3
+                else { return }
+                DispatchQueue.main.async {
+                    guard let self, let t, self.pip === t else { return }
+                    self.repinPipAfterNativeDrag(tile: t, startFrame: startFrame)
+                }
+            }
+        }
         pipInside = false
         pipDragDown = nil
         if keepBar {

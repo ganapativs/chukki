@@ -269,6 +269,16 @@ enum DisplayGate {
     static func elapsed(at now: Double = CACurrentMediaTime()) -> Double { now - lastChange }
     static func remaining(at now: Double = CACurrentMediaTime()) -> Double { max(0, quietSeconds - elapsed(at: now)) }
     static func isQuiet(at now: Double = CACurrentMediaTime()) -> Bool { elapsed(at: now) > quietSeconds }
+    /// True when no hardware display reconfiguration (2.6 s) or full-screen transition (1.5 s) is within its
+    /// quiet window, ignoring our own brand-new virtual stage's `_lastStageCreated` stamp so initial corner
+    /// placement right after `makeStage()` does not self-block for 2.6 s.
+    static func isHardwareQuiet(at now: Double = CACurrentMediaTime()) -> Bool {
+        lock.lock()
+        let hw = _lastHardware
+        let fs = _lastFullScreen
+        lock.unlock()
+        return now >= hw + quietSeconds && now >= fs + fullScreenQuietSeconds
+    }
     /// Remaining wait before creating the launch virtual stage: 1.5 s past full-screen entry, 2.0 s past stage
     /// creation, and full 2.6 s past any real hardware display, lid, wake, or teardown change.
     static func remainingForStageLaunch(at now: Double = CACurrentMediaTime()) -> Double {

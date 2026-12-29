@@ -305,7 +305,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             [
                 it("minimize", #selector(NSWindow.performMiniaturize(_:))),
                 it("zoom", #selector(NSWindow.performZoom(_:))), nil, sizes, it("conceal", #selector(concealThis)),
-                it("screenshot", #selector(screenshotWindow)), it("recordVideo", #selector(toggleRecordWindow)),
+                it("screenshot", #selector(screenshotWindow)),
+                {
+                    let item = NSMenuItem(
+                        title: "Capture Screen (Real Display)", action: #selector(screenshotPrimaryScreen),
+                        keyEquivalent: "")
+                    item.image = Copy.icon("screenshot")
+                    return item
+                }(),
+                it("recordVideo", #selector(toggleRecordWindow)),
                 it("ocrWindow", #selector(ocrWindowMenuItem)), nil,
                 it("moveOut", #selector(moveOut)),
                 it("bringBack", #selector(bringBack(_:))), nil,
@@ -1304,6 +1312,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc func copyLink() { canvas?.copyLinks(subjects) }
     @objc func concealThis() { canvas?.toggleConcealed(subjects) }
     @objc func screenshotWindow() { canvas?.captureWindowScreenshot(for: subjects.first) }
+    @objc func screenshotPrimaryScreen() { canvas?.captureScreenScreenshot() }
     @objc func toggleRecordWindow() { canvas?.toggleWindowRecording(for: subjects.first) }
     @objc func ocrWindowMenuItem() { canvas?.ocrWindowText(for: subjects.first) }
     @objc func shareLink() {
@@ -1396,6 +1405,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             return !subjects.isEmpty
         case #selector(shareLink): return !subjects.isEmpty
         case #selector(screenshotWindow): return canvas?.targetForCapture(explicit: subjects.first) != nil
+        case #selector(screenshotPrimaryScreen): return canvas != nil
         case #selector(ocrWindowMenuItem): return canvas?.targetForCapture(explicit: subjects.first) != nil
         case #selector(toggleRecordWindow):
             let recording = canvas?.isRecordingWindow == true

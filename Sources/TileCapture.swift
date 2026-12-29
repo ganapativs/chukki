@@ -13,6 +13,16 @@ enum CaptureKind: String {
     var label: String { self == .screenshot ? "Screenshot" : "Recording" }
 }
 
+/// Returns the 1-based `screencapture -D` display index for `targetID`, rejecting virtual stage displays (`0x7AB`).
+func realCaptureDisplayIndex(
+    activeDisplayIDs: [CGDirectDisplayID], targetID: CGDirectDisplayID,
+    vendorOf: (CGDirectDisplayID) -> UInt32 = CGDisplayVendorNumber
+) -> Int? {
+    guard vendorOf(targetID) != 0x7AB else { return nil }
+    guard let idx = activeDisplayIDs.firstIndex(of: targetID) else { return nil }
+    return idx + 1
+}
+
 /// Pure filename sanitizer and generator for saved screenshots and recordings.
 enum CaptureNaming {
     static func makeFilename(title: String, kind: CaptureKind, date: Date = Date()) -> String {
@@ -964,6 +974,40 @@ extension CanvasView {
     }
 
     var isRecordingWindow: Bool { activeVideoRecorder != nil }
+
+    /// Captures only the current real hardware display (never Chukki's virtual stage display) via macOS
+    /// `screencapture` with the native draggable floating thumbnail (`-u`).
+    func captureScreenScreenshot() {
+        if inside != nil { leaveTile(why: "screenshot", yours: true) }
+        if pipInside { leavePip() }
+        shotGuardUntil = max(shotGuardUntil, CACurrentMediaTime() + 1.0)
+        armShotCornerGuard()
+        let screen = (window?.screen.flatMap { isChukkiStage($0.displayID) ? nil : $0 }) ?? canvasScreen()
+        let mainID = CGMainDisplayID()
+        let targetID = screen?.displayID ?? mainID
+        var count: UInt32 = 0
+        var active = [CGDirectDisplayID](repeating: 0, count: 16)
+        CGGetActiveDisplayList(16, &active, &count)
+        let activeList = Array(active.prefix(Int(count)))
+        let args: [String]
+        if targetID == mainID {
+            args = ["-m", "-u"]
+        } else if let idx = realCaptureDisplayIndex(activeDisplayIDs: activeList, targetID: targetID) {
+            args = ["-D", "\(idx)", "-u"]
+        } else {
+            args = ["-m", "-u"]
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            p.arguments = args
+            do {
+                try p.run()
+            } catch {
+                log("capture: screencapture failed: \(error.localizedDescription)")
+            }
+        }
+    }
 
     @objc func screenshotMenuItem(_ sender: NSMenuItem) {
         let t = tiles[CGWindowID(sender.tag)]

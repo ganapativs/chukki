@@ -758,7 +758,7 @@ extension CanvasView {
             // tiles so WindowServer/GPU only composite the one active window. Exempt audio tiles still probing for
             // video onset so a background tab that starts playing video can still open MiniPlayer.
             var probingAudioVideo = false
-            if singleFull, part == 0, t.media == .audio, t.videoAt == 0 {
+            if singleFull, part == 0, t.media == .audio, t.isWeb || t.frontAudio, t.videoAt == 0 {
                 Tile.lock.lock()
                 probingAudioVideo = t.video.quietRounds < 10
                 Tile.lock.unlock()

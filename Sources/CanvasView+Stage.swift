@@ -547,7 +547,7 @@ extension CanvasView {
             })
         if ids.allSatisfy(available.contains) || attempt >= 30 {
             stageScreensWaiting = false
-            layoutStage(move: true)
+            layoutStage(move: true, initialPlacement: places.isEmpty && dying.isEmpty)
             // It took over from another stage (setLive); waitForStageMove handles restream when moved.
             if !dying.isEmpty, !isWaitingForStageMove { restreamStage(force: true) }
             return
@@ -918,7 +918,9 @@ extension CanvasView {
         layoutStage(move: true)
     }
 
-    func layoutStage(move: Bool = false, settled: Bool = false, fromScreenChange: Bool = false) {
+    func layoutStage(
+        move: Bool = false, settled: Bool = false, fromScreenChange: Bool = false, initialPlacement: Bool = false
+    ) {
         let id = CGMainDisplayID()
         let ids = stageIDs
         stageMain = ids.contains(id)
@@ -995,9 +997,11 @@ extension CanvasView {
             }
             if moved {
                 let now = CACurrentMediaTime()
+                let isInitial = initialPlacement && places.isEmpty && dying.isEmpty
+                let gateReady = isInitial ? DisplayGate.isHardwareQuiet(at: now) : DisplayGate.isQuiet(at: now)
                 let blocked =
                     systemAsleep || sessionInactive || lidClosed() || lidAway || isLockedOrSaver || screenLocked()
-                    || !DisplayGate.isQuiet(at: now) || now - Tile.lastSpaceChangeAt < 0.5
+                    || !gateReady || now - Tile.lastSpaceChangeAt < 0.5
                     || now - fingersAt < 1.5
                 if blocked {
                     stageLayoutNeeded = true
@@ -1028,7 +1032,7 @@ extension CanvasView {
                 }
                 if inside != nil { releaseInsidePreservingSeenAt(why: "off the stage") }
                 lid([])  // clear lids before moving displays so macOS never clamps one onto the main screen
-                placeDisplays(Array(zip(ids, at)))
+                placeDisplays(Array(zip(ids, at)), markAsStageCreate: isInitial)
             }
             for i in ids {
                 if let m = CGDisplayCopyDisplayMode(i) {
@@ -2033,6 +2037,7 @@ extension CanvasView {
         let returning = comingBack  // read here: main thread
         let savedPipAX = pipsOut.mapValues(\.e).merging(knownPipAX.mapValues(\.e)) { a, _ in a }
         let adoptedPipID = pip?.id
+        let mouseHeld = (NSEvent.pressedMouseButtons & 1) != 0
         let sheetChecks: [(id: CGWindowID, rect: CGRect)] = systemSheetOver.compactMap { id in
             guard id != inside?.id, let t = tiles[id], let r = place(t) else { return nil }
             return (id, r)
@@ -2243,7 +2248,7 @@ extension CanvasView {
                             }
                             continue
                         }
-                        guard pipFirst(w.windowID) || !seen else {
+                        guard !mouseHeld, pipFirst(w.windowID) || !seen else {
                             if shouldAdoptPipWindow(
                                 onStage: true, isOnScreen: w.isOnScreen, seen: seen, inFullScreen: inFullScreen,
                                 title: pipTitle, alreadyTriedDesktop: true),
@@ -2285,6 +2290,15 @@ extension CanvasView {
                                 }
                             }
                         }
+                    }
+                    // Keep the live adopted PiP across a single-frame drift or in-flight re-pin unless it is
+                    // genuinely floating on-screen on the real desktop.
+                    if let adoptedPipID, !pips.contains(where: { $0.w.windowID == adoptedPipID }),
+                        let w = (content?.windows ?? []).first(where: { $0.windowID == adoptedPipID }),
+                        !(w.isOnScreen && !onStageMid(w)),
+                        let e = ax[adoptedPipID] ?? savedPipAX[adoptedPipID]
+                    {
+                        pips.append((w, e))
                     }
                     // One round trip per window for its 6 answers, parallelized per browser PID so one busy browser
                     // never stalls reading other browsers' windows.
@@ -4348,7 +4362,7 @@ extension CanvasView {
                 self.pipsOut[id] = (e, outSpot, now)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.pipsHome() }
             }
-            if parked {
+            if parked || inFullScreen || !offStage {
                 self.lookDue = true
                 self.pollFast = max(self.pollFast, CACurrentMediaTime() + 2)
                 self.refresh()

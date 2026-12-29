@@ -1194,6 +1194,14 @@ final class Switcher: NSObject, NSTextFieldDelegate {
                 shortcutCap: cap("screenshot"),
                 keywords: "capture png snap image screenshot photo",
                 targetLabel: targetName),
+            SwitcherCommand(
+                id: "screenshotScreen",
+                title: "Capture Screen (Real Display)",
+                subtitle: "Screenshot primary display only",
+                symbol: "display",
+                shortcutCap: nil,
+                keywords: "capture screen display desktop screenshot real monitor",
+                targetLabel: nil),
         ]
         if recording {
             cmds.append(
@@ -1761,7 +1769,9 @@ final class Switcher: NSObject, NSTextFieldDelegate {
     private func executeCommand(_ cmd: SwitcherCommand) {
         let v = self.v
         let target = targetTileForCommand()
-        let inPlace = ["screenshot", "recordVideo", "stopRecording", "ocr", "muteTab", "pageWatch"].contains(cmd.id)
+        let inPlace =
+            ["screenshot", "screenshotScreen", "recordVideo", "stopRecording", "ocr", "muteTab", "pageWatch"].contains(
+                cmd.id)
         v.closeModal(restoreFocus: inPlace)
         #if HOOKS
             if let handler = Switcher.testCommandHandler {
@@ -1774,6 +1784,8 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             v.toggleSplitWithLast()
         case "screenshot":
             v.captureWindowScreenshot(for: target)
+        case "screenshotScreen":
+            v.captureScreenScreenshot()
         case "recordVideo":
             v.toggleWindowRecording(for: target)
         case "stopRecording":

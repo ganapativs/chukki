@@ -307,6 +307,7 @@ extension CanvasView {
     /// Click-to-prioritize a waking launch placeholder: records target for slot-0 staging, gives a calm accent
     /// ring (0.45 opacity) and plays one light `.press` haptic. Never triggers canvas ripple.
     func prioritizeWakingTile(_ t: Tile, at p: CGPoint) {
+        revealLaunchPillIfNeeded()
         let targetID = t.id != 0 ? t.id : t.expect
         guard targetID != 0 else { return }
         let r = cam.toView(t.layer.frame)

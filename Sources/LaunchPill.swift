@@ -115,13 +115,22 @@ extension CanvasView {
         let x = min(max(centeredX, leftClear), max(leftClear, bounds.maxX - rightClear - p.frame.width))
         p.setFrameOrigin(NSPoint(x: x.rounded(), y: 28))
         p.autoresizingMask = [.minXMargin, .maxXMargin]  // the way into full screen comes after this
+        p.alphaValue = 0
         addSubview(p)
         launchPill = p
-        rise(p)
+        // Keep the launch pill invisible during fast (< 2.2 s) startups; reveal if waking stalls or on click.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self, weak p] in
+            guard let self, let p, self.launchPill === p else { return }
+            self.revealLaunchPillIfNeeded()
+        }
         // Every wait ends: a window that is gone leaves at 10 s (showSaved), and nothing holds this line longer.
         DispatchQueue.main.asyncAfter(deadline: .now() + 14) { [weak self, weak p] in
             if let self, let p, self.launchPill === p { self.endLaunchPill() }
         }
+    }
+    func revealLaunchPillIfNeeded() {
+        guard let p = launchPill, p.alphaValue < 0.01 else { return }
+        rise(p)
     }
     /// A waking window is live (finishWaking), or gone before it was (cleanupWakingState): then it is not counted.
     func launchStep(gone: Tile? = nil) {
@@ -132,6 +141,11 @@ extension CanvasView {
         p.step(p.ids.count - left.count)
         guard left.isEmpty else { return }
         launchPill = nil
+        if p.alphaValue < 0.01 {
+            p.removeFromSuperview()
+            startFirstRunHint()
+            return
+        }
         NSAccessibility.post(
             element: p, notification: .announcementRequested,
             userInfo: [.announcement: Copy.Launch.ready, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
@@ -146,6 +160,11 @@ extension CanvasView {
     func endLaunchPill() {
         guard let p = launchPill else { return }
         launchPill = nil
+        if p.alphaValue < 0.01 {
+            p.removeFromSuperview()
+            startFirstRunHint()
+            return
+        }
         sink(p, Tokens.hoverOut)
         DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.time(Tokens.hoverOut)) { [weak self] in
             self?.startFirstRunHint()
