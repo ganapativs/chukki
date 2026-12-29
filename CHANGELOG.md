@@ -9,6 +9,7 @@
 - One-tap Split-with-Last (`Control-Option-Shift-D`): pair the active window with your most recently used eligible window in a 50/50 side-by-side split, and press again to exit
 - Tile-to-tile Context Drop: hold Option and drag a window strip (or drag a capture card thumbnail) onto another tile to copy a Markdown link or image file, focus the target, and paste once on explicit drop
 - Live-frame Vision OCR (`Control-Option-Shift-O`, plus `Copy Text` on screenshot capture cards): recognizes text in the window directly to your clipboard without auto-pasting, with automatic CPU fallback on headless macOS VMs
+- `Capture Screen (Real Display)` in the `Window` menu and Command Bar (`Control-Option-K`) to capture a single real display cleanly without including Chukki's hidden stage display
 
 ### Better
 
@@ -16,6 +17,7 @@
 - Adaptive battery reading cadence (120 to 60 fps at 1.0x Retina), cached `Tile.app` per PID, generation-guarded async PiP drag frame reads, and lighter stage refreshes
 - Pre-populate Command Bar rows and lay out its backdrop and panel inside a disabled-action transaction so opening `Control-Option-K` the first time renders cleanly on Frame 0 without flicker
 - Stage the bundled optional Chrome extension outside `/Applications/Chukki.app` (`~/Library/Application Support/Chukki/extension`) with executable host script permissions so Chrome's Load Unpacked picker can select it
+- Speed up initial launch wake-up by avoiding a redundant 2.6 s stage-placement wait and post-move hardware-gate stall, softening the waking veil once crisp window previews arrive, and keeping the waking pill hidden unless previews are missing or you click a waking window
 
 ### Fixed
 
@@ -29,6 +31,11 @@
 - Keep the focused tile active when rescuing transient external overlays (such as dictation pills, popups, or Notification Center banners) from the hidden display so scrolling stays inside the tile instead of panning the canvas
 - Keep tile focus when clicking screenshot, recording, live recording badge, More, or state actions in the tile header, plus the floating Capture Card and Recording Pill, so scrolling never switches to panning the canvas
 - Add an accessible `Back to canvas` button to zoomed-in tile headers and the top Focus Bar for one-click exit to overview
+- Keep the pointer off the hidden stage during macOS `Command-Shift-4` screenshots (including macOS 26/27 `Screenshot` overlays) and stop full-screen screenshot or system overlays from triggering false canvas menu churn
+- Fix floating PiP windows disappearing during native drags by tracking pointer state while inside PiP, handing drags cleanly to MiniPlayer, re-pinning after native drags, and adopting newly spawned floating PiP windows immediately
+- Stop automatic MiniPlayer/PiP from showing an unrelated foreground tab when audio plays in a background tab (including browsers with vertical tabs)
+- Eliminate the resize flicker when using a 4-finger zoom-out gesture directly out of page full screen (`PageFull`)
+- Keep top-row window headers clear of the centered top toolbar after Magic Fit, Fit All, and Overview (including split tiles and notched displays)
 
 ## 1.12.0
 
