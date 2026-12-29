@@ -4,7 +4,7 @@
 
 <h1 align="center">Chukki</h1>
 
-<p align="center">All your browser windows, live, on one infinite canvas.</p>
+<p align="center">All your browser windows on one big canvas.</p>
 
 <p align="center"><a href="https://ganapativs.github.io/chukki">ganapativs.github.io/chukki</a></p>
 
@@ -16,12 +16,12 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/tour.gif" width="960" alt="Chrome, Firefox, Brave, Edge and Safari windows on one canvas: going into one with a four-finger tap, then moving, resizing and stacking them, putting two side by side in a split, hiding one, opening the launcher, and changing the world behind them">
+  <img src="assets/screenshots/tour.gif" width="960" alt="Chrome, Firefox, Brave, Edge and Safari windows on one canvas. Someone goes into one with a four-finger tap, moves, resizes and stacks a few, puts two side by side, hides one, finds a window by typing, takes a screenshot and opens the launcher">
 </p>
 
-Chukki is a Mac app for people who keep a lot of browser windows open. It lays out Google Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia on one canvas you can pan and zoom. Every window stays live, and you can click, type and scroll in any of them right there.
+Chukki is a free Mac app for people who keep a lot of browser windows open. It lays them out on one canvas that you can pan and zoom. Every window is the real one, so you can click, type and scroll in it right there.
 
-**Uses your existing browsers.** Chukki works directly with the browsers you already have installed and open: Google Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia. It doesn't bundle a separate Chromium browser or ask you to set anything up again. Your profiles, logins, bookmarks, cookies, and extensions stay right where they are.
+It works with the browsers you already have: Chrome, Safari, Safari Technology Preview, Firefox, Brave, Edge and Dia. Your logins, profiles, bookmarks and extensions stay as they are.
 
 ## Install
 
@@ -31,111 +31,133 @@ curl -fsSL https://raw.githubusercontent.com/ganapativs/chukki/main/install.sh |
 
 The script downloads the latest release, checks it and copies it to your Applications folder.
 
-You can also download `Chukki.dmg` from the [latest release](https://github.com/ganapativs/chukki/releases/latest) and drag the app to Applications. macOS will stop the first launch, because the app is not notarized by Apple. Go to System Settings > Privacy & Security and click Open Anyway. You only do this once.
+You can also download `Chukki.dmg` from the [latest release](https://github.com/ganapativs/chukki/releases/latest) and drag the app to Applications. macOS will stop the first launch, because Apple has not notarized the app. Go to System Settings > Privacy & Security and click Open Anyway. You only do this once.
 
-You need macOS 14 or later and a supported browser. Menus are matched by Accessibility role and action across macOS locales instead of English menu text alone.
+You need macOS 14 or later.
 
-## Permissions
+### Permissions
 
 Chukki asks for two permissions when you first open it.
 
 | Permission | What it is for |
 | --- | --- |
-| Screen Recording | Showing your windows live. The equalizer also uses it to hear browser sound. |
-| Accessibility | Moving browser windows, and passing your clicks and keys to them. |
+| Screen Recording | Showing your windows, taking screenshots and recordings of them, and hearing browser sound for the equalizer |
+| Accessibility | Moving browser windows, and passing your clicks and keys to them |
 
-No telemetry. Chukki has no account, collects no data, and never sends anything about you or your windows.
+There is no account and no telemetry. Once a day Chukki asks GitHub whether there is a newer release. That check and the update itself are the only things it uses the network for, and you can turn the check off in Settings > General.
 
-## Updates
-
-Once a day Chukki asks GitHub whether there is a newer release. That is its only network request, and you can turn it off in Settings > General. When there is one, click Update: Chukki closes, updates and opens again in about 20 seconds.
-
-You don't repeat the security steps. macOS keeps the two permissions, because every release is signed with the same certificate, and Chukki won't install a download that isn't.
+When there is a new release, click Update. Chukki closes, updates and opens again in about 20 seconds, and macOS keeps the two permissions.
 
 ## Using it
 
-Put four fingers on the trackpad and tap: the window under the pointer fills the view. Tap again to see them all. Pinch to zoom, scroll to pan, and click a window to work in it.
+Put four fingers on the trackpad and tap. The window under the pointer fills the view. Tap again to see them all. Pinch to zoom, scroll to pan, and click a window to work in it.
 
-![Reading a Wikipedia page inside a window on the canvas](assets/screenshots/window.png)
+![A Wikipedia page open in a window on the canvas](assets/screenshots/window.webp)
 
-The other keys worth learning first:
+These keys are worth learning first:
 
 | Keys | What they do |
 | --- | --- |
 | <kbd>Option</kbd> <kbd>Tab</kbd> | Show all windows, or go into the one under the pointer |
-| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>K</kbd> | Search windows and tabs (`All`, `Windows`, or `Tabs`) |
-| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>J</kbd> | Open Scenes to save and restore canvas snapshots |
-| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>D</kbd> | Make a split of two windows and open it, or go out of it |
-| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>X</kbd> | Swap the sides of a split |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>K</kbd> | Open the Command Bar |
 | <kbd>Control</kbd> <kbd>Option</kbd> <kbd>1</kbd> to <kbd>9</kbd> | Jump to a window |
-| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>G</kbd> | Arrange everything in a grid |
-| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>L</kbd> | Lock pan, zoom, or arrange independently |
-| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>Z</kbd> | Zen Mode: fold the toolbar, map and playing bar into one pill |
-| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>H</kbd> | Hide a window's contents behind frosted glass, and show them again |
-| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>Return</kbd> | Focus: one window, edge to edge |
-| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>/</kbd> | Show [every shortcut](assets/screenshots/shortcuts.png) |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>R</kbd> | Arrange your windows to fill the screen |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>D</kbd> | Put two windows side by side, or go back |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>Return</kbd> | Focus on one window, edge to edge |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>H</kbd> | Hide a window's contents, and show them again |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>Shift</kbd> <kbd>4</kbd> | Take a screenshot of a window |
+| <kbd>Control</kbd> <kbd>Option</kbd> <kbd>/</kbd> | Show [every shortcut](assets/screenshots/shortcuts.webp) |
 
-Hold one window over another and three choices show on it: Stack, Split and Swap. Stack piles them up, Split keeps the two side by side, and Swap trades their places and sizes. Open a stack and it lays its windows out for you.
+Help > Interactive Tour takes you through the rest.
 
-![A window held over another, with the choices Stack, Split and Swap on it](assets/screenshots/drop.png)
+### Keep windows together
 
-![An open stack with three windows](assets/screenshots/stack.png)
+Hold one window over another and three choices come up. Stack piles them up, Split keeps the two side by side, and Swap trades their places.
 
-## Built for deep work
+![A window held over another, with the choices Stack, Split and Swap](assets/screenshots/drop.webp)
 
-- **Zen Mode (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>Z</kbd>):** folds the toolbar, map, and playing bar into one quiet capsule. Click it to bring everything back.
-- **Always-Live windows:** pin up to `liveWindows - 1` windows from the title bar so a video or dashboard never pauses when you work elsewhere.
-- **Hide Contents (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>H</kbd>, or the eye on a window's title):** frosted glass over one window, for a shared screen or a call. Its title is hidden too, no click or key gets in, and it stays hidden after a restart.
-- **Split lock controls (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>L</kbd>):** lock pan, zoom, and arrange independently. Lock the canvas at your preferred scale and still use a four-finger tap to jump into any window.
-- **Zero-flicker Focus Mode:** transitions directly between mobile/tablet and desktop sizes without flashing the wrong layout. The Command Pill defaults to top-center (or Left in `Settings > Canvas > Toolbar position`), the Focus Bar reveals along the top edge after `0.20 s`, and the bottom edge stays open for the macOS Dock.
+A split stays together on the canvas and opens on the whole screen. Drag the line between the two to resize them. The two sides can scroll together, and Wipe Compare lays one over the other so you can spot what differs.
 
-![Six windows on the canvas, one of them hidden behind frosted glass](assets/screenshots/hide.png)
+![A Chrome window and a Safari window side by side](assets/screenshots/split.webp)
 
-![Zen Mode folding the chrome away over six live windows from five browsers](assets/screenshots/zen.png)
+For a bigger group, select the windows and put a zone around them, with a name and a colour. You can drag or hide the whole zone at once, or have it hide itself while a browser window is in a call or recording.
 
-![The canvas with the centered toolbar and a docked stack of three windows](assets/screenshots/controls.png)
+Scenes (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>J</kbd>) save a layout and bring it back, even after a restart. You can also park a workspace: Chukki saves the page you have open in each window, closes the windows, and opens those pages again when you wake it. Other tabs in them do not come back, and private or hidden windows are left alone.
 
-## Workspaces, tabs, and splits
+### Find things
 
-- **Tab-scoped switcher (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>K</kbd>):** filter between `All`, `Windows`, and `Tabs` (`Tab` cycles, `⌘1`–`⌘3` jump) with distinct rows and lazy Accessibility tab indexing so you jump straight into the exact tab.
-- **Scenes (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>J</kbd>):** save and restore named layouts, stacks, colours, and Always-Live pins in `scenes.json`. Reboot-resilient fingerprint matching survives `CGWindowID` resets across browser restarts, with inline Save/Update/Delete and Undo.
-- **Split (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>D</kbd>, swap <kbd>Control</kbd> <kbd>Option</kbd> <kbd>X</kbd>):** hold a window over another and pick Split. The two stay together on the canvas and open side by side on the whole screen, with a seam that snaps between `50/50`, `65/35` and `35/65`. An eye at each end of the bar on the seam hides the window on that side. Separate takes them apart. It needs two Live Windows.
-- **Smart rules & domain auto-stacking:** opt-in `Settings > Canvas` toggles (`autoStackMedia`, `autoStackDomain`, `autoColorProfile`, all off by default), custom rules in `rules.json`, and `Arrange > Apply Smart Rules`.
-- **Per-browser selector:** `Settings > Canvas > Installed browsers` lets you toggle each installed browser (Google Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia) individually with live running indicators and an active count pill, while rescuing any hidden-display windows if a browser is turned off.
-- **Multi-browser `+` launcher:** click `+` to open a floating glass launcher with a browser strip and running indicators, per-browser profiles (with quiet one-click Private pills on multi-profile browsers and explicit Normal/Private rows otherwise), a Web Apps grid, and live search across browsers, profiles, private modes, and apps (`←`/`→` switches browsers, `⌘1`–`⌘7` jump, `⌥↵` opens in Private).
-- **Opt-in local extension bridge:** off by default (`extensionBridge`). Connects to the bundled MV3 companion ([extension/README.md](extension/README.md)) over an owner-only POSIX Unix socket (`0600`, zero network exposure).
+The Command Bar searches your windows and Chukki's own commands. Type `>` to see only the commands. Pick Tabs to search every open tab. Paste an address to open it, or press <kbd>Option</kbd> <kbd>Return</kbd> to open it in a split.
 
-![The + launcher with Chrome, Safari, Safari Technology Preview, Firefox, Brave, Edge and Dia, over windows from several browsers](assets/screenshots/launcher.png)
+![The Command Bar with the windows and tabs that match](assets/screenshots/command.webp)
 
-![Tab-scoped Spotlight switcher searching both windows and individual tabs](assets/screenshots/switcher-tabs.png)
+Click `+` for a new window in any browser or profile, private or not. If you copied a few links, press <kbd>Command</kbd> <kbd>V</kbd> on the empty canvas to open them all.
 
-![Scenes modal with saved workspace snapshots and procedural mini-maps](assets/screenshots/scenes.png)
+![The launcher with Chrome, Safari, Safari Technology Preview, Firefox, Brave, Edge and Dia](assets/screenshots/launcher.webp)
 
-![A split with a Chrome window and a Safari window side by side](assets/screenshots/split-focus.png)
+### Get things out of a page
 
-Some other things it does:
+Chukki can take a screenshot of one window, or record it as a video. Menus and tooltips that are open stay in the picture. <kbd>Control</kbd> <kbd>Option</kbd> <kbd>Shift</kbd> <kbd>O</kbd> copies the text it can read in a window, including text in images.
 
-- Arranges windows by grid, browser profile, last use, or around the one you are in.
-- Detects playing audio per process over CoreAudio, pulls crisp Retina covers, and drives playback across Chrome, Safari, Firefox, Brave, Edge, Dia, Music, and Spotify without stealing scroll focus on track changes, plus an equalizer in [eight looks](assets/screenshots/equalizer.png).
-- Keeps a playing video in the corner when you move away from it.
-- Moves a window out to your desktop, and back in: click its mark on the canvas, right-click Chukki in the Dock, or press <kbd>Control</kbd> <kbd>Option</kbd> <kbd>B</kbd> in the window. Shows a one-click Rescue toast when protected video goes black, with an opt-in auto-rescue setting in `Settings > Canvas`.
-- Records what was slow when you turn on Debug Mode in `Settings > General`. The files stay on your Mac.
-- Defaults haptic feedback to Snaps only, adds short acoustic cues timed to your actions, and includes a 5-chapter interactive tour (`Help > Interactive Tour…`).
-- Comes with 17 worlds to put behind your windows, one of them your own Mac desktop picture, and takes up to 50 images of your own. Pictures can be sharp, clear glass or frosted glass, as strong as you like, and with your own desktop the glass is see-through.
-- Takes its hidden display away while you close the lid, on MacBooks with a lid angle sensor, and has it back about 3 seconds after you open it.
+![The card that comes up after a screenshot, with the picture and what you can do with it](assets/screenshots/capture.webp)
+
+To send a page to someone, or to an AI chat in another window, hold <kbd>Option</kbd> and drag its title onto that window. Chukki pastes the link there.
+
+You can also pin a cutout, a small card that shows one part of a page while you work elsewhere. Or ask Chukki to watch a page and tell you when it changes. Both follow the window, so pin that window as Always Live to have them up to date.
+
+![Six windows on the canvas, and a cutout of the jellyfish page in the corner](assets/screenshots/cutout.webp)
+
+### Calls and quiet time
+
+Hide a window and it turns to frosted glass. Its title goes too, no click or key gets in, and it stays hidden after a restart.
+
+![Six windows, one of them hidden behind frosted glass](assets/screenshots/hide.webp)
+
+Zen Mode (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>Z</kbd>) folds the toolbar, map and playing bar into one small pill.
+
+### Music and video
+
+The playing bar controls whatever is playing in your browsers, Music or Spotify. It has an equalizer with [eight looks](assets/screenshots/equalizer.webp), which is off until you turn it on. When you move away from a playing video, it carries on in the corner.
+
+### Other apps
+
+Chukki is made for browsers, but you can let other apps onto the canvas too, such as Slack, Figma, VS Code or your terminal. Pick them in Settings > General > Canvas Apps. All of them are off at first.
+
+Any window can go out to your desktop and come back. Press <kbd>Control</kbd> <kbd>Option</kbd> <kbd>B</kbd> in it to bring it back.
+
+### Looks
+
+There are 13 backgrounds, one of them your own desktop picture, and you can add up to 50 images. Pictures can be sharp, clear glass or frosted glass.
 
 <p align="center">
-  <img src="assets/screenshots/themes.png" width="560" alt="The world picker in Settings, showing all 17 worlds and a place to add your own images">
+  <img src="assets/screenshots/themes.webp" width="560" alt="The background picker in Settings, with 13 backgrounds and a place to add your own images">
 </p>
+
+### Smaller things
+
+- <kbd>Control</kbd> <kbd>Option</kbd> <kbd>Shift</kbd> <kbd>D</kbd> puts a window next to the one you used before it.
+- Hold <kbd>Option</kbd> over a window to peek at it without going in.
+- The Tab Drawer lists the tabs of one window. You can open one from there, or close the duplicates.
+- Filter Lenses (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>\</kbd>) dim everything but one browser, one profile or your private windows.
+- Switch Browser opens the same page in another browser, in the same place.
+- Always Live keeps a video or a dashboard running while you work somewhere else.
+- Window Size shows a page as it looks on a phone, a tablet or a laptop.
+- Smart Rules can stack windows by site for you. They are off until you turn them on.
+- Lock Layout (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>L</kbd>) stops you from moving things by accident, and <kbd>Command</kbd> <kbd>Z</kbd> takes back what you did move.
+- Chukki asks before it closes a window with more than one tab.
+- The canvas and its menus work with a mouse, the keyboard and VoiceOver.
 
 ## How it works
 
-1. Chukki creates a display that you can't see, and moves your browser windows onto it. Each browser thinks they are on a normal screen, so it keeps drawing them.
+1. Chukki creates a display that you can't see, and moves your browser windows onto it. Each browser thinks it is on a normal screen, so it keeps drawing.
 2. macOS's ScreenCaptureKit sends a live picture of each window, and the canvas shows those pictures as tiles.
-3. When you go into a tile, your pointer moves to the same spot in the real window. Hover, clicks, scrolling and typing are then handled by the browser itself.
+3. When you go into a tile, your pointer moves to the same spot in the real window. The browser itself handles hover, clicks, scrolling and typing.
 4. When you quit, the windows go back to where they were.
 
-All 7 supported browsers (Chrome, Safari, Safari Technology Preview, Firefox, Brave, Microsoft Edge, and Dia) are enabled by default. You can turn individual browsers off in Settings. By default there is no extension and no change to your browsers, and Chukki never reads their files. An optional local-only native messaging bridge ([extension/README.md](extension/README.md)) uses an owner-only Unix socket (`0600`) when turned on in Settings. The hidden display uses a private macOS interface (`CGVirtualDisplay`), because there is no public one. [How it works](docs/how-it-works.md) has the details.
+Chukki doesn't change your browsers or read their files. The hidden display uses a private macOS interface (`CGVirtualDisplay`), because there is no public one.
+
+There is an [optional Chrome extension](extension/README.md) that tells Chukki which tabs are open. It talks to the app on your Mac and nowhere else, and it is off by default.
+
+[How it works](docs/how-it-works.md) has the details.
 
 ## Performance
 
@@ -144,22 +166,24 @@ Measured on one Apple silicon MacBook with a 120 Hz display. Expect other number
 | What | Measured |
 | --- | --- |
 | From launch until the hidden display is ready | about 5 seconds |
+| A video going full screen | about 0.4 seconds to a live picture |
 | Quit | off your screen in under a second, then about 6 seconds in the background |
-| First full-screen video | about 3 seconds to open |
 
-Your live windows share one hidden display, which keeps swipes between desktops smooth. That display costs memory. It belongs to macOS's WindowServer process, so you won't see it next to Chukki in Activity Monitor. In Settings > Canvas you can choose how many windows stay live. The others get a new picture every 15 to 60 seconds.
+The hidden display costs memory. It belongs to macOS's WindowServer process, so you won't see it next to Chukki in Activity Monitor. In Settings > Canvas you can choose whether 1, 2 or 4 windows stay live. The others get a new picture every 15 to 60 seconds.
+
+At 20% battery or in Low Power Mode, Chukki slows down the windows you aren't using.
+
+If something feels slow, turn on Debug Mode in Settings > General. It records late frames and what your Mac was doing at the time. The files stay on your Mac.
 
 ## Limitations
 
-- Hardware-protected video (FairPlay and Widevine, such as Netflix) can render black on the hidden display. Chukki shows a one-click Rescue toast to move the window out to your main screen, or you can enable auto-rescue in Settings > Canvas.
-- macOS 15.4 and later restrict the system `NowPlaying` list to other apps, so Chukki uses CoreAudio per-process detection and Accessibility media controls instead.
-- Safari locked Private Browsing shows the macOS Touch ID or password unlock sheet. Chukki steps back for the unlock prompt and returns to the window once unlocked.
-- Dia leaves "Incognito" out of its window title. Chukki detects Dia Private windows opened from its launcher as well as pre-existing Private windows using Accessibility markers.
-- Tab indexing works across Chromium, WebKit, and Gecko browsers, though deep Accessibility tab trees still vary by browser version.
-- Stage Manager is turned off while Chukki runs and restored when you quit.
-- Intel Macs get a build, but nobody has tested it on one.
-- While a video plays in full screen, the other windows on the canvas pause.
-- After you quit, Chukki takes about 6 seconds in the background to remove its hidden display. Let it finish rather than force quitting, because macOS can end your session when a display vanishes in the middle of another change.
+- Protected video, such as Netflix, can be black on the canvas. Chukki offers to move that window out to your desktop.
+- While a video plays in full screen, the other windows pause.
+- Locked Private Browsing in Safari asks for Touch ID or your password. Chukki steps back for that and returns when you are done.
+- How well tab search works depends on the browser and its version.
+- Stage Manager is off while Chukki runs, and comes back when you quit.
+- There is a build for Intel Macs, but nobody has tested it on one.
+- After you quit, let Chukki finish in the background and don't force quit it. macOS can end your session when a display vanishes in the middle of another change.
 
 ## Build it yourself
 
@@ -174,14 +198,10 @@ open Chukki.app
 
 [CONTRIBUTING.md](CONTRIBUTING.md) covers how to make a change, and [docs/development.md](docs/development.md) has the test commands.
 
-## Why Chukki?
+## The name
 
-Chukki means dot in Kannada and Telugu. The name follows the core gesture:
-
-- **Four-finger tap:** how you zoom into a window and back out.
-- **The icon:** four dots, one for each fingertip.
-- **The name:** the dot is in both the icon and the name: short, easy to say, and distinct.
+Chukki means dot in Kannada and Telugu. The icon has four of them, one for each fingertip of the tap that takes you into a window.
 
 ## License
 
-[MIT](LICENSE). Chukki is not affiliated with Google, Apple, Mozilla, Brave, Microsoft, or The Browser Company.
+[MIT](LICENSE). Chukki is not affiliated with Google, Apple, Mozilla, Brave, Microsoft or The Browser Company.

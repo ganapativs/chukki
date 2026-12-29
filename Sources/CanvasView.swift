@@ -349,7 +349,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // lidPage, lidFront: as it fell, a page was in full screen, the canvas was in front; tucked: the browsers it hides;
     // picturesKept: the tiles hold their pictures for it, not for a page's full screen; lidRests: shut, and you work on
     // another screen (lidRest); lidStaySaid: when the log last said that the display stays
-    var lidWatch: LidWatch?, lidWatchStarting = false, lidAway = false, fellAt = -99.0, lidPage = false,
+    var lidWatch: LidWatch?, lidWatchStarting = false, lidWatchReady = false, pendingMakeStageRetry: Bool? = nil,
+        lidAway = false, fellAt = -99.0, lidPage = false,
         lidFront = false, picturesKept = false,
         tuckedOnce = false, untuckGen = 0, lidRests = false, lidStaySaid = -99.0,
         tucked: Set<pid_t> = [],
@@ -1448,11 +1449,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                         }
                     }
                     s.playBar?.hear()
-                    if s.window?.isOnActiveSpace == true, s.hold == .free, s.modal == nil, s.fly == nil,
-                        let t = s.full.flatMap({ s.tiles[$0.id] }) ?? s.centred,
-                        s.tiles[t.id] === t, t.staged, t.paused == nil, s.focus === t
-                    {
-                        s.hold = .away(t, nil)
+                    if s.window?.isOnActiveSpace == true {
+                        s.restoreFocusAnchorIfNeeded(reactivate: false)
                     }
                 }
                 self?.resumeTile()  // back on the canvas's Space: the window you were taken out of
@@ -1910,6 +1908,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     }
                     if d == 0.0 { self.refresh() }
                     self.ensureStagePlaces()
+                    if d == 0.0 { self.restoreFocusAnchorIfNeeded(reactivate: false) }
                     // Skip redundant restreaming when `restreamStage` already refreshed streams moments ago.
                     if CACurrentMediaTime() - self.lastRestreamStageAt < 1.5 {
                         self.updateLOD(force: true)

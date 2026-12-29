@@ -1,5 +1,5 @@
 name: Retry
-# GitHub has few machines with Xcode 27. A job that gets none in 15 minutes is cancelled, and its run fails without one test. This asks again, up to 5 times for each job, so that a long wait for the tests leaves the release its own. A test that fails is not tried again.
+# GitHub has few machines with Xcode 27. A job that gets none in 15 minutes is cancelled, and its run fails without one test. This asks again, up to 20 times for each job, which is about 5 hours, so that a long wait for the tests leaves the release its own. A test that fails is not tried again.
 on:
   workflow_run:
     workflows: [CI, Release]
@@ -28,5 +28,5 @@ jobs:
             | "\($job.id) \(map(select(.name == $job.name)) | length)"')
           if [ -z "$waits" ]; then echo "every job had a machine"; exit 0; fi
           read -r job tries <<< "$waits"
-          if [ "$tries" -gt 5 ]; then echo "no machine in 6 tries"; exit 0; fi
+          if [ "$tries" -gt 20 ]; then echo "no machine in 21 tries"; exit 0; fi
           gh api -X POST "repos/$GITHUB_REPOSITORY/actions/jobs/$job/rerun"

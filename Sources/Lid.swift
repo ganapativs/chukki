@@ -205,7 +205,7 @@ extension CanvasView {
         let ts = Array(tiles.values) + (pip.map { [$0] } ?? [])
         if !Tile.quitting {
             stopWindowRecording()
-            leaveTile()
+            leaveTile(why: "no stage", yours: true)
             leavePip()
             // Tear down triple-buffered Metal drawables immediately before sleep while copying the newest frame
             // onto `t.layer.contents` so an aborted partial lid close also recovers seamlessly without flicker.
@@ -414,6 +414,7 @@ extension CanvasView {
         picturesKept = false
         // Release any lingering hold on staged/non-full-screen tiles so nothing stays frozen after lid-open timeout.
         for t in tiles.values where t.staged && page?.id != t.id { t.hold(0) }
+        restoreFocusAnchorIfNeeded(reactivate: false)
         guard !tucked.isEmpty else { return }
         let pids = tucked
         tucked = []
@@ -426,6 +427,7 @@ extension CanvasView {
                 let t = self.focus
             else { return }
             self.focusOn(t)
+            self.restoreFocusAnchorIfNeeded(reactivate: false)
         }
     }
     /// No stream starts while the Mac sleeps, nor for a hidden display that goes.

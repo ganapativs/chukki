@@ -348,25 +348,36 @@ extension CanvasView {
 
     // MARK: the stage
 
+    /// True only after the lid-angle sensor check has finished (`lidWatchReady`), `lidAway` is false, and either
+    /// the Mac has no lid sensor (`angle == nil`) or the lid stands open (`>= 50` degrees).
+    static func lidAngleSafeForStage(lidWatchReady: Bool, angle: Int?, lidAway: Bool = false) -> Bool {
+        lidWatchReady && !lidAway && (angle == nil || angle! >= 50)
+    }
+
     /// Opens the MacBook lid-angle HID sensor off the main thread so launch never stalls on synchronous IOKit IPC.
     func startLidWatchAsync() {
-        guard lidWatch == nil, !lidWatchStarting,
-            ProcessInfo.processInfo.environment["STACK_OUT"] == nil,
-            !CommandLine.arguments.contains("--selfcheck")
-        else { return }
+        guard lidWatch == nil, !lidWatchReady, !lidWatchStarting else { return }
+        if ProcessInfo.processInfo.environment["STACK_OUT"] != nil || CommandLine.arguments.contains("--selfcheck") {
+            lidWatchReady = true
+            return
+        }
         lidWatchStarting = true
-        DispatchQueue.global(qos: .utility).async { [weak self] in
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let watcher = LidWatch { [weak self] angle, at in
                 self?.lidFalls(seen: angle, at: at)
             }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.lidWatchStarting = false
+                self.lidWatchReady = true
                 guard !Tile.quitting, self.lidWatch == nil else { return }
                 self.lidWatch = watcher
                 log("lid: \(watcher == nil ? "no angle sensor in this Mac" : "watching its angle")")
                 self.watchLid()
-                if let angle = watcher?.angle, angle < 50, !self.stages.isEmpty {
+                if let pendingRetry = self.pendingMakeStageRetry {
+                    self.pendingMakeStageRetry = nil
+                    self.makeStage(retry: pendingRetry)
+                } else if let angle = watcher?.angle, angle < 50, !self.stages.isEmpty {
                     self.lidFalls(seen: angle, at: CACurrentMediaTime())
                 }
             }
@@ -388,6 +399,12 @@ extension CanvasView {
         // the window server hung (Lid.swift). The screen that comes back as the lid opens makes it (screenChanged).
         guard !lidClosed() else { return log("stage: none behind a shut lid") }
         startLidWatchAsync()
+        // Wait for the initial lid-angle read on windowed launches before creating a hidden display so a tilted
+        // or closing lid never gets a virtual display created underneath it.
+        if !lidWatchReady {
+            pendingMakeStageRetry = (pendingMakeStageRetry ?? false) || retry
+            return log("stage: waiting for lid angle sensor before creating hidden display")
+        }
         // The lid is on its way up or down: shut a moment later, this display would be behind it. lidBack makes it
         // once the lid stands open.
         if let angle = lidWatch?.angle, angle < 50 {
@@ -421,8 +438,8 @@ extension CanvasView {
                     // another display can have come or gone meanwhile
                     DisplayGate.whenQuiet {
                         // not behind a shut lid (makeStage); a screen that comes back makes it (screenChanged)
-                        guard let self, self.stages.isEmpty, !Tile.quitting, !self.systemAsleep,
-                            !self.sessionInactive, !lidClosed()
+                        guard let self, self.stages.isEmpty, self.dying.isEmpty, !Tile.quitting, !self.systemAsleep,
+                            !self.sessionInactive, !self.lidAway, !lidClosed()
                         else { return }
                         self.makeStage(retry: true)
                     }
@@ -670,14 +687,17 @@ extension CanvasView {
             return
         }
         let now = CACurrentMediaTime()
-        if lidClosed()
+        if lidClosed() || lidAway
+            || !Self.lidAngleSafeForStage(
+                lidWatchReady: lidWatchReady, angle: lidWatch?.angle, lidAway: lidAway)
             || Self.shouldDeferSetLive(
                 outOfSight: outOfSight, stageNarrow: stageNarrow, systemAsleep: systemAsleep,
                 sessionInactive: sessionInactive, screenLocked: isLockedOrSaver || screenLocked(),
                 sinceSpaceChange: now - Tile.lastSpaceChangeAt, sinceFingers: now - fingersAt)
         {
             return later(
-                systemAsleep || sessionInactive || lidClosed() || isLockedOrSaver || screenLocked() ? 5 : 0.6)
+                systemAsleep || sessionInactive || lidClosed() || lidAway || isLockedOrSaver || screenLocked()
+                    ? 5 : 0.6)
         }
         // you often go back into a video's full screen: a minute with none
         let rest = 60 - (now - pageOutAt)
@@ -763,10 +783,11 @@ extension CanvasView {
     static func mayNarrowStage(
         displayQuiet: Bool, outsEmpty: Bool, dyingEmpty: Bool, systemAsleep: Bool, sessionInactive: Bool,
         outOfSight: Bool, lidClosed: Bool, screenLocked: Bool, hasRealDisplay: Bool,
-        sinceSpaceChange: Double, sinceFingers: Double
+        sinceSpaceChange: Double, sinceFingers: Double, lidAway: Bool = false, lidAngleSafe: Bool = true
     ) -> Bool {
         displayQuiet && outsEmpty && dyingEmpty && !systemAsleep && !sessionInactive && !outOfSight
-            && !lidClosed && !screenLocked && hasRealDisplay && sinceSpaceChange >= 0.5 && sinceFingers >= 1.5
+            && !lidClosed && !lidAway && lidAngleSafe && !screenLocked && hasRealDisplay
+            && sinceSpaceChange >= 0.5 && sinceFingers >= 1.5
     }
 
     /// A page's full screen takes the shape of its display, and the one the windows share is 3 to 1 or wider. So it
@@ -795,7 +816,11 @@ extension CanvasView {
                             sessionInactive: self.sessionInactive, outOfSight: self.outOfSight,
                             lidClosed: lidClosed(), screenLocked: self.isLockedOrSaver || screenLocked(),
                             hasRealDisplay: hasRealDisplay(not: self.hiddenIDs),
-                            sinceSpaceChange: now - Tile.lastSpaceChangeAt, sinceFingers: now - fingersAt),
+                            sinceSpaceChange: now - Tile.lastSpaceChangeAt, sinceFingers: now - fingersAt,
+                            lidAway: self.lidAway,
+                            lidAngleSafe: Self.lidAngleSafeForStage(
+                                lidWatchReady: self.lidWatchReady, angle: self.lidWatch?.angle,
+                                lidAway: self.lidAway)),
                         let d = self.stages.first, d.displayID != CGMainDisplayID(),
                         let b = self.stageBounds.each.first
                     else { return again() }
@@ -1130,7 +1155,8 @@ extension CanvasView {
             lidClosed: lidClosed(), hasReal: hasRealDisplay(not: hiddenIDs),
             sinceWake: CACurrentMediaTime() - wokeAt)
         let allowed =
-            hardwareAllowed && !systemAsleep && !sessionInactive && !screenLocked()
+            hardwareAllowed && !systemAsleep && !sessionInactive && !screenLocked() && !lidAway
+            && Self.lidAngleSafeForStage(lidWatchReady: lidWatchReady, angle: lidWatch?.angle, lidAway: lidAway)
             && CACurrentMediaTime() - Tile.lastSpaceChangeAt >= 0.5
         if !hardwareAllowed {
             DisplayGate.markChanged()
@@ -1589,8 +1615,10 @@ extension CanvasView {
         Self.lastAXSizeLock.lock()
         Self.lastAXSize.removeValue(forKey: t.id)
         Self.lastAXSizeLock.unlock()
+        let wasStaged = t.staged
         t.staged = true
         untuckWhenPlaced()  // Lid.swift
+        if !wasStaged, focus === t { restoreFocusAnchorIfNeeded(reactivate: false) }
         goInNow(t)
         consumePendingStageHandoff(for: t)
         newShape(t)

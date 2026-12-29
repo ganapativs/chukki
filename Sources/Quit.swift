@@ -397,10 +397,12 @@ extension CanvasView {
                 self.windClock = nil
                 return over()
             }
-            if lidClosed() || self.systemAsleep || screenLocked() {
+            if lidClosed() || self.systemAsleep || screenLocked() || self.lidAway
+                || (self.lidWatch.map { $0.angle < 50 } ?? false)
+            {
                 DisplayGate.markChanged()
                 return
-            }  // none ends behind a closed lid, sleep, or lock screen (dropStage)
+            }  // none ends behind a closed or closing lid, sleep, or lock screen (dropStage)
             guard DisplayGate.isQuiet(), CACurrentMediaTime() - Tile.lastSpaceChangeAt >= 0.5 else {
                 return
             }
