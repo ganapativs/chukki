@@ -202,6 +202,11 @@ open Chukki.app
 
 Chukki means dot in Kannada and Telugu. The icon has four of them, one for each fingertip of the tap that takes you into a window.
 
+## Further reading
+
+- [Introducing Chukki: live browser windows on one infinite canvas](https://meetguns.com/blog/chukki-browser-windows-on-an-infinite-canvas): why it exists and how the hidden display works.
+- [Chukki, from browser canvas to Mac workdesk](https://meetguns.com/blog/chukki-from-browser-canvas-to-mac-workdesk): how it grew a Command Bar, capture, Vision OCR, cutouts and opt-in apps.
+
 ## License
 
 [MIT](LICENSE). Chukki is not affiliated with Google, Apple, Mozilla, Brave, Microsoft or The Browser Company.
