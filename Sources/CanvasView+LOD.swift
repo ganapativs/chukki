@@ -120,6 +120,17 @@ extension CanvasView {
         return min(maxHz, 60)
     }
 
+    /// Caps non-inside focused tiles on battery (30 fps in Overview, 60 fps while away) while leaving plugged-in
+    /// and recording tiles uncapped.
+    static func batteryPassiveFocusFPS(
+        maxHz: Int, rateForZoom: Int, isAway: Bool, onBattery: Bool, isRecording: Bool
+    ) -> Int {
+        if onBattery, !isRecording {
+            return min(maxHz, rateForZoom, isAway ? 60 : 30)
+        }
+        return min(maxHz, rateForZoom)
+    }
+
     func effectiveOnBattery() -> Bool {
         #if HOOKS
             if let override = testOnBatteryOverride { return override }
@@ -673,7 +684,9 @@ extension CanvasView {
                         t.batteryReadingCapped = false
                     }
                 } else {
-                    best.fps = min(maxHz, LOD.rate(zoom: effZoom))
+                    best.fps = Self.batteryPassiveFocusFPS(
+                        maxHz: maxHz, rateForZoom: LOD.rate(zoom: effZoom), isAway: away === t,
+                        onBattery: unplugged, isRecording: t.isRecording)
                     t.batteryReadingCapped = false
                 }
             } else {
@@ -712,9 +725,12 @@ extension CanvasView {
             if tiles.count <= 8, part > 0 {
                 best.res = max(best.res, 0.5)
             }
+            let batteryPeripheral =
+                inside != nil && unplugged && t !== focus && t !== inside && !inSplit(t) && !isMini
+                && !isPinnedLive(t) && t.media == .quiet && !t.isRecording
             best.res = Self.resWithHysteresis(
                 bestRes: best.res, currentRes: t.lod.res, bestFps: best.fps, part: part,
-                underPressure: underPressure, saver: saver)
+                underPressure: underPressure, saver: saver || batteryPeripheral)
             // Keep native 1.0x pixels in Overview for static focus tiles (0 MP/s) and active/large focus tiles,
             // while small animating overview focus tiles drop to crispRes (0.5x at 0.32x = 2.5x screen pixels).
             // Require 3 quiet report ticks before re-promoting an animating tile that lowered to < 1.0x so 7-8 fps
@@ -733,6 +749,7 @@ extension CanvasView {
                 keepFocusRes
                 || (!underPressure && t.id == fullBefore && (effZoom >= 0.60 || overviewStill))
             if keepFullRes, part > 0 { best.res = 1.0 }
+            if batteryPeripheral { best.res = min(best.res, 0.5) }
             best.res = SystemPressure.shedRes(
                 best.res, focused: keepFocusRes, hovered: protectFromShed, underPressure: underPressure)
             // In edge-to-edge Focus Mode or PageFull (not split), suspend streams on completely hidden background
