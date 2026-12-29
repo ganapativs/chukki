@@ -480,7 +480,7 @@ private var otherMissed: [CGWindowID: (at: Double, n: Int)] = [:]
 private var otherFailed: Set<CGWindowID> = []
 // Cooldown for floating PiP windows that failed 3 full 5,000-try scans, keyed by last seen bounds so unmoved ghost
 // PiPs skip repeat storms across Space switches while moved or resized PiPs retry immediately.
-private var pipBackoff: [CGWindowID: (bounds: CGRect, until: Double)] = [:]
+private var pipBackoff: [CGWindowID: (bounds: CGRect, until: Double, checkedAt: Double)] = [:]
 private var otherLastWant: Set<CGWindowID> = []
 private var otherScanning = false
 private let otherLock = NSLock()
@@ -548,26 +548,37 @@ func otherDesktopWindowsAsync(
         otherLock.unlock()
         return snapshot
     }
-    let backedOff = due.compactMap { id in pipBackoff[id].map { (id: id, bounds: $0.bounds, until: $0.until) } }
+    let backedOff = due.compactMap { id in
+        pipBackoff[id].map { (id: id, bounds: $0.bounds, until: $0.until, checkedAt: $0.checkedAt) }
+    }
     if !backedOff.isEmpty {
-        // Hold the scan gate across WindowServer IPC so steady polls stay lock-free and never run duplicate checks.
-        otherScanning = true
-        otherLock.unlock()
+        let toCheck = backedOff.filter { now >= $0.until || now - $0.checkedAt > 10 }
+        let freshSkipped = Set(backedOff.filter { now < $0.until && now - $0.checkedAt <= 10 }.map(\.id))
         var dropped: [CGWindowID] = []
-        var skipped: Set<CGWindowID> = []
-        for c in backedOff {
-            let liveBounds = now < c.until ? liveFrame(c.id) : nil
-            if shouldSkipBackedOffPip(now: now, until: c.until, oldBounds: c.bounds, liveBounds: liveBounds) {
-                skipped.insert(c.id)
-            } else {
-                dropped.append(c.id)
+        var skipped = freshSkipped
+        if !toCheck.isEmpty {
+            // Hold the scan gate across WindowServer IPC so steady polls stay lock-free and never run duplicate checks.
+            otherScanning = true
+            otherLock.unlock()
+            for c in toCheck {
+                let liveBounds = now < c.until ? liveFrame(c.id) : nil
+                if shouldSkipBackedOffPip(now: now, until: c.until, oldBounds: c.bounds, liveBounds: liveBounds) {
+                    skipped.insert(c.id)
+                } else {
+                    dropped.append(c.id)
+                }
+            }
+            otherLock.lock()
+            for id in dropped { pipBackoff[id] = nil }
+            for id in skipped where !freshSkipped.contains(id) {
+                if var entry = pipBackoff[id] {
+                    entry.checkedAt = now
+                    pipBackoff[id] = entry
+                }
             }
         }
-        otherLock.lock()
-        for id in dropped { pipBackoff[id] = nil }
         due.subtract(skipped)
         if due.isEmpty {
-            otherScanAt = now
             otherScanning = false
             otherLock.unlock()
             return snapshot
@@ -649,7 +660,7 @@ func otherDesktopWindowsAsync(
                     otherFailed.insert(id)
                 }
                 for (id, bounds) in newPipBackoffs where otherDesktops[id] == nil && (otherMissed[id]?.n ?? 0) >= 3 {
-                    pipBackoff[id] = (bounds, finishedAt + 300)
+                    pipBackoff[id] = (bounds, finishedAt + 300, finishedAt)
                 }
                 otherLock.unlock()
             }
@@ -685,7 +696,7 @@ func clearOtherDesktopFailures() {
     }
     func testSeedPipBackoff(_ id: CGWindowID, bounds: CGRect, until: Double) {
         otherLock.lock()
-        pipBackoff[id] = (bounds, until)
+        pipBackoff[id] = (bounds, until, 0)
         otherLock.unlock()
     }
     func testPipBackoffCount() -> Int {

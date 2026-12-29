@@ -346,11 +346,13 @@ extension CanvasView {
         more || sinceLastPaced < 0.028 || recentInput
     }
     /// Keeps Overview at rest on zero-tick single-hop delivery and keeps static battery reading off the 120 Hz link
-    /// when there is no camera motion, recent input, or frame backlog.
+    /// when there is no camera motion, recent input, frame backlog, active Focus/Split, or live video.
     static func allowPacedLinkWake(
-        inside: Bool, moving: Bool, onBattery: Bool, more: Bool, recentInput: Bool
+        inside: Bool, activeStage: Bool, hasLiveVideo: Bool, moving: Bool, onBattery: Bool, more: Bool,
+        recentInput: Bool
     ) -> Bool {
-        if !inside && !moving { return false }
+        if hasLiveVideo { return true }
+        if !inside && !activeStage && !moving { return false }
         if onBattery && !moving && !recentInput && !more { return false }
         return true
     }
@@ -380,6 +382,7 @@ extension CanvasView {
             } else {
                 // Waking from sleep (for example on a keystroke while the mouse is still): show the newest frame at
                 // once instead of sitting behind an older pre-wake entry.
+                if Tile.paced.values[idx].count > 1 { more = true }
                 Self.onesSwap[id] = Tile.paced.values[idx].removeLast()
                 Self.emptyPacedIDs.append(id)
             }
@@ -420,7 +423,9 @@ extension CanvasView {
             if Self.shouldWakePacedLink(
                 more: more, sinceLastPaced: now - lastPacedWakeAt, recentInput: recentInput),
                 Self.allowPacedLinkWake(
-                    inside: inside != nil, moving: fly != nil || steering != nil || drag != nil,
+                    inside: inside != nil, activeStage: immersed || splitPair != nil,
+                    hasLiveVideo: (focus?.videoAt ?? 0) > 0 && focus?.media == .audio,
+                    moving: fly != nil || steering != nil || drag != nil,
                     onBattery: lastBatteryOn == true, more: more, recentInput: recentInput)
             {
                 wake(force: true)

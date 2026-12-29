@@ -120,13 +120,13 @@ extension CanvasView {
         return min(maxHz, 60)
     }
 
-    /// Caps non-inside focused tiles on battery (30 fps in Overview, 60 fps while away) while leaving plugged-in
-    /// and recording tiles uncapped.
+    /// Caps non-inside focused tiles on battery (30 fps in quiet Overview, 60 fps when away, in Focus/Split, or
+    /// playing live video) while leaving plugged-in and recording tiles uncapped.
     static func batteryPassiveFocusFPS(
-        maxHz: Int, rateForZoom: Int, isAway: Bool, onBattery: Bool, isRecording: Bool
+        maxHz: Int, rateForZoom: Int, activeTier: Bool, onBattery: Bool, isRecording: Bool
     ) -> Int {
         if onBattery, !isRecording {
-            return min(maxHz, rateForZoom, isAway ? 60 : 30)
+            return min(maxHz, rateForZoom, activeTier ? 60 : 30)
         }
         return min(maxHz, rateForZoom)
     }
@@ -684,8 +684,10 @@ extension CanvasView {
                         t.batteryReadingCapped = false
                     }
                 } else {
+                    let hasLiveVideo = t.videoAt > 0 && t.media == .audio
                     best.fps = Self.batteryPassiveFocusFPS(
-                        maxHz: maxHz, rateForZoom: LOD.rate(zoom: effZoom), isAway: away === t,
+                        maxHz: maxHz, rateForZoom: LOD.rate(zoom: effZoom),
+                        activeTier: away === t || fills(t) || inSplit(t) || hasLiveVideo,
                         onBattery: unplugged, isRecording: t.isRecording)
                     t.batteryReadingCapped = false
                 }
@@ -726,11 +728,11 @@ extension CanvasView {
                 best.res = max(best.res, 0.5)
             }
             let batteryPeripheral =
-                inside != nil && unplugged && t !== focus && t !== inside && !inSplit(t) && !isMini
+                part > 0 && inside != nil && unplugged && t !== focus && t !== inside && !inSplit(t) && !isMini
                 && !isPinnedLive(t) && t.media == .quiet && !t.isRecording
             best.res = Self.resWithHysteresis(
                 bestRes: best.res, currentRes: t.lod.res, bestFps: best.fps, part: part,
-                underPressure: underPressure, saver: saver || batteryPeripheral)
+                underPressure: underPressure, saver: saver)
             // Keep native 1.0x pixels in Overview for static focus tiles (0 MP/s) and active/large focus tiles,
             // while small animating overview focus tiles drop to crispRes (0.5x at 0.32x = 2.5x screen pixels).
             // Require 3 quiet report ticks before re-promoting an animating tile that lowered to < 1.0x so 7-8 fps

@@ -216,7 +216,7 @@ func isOpenSavePanelOwner(name: String? = nil, path: String? = nil, bundleID: St
 /// Stamps direct input on initial touch-down or when an active finger moves past trackpad micro-jitter, so a
 /// stationary resting finger does not keep resetting the 2.5 s battery reading dwell.
 func shouldStampDirectInput(touchCount: Int32, prevFingers: Int32, padNeed: Int32, maxDelta: Float) -> Bool {
-    touchCount > 0 && touchCount < padNeed && (prevFingers == 0 || maxDelta > 0.0015)
+    touchCount > 0 && touchCount < padNeed && (touchCount > prevFingers || maxDelta > 0.0015)
 }
 /// The finger rule: 3 or more moving fingers leave the tile (a swipe between desktops); a resting thumb with a
 /// two-finger scroll is 2 moving and stays. Pure, so the self-check and do=fingers test the trackpad thread's rule.
@@ -317,10 +317,7 @@ func watchFingers() {
         let padNeed = swipeFingersForDevice(pad: pad)
         tapLock.lock()
         defer { tapLock.unlock() }
-        if n == 0 {
-            swipeFrom[pad] = nil
-            prevTouchAt.removeAll(keepingCapacity: true)
-        }
+        if n == 0 { swipeFrom[pad] = nil }
         if n > 0 {
             let prevFingers = fingers
             if fingers == 0 {

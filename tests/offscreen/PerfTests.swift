@@ -248,18 +248,18 @@ func renderPerf() {
     // Passive focus battery cap, peripheral resolution cap while inside on battery, stationary-finger touch gate,
     // and paced display link wake policy.
     ok(
-        "batteryPassiveFocusFPS caps Overview to 30 fps and away to 60 fps on battery while leaving AC and recording uncapped",
+        "batteryPassiveFocusFPS caps quiet Overview to 30 fps and active tier to 60 fps on battery while leaving AC and recording uncapped",
         CanvasView.batteryPassiveFocusFPS(
-            maxHz: 120, rateForZoom: 120, isAway: false, onBattery: true, isRecording: false)
+            maxHz: 120, rateForZoom: 120, activeTier: false, onBattery: true, isRecording: false)
             == 30
             && CanvasView.batteryPassiveFocusFPS(
-                maxHz: 120, rateForZoom: 10, isAway: false, onBattery: true, isRecording: false) == 10
+                maxHz: 120, rateForZoom: 10, activeTier: false, onBattery: true, isRecording: false) == 10
             && CanvasView.batteryPassiveFocusFPS(
-                maxHz: 120, rateForZoom: 120, isAway: true, onBattery: true, isRecording: false) == 60
+                maxHz: 120, rateForZoom: 120, activeTier: true, onBattery: true, isRecording: false) == 60
             && CanvasView.batteryPassiveFocusFPS(
-                maxHz: 120, rateForZoom: 120, isAway: false, onBattery: false, isRecording: false) == 120
+                maxHz: 120, rateForZoom: 120, activeTier: false, onBattery: false, isRecording: false) == 120
             && CanvasView.batteryPassiveFocusFPS(
-                maxHz: 120, rateForZoom: 120, isAway: false, onBattery: true, isRecording: true) == 120
+                maxHz: 120, rateForZoom: 120, activeTier: false, onBattery: true, isRecording: true) == 120
     )
     do {
         let bv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
@@ -303,6 +303,7 @@ func renderPerf() {
     ok(
         "shouldStampDirectInput stamps touch-down and motion but ignores stationary resting fingers and swipes",
         shouldStampDirectInput(touchCount: 1, prevFingers: 0, padNeed: 3, maxDelta: 0)
+            && shouldStampDirectInput(touchCount: 2, prevFingers: 1, padNeed: 3, maxDelta: 0)
             && !shouldStampDirectInput(touchCount: 1, prevFingers: 1, padNeed: 3, maxDelta: 0.001)
             && !shouldStampDirectInput(touchCount: 1, prevFingers: 1, padNeed: 3, maxDelta: 0.0015)
             && shouldStampDirectInput(touchCount: 1, prevFingers: 1, padNeed: 3, maxDelta: 0.002)
@@ -310,18 +311,31 @@ func renderPerf() {
             && !shouldStampDirectInput(touchCount: 3, prevFingers: 0, padNeed: 3, maxDelta: 0.02)
             && !shouldStampDirectInput(touchCount: 0, prevFingers: 0, padNeed: 3, maxDelta: 0.05))
     ok(
-        "allowPacedLinkWake blocks Overview at rest and static battery reading while allowing motion, input, backlog, and AC",
-        !CanvasView.allowPacedLinkWake(inside: false, moving: false, onBattery: false, more: true, recentInput: true)
+        "allowPacedLinkWake blocks Overview at rest and static battery reading while allowing video, stage, motion, input, backlog, and AC",
+        !CanvasView.allowPacedLinkWake(
+            inside: false, activeStage: false, hasLiveVideo: false, moving: false, onBattery: false, more: true,
+            recentInput: true)
             && CanvasView.allowPacedLinkWake(
-                inside: false, moving: true, onBattery: true, more: false, recentInput: false)
+                inside: false, activeStage: false, hasLiveVideo: true, moving: false, onBattery: true, more: false,
+                recentInput: false)
+            && CanvasView.allowPacedLinkWake(
+                inside: false, activeStage: true, hasLiveVideo: false, moving: false, onBattery: false, more: false,
+                recentInput: false)
+            && CanvasView.allowPacedLinkWake(
+                inside: false, activeStage: false, hasLiveVideo: false, moving: true, onBattery: true, more: false,
+                recentInput: false)
             && !CanvasView.allowPacedLinkWake(
-                inside: true, moving: false, onBattery: true, more: false, recentInput: false)
+                inside: true, activeStage: false, hasLiveVideo: false, moving: false, onBattery: true, more: false,
+                recentInput: false)
             && CanvasView.allowPacedLinkWake(
-                inside: true, moving: false, onBattery: true, more: false, recentInput: true)
+                inside: true, activeStage: false, hasLiveVideo: false, moving: false, onBattery: true, more: false,
+                recentInput: true)
             && CanvasView.allowPacedLinkWake(
-                inside: true, moving: false, onBattery: true, more: true, recentInput: false)
+                inside: true, activeStage: false, hasLiveVideo: false, moving: false, onBattery: true, more: true,
+                recentInput: false)
             && CanvasView.allowPacedLinkWake(
-                inside: true, moving: false, onBattery: false, more: false, recentInput: false)
+                inside: true, activeStage: false, hasLiveVideo: false, moving: false, onBattery: false, more: false,
+                recentInput: false)
     )
 
     // the report: a page that stood still for 30 s and then scrolled had no picture 30 s late
