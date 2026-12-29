@@ -4929,6 +4929,46 @@ func renderNextGen() {
                 && gestureOK)
     }
 
+    // Windowed launch lid-angle gate: never create a hidden display before the lid angle sensor check finishes,
+    // and reject setLive/narrowStage/dropStage while lidAway or lidAngleSafe is false.
+    do {
+        let angleGateOK =
+            !CanvasView.lidAngleSafeForStage(lidWatchReady: false, angle: nil, lidAway: false)
+            && !CanvasView.lidAngleSafeForStage(lidWatchReady: false, angle: 110, lidAway: false)
+            && !CanvasView.lidAngleSafeForStage(lidWatchReady: true, angle: 49, lidAway: false)
+            && !CanvasView.lidAngleSafeForStage(lidWatchReady: true, angle: 110, lidAway: true)
+            && CanvasView.lidAngleSafeForStage(lidWatchReady: true, angle: 50, lidAway: false)
+            && CanvasView.lidAngleSafeForStage(lidWatchReady: true, angle: 115, lidAway: false)
+            && CanvasView.lidAngleSafeForStage(lidWatchReady: true, angle: nil, lidAway: false)
+        let narrowGateOK =
+            !CanvasView.mayNarrowStage(
+                displayQuiet: true, outsEmpty: true, dyingEmpty: true, systemAsleep: false, sessionInactive: false,
+                outOfSight: false, lidClosed: false, screenLocked: false, hasRealDisplay: true,
+                sinceSpaceChange: 2, sinceFingers: 2, lidAway: true, lidAngleSafe: true)
+            && !CanvasView.mayNarrowStage(
+                displayQuiet: true, outsEmpty: true, dyingEmpty: true, systemAsleep: false, sessionInactive: false,
+                outOfSight: false, lidClosed: false, screenLocked: false, hasRealDisplay: true,
+                sinceSpaceChange: 2, sinceFingers: 2, lidAway: false, lidAngleSafe: false)
+            && CanvasView.mayNarrowStage(
+                displayQuiet: true, outsEmpty: true, dyingEmpty: true, systemAsleep: false, sessionInactive: false,
+                outOfSight: false, lidClosed: false, screenLocked: false, hasRealDisplay: true,
+                sinceSpaceChange: 2, sinceFingers: 2, lidAway: false, lidAngleSafe: true)
+        let (lwWin, lwView, _) = makeCanvas(theme: "Graphite")
+        lwView.lidWatchReady = false
+        lwView.lidWatchStarting = true
+        lwView.pendingMakeStageRetry = nil
+        lwView.makeStage(retry: false)
+        let deferredBeforeSensor =
+            granted ? (lwView.pendingMakeStageRetry == false && lwView.stages.isEmpty) : lwView.stages.isEmpty
+        lwView.lidWatchStarting = false
+        lwView.pendingMakeStageRetry = nil
+        lwWin.contentView = nil
+        lwWin.close()
+        ok(
+            "windowed makeStage waits for lid angle sensor and mayNarrowStage blocks unsafe lid states",
+            angleGateOK && narrowGateOK && deferredBeforeSensor)
+    }
+
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
