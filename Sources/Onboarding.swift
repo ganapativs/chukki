@@ -48,6 +48,7 @@ enum TourInput {
     case key(Int)  // a hot key's id (CanvasView.hotKey)
     case scroll(CGSize)
     case row(Int)  // up and down in the search list
+    case confirmRow  // Return while filtering in chapter 4
 }
 
 extension TourInput {
@@ -71,7 +72,7 @@ extension TourInput {
                 52: "Search", 53: "All shortcuts", 54: "Last window", 56: "The playing video", 57: "Focus",
                 58: "Lock the view", 59: "Zen mode",
             ][i]
-        case .scroll, .row: nil
+        case .scroll, .row, .confirmRow: nil
         }
     }
 }
@@ -155,12 +156,16 @@ final class OnboardingHostView: NSView {
         model.input.send(.scroll(CGSize(width: e.scrollingDeltaX, height: e.scrollingDeltaY)))
     }
     override func smartMagnify(with e: NSEvent) { model.input.send(.tap4) }
-    /// Chapter 4 searches as you type: letters, Delete, Space in a word, and the arrows for the row.
+    /// Chapter 4 searches as you type: letters, Delete, Space in a word, Return to activate a filtered row, and
+    /// the arrows for the row.
     private func searchKey(_ e: NSEvent) -> Bool {
         guard model.chapter == .tabsMusic, e.modifierFlags.isDisjoint(with: [.command, .control]) else { return false }
         switch Int(e.keyCode) {
         case kVK_UpArrow: model.input.send(.row(-1))
         case kVK_DownArrow: model.input.send(.row(1))
+        case kVK_Return where !model.query.isEmpty,
+            kVK_ANSI_KeypadEnter where !model.query.isEmpty:
+            model.input.send(.confirmRow)
         case kVK_Delete where !model.query.isEmpty: model.query.removeLast()
         case kVK_Escape where !model.query.isEmpty: model.query = ""
         case kVK_Space where !model.query.isEmpty: model.query += " "
@@ -298,6 +303,7 @@ struct OnboardingTourView: View {
                                 .frame(width: active ? 26 : 8, height: 7)
                         }
                         .buttonStyle(.plain)
+                        .settingsCapsuleFocusRing()
                         .accessibilityLabel("Chapter \(ch.rawValue + 1): \(ch.title)")
                         .accessibilityAddTraits(active ? .isSelected : [])
                     }
@@ -326,6 +332,7 @@ struct OnboardingTourView: View {
                     .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: Tokens.hairline))
                 }
                 .buttonStyle(.plain)
+                .settingsCapsuleFocusRing()
                 .accessibilityLabel(Copy.Tour.skip)
             }
             .padding(.horizontal, 28)
@@ -390,6 +397,7 @@ struct OnboardingTourView: View {
                         .background(Capsule().fill(Color.primary.opacity(0.07)))
                     }
                     .buttonStyle(.plain)
+                    .settingsCapsuleFocusRing()
                 }
 
                 Spacer()
@@ -410,6 +418,7 @@ struct OnboardingTourView: View {
                     .background(Capsule().fill(Color.chukkiAccentFill))
                 }
                 .buttonStyle(.plain)
+                .settingsCapsuleFocusRing()
                 .accessibilityLabel(model.chapter == .tuned ? Copy.Tour.finish : Copy.Tour.next)
             }
             .padding(.horizontal, 28)
@@ -441,6 +450,7 @@ private struct FourDotsMark: View {
 // MARK: - Chapter 1: "Four dots. One infinite desk."
 
 private struct FourDotsStageView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var settings: Settings
     let input: PassthroughSubject<TourInput, Never>
     @State private var organized = true
@@ -540,6 +550,11 @@ private struct FourDotsStageView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
             .onTapGesture { toggle() }
+            .settingsFocusRing(cornerRadius: 12)
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(organized ? "Scatter preview windows" : "Gather preview windows onto canvas")
+            .accessibilityAction { toggle() }
             .onReceive(input) { i in
                 switch i {
                 case .tap4, .key(1): toggle()
@@ -555,11 +570,11 @@ private struct FourDotsStageView: View {
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Text(limitWarning ? Copy.Pref.browsersKeepOne : "Smart default: all installed browsers ready")
+                    Text(limitWarning ? Copy.Pref.browsersKeepOne : "All installed browsers are ready")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(
                             limitWarning
-                                ? AnyShapeStyle(Color(nsColor: .systemOrange).opacity(0.95)) : AnyShapeStyle(.secondary)
+                                ? AnyShapeStyle(SettingsSemanticColor.warning(colorScheme)) : AnyShapeStyle(.secondary)
                         )
                 }
 
@@ -635,6 +650,7 @@ private struct FourDotsStageView: View {
                                     )
                                 }
                                 .buttonStyle(.plain)
+                                .settingsCapsuleFocusRing()
                                 .accessibilityLabel("\(b.fullName), \(isOn ? "enabled" : "disabled")")
                             }
                         }
@@ -719,12 +735,12 @@ private struct FourFingersFlyStageView: View {
             guard mode == .overview else { return }
             pan.width = min(max(pan.width + d.width, -160), 160)
             pan.height = min(max(pan.height + d.height, -80), 80)
-        case .row: break
+        case .row, .confirmRow: break
         }
     }
 
     var body: some View {
-        let modPrefix = settings.withCommand ? "\u{2303}\u{2325}\u{2318}" : "\u{2303}\u{2325}"
+        let modPrefix = settings.effectiveWithCommand ? "\u{2303}\u{2325}\u{2318}" : "\u{2303}\u{2325}"
         VStack(spacing: 10) {
             ZStack {
                 StageDotGrid()
@@ -744,6 +760,7 @@ private struct FourFingersFlyStageView: View {
                                     .background(Capsule().fill(Color.primary.opacity(0.12)))
                             }
                             .buttonStyle(.plain)
+                            .settingsCapsuleFocusRing()
                             Text(card.title)
                                 .font(.system(size: 11.5, weight: .semibold))
                             Spacer()
@@ -893,7 +910,7 @@ private struct FourFingersFlyStageView: View {
                         zoomFrom = 1.3
                     }
                 }
-                .help("Pinching past 85% over a window that fills 55% of the view or 80% of its height snaps into it.")
+                .help("Pinch in over a window to snap into it.")
 
                 TourActionPill(
                     title: "Edge-to-Edge Focus \u{00B7} \(modPrefix)\u{21A9}",
@@ -928,7 +945,7 @@ private struct StackSplitSnapStageView: View {
     @State private var snappedGuide = false
 
     var body: some View {
-        let modPrefix = settings.withCommand ? "\u{2303}\u{2325}\u{2318}" : "\u{2303}\u{2325}"
+        let modPrefix = settings.effectiveWithCommand ? "\u{2303}\u{2325}\u{2318}" : "\u{2303}\u{2325}"
         VStack(spacing: 10) {
             ZStack {
                 StageDotGrid()
@@ -966,6 +983,7 @@ private struct StackSplitSnapStageView: View {
                             .padding(.horizontal, 4)
                         }
                         .buttonStyle(.plain)
+                        .settingsFocusRing(cornerRadius: 6)
                         .accessibilityLabel("Cycle split ratio")
 
                         MiniStageWindow(
@@ -1031,18 +1049,11 @@ private struct StackSplitSnapStageView: View {
                             dragOffset = .zero
                             snappedGuide = false
                         }
-                        .onTapGesture {
-                            if formation == .stacked {
-                                haptic(.change)
-                                tourAnimate(response: 0.26, damping: 0.88) { formation = .fanned }
-                            } else if formation == .fanned {
-                                haptic(.land)
-                                tourAnimate(response: 0.24, damping: 0.84) { formation = .stacked }
-                            } else {
-                                haptic(.land)
-                                tourAnimate(response: 0.26, damping: 0.80) { formation = .stacked }
-                            }
-                        }
+                        .onTapGesture { toggleCardFormation() }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityLabel("\(sp.0), \(formation == .stacked ? "fan out stack" : "stack windows")")
+                        .accessibilityAction { toggleCardFormation() }
                     }
                 }
             }
@@ -1063,7 +1074,7 @@ private struct StackSplitSnapStageView: View {
                     tourAnimate(response: 0.26, damping: 0.88) { formation = .fanned }
                 }
                 TourActionPill(
-                    title: "50/50 Split \u{00B7} \(modPrefix)D",
+                    title: "Split \u{00B7} \(modPrefix)D",
                     symbol: "rectangle.split.2x1",
                     active: {
                         if case .split = formation { return true }
@@ -1074,7 +1085,7 @@ private struct StackSplitSnapStageView: View {
                 }
                 TourActionPill(
                     title: "Arrange \u{00B7} \(modPrefix)G",
-                    symbol: "wand.and.rays",
+                    symbol: "square.grid.2x2",
                     active: formation == .arranged
                 ) {
                     form(.arranged)
@@ -1091,6 +1102,15 @@ private struct StackSplitSnapStageView: View {
             }
         }
     }
+    private func toggleCardFormation() {
+        if formation == .stacked {
+            haptic(.change)
+            tourAnimate(response: 0.26, damping: 0.88) { formation = .fanned }
+        } else {
+            haptic(.land)
+            tourAnimate(response: 0.24, damping: 0.84) { formation = .stacked }
+        }
+    }
     private func form(_ to: StageFormation) {
         haptic(to == .stacked ? .land : .change)
         tourAnimate(response: 0.26, damping: 0.88) { formation = to }
@@ -1098,8 +1118,8 @@ private struct StackSplitSnapStageView: View {
     private func split() {
         haptic(.snap)
         tourAnimate(response: 0.26, damping: 0.90) {
-            if case .split(let wide) = formation {
-                formation = .split(wideLeft: !wide)
+            if case .split = formation {
+                formation = .arranged
             } else {
                 formation = .split(wideLeft: false)
             }
@@ -1169,6 +1189,8 @@ private struct TabsAndMusicStageView: View {
     @State private var pipDrag: CGSize = .zero
     @State private var scope: SwitcherScope = .all
     @State private var pickedRow = 0
+    @State private var activatedTitle: String? = nil
+    @State private var previewEqLook: String = "Mirror"
     @State private var isPlaying = true
     @State private var pipCorner = 0
 
@@ -1212,8 +1234,7 @@ private struct TabsAndMusicStageView: View {
     }
 
     var body: some View {
-        let modPrefix = settings.withCommand ? "\u{2303}\u{2325}\u{2318}" : "\u{2303}\u{2325}"
-        let eqLook = settings.string(.eqLook)
+        let modPrefix = settings.effectiveWithCommand ? "\u{2303}\u{2325}\u{2318}" : "\u{2303}\u{2325}"
 
         HStack(spacing: 12) {
             // Left: Interactive miniature Ctrl+Opt+K Tab-Scoped Spotlight
@@ -1225,7 +1246,7 @@ private struct TabsAndMusicStageView: View {
                     let live = searching || !model.query.isEmpty
                     Text(
                         model.query.isEmpty
-                            ? (live ? "Type to search" : Copy.Switcher.placeholder) : model.query
+                            ? (live ? "Type to search" : "Type to filter windows and tabs") : model.query
                     )
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(model.query.isEmpty ? .secondary : .primary)
@@ -1251,6 +1272,7 @@ private struct TabsAndMusicStageView: View {
                             tourAnimate(response: 0.2, damping: 0.92) {
                                 scope = sc
                                 pickedRow = 0
+                                activatedTitle = nil
                             }
                         } label: {
                             Text(sc.rawValue)
@@ -1263,6 +1285,7 @@ private struct TabsAndMusicStageView: View {
                                 )
                         }
                         .buttonStyle(.plain)
+                        .settingsCapsuleFocusRing()
                     }
                 }
 
@@ -1277,7 +1300,10 @@ private struct TabsAndMusicStageView: View {
                         let selected = idx == min(pickedRow, max(visibleRows.count - 1, 0))
                         Button {
                             haptic(.pass)
-                            tourAnimate(response: 0.18, damping: 0.95) { pickedRow = idx }
+                            tourAnimate(response: 0.18, damping: 0.95) {
+                                pickedRow = idx
+                                activatedTitle = row.title
+                            }
                         } label: {
                             HStack(spacing: 8) {
                                 Image(
@@ -1301,6 +1327,11 @@ private struct TabsAndMusicStageView: View {
                                         .lineLimit(1)
                                 }
                                 Spacer()
+                                if activatedTitle == row.title {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(selected ? Color.chukkiOnAccent : Color.accentColor)
+                                }
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
@@ -1310,6 +1341,7 @@ private struct TabsAndMusicStageView: View {
                             )
                         }
                         .buttonStyle(.plain)
+                        .settingsFocusRing(cornerRadius: 7)
                     }
                 }
                 Spacer(minLength: 0)
@@ -1402,25 +1434,48 @@ private struct TabsAndMusicStageView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .zIndex(1)
 
-                // Live Equalizer PlayBar card
+                // Live Equalizer PlayBar card (preview stays local and never mutates real Settings)
                 VStack(spacing: 8) {
                     TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: calm || !isPlaying)) { ctx in
                         let t = calm || !isPlaying ? 0.0 : ctx.date.timeIntervalSinceReferenceDate
-                        HStack(alignment: .center, spacing: 3) {
+                        HStack(alignment: previewEqLook == "Ribbons" ? .bottom : .center, spacing: 3) {
                             ForEach(0..<22, id: \.self) { bar in
                                 let wave =
                                     isPlaying && !calm
                                     ? 0.28 + 0.72
                                         * abs(sin(t * 4.2 + Double(bar) * 0.48) * cos(t * 2.3 - Double(bar) * 0.21))
                                     : 0.16
-                                Capsule()
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [.pink, .orange, .cyan],
-                                            startPoint: .bottom,
-                                            endPoint: .top)
-                                    )
-                                    .frame(width: 5, height: max(4, CGFloat(wave) * 32))
+                                let colors: [Color] =
+                                    previewEqLook == "Lamps"
+                                    ? [.orange, .yellow, .mint]
+                                    : previewEqLook == "Ribbons"
+                                        ? [.indigo, .purple, .cyan]
+                                        : [.pink, .orange, .cyan]
+                                if previewEqLook == "Lamps" {
+                                    let lit = max(1, Int((wave * 5).rounded()))
+                                    VStack(spacing: 2) {
+                                        ForEach((0..<5).reversed(), id: \.self) { seg in
+                                            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                                .fill(
+                                                    seg < lit
+                                                        ? colors[min(seg / 2, colors.count - 1)]
+                                                        : Color.primary.opacity(0.08)
+                                                )
+                                                .frame(width: 5, height: 4.5)
+                                        }
+                                    }
+                                } else {
+                                    Capsule()
+                                        .fill(
+                                            LinearGradient(
+                                                colors: colors,
+                                                startPoint: .bottom,
+                                                endPoint: .top)
+                                        )
+                                        .frame(
+                                            width: previewEqLook == "Ribbons" ? 4 : 5,
+                                            height: max(4, CGFloat(wave) * 32))
+                                }
                             }
                         }
                         .frame(height: 34)
@@ -1443,7 +1498,7 @@ private struct TabsAndMusicStageView: View {
                             Text("Midnight Synthesis")
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .lineLimit(1)
-                            Text("Live Equalizer \u{00B7} \(eqLook)")
+                            Text("Live Equalizer \u{00B7} \(previewEqLook)")
                                 .font(.system(size: 9.5))
                                 .foregroundStyle(.secondary)
                         }
@@ -1452,17 +1507,19 @@ private struct TabsAndMusicStageView: View {
 
                         Button {
                             let choices = ["Mirror", "Lamps", "Ribbons"]
-                            let next = choices[((choices.firstIndex(of: eqLook) ?? -1) + 1) % choices.count]
+                            let next = choices[((choices.firstIndex(of: previewEqLook) ?? -1) + 1) % choices.count]
                             haptic(.change)
-                            settings.set(.eqLook, next)
+                            previewEqLook = next
                         } label: {
-                            Text(eqLook)
+                            Text(previewEqLook)
                                 .font(.system(size: 10, weight: .semibold))
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 4)
                                 .background(Capsule().fill(Color.primary.opacity(0.09)))
                         }
                         .buttonStyle(.plain)
+                        .settingsCapsuleFocusRing()
+                        .accessibilityLabel("Preview equalizer style, \(previewEqLook)")
 
                         Button {
                             haptic(.press)
@@ -1475,6 +1532,7 @@ private struct TabsAndMusicStageView: View {
                                 .foregroundStyle(Color.chukkiOnAccent)
                         }
                         .buttonStyle(.plain)
+                        .settingsCapsuleFocusRing()
                         .accessibilityLabel(isPlaying ? "Pause sample equalizer" : "Play sample equalizer")
                     }
                 }
@@ -1508,6 +1566,17 @@ private struct TabsAndMusicStageView: View {
             let to = min(max(pickedRow + d, 0), max(visibleRows.count - 1, 0))
             haptic(to == pickedRow ? .limit : .pass)
             tourAnimate(response: 0.18, damping: 0.95) { pickedRow = to }
+        case .confirmRow:
+            let rows = visibleRows
+            guard !rows.isEmpty else {
+                haptic(.limit)
+                return
+            }
+            let idx = min(max(pickedRow, 0), rows.count - 1)
+            haptic(.land)
+            tourAnimate(response: 0.18, damping: 0.95) {
+                activatedTitle = rows[idx].title
+            }
         case .key(56): nextCorner()  // the playing video
         case .key: haptic(.limit)
         default: break
@@ -1533,7 +1602,7 @@ private struct TunedForMacStageView: View {
     @State private var swatches: [String: NSImage] = AppearancePane.cache
 
     private var samplerThemes: [Theme] {
-        let preferred = ["Chukki", "Graphite", "Blueprint", "Dusk", "Ember", "Tide"]
+        let preferred = ["Chukki", "Graphite", "Blueprint", "Dusk", "Ember", "Dawn"]
         var picked = preferred.compactMap { name in Theme.all.first { $0.name == name } }
         for t in Theme.all where picked.count < 6 && !picked.contains(where: { $0.name == t.name }) {
             picked.append(t)
@@ -1543,8 +1612,11 @@ private struct TunedForMacStageView: View {
 
     var body: some View {
         let currentTheme = settings.theme.name
-        let feelMode = settings.string(.soundFX)
-        let modPrefix = settings.withCommand ? "\u{2303}\u{2325}\u{2318}" : "\u{2303}\u{2325}"
+        let hapticMode = settings.string(.haptics)
+        let soundMode = settings.string(.soundFX)
+        let voOn = isVoiceOverEnabledCached()
+        let effectiveCmd = settings.effectiveWithCommand
+        let modPrefix = effectiveCmd ? "\u{2303}\u{2325}\u{2318}" : "\u{2303}\u{2325}"
 
         VStack(alignment: .leading, spacing: 14) {
             // 1. Live World Sampler
@@ -1591,6 +1663,7 @@ private struct TunedForMacStageView: View {
                             .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.plain)
+                        .settingsFocusRing(cornerRadius: 8)
                     }
                 }
             }
@@ -1599,34 +1672,17 @@ private struct TunedForMacStageView: View {
 
             // 2. Haptics & Foley Feel Pad + 3. Shortcut Modifier Badge side by side
             HStack(alignment: .top, spacing: 14) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Haptics and sound")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        HStack(spacing: 3) {
-                            ForEach(Settings.feels, id: \.self) { mode in
-                                let active = feelMode == mode
-                                Button {
-                                    settings.set(.haptics, mode)
-                                    settings.set(.soundFX, mode)
-                                    if mode != "Off" {
-                                        previewFeedback(mode == "All" ? .land : .snap)
-                                    }
-                                } label: {
-                                    Text(mode)
-                                        .font(.system(size: 10, weight: active ? .semibold : .medium))
-                                        .foregroundStyle(active ? Color.chukkiOnAccent : Color.secondary)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2.5)
-                                        .background(
-                                            Capsule().fill(
-                                                active ? Color.chukkiAccentFill : Color.primary.opacity(0.07))
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                            }
+                VStack(alignment: .leading, spacing: 7) {
+                    feelPickerRow(title: "Haptics", current: hapticMode) { mode in
+                        settings.set(.haptics, mode)
+                        if mode != "Off" {
+                            previewFeedback(mode == "All" ? .land : .snap)
+                        }
+                    }
+                    feelPickerRow(title: "Sound", current: soundMode) { mode in
+                        settings.set(.soundFX, mode)
+                        if mode != "Off" {
+                            SoundFX.preview(mode == "All" ? .land : .snap)
                         }
                     }
 
@@ -1650,6 +1706,7 @@ private struct TunedForMacStageView: View {
                         .foregroundStyle(.secondary)
 
                     Button {
+                        guard !voOn else { return }
                         let next = settings.withCommand ? Settings.mods[0] : Settings.mods[1]
                         haptic(.change)
                         settings.set(.hotKeyMods, next)
@@ -1664,9 +1721,9 @@ private struct TunedForMacStageView: View {
                                         .fill(Color.accentColor.opacity(0.18))
                                 )
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(settings.withCommand ? "VoiceOver safe" : "Control-Option")
+                                Text(effectiveCmd ? "VoiceOver safe" : "Control-Option")
                                     .font(.system(size: 11.5, weight: .semibold))
-                                Text("Click to switch modifier")
+                                Text(voOn ? "VoiceOver reserves Control-Option" : "Click to switch modifier")
                                     .font(.system(size: 9.5))
                                     .foregroundStyle(.secondary)
                             }
@@ -1679,6 +1736,8 @@ private struct TunedForMacStageView: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .settingsFocusRing(cornerRadius: 9)
+                    .disabled(voOn)
 
                     Group {
                         if let tried {
@@ -1710,6 +1769,36 @@ private struct TunedForMacStageView: View {
             guard !missing.isEmpty else { return }
             AppearancePane.draw(missing) { made in
                 swatches.merge(made) { $1 }
+            }
+        }
+    }
+
+    private func feelPickerRow(title: String, current: String, onPick: @escaping (String) -> Void) -> some View {
+        HStack {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Spacer()
+            HStack(spacing: 3) {
+                ForEach(Settings.feels, id: \.self) { mode in
+                    let active = current == mode
+                    Button {
+                        onPick(mode)
+                    } label: {
+                        Text(mode)
+                            .font(.system(size: 10, weight: active ? .semibold : .medium))
+                            .foregroundStyle(active ? Color.chukkiOnAccent : Color.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(
+                                Capsule().fill(active ? Color.chukkiAccentFill : Color.primary.opacity(0.07))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .settingsCapsuleFocusRing()
+                    .accessibilityLabel("\(title): \(mode)")
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                }
             }
         }
     }
@@ -1749,27 +1838,18 @@ private struct MiniStageWindow: View {
     var body: some View {
         let light = colorScheme == .light
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 5) {
-                Circle().fill(accent).frame(width: 6, height: 6)
-                Text(title)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Text(badge)
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(Color.primary.opacity(0.09))
-                    )
+            Group {
+                if let onTitleTap {
+                    Button(action: onTitleTap) {
+                        titleBarContent
+                    }
+                    .buttonStyle(.plain)
+                    .settingsFocusRing(cornerRadius: 6)
+                    .accessibilityLabel("Zoom \(title)")
+                } else {
+                    titleBarContent
+                }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(Color.primary.opacity(0.05))
-            .contentShape(Rectangle())
-            .modifier(OptionalTapGesture(action: onTitleTap))
 
             MiniWindowBody(accent: accent, lines: 3)
                 .padding(8)
@@ -1787,6 +1867,29 @@ private struct MiniStageWindow: View {
                     lineWidth: focused ? 1.5 : Tokens.hairline)
         )
         .shadow(color: .black.opacity(light ? 0.12 : 0.34), radius: 8, x: 0, y: 4)
+    }
+
+    private var titleBarContent: some View {
+        HStack(spacing: 5) {
+            Circle().fill(accent).frame(width: 6, height: 6)
+            Text(title)
+                .font(.system(size: 10.5, weight: .semibold))
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Text(badge)
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Color.primary.opacity(0.09))
+                )
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Color.primary.opacity(0.05))
+        .contentShape(Rectangle())
     }
 }
 
@@ -1852,6 +1955,7 @@ private struct TourActionPill: View {
             )
         }
         .buttonStyle(.plain)
+        .settingsCapsuleFocusRing()
     }
 }
 
@@ -1892,6 +1996,7 @@ private struct TourFoleyPad: View {
             .scaleEffect(active && !calm ? 0.94 : 1.0)
         }
         .buttonStyle(.plain)
+        .settingsFocusRing(cornerRadius: 8)
         .accessibilityLabel("Preview \(title) sound and haptic")
     }
 }

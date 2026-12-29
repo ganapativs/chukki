@@ -133,6 +133,59 @@ enum SettingsWindow {
         NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)
     }
+    /// Presents an `NSOpenPanel` as a sheet on Settings when visible so it never blocks the rest of the app.
+    static func presentOpenPanel(_ panel: NSOpenPanel, completion: @escaping (NSApplication.ModalResponse) -> Void) {
+        if let w = SettingsWindow.window, w.isVisible {
+            panel.beginSheetModal(for: w, completionHandler: completion)
+        } else {
+            panel.begin(completionHandler: completion)
+        }
+    }
+}
+
+/// Appearance-aware semantic colours keyed to Settings' own Light/Dark `ColorScheme` rather than the canvas theme.
+enum SettingsSemanticColor {
+    static func warning(_ scheme: ColorScheme) -> Color {
+        Color(nsColor: Tokens.semanticText(named: "Orange", light: scheme == .light))
+    }
+    static func danger(_ scheme: ColorScheme) -> Color {
+        Color(nsColor: Tokens.danger(light: scheme == .light))
+    }
+    static func success(_ scheme: ColorScheme) -> Color {
+        Color(nsColor: Tokens.semanticText(named: "Green", light: scheme == .light))
+    }
+}
+
+/// Consistent keyboard focus ring for custom `.buttonStyle(.plain)` controls across Settings and sheets.
+struct SettingsFocusRingModifier: ViewModifier {
+    let cornerRadius: CGFloat
+    let isCapsule: Bool
+    @FocusState private var isFocused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .focusEffectDisabled()
+            .focused($isFocused)
+            .overlay {
+                let show = isFocused && NSApp.isFullKeyboardAccessEnabled
+                if isCapsule {
+                    Capsule()
+                        .strokeBorder(show ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                } else {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(show ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                }
+            }
+    }
+}
+
+extension View {
+    func settingsFocusRing(cornerRadius: CGFloat = Tokens.Radius.button) -> some View {
+        modifier(SettingsFocusRingModifier(cornerRadius: cornerRadius, isCapsule: false))
+    }
+    func settingsCapsuleFocusRing() -> some View {
+        modifier(SettingsFocusRingModifier(cornerRadius: 0, isCapsule: true))
+    }
 }
 
 /// Measures a Settings pane's natural height and wraps it in a vertical ScrollView clamped to the screen's
@@ -420,7 +473,6 @@ enum SettingsSearchIndex {
             section: Copy.Pref.customize,
             keywords: [
                 "colours", "colors", "palette", "gradient", "angle", "variant", "shuffle", "halftone", "cell",
-                "parallax", "3d", "light angle",
             ]
         ),
         SettingsSearchEntry(
@@ -446,7 +498,7 @@ enum SettingsSearchIndex {
             subtitle: Copy.Pref.depthNote,
             paneIndex: 0,
             section: Copy.Pref.surfaceMotion,
-            keywords: ["depth", "vignette", "3d", "parallax", "darken", "edges", "zoom"]
+            keywords: ["depth", "vignette", "darken", "edges", "zoom"]
         ),
         SettingsSearchEntry(
             id: "appearance.ripple",
@@ -1031,16 +1083,54 @@ final class SettingsSearchState: ObservableObject {
     @Published var requestedExpandSection: String? = nil
     @Published var focusTrigger: Int = 0
     @Published var isSearchFocused: Bool = false
+    @Published var fallbackAnchorOverride: String? = nil
+    @Published var fallbackHint: String? = nil
 
     private var highlightClearWork: DispatchWorkItem?
+    private var hintClearWork: DispatchWorkItem?
 
     var results: [SettingsSearchEntry] {
         SettingsSearchIndex.search(query)
     }
 
     var highlightedAnchorID: String? {
+        if let fallbackAnchorOverride { return fallbackAnchorOverride }
         guard let highlightedID else { return nil }
         return SettingsSearchIndex.entry(id: highlightedID)?.anchorID ?? highlightedID
+    }
+
+    /// Returns a fallback anchor and plain-English hint when a theme-gated Appearance setting is not shown for the
+    /// active world.
+    static func themeGateFallback(for entryID: String, theme: Theme, finish: Finish) -> (anchor: String, hint: String)?
+    {
+        switch entryID {
+        case "appearance.finish":
+            guard !theme.supportsFinish else { return nil }
+            return ("appearance.theme", "Finish is available for Desktop and custom image worlds. Pick one above.")
+        case "appearance.seeThrough":
+            if !theme.supportsFinish {
+                return (
+                    "appearance.theme", "See-through window is available for Desktop with Clear or Frosted finish."
+                )
+            }
+            if finish == .sharp {
+                return ("appearance.finish", "Choose Clear or Frosted finish below to enable See-through window.")
+            }
+            return nil
+        case "appearance.colours":
+            guard !(theme.isAxial || theme.supportsColourWells || theme.isHalftone || theme.supportsVariants) else {
+                return nil
+            }
+            return ("appearance.theme", "\(theme.displayName) uses a fixed palette. Pick a customizable world above.")
+        case "appearance.gridStyle":
+            guard !theme.supportsGrid else { return nil }
+            return ("appearance.theme", "\(theme.displayName) has no grid. Pick another world above to adjust it.")
+        case "appearance.ripple":
+            guard !theme.supportsRipple else { return nil }
+            return ("appearance.theme", "\(theme.displayName) does not show grid ripples. Pick a gridded world above.")
+        default:
+            return nil
+        }
     }
 
     func requestFocus() {
@@ -1050,6 +1140,12 @@ final class SettingsSearchState: ObservableObject {
     func clearSearch() {
         query = ""
         selectedIndex = 0
+    }
+
+    func clearFallbackHint() {
+        hintClearWork?.cancel()
+        hintClearWork = nil
+        fallbackHint = nil
     }
 
     func moveSelection(by delta: Int) {
@@ -1078,6 +1174,10 @@ final class SettingsSearchState: ObservableObject {
         requestedExpandSection = entry.expandSection
         highlightToken &+= 1
         let token = highlightToken
+        let fallback = Self.themeGateFallback(
+            for: entry.id, theme: Settings.shared.theme, finish: Settings.shared.finish)
+        fallbackAnchorOverride = fallback?.anchor
+        fallbackHint = fallback?.hint
         highlightedID = entry.id
 
         if let w = SettingsWindow.window, let tabs = w.contentViewController as? Panes,
@@ -1097,19 +1197,38 @@ final class SettingsSearchState: ObservableObject {
         let clear = DispatchWorkItem { [weak self] in
             guard let self, self.highlightToken == token else { return }
             self.highlightedID = nil
+            self.fallbackAnchorOverride = nil
         }
         highlightClearWork = clear
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.35, execute: clear)
 
-        announce("Opened \(entry.title) in \(entry.paneTitle)")
+        hintClearWork?.cancel()
+        if fallback != nil {
+            let clearHint = DispatchWorkItem { [weak self] in
+                guard let self, self.highlightToken == token else { return }
+                self.fallbackHint = nil
+            }
+            hintClearWork = clearHint
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: clearHint)
+        }
+
+        if let fallback {
+            announce("Opened \(entry.paneTitle). \(fallback.hint)")
+        } else {
+            announce("Opened \(entry.title) in \(entry.paneTitle)")
+        }
     }
 
     func reset() {
         highlightClearWork?.cancel()
         highlightClearWork = nil
+        hintClearWork?.cancel()
+        hintClearWork = nil
         query = ""
         selectedIndex = 0
         highlightedID = nil
+        fallbackAnchorOverride = nil
+        fallbackHint = nil
         requestedExpandSection = nil
         isSearchFocused = false
     }
@@ -1164,6 +1283,14 @@ struct SettingsSearchAnchorModifier: ViewModifier {
 extension View {
     func settingsSearchAnchor(_ id: String) -> some View {
         modifier(SettingsSearchAnchorModifier(anchorID: id))
+    }
+    @ViewBuilder
+    func settingsSearchAnchor(_ id: String, when active: Bool) -> some View {
+        if active {
+            modifier(SettingsSearchAnchorModifier(anchorID: id))
+        } else {
+            self
+        }
     }
 }
 
@@ -1308,6 +1435,7 @@ private struct SettingsSearchHeader: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .settingsCapsuleFocusRing()
                 .onHover { over in clearHovered = over }
                 .help(Copy.Pref.searchClear)
                 .accessibilityLabel(Copy.Pref.searchClear)
@@ -1326,6 +1454,8 @@ private struct SettingsSearchHeader: View {
         }
         .padding(.horizontal, 9)
         .frame(height: 28)
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .onTapGesture { search.requestFocus() }
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(Color.primary.opacity(search.isSearchFocused ? 0.065 : 0.045))
@@ -1468,6 +1598,7 @@ private struct SettingsSearchResultsView: View {
                                     .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
+                                .settingsFocusRing(cornerRadius: 8)
                                 .id(entry.id)
                                 .onHover { over in
                                     hoveredID = over ? entry.id : (hoveredID == entry.id ? nil : hoveredID)
@@ -1557,6 +1688,7 @@ private struct SettingsScrollWrap<Content: View>: View {
                 }
                 .opacity(isSearching ? 0 : 1)
                 .allowsHitTesting(!isSearching)
+                .disabled(isSearching)
                 .accessibilityHidden(isSearching)
 
                 if isSearching {
@@ -1695,7 +1827,9 @@ extension Settings {
 }
 
 struct AppearancePane: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var s = Settings.shared
+    @ObservedObject private var search = SettingsSearchState.shared
     /// Drawn 2x swatches kept across pane visits and released on window close or memory pressure.
     static var cache: [String: NSImage] = [:]
     static var lastCacheKey = ""
@@ -1771,6 +1905,44 @@ struct AppearancePane: View {
                 .padding(.top, 2)
                 .settingsSearchAnchor("appearance.theme")
 
+                if let hint = search.fallbackHint {
+                    HStack(spacing: 6) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Color.accentColor)
+                        Text(hint)
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Button {
+                            haptic(.pass)
+                            search.clearFallbackHint()
+                            Panes.refit()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 18, height: 18)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .settingsFocusRing(cornerRadius: 4)
+                        .accessibilityLabel(Copy.Toast.dismiss)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.10))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous)
+                            .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: Tokens.hairline)
+                    )
+                    .transition(calm ? .identity : .opacity)
+                }
+
                 galleryContent(
                     shownThemes: shownThemes,
                     activeName: th.name,
@@ -1797,10 +1969,11 @@ struct AppearancePane: View {
                 }
 
                 if let notice = activeCustomNotice(showingCustomTab: showingCustomTab, atCustomCap: atCustomCap) {
+                    let warnColor = SettingsSemanticColor.warning(colorScheme)
                     HStack(spacing: 6) {
                         Image(systemName: notice.isWarning ? "exclamationmark.circle.fill" : "info.circle.fill")
                             .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(notice.isWarning ? Color.orange : Color.secondary)
+                            .foregroundStyle(notice.isWarning ? warnColor : Color.secondary)
                         Text(notice.text)
                             .font(.caption)
                             .foregroundStyle(.primary)
@@ -1819,6 +1992,7 @@ struct AppearancePane: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .settingsFocusRing(cornerRadius: 4)
                             .accessibilityLabel(Copy.Toast.dismiss)
                         }
                     }
@@ -1828,14 +2002,14 @@ struct AppearancePane: View {
                         RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous)
                             .fill(
                                 notice.isWarning
-                                    ? Color.orange.opacity(0.10) : Color.primary.opacity(0.05)
+                                    ? warnColor.opacity(0.10) : Color.primary.opacity(0.05)
                             )
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous)
                             .strokeBorder(
                                 notice.isWarning
-                                    ? Color.orange.opacity(0.28) : Color.primary.opacity(0.10),
+                                    ? warnColor.opacity(0.28) : Color.primary.opacity(0.10),
                                 lineWidth: Tokens.hairline
                             )
                     )
@@ -1953,6 +2127,7 @@ struct AppearancePane: View {
                             Text(Copy.Pref.cell).besideChoices()
                         }
                         .choices()
+                        .settingsSearchAnchor("appearance.colours", when: !th.isAxial && !th.supportsColourWells)
                     }
                     if th.supportsVariants {
                         LabeledContent(variantLabel) {
@@ -1978,6 +2153,7 @@ struct AppearancePane: View {
                                             )
                                     }
                                     .buttonStyle(.plain)
+                                    .settingsFocusRing(cornerRadius: 6)
                                     .accessibilityLabel("\(variantLabel) \(idx + 1)")
                                     .accessibilityAddTraits(active ? .isSelected : [])
                                 }
@@ -1993,6 +2169,8 @@ struct AppearancePane: View {
                                 .padding(.leading, 4)
                             }
                         }
+                        .settingsSearchAnchor(
+                            "appearance.colours", when: !th.isAxial && !th.supportsColourWells && !th.isHalftone)
                     }
                     if th.supportsParallax {
                         let depthOff = !s.bool(.depth)
@@ -2061,11 +2239,12 @@ struct AppearancePane: View {
                     .settingsSearchAnchor("appearance.gridStyle")
                 }
 
-                Toggle(isOn: Binding(get: { !calm }, set: { s.on(.motion).wrappedValue = $0 })) {
-                    Text(Copy.Pref.motion)
-                    Text(still ? Copy.Pref.motionSystem : Copy.Pref.motionNote)
-                }
-                .disabled(still)
+                SettingsToggleRow(
+                    title: Copy.Pref.motion,
+                    note: still ? Copy.Pref.motionSystem : Copy.Pref.motionNote,
+                    isOn: Binding(get: { !calm }, set: { s.on(.motion).wrappedValue = $0 }),
+                    isDisabled: still
+                )
                 .settingsSearchAnchor("appearance.motion")
 
                 SettingsToggleRow(
@@ -2114,11 +2293,16 @@ struct AppearancePane: View {
         }
         .onChange(of: s.string(.bgLightAngle)) { _, _ in render(s.theme.name) }
         .onChange(of: th.name) { old, _ in
+            search.clearFallbackHint()
             render(old)
             Panes.refit()
         }
         .onChange(of: s.deskNote) { _, _ in Panes.refit() }
-        .onChange(of: s.finish) { _, _ in Panes.refit() }
+        .onChange(of: s.finish) { _, _ in
+            search.clearFallbackHint()
+            Panes.refit()
+        }
+        .onChange(of: search.fallbackHint) { _, _ in Panes.refit() }
     }
 
     /// A share in steps of 5, with a tap of the trackpad at each quarter.
@@ -2239,7 +2423,9 @@ struct AppearancePane: View {
                 .padding(.horizontal, 7)
                 .padding(.vertical, 1.5)
                 .background(
-                    Capsule().fill(atCustomCap ? Color.orange.opacity(0.18) : Color.primary.opacity(0.08))
+                    Capsule().fill(
+                        atCustomCap
+                            ? SettingsSemanticColor.warning(colorScheme).opacity(0.18) : Color.primary.opacity(0.08))
                 )
                 .accessibilityLabel("\(customCount) of \(CustomWallStore.maxCount) custom images")
         } else {
@@ -2273,14 +2459,9 @@ struct AppearancePane: View {
         panel.allowedContentTypes = [.image]
         panel.message = Copy.Pref.customPanelMessage
         panel.prompt = Copy.Pref.customPanelPrompt
-        let handle: (NSApplication.ModalResponse) -> Void = { response in
+        SettingsWindow.presentOpenPanel(panel) { response in
             guard response == .OK, !panel.urls.isEmpty else { return }
             importImages(from: panel.urls)
-        }
-        if let w = SettingsWindow.window, w.isVisible {
-            panel.beginSheetModal(for: w, completionHandler: handle)
-        } else {
-            panel.begin(completionHandler: handle)
         }
     }
 
@@ -2433,6 +2614,7 @@ struct AppearancePane: View {
                 )
         }
         .buttonStyle(.plain)
+        .settingsCapsuleFocusRing()
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
@@ -2800,6 +2982,7 @@ struct Swatch: View {
 /// Canvas: installed browsers, workspace snapping and chrome placement, Switcher and new-window defaults, Smart Rules,
 /// and live Performance & Memory Budget.
 struct CanvasPane: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var s = Settings.shared
     @ObservedObject var bridge = ExtensionBridge.shared
     @ObservedObject var rules = SmartRulesStore.shared
@@ -2864,23 +3047,18 @@ struct CanvasPane: View {
             }
 
             Section(Copy.Pref.workspaceLayout) {
-                HStack(spacing: 20) {
-                    SettingsToggleRow(
-                        title: Copy.Pref.snap,
-                        helpBody: Copy.Pref.snapHelp,
-                        isOn: s.on(.snapGrid)
-                    )
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .settingsSearchAnchor("canvas.snapGrid")
-                    Divider().frame(height: 16)
-                    SettingsToggleRow(
-                        title: Copy.Pref.guides,
-                        helpBody: Copy.Pref.guidesHelp,
-                        isOn: s.on(.guides)
-                    )
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .settingsSearchAnchor("canvas.guides")
-                }
+                SettingsToggleRow(
+                    title: Copy.Pref.snap,
+                    helpBody: Copy.Pref.snapHelp,
+                    isOn: s.on(.snapGrid)
+                )
+                .settingsSearchAnchor("canvas.snapGrid")
+                SettingsToggleRow(
+                    title: Copy.Pref.guides,
+                    helpBody: Copy.Pref.guidesHelp,
+                    isOn: s.on(.guides)
+                )
+                .settingsSearchAnchor("canvas.guides")
                 SettingsToggleRow(
                     title: Copy.Pref.clickFocus,
                     note: Copy.Pref.clickFocusNote,
@@ -2929,23 +3107,12 @@ struct CanvasPane: View {
                 }
                 .settingsSearchAnchor("canvas.lastLayout")
 
-                HStack(spacing: 20) {
-                    SettingsToggleRow(
-                        title: Copy.Pref.showMap,
-                        helpBody: Copy.Pref.showMapHelp,
-                        isOn: s.on(.showMap)
-                    )
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .settingsSearchAnchor("canvas.showMap")
-                    Divider().frame(height: 16)
-                    SettingsToggleRow(
-                        title: Copy.Pref.clock,
-                        helpBody: Copy.Pref.clockHelp,
-                        isOn: s.on(.clock)
-                    )
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .settingsSearchAnchor("canvas.clock")
-                }
+                SettingsToggleRow(
+                    title: Copy.Pref.showMap,
+                    helpBody: Copy.Pref.showMapHelp,
+                    isOn: s.on(.showMap)
+                )
+                .settingsSearchAnchor("canvas.showMap")
                 if s.bool(.showMap) {
                     SettingsToggleRow(
                         title: Copy.Pref.mapOpen,
@@ -2953,6 +3120,12 @@ struct CanvasPane: View {
                         isOn: s.on(.mapOpen)
                     )
                 }
+                SettingsToggleRow(
+                    title: Copy.Pref.clock,
+                    helpBody: Copy.Pref.clockHelp,
+                    isOn: s.on(.clock)
+                )
+                .settingsSearchAnchor("canvas.clock")
                 SettingsToggleRow(
                     title: Copy.Pref.video,
                     note: Copy.Pref.videoNote,
@@ -2998,7 +3171,12 @@ struct CanvasPane: View {
                         Text($0).tag($0)
                     }
                 } label: {
-                    SettingsRowLabel(title: Copy.Pref.newWith, note: Copy.Pref.newWithNote)
+                    SettingsRowLabel(
+                        title: Copy.Pref.newWith,
+                        note: profiles.isEmpty
+                            ? "Google Chrome only. Open Chrome to pick a default profile, or ask each time."
+                            : Copy.Pref.newWithNote
+                    )
                 }
                 .settingsSearchAnchor("canvas.newWindowProfile")
 
@@ -3063,14 +3241,9 @@ struct CanvasPane: View {
                             .fixedSize(horizontal: false, vertical: true)
                         SettingsHelpButton(title: Copy.Pref.smartRules, body: Copy.Pref.smartRulesHelp)
                     }
-                    HStack(spacing: 20) {
-                        Toggle(Copy.Pref.autoStackMedia, isOn: s.on(.autoStackMedia))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Divider().frame(height: 16)
-                        Toggle(Copy.Pref.autoStackDomain, isOn: s.on(.autoStackDomain))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    Toggle(Copy.Pref.autoColorProfile, isOn: s.on(.autoColorProfile))
+                    SettingsToggleRow(title: Copy.Pref.autoStackMedia, isOn: s.on(.autoStackMedia))
+                    SettingsToggleRow(title: Copy.Pref.autoStackDomain, isOn: s.on(.autoStackDomain))
+                    SettingsToggleRow(title: Copy.Pref.autoColorProfile, isOn: s.on(.autoColorProfile))
                     ForEach(rules.rules) { rule in
                         HStack {
                             Toggle(isOn: Binding(get: { rule.enabled }, set: { _ in rules.toggle(id: rule.id) })) {
@@ -3082,6 +3255,7 @@ struct CanvasPane: View {
                                 Image(systemName: "trash").foregroundStyle(.secondary)
                             }
                             .buttonStyle(.plain)
+                            .settingsFocusRing(cornerRadius: 4)
                             .accessibilityLabel("Delete rule \(rule.pattern)")
                         }
                     }
@@ -3093,18 +3267,9 @@ struct CanvasPane: View {
                             .labelsHidden()
                             .textFieldStyle(.roundedBorder)
                             .accessibilityLabel("Smart rule pattern for \(newRuleKind.rawValue)")
-                        Button("Add") {
-                            let p = newRulePattern.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !p.isEmpty else { return }
-                            haptic(.press)
-                            rules.add(
-                                SmartRule(
-                                    id: UUID().uuidString, name: p, enabled: true, matchKind: newRuleKind, pattern: p,
-                                    action: .stackGroup(p)))
-                            newRulePattern = ""
-                            Panes.refit()
-                        }
-                        .disabled(newRulePattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .onSubmit { addSmartRule() }
+                        Button("Add") { addSmartRule() }
+                            .disabled(newRulePattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         Button(Copy.Pref.applyRulesNow) {
                             haptic(.press)
                             (NSApp.delegate as? AppDelegate)?.canvas?.applySmartRules(interactive: true)
@@ -3121,7 +3286,11 @@ struct CanvasPane: View {
                 ) {
                     HStack(spacing: 5) {
                         Circle()
-                            .fill(memoryMB < 185 ? Color.green.opacity(0.85) : Color.orange.opacity(0.85))
+                            .fill(
+                                memoryMB < 185
+                                    ? SettingsSemanticColor.success(colorScheme)
+                                    : SettingsSemanticColor.warning(colorScheme)
+                            )
                             .frame(width: 6, height: 6)
                         Text(Copy.Pref.memoryBadge(memoryMB))
                             .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
@@ -3203,6 +3372,19 @@ struct CanvasPane: View {
         default:
             break
         }
+        search.requestedExpandSection = nil
+        Panes.refit()
+    }
+
+    private func addSmartRule() {
+        let p = newRulePattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !p.isEmpty else { return }
+        haptic(.press)
+        rules.add(
+            SmartRule(
+                id: UUID().uuidString, name: p, enabled: true, matchKind: newRuleKind, pattern: p,
+                action: .stackGroup(p)))
+        newRulePattern = ""
         Panes.refit()
     }
 
@@ -3262,6 +3444,7 @@ struct CanvasPane: View {
                             )
                         }
                         .buttonStyle(.plain)
+                        .settingsFocusRing(cornerRadius: 4)
                         .help("Copy chrome://extensions")
                         .accessibilityLabel("Copy chrome://extensions")
                         Text(Copy.Pref.extBridgeStep2Post)
@@ -3290,6 +3473,9 @@ struct CanvasPane: View {
                         .font(.system(size: 11.5, design: .monospaced))
                         .frame(maxWidth: 300)
                         .accessibilityLabel("Chrome extension ID")
+                        .onSubmit {
+                            installBridgeManifest(for: ExtensionIDValidation.check(bridgeExtID))
+                        }
                         .onChange(of: bridgeExtID) { _, _ in
                             if !bridgeNote.isEmpty {
                                 bridgeNote = ""
@@ -3307,7 +3493,7 @@ struct CanvasPane: View {
                     bridgeFeedbackLine(
                         text: bridgeNote,
                         symbol: bridgeNoteIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill",
-                        color: bridgeNoteIsError ? .orange : .green
+                        isError: bridgeNoteIsError
                     )
                     .padding(.leading, 26)
                 } else {
@@ -3318,14 +3504,14 @@ struct CanvasPane: View {
                         bridgeFeedbackLine(
                             text: "Valid 32-character ID format. Ready to install.",
                             symbol: "checkmark.circle",
-                            color: .green
+                            isError: false
                         )
                         .padding(.leading, 26)
                     case .invalid(let reason):
                         bridgeFeedbackLine(
                             text: reason,
                             symbol: "exclamationmark.circle",
-                            color: .orange
+                            isError: true
                         )
                         .padding(.leading, 26)
                     }
@@ -3352,14 +3538,15 @@ struct CanvasPane: View {
             .accessibilityHidden(true)
     }
 
-    private func bridgeFeedbackLine(text: String, symbol: String, color: Color) -> some View {
-        HStack(spacing: 5) {
+    private func bridgeFeedbackLine(text: String, symbol: String, isError: Bool) -> some View {
+        let tint = isError ? SettingsSemanticColor.warning(colorScheme) : SettingsSemanticColor.success(colorScheme)
+        return HStack(spacing: 5) {
             Image(systemName: symbol)
                 .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(color)
+                .foregroundStyle(tint)
             Text(text)
                 .font(.caption)
-                .foregroundStyle(color == .green ? AnyShapeStyle(.secondary) : AnyShapeStyle(color))
+                .foregroundStyle(isError ? AnyShapeStyle(tint) : AnyShapeStyle(.secondary))
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -3435,12 +3622,14 @@ private struct SettingsExpandRow<Trailing: View>: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .settingsFocusRing(cornerRadius: 6)
         .accessibilityAddTraits(isExpanded ? .isSelected : [])
     }
 }
 
 /// Tactile 2-column installed-browser selector with live app icons, running badges, and mini switches.
 private struct BrowserSelectorSection: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var s: Settings
     @Binding var limitNote: Bool
     // filled by onAppear: an initial value here is worked out at each redraw
@@ -3471,7 +3660,8 @@ private struct BrowserSelectorSection: View {
             }
             Text(limitNote ? Copy.Pref.browsersKeepOne : Copy.Pref.browsersNote)
                 .font(.caption)
-                .foregroundStyle(limitNote ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                .foregroundStyle(
+                    limitNote ? AnyShapeStyle(SettingsSemanticColor.warning(colorScheme)) : AnyShapeStyle(.secondary))
         }
         .padding(.vertical, 2)
         .onAppear {
@@ -3595,29 +3785,47 @@ private struct BrowserToggleCard: View {
 struct ShortcutsPane: View {
     @ObservedObject var s = Settings.shared
     var body: some View {
+        let voOn = isVoiceOverEnabledCached()
         Form {
             Section {
                 LabeledContent {
-                    Picker("", selection: s.pick(.hotKeyMods)) {
+                    Picker(
+                        "",
+                        selection: Binding(
+                            get: { s.effectiveWithCommand ? Settings.mods[1] : s.string(.hotKeyMods) },
+                            set: {
+                                guard !voOn else { return }
+                                haptic(.change)
+                                s.set(.hotKeyMods, $0)
+                            }
+                        )
+                    ) {
                         ForEach(Settings.mods.indices, id: \.self) {
                             Text(Copy.Pref.mods[$0]).tag(Settings.mods[$0])
                         }
                     }
                     .labelsHidden()
                     .pickerStyle(.radioGroup)
+                    .disabled(voOn)
                 } label: {
                     SettingsRowLabel(
                         title: Copy.Pref.keysUse,
-                        note: Copy.Pref.keysUseNote,
+                        note: voOn
+                            ? "VoiceOver is on and reserves Control-Option. Chukki uses Control-Option-Command automatically."
+                            : Copy.Pref.keysUseNote,
                         helpBody: Copy.Pref.keysUseHelp
                     )
                 }
                 .settingsSearchAnchor("shortcuts.hotKeyMods")
             }
             Section {
-                ShortcutList(columns: 2, columnSpacing: 22, compact: true)
-                    .padding(.vertical, 6)
-                    .settingsSearchAnchor("shortcuts.list")
+                VStack(alignment: .leading, spacing: 14) {
+                    ShortcutList(columns: 2, columnSpacing: 22, compact: true)
+                    Divider().opacity(0.6)
+                    QuickShortcutList(columns: 2, compact: true)
+                }
+                .padding(.vertical, 6)
+                .settingsSearchAnchor("shortcuts.list")
             } header: {
                 HStack(spacing: 8) {
                     Text("All shortcuts and gestures")
@@ -3632,6 +3840,7 @@ struct ShortcutsPane: View {
 }
 
 struct GeneralPane: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var s = Settings.shared
     @State private var lastVolSnap = -1
 
@@ -3659,7 +3868,7 @@ struct GeneralPane: View {
                 )
                 .settingsSearchAnchor("general.openAtLogin")
                 if !s.loginError.isEmpty {
-                    Text(s.loginError).font(.callout).foregroundStyle(.red)
+                    Text(s.loginError).font(.callout).foregroundStyle(SettingsSemanticColor.danger(colorScheme))
                 }
                 SettingsToggleRow(
                     title: Copy.Pref.fullScreen,
@@ -3750,7 +3959,7 @@ struct GeneralPane: View {
                 .disabled(soundIsOff)
                 .settingsSearchAnchor("general.soundVolume")
 
-                LabeledContent(Copy.Pref.testFeedback) {
+                LabeledContent {
                     HStack(spacing: 6) {
                         FeelTestButton(label: "Tap", symbol: "hand.tap", feel: .press)
                         FeelTestButton(label: "Snap", symbol: "scope", feel: .snap)
@@ -3759,8 +3968,14 @@ struct GeneralPane: View {
                             label: "Limit", symbol: "arrow.left.and.line.vertical.and.arrow.right", feel: .limit)
                         FeelTestButton(label: "Dock", symbol: "square.stack.3d.down.right", feel: .land)
                     }
+                    .disabled(allFeedbackOff)
+                    .opacity(allFeedbackOff ? 0.45 : 1)
+                } label: {
+                    SettingsRowLabel(
+                        title: Copy.Pref.testFeedback,
+                        note: allFeedbackOff ? "Turn on trackpad haptics or sound effects above to preview." : nil
+                    )
                 }
-                .disabled(allFeedbackOff)
             }
 
             Section(Copy.Capture.sectionTitle) {
@@ -3781,7 +3996,8 @@ struct GeneralPane: View {
                             panel.allowsMultipleSelection = false
                             panel.prompt = Copy.Capture.choosePrompt
                             panel.title = Copy.Capture.choosePanelTitle
-                            if panel.runModal() == .OK, let url = panel.url {
+                            SettingsWindow.presentOpenPanel(panel) { response in
+                                guard response == .OK, let url = panel.url else { return }
                                 s.set(.captureFolder, url.path)
                             }
                         }
@@ -3836,10 +4052,11 @@ struct GeneralPane: View {
 
             Section(Copy.Pref.about) {
                 UpdateRow()
-                Toggle(isOn: s.on(.updates)) {
-                    Text(Copy.Update.daily)
-                    Text(Copy.Update.dailyNote)
-                }
+                SettingsToggleRow(
+                    title: Copy.Update.daily,
+                    note: Copy.Update.dailyNote,
+                    isOn: s.on(.updates)
+                )
                 .settingsSearchAnchor("general.updates")
                 Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
                     GridRow {
@@ -3908,6 +4125,7 @@ struct GeneralPane: View {
 }
 
 struct CanvasAppsSection: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var s = Settings.shared
     @State private var items: [CompanionAppItem] = []
     @State private var hoveredID: String?
@@ -3984,7 +4202,7 @@ struct CanvasAppsSection: View {
                     if !addError.isEmpty {
                         Text(addError)
                             .font(.system(size: 11))
-                            .foregroundStyle(Color(nsColor: Tokens.danger(light: s.theme.light)))
+                            .foregroundStyle(SettingsSemanticColor.danger(colorScheme))
                             .lineLimit(2)
                             .accessibilityLabel(addError)
                     }
@@ -4014,20 +4232,22 @@ struct CanvasAppsSection: View {
         panel.allowedContentTypes = [.applicationBundle]
         panel.title = Copy.Companion.addPanelTitle
         panel.prompt = Copy.Companion.addPanelPrompt
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        let res = CompanionAppStore.shared.addApp(url: url)
-        if res.added {
-            addError = ""
-            reload()
-        } else {
-            let msg = res.error ?? Copy.Companion.refusedSystem
-            addError = msg
-            NSAccessibility.post(
-                element: NSApp as Any, notification: .announcementRequested,
-                userInfo: [
-                    .announcement: msg,
-                    .priority: NSAccessibilityPriorityLevel.high.rawValue,
-                ])
+        SettingsWindow.presentOpenPanel(panel) { response in
+            guard response == .OK, let url = panel.url else { return }
+            let res = CompanionAppStore.shared.addApp(url: url)
+            if res.added {
+                addError = ""
+                reload()
+            } else {
+                let msg = res.error ?? Copy.Companion.refusedSystem
+                addError = msg
+                NSAccessibility.post(
+                    element: NSApp as Any, notification: .announcementRequested,
+                    userInfo: [
+                        .announcement: msg,
+                        .priority: NSAccessibilityPriorityLevel.high.rawValue,
+                    ])
+            }
         }
     }
 }
@@ -4084,7 +4304,6 @@ private struct CanvasAppRow: View {
             .labelsHidden()
             .toggleStyle(.switch)
             .controlSize(.small)
-            .accessibilityLabel("\(item.displayName) on canvas")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
@@ -4093,10 +4312,14 @@ private struct CanvasAppRow: View {
                 .fill(isHovered ? Color.primary.opacity(0.05) : Color.clear)
         )
         .contentShape(RoundedRectangle(cornerRadius: Tokens.Radius.button, style: .continuous))
-        .help(item.bundleID)
         .onTapGesture {
             onToggle(!item.isOptedIn)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(item.displayName), \(item.isOptedIn ? "enabled" : "disabled")")
+        .accessibilityValue(item.isOptedIn ? "On" : "Off")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { onToggle(!item.isOptedIn) }
     }
 }
 
@@ -4138,6 +4361,7 @@ private struct FeelTestButton: View {
             .scaleEffect(pressed && !calm ? 0.95 : 1.0)
         }
         .buttonStyle(.plain)
+        .settingsFocusRing(cornerRadius: 7)
         .onHover { over in
             withAnimation(calm ? nil : .easeOut(duration: over ? Tokens.hoverIn : Tokens.hoverOut)) { hovering = over }
         }

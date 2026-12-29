@@ -305,8 +305,15 @@ func clickTour() {
                 characters: s, charactersIgnoringModifiers: s, isARepeat: false, keyCode: UInt16(code))!)
     }
     tour.select(.tabsMusic)
+    var ch4Events: [String] = []
+    let ch4Heard = tour.input.sink { ch4Events.append("\($0)") }
     type("p", 35)
     type("u", 32)
+    type("\r", 36)
+    ok(
+        "Return with active search in chapter 4 activates row instead of leaving chapter",
+        tour.chapter == .tabsMusic && ch4Events.contains("confirmRow"))
+    ch4Heard.cancel()
     type(" ", 49)
     let typed = tour.query
     type("", 51)
@@ -315,6 +322,8 @@ func clickTour() {
     type("", 53)
     ok("letters search in chapter 4, Escape clears them first", typed == "pu " && less == "p" && tour.query.isEmpty)
     ok("and the tour is still open in that chapter", v.modal != nil && tour.chapter == .tabsMusic)
+    type("\r", 36)
+    ok("Return with empty search in chapter 4 advances to chapter 5", tour.chapter == .tuned)
     ok("every shortcut has a name", AppDelegate.hotKeyTable(0).allSatisfy { TourInput.key($0.2).name != nil })
 
     press(CGPoint(x: 20, y: 20))
@@ -402,6 +411,31 @@ func renderOnboarding() {
             && st.set("bgVariant", "7") && !st.set("soundFX", "loud"))
     UserDefaults().removePersistentDomain(forName: suite)
     ok("paneNames preserved", SettingsWindow.paneNames == ["appearance", "canvas", "music", "shortcuts", "general"])
+    ok(
+        "SettingsSearchIndex drops dead parallax and light-angle keywords",
+        SettingsSearchIndex.search("parallax").isEmpty && SettingsSearchIndex.search("light angle").isEmpty)
+    let chukkiTheme = Theme.named("Chukki")
+    let desktopTheme = Theme.named("Desktop")
+    let voidTheme = Theme.named("Void")
+    ok(
+        "themeGateFallback guides unavailable theme-gated anchors cleanly",
+        SettingsSearchState.themeGateFallback(for: "appearance.finish", theme: chukkiTheme, finish: .sharp)?.anchor
+            == "appearance.theme"
+            && SettingsSearchState.themeGateFallback(for: "appearance.seeThrough", theme: desktopTheme, finish: .sharp)?
+                .anchor == "appearance.finish"
+            && SettingsSearchState.themeGateFallback(
+                for: "appearance.seeThrough", theme: desktopTheme, finish: .frosted) == nil
+            && SettingsSearchState.themeGateFallback(for: "appearance.gridStyle", theme: voidTheme, finish: .sharp)?
+                .anchor == "appearance.theme"
+    )
+    SettingsSearchState.shared.requestedExpandSection = "performance"
+    let expandHost = NSHostingView(rootView: CanvasPane().formStyle(.grouped).frame(width: 684))
+    expandHost.layoutSubtreeIfNeeded()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    ok(
+        "CanvasPane clears requestedExpandSection after applying it",
+        SettingsSearchState.shared.requestedExpandSection == nil)
+    SettingsSearchState.shared.reset()
 
     let panes: [(String, AnyView)] = [
         ("appearance", AnyView(AppearancePane())), ("canvas", AnyView(CanvasPane())),

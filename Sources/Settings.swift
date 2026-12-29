@@ -166,6 +166,7 @@ final class Settings: ObservableObject {
         return CGPoint(x: min(max(x, 0), 1), y: min(max(y, 0), 1))
     }
     var withCommand: Bool { string("hotKeyMods") == Settings.mods[1] }  // VoiceOver owns control-option
+    var effectiveWithCommand: Bool { withCommand || isVoiceOverEnabledCached() }
     func bool(_ k: String) -> Bool { d.bool(forKey: k) }
     func bool(_ k: SettingKey) -> Bool { bool(k.rawValue) }
     func string(_ k: String) -> String {

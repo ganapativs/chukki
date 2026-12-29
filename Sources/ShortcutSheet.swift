@@ -31,7 +31,7 @@ struct ShortcutList: View {
                             Text(g).font(Font(Tokens.font(Tokens.sheetHead))).tracking(Tokens.sheetHead.tracking)
                                 .foregroundStyle(quiet)  // one size per rank: heads small, rows body
                             ForEach(Copy.keys.filter { $0.group == g }, id: \.id) {
-                                ShortcutRow(k: $0, command: s.withCommand, compact: compact)
+                                ShortcutRow(k: $0, command: s.effectiveWithCommand, compact: compact)
                             }
                         }
                     }
@@ -84,6 +84,50 @@ private struct ShortcutRow: View {
     }
 }
 
+/// Quick & modal shortcuts block shared by ShortcutSheet and Settings > Shortcuts.
+struct QuickShortcutList: View {
+    @ObservedObject var s = Settings.shared
+    let columns: Int
+    var compact = false
+
+    var body: some View {
+        let items = Copy.quickShortcuts(command: s.effectiveWithCommand)
+        let gridColumns = Array(repeating: GridItem(.flexible(), spacing: compact ? 12 : 16), count: max(1, columns))
+        VStack(alignment: .leading, spacing: compact ? 5 : 6) {
+            Text(Copy.quickShortcutsTitle)
+                .font(Font(Tokens.font(Tokens.sheetHead))).tracking(Tokens.sheetHead.tracking)
+                .foregroundStyle(quiet)
+            LazyVGrid(columns: gridColumns, alignment: .leading, spacing: compact ? 5 : 6) {
+                ForEach(items) { item in
+                    HStack(spacing: compact ? 4 : 6) {
+                        Text(item.title)
+                            .font(.system(size: compact ? 10.5 : Tokens.caption.size))
+                            .foregroundStyle(quiet)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text(item.cap)
+                            .font(.system(size: compact ? 10 : Tokens.keyCap.size, weight: .semibold))
+                            .monospacedDigit()
+                            .padding(.horizontal, 5)
+                            .frame(minHeight: compact ? 16 : 17)
+                            .background(
+                                RoundedRectangle(cornerRadius: Tokens.Radius.keyCap, style: .continuous)
+                                    .fill(Color.primary.opacity(Tokens.keyCapFill))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: Tokens.Radius.keyCap, style: .continuous)
+                                            .strokeBorder(
+                                                Color.primary.opacity(highContrast ? 0.50 : 0.14),
+                                                lineWidth: highContrast ? 1 : 0.5))
+                            )
+                            .fixedSize()
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+    }
+}
+
 extension CanvasView {
     /// The sheet over the backdrop. Again (the same key or button) closes it, as do Escape and a click outside.
     func openShortcuts() {
@@ -91,56 +135,12 @@ extension CanvasView {
         // 840: each of the 3 columns gets 242 points, room for the longest row ("New Incognito Window" and
         // its cap) without a cut. Height: the list's own.
         let sheetW = min(840, max(360, bounds.width - 48))
-        let hkPrefix = (Settings.shared.withCommand || isVoiceOverEnabledCached()) ? "⌃⌥⌘" : "⌃⌥"
-        let modalItems: [(String, String)] = [
-            ("Switcher", "⌘K"),
-            ("Split / Private", "⌥↩"),
-            ("Focus / Private New", "⇧↩"),
-            ("Close Selected / Row", "⌘⌫"),
-            ("Jump Browser (Launcher)", "⌘1–7"),
-            ("Confirm Close", "⌘↩"),
-            ("Linked Scroll (Split)", "\(hkPrefix)⇧L"),
-            ("Reload Both (Split)", "\(hkPrefix)⇧R"),
-            ("Filter Lenses", "\(hkPrefix)\\"),
-        ]
+        let cols = sheetW >= 720 ? 3 : 2
         let list = NSHostingView(
             rootView: VStack(alignment: .leading, spacing: 18) {
                 Text(Copy.Sheet.title).font(Font(Tokens.font(Tokens.sheetTitle))).tracking(Tokens.sheetTitle.tracking)
-                ShortcutList(columns: sheetW >= 720 ? 3 : 2)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Quick & Modal Shortcuts")
-                        .font(Font(Tokens.font(Tokens.sheetHead))).tracking(Tokens.sheetHead.tracking)
-                        .foregroundStyle(quiet)
-                    LazyVGrid(
-                        columns: [
-                            GridItem(.flexible(), spacing: 16),
-                            GridItem(.flexible(), spacing: 16),
-                            GridItem(.flexible(), spacing: 16),
-                        ], alignment: .leading, spacing: 6
-                    ) {
-                        ForEach(modalItems, id: \.0) { title, cap in
-                            HStack(spacing: 6) {
-                                Text(title).font(.system(size: Tokens.caption.size)).foregroundStyle(quiet).lineLimit(1)
-                                Spacer(minLength: 4)
-                                Text(cap)
-                                    .font(.system(size: Tokens.keyCap.size, weight: .semibold))
-                                    .monospacedDigit()
-                                    .padding(.horizontal, 5)
-                                    .frame(minHeight: 17)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: Tokens.Radius.keyCap, style: .continuous)
-                                            .fill(Color.primary.opacity(Tokens.keyCapFill))
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: Tokens.Radius.keyCap, style: .continuous)
-                                                    .strokeBorder(
-                                                        Color.primary.opacity(highContrast ? 0.50 : 0.14),
-                                                        lineWidth: highContrast ? 1 : 0.5))
-                                    )
-                                    .fixedSize()
-                            }
-                        }
-                    }
-                }
+                ShortcutList(columns: cols)
+                QuickShortcutList(columns: cols)
             }.padding(28).frame(width: sheetW, alignment: .topLeading))
         let fitH = list.fittingSize.height.rounded(.up)
         let maxH = max(280, bounds.height - 48)
