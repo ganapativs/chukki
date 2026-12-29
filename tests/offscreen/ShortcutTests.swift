@@ -460,16 +460,15 @@ func renderKeys() {
         v.fadeBars()
         RunLoop.main.run(until: Date().addingTimeInterval(0.25))
         ok(
-            "Zen pill hides during Focus until bottom edge dwell",
+            "Zen pill hides during Focus Mode",
             v.immersed && pill.alphaValue < 0.01 && !pill.isHidden)
-        v.showBars()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
-        ok(
-            "Zen pill appears on bottom-edge dwell in Focus and beats tile in underPointer",
-            pill.alphaValue > 0.99 && v.underPointer(mid).0 == .bar)
         v.endFull()
         v.cam = v.allView()!
         v.fadeBars()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        ok(
+            "Zen pill returns after exiting Focus and beats tile in underPointer",
+            pill.alphaValue > 0.99 && v.underPointer(mid).0 == .bar)
         // Direct click on the Zen pill expands bottom bars back.
         let down = NSEvent.mouseEvent(
             with: .leftMouseDown, location: mid, modifierFlags: [], timestamp: 0, windowNumber: win.windowNumber,
@@ -552,24 +551,21 @@ func renderKeys() {
     v.cancelToolbarDefer()
     ok("cancelToolbarDefer releases toolbar immediately", !v.toolbarDeferred)
     // Focus Mode bottom edge belongs 100% to the macOS Dock and Chrome pages; only top edge reveals the Focus Bar.
-    ok(
-        "bottomEdgeDwell is disabled (0) and topEdgeDwell stays 0.20 s",
-        CanvasView.edgeDwellDelay(low: true) == 0 && CanvasView.edgeDwellDelay(low: false) == 0.20)
+    ok("topEdgeDwell stays 0.20 s", CanvasView.topEdgeDwell == 0.20)
     v.fly = nil
     v.focus = t[0]
     v.full = (t[0].id, t[0].size)
     v.cam = v.tileView(t[0])
-    v.hideBars()
     v.dwellAt = 0
     v.dwell(CGPoint(x: 600, y: 1))
-    ok("bottom-edge dwell never triggers bars in Focus Mode", v.dwellAt == 0 && !v.barsUp)
+    ok("bottom-edge dwell never triggers bars in Focus Mode", v.dwellAt == 0 && !v.headUp)
     v.dwell(CGPoint(x: 600, y: v.bounds.maxY - 1))
     ok("top-edge dwell arms unified Focus Bar", v.dwellAt > 0)
     v.dwell(CGPoint(x: 600, y: v.bounds.maxY - 120))
     ok("leaving top edge cancels pending reveal", v.dwellAt == 0)
     v.dwell(CGPoint(x: 600, y: v.bounds.maxY - 1))
     v.pressedPage()
-    ok("pressedPage suppresses top-edge reveal", v.dwellAt == -1 && !v.barsUp)
+    ok("pressedPage suppresses top-edge reveal", v.dwellAt == -1 && !v.headUp)
     v.dwell(CGPoint(x: 600, y: 140))
     v.endFull()
     v.cam = v.allView()!
@@ -2926,6 +2922,8 @@ private func focusCrispnessChecks(_ ok: (String, Bool) -> Void) {
             vp.focus = a
             vp.cam = Camera(scale: 0.75, offset: CGPoint(x: 400, y: 450))
             // Focus tile stays full maxHz while non-focus audio-only tile caps at <= 30 fps and preferWindowCapture never thrashes.
+            vp.testOnBatteryOverride = false
+            defer { vp.testOnBatteryOverride = nil }
             vp.hold = .inside(a)
             vp.updateLOD(force: true)
             let focusFullRate = a.wanted.fps == vp.effectiveMaxHz

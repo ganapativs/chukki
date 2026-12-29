@@ -2584,7 +2584,6 @@ extension CanvasView {
                                 if let f = self.full, !alive.contains(f.id) {
                                     self.full = nil
                                     self.dwellAt = 0
-                                    self.hideBars()
                                     self.hideHead()
                                 }
                                 self.glide(to: all)

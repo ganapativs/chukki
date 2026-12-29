@@ -2616,22 +2616,22 @@
     }
 
     private func roundOneRegressionCheck() {
-        // 1. Complete 13-theme capability truth table (all 7 flags verified per built-in theme).
-        typealias Caps = (v: Bool, p: Bool, l: Bool, c: Bool, g: Bool, r: Bool, h: Bool)
+        // 1. Complete 13-theme capability truth table (all 5 flags verified per built-in theme).
+        typealias Caps = (v: Bool, c: Bool, g: Bool, r: Bool, h: Bool)
         let table: [String: Caps] = [
-            "Chukki": (true, false, false, true, true, true, true),
-            "Graphite": (false, false, false, true, true, true, true),
-            "Blueprint": (false, false, false, true, true, true, true),
-            "Topo": (false, false, false, true, true, true, true),
-            "Wave": (false, false, false, true, true, true, true),
-            "Paper": (false, false, false, true, true, true, true),
-            "Dusk": (false, false, false, false, true, true, true),
-            "Ember": (true, false, false, true, true, true, true),
-            "Tide": (true, false, false, true, true, true, true),
-            "Dawn": (true, false, false, true, true, true, true),
-            "Halftone": (false, false, false, true, true, false, true),
-            "Desktop": (false, false, false, false, true, true, true),
-            "Void": (false, false, false, false, false, false, false),
+            "Chukki": (true, true, true, true, true),
+            "Graphite": (false, true, true, true, true),
+            "Blueprint": (false, true, true, true, true),
+            "Topo": (false, true, true, true, true),
+            "Wave": (false, true, true, true, true),
+            "Paper": (false, true, true, true, true),
+            "Dusk": (false, false, true, true, true),
+            "Ember": (true, true, true, true, true),
+            "Tide": (true, true, true, true, true),
+            "Dawn": (true, true, true, true, true),
+            "Halftone": (false, true, true, false, true),
+            "Desktop": (false, false, true, true, true),
+            "Void": (false, false, false, false, false),
         ]
         assert(table.count == Theme.all.count, "capability truth table covers all 13 built-in themes")
         for th in Theme.all {
@@ -2640,8 +2640,7 @@
                 continue
             }
             assert(
-                th.supportsVariants == want.v && th.supportsParallax == want.p
-                    && th.supportsLightAngle == want.l && th.supportsColourWells == want.c
+                th.supportsVariants == want.v && th.supportsColourWells == want.c
                     && th.supportsGrid == want.g && th.supportsRipple == want.r
                     && th.hasCustomizations == want.h,
                 "capability mismatch for \(th.name)")

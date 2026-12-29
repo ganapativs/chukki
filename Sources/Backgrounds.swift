@@ -3110,7 +3110,7 @@ func wallDue(seen: URL?, now: URL?, age: Double) -> Bool { now != seen || age > 
         for meshName in ["Chukki", "Ember", "Tide", "Dawn"] {
             let m = Theme.named(meshName)
             assert(
-                m.supportsVariants && !m.supportsParallax && !m.supportsLightAngle && m.supportsColourWells,
+                m.supportsVariants && m.supportsColourWells,
                 "\(meshName) mesh capability truth table")
         }
         let chukki = Theme.named("Chukki")

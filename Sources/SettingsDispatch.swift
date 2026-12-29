@@ -60,7 +60,6 @@ extension CanvasView {
                 let p = convert(w.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
                 pourAt = CGPoint(x: min(max(p.x, 0), bounds.width), y: min(max(p.y, 0), bounds.height))
             }
-            hideBars()
             hideHead()
             applyTheme()
         case .depth:

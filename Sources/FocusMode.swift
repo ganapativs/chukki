@@ -17,8 +17,6 @@ extension CanvasView {
     /// In Focus Mode the bottom edge belongs exclusively to the macOS Dock and Chrome pages; only the top edge
     /// reveals the unified Focus Bar after 0.20 s.
     static let topEdgeDwell: CFTimeInterval = 0.20
-    static let bottomEdgeDwell: CFTimeInterval = 0
-    static func edgeDwellDelay(low: Bool) -> CFTimeInterval { low ? bottomEdgeDwell : topEdgeDwell }
 
     /// The window in focus; the rest of the canvas is not seen.
     func fills(_ t: Tile) -> Bool { full?.id == t.id }
@@ -349,7 +347,6 @@ extension CanvasView {
         full = nil
         dwellAt = 0
         log("focus: over for window \(f.id)")
-        hideBars()
         hideHead()
         solid(false)
         if !skipNearShade { updateNearShade() }
@@ -436,7 +433,6 @@ extension CanvasView {
     }
     /// A press in the page: the bars go, and do not come for this visit to the edge.
     func pressedPage() {
-        hideBars()
         hideHead()
         if dwellAt != 0 { dwellAt = -1 }
     }
@@ -550,31 +546,16 @@ extension CanvasView {
         layoutRing()
         syncSteadyLightForDirectScanout()
     }
-    /// The toolbar and the map, for as long as you use them.
-    func showBars() {
-        guard !barsUp, immersed else { return }
-        barsUp = true
-        log("bars: up, the pointer is at the bottom edge")
-        fadeBars()
-        linger()
-    }
-    func hideBars() {
-        guard barsUp else { return }
-        barsUp = false
-        log("bars: down")
-        fadeBars()
-    }
-    /// The pointer is back on the page, not on a bar: they go after a moment. Not while it rests at their edge.
+    /// The pointer is back on the page, not on a bar: the Focus Bar goes after a moment unless it rests at the top edge.
     func linger() {
         let now = CACurrentMediaTime()
         barsAt = now
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
-            guard let s = self, s.barsAt == now, s.inside != nil, s.immersed || s.headUp || s.barsUp, let w = s.window
+            guard let s = self, s.barsAt == now, s.inside != nil, s.immersed || s.headUp, let w = s.window
             else { return }
             let y = mainTop() - w.frame.minY - seenAt.y
-            if y >= 24 { s.hideBars() }
             if y < s.bounds.maxY - 8 { s.hideHead() }
-            if s.barsUp || s.headUp { s.linger() }
+            if s.headUp { s.linger() }
         }
     }
     /// The window's title, out of the top edge, for as long as the pointer is on it.

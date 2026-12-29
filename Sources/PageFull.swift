@@ -116,7 +116,6 @@ extension CanvasView {
             splitState.gen += 1
             splitPair = nil
         }
-        hideBars()
         hideHead()
 
         if mine { full = (t.id, wasSize) }
@@ -605,7 +604,6 @@ extension CanvasView {
                 if full?.id == t.id {
                     full = nil
                     dwellAt = 0
-                    hideBars()
                     hideHead()
                 }
                 if full == nil, splitPair == nil { solid(false) }
@@ -620,7 +618,6 @@ extension CanvasView {
             if full?.id == t.id {
                 full = nil
                 dwellAt = 0
-                hideBars()
                 hideHead()
             }
             let adaptedFrom = adaptCamera(from)
@@ -691,7 +688,6 @@ extension CanvasView {
             if full?.id == t.id {
                 full = nil
                 dwellAt = 0
-                hideBars()
                 hideHead()
             }
             if full == nil, splitPair == nil { solid(false) }
@@ -728,7 +724,6 @@ extension CanvasView {
             if full?.id == t.id {
                 full = nil
                 dwellAt = 0
-                hideBars()
                 hideHead()
             }
             if full == nil, splitPair == nil { solid(false) }

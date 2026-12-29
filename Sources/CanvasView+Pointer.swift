@@ -1139,7 +1139,6 @@ extension CanvasView {
         let tile = inside.map { c.toView(spillOf === $0 ? $0.layer.frame.union(spill.frame) : $0.layer.frame) }
         let full = immersed || splitPair != nil
         if !full {
-            hideBars()
             hideHead()
             solid(false)
         }
@@ -1151,7 +1150,7 @@ extension CanvasView {
             if let pill = zenPill {
                 pill.isHidden = false
                 backBar(pill, over: full || pages.contains { barHidden($0, bar: pill.frame) })
-                let to: CGFloat = (full ? !barsUp : barHidden(tile, bar: pill.frame) && !barsNear) ? 0 : 1
+                let to: CGFloat = (full ? true : barHidden(tile, bar: pill.frame) && !barsNear) ? 0 : 1
                 if to == 0 { pill.stopPulse() }  // each update starts it again
                 if pill.alphaValue != to {
                     if to == 1 { setGlassActive(pill, !outOfSight, allowHideLayer: false) }
@@ -1200,7 +1199,7 @@ extension CanvasView {
             backBar(v, over: full || pages.contains { barHidden($0, bar: v.frame) })
             let deferred = v === toolbar && toolbarDeferred
             let to: CGFloat =
-                deferred ? 0 : (full ? !barsUp : barHidden(tile, bar: v.frame) && !barsNear) ? 0 : 1
+                deferred ? 0 : (full ? true : barHidden(tile, bar: v.frame) && !barsNear) ? 0 : 1
             guard v.alphaValue != to else {
                 setGlassActive(v, to > 0.01 && !outOfSight, allowHideLayer: to <= 0.01)
                 continue

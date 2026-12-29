@@ -466,7 +466,6 @@ extension CanvasView {
     // rest.
     func focusChanged(_ old: Tile?) {
         endDirect()  // Presenter.swift: only the window you work in
-        hideBars()
         hideHead()  // FocusMode.swift: another window
         if let o = old { paintCap(o) }
         // a colour only: nothing eases on the others, a flight may be on its way

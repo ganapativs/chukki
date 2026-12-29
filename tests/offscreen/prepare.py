@@ -81,6 +81,9 @@ swap("scripts/build.sh", r"<key>NSHighResolutionCapable</key><true/>", r"\g<0><k
 swap_all(sources, r"makeKeyAndOrderFront\(nil\)", "displayIfNeeded()", min_count=15)
 swap_all(sources, r"orderFront\(nil\)", "displayIfNeeded()", min_count=2)
 swap_all(sources, r"NSApp\.activate\(ignoringOtherApps: true\)", "()", min_count=17)
+swap("Sources/CanvasView+Pointer.swift", r"CGWarpMouseCursorPosition\(p\)", "()")
+swap("Sources/CanvasView+Pointer.swift", r"\n( +)CGAssociateMouseAndMouseCursorPosition\(1\)", r"\n\1()")
+swap_all(["Sources/Switcher.swift", "Sources/Scenes.swift"], r"back\?\.activate\(\)", "()", min_count=2)
 swap("Sources/AppStates.swift", r"\(\)\n\s*window\?\.displayIfNeeded\(\)\n\s*window\?\.makeFirstResponder\(self\)\n", "\n")
 # Glass needs the screen, so it is drawn in its solid look.
 swap("Sources/Tokens.swift", r"NSWorkspace\.shared\.accessibilityDisplayShouldReduceTransparency \}", "drawSolid }")

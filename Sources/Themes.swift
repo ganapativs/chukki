@@ -255,11 +255,6 @@ struct Theme {
         return false
     }
 
-    var supportsParallax: Bool { false }
-
-    var supportsLightAngle: Bool { false }
-
-    /// True only for themes with editable colour wells (excludes custom images, Dusk, Desktop, Void).
     var supportsColourWells: Bool { !colours.isEmpty }
 
     var supportsGrid: Bool { name != "Void" }
@@ -270,8 +265,7 @@ struct Theme {
     var supportsFinish: Bool { isDesktop || isCustom }
 
     var hasCustomizations: Bool {
-        supportsFinish || supportsVariants || supportsParallax || supportsLightAngle || supportsColourWells || isAxial
-            || isHalftone
+        supportsFinish || supportsVariants || supportsColourWells || isAxial || isHalftone
     }
 
     /// The theme has a picture made off the main thread (Backgrounds.backdrop): the backdrop's own, or a

@@ -507,15 +507,10 @@ enum Copy {
             musicSettings = "Music Settings\u{2026}"
         static let reset = "Reset",
             rippleNone = "Turn on the Dots or Lines grid to see ripples."
-        static let worldTuning = "Palette and spatial depth", customize = "Customize",
+        static let customize = "Customize",
             surfaceMotion = "Grid and motion", motionSection = "Motion",
             variant = "World variant", meshVariant = "Variant", shuffle = "Shuffle",
-            parallax = "3D parallax",
-            parallaxNote = "Shifts the background subtly as you pan the canvas.",
-            lightAngle = "Light angle",
-            lightAngleNote = "Rotates the world's main light direction.",
             filterAll = "All",
-            parallaxCalm = "Paused while animations are off.",
             worldHelp =
                 "Choose a built-in studio background or drop your own images (up to 50). Controls below adjust automatically to match the selected world."
         static let addImage = "Add Image", uploadImages = "Add Images\u{2026}", removeImage = "Remove Image",

@@ -477,7 +477,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 settled = false
                 wake()
                 if !inGoIn { fadeBars() }
-                if inside != nil, barsUp || headUp { linger() }
+                if inside != nil, headUp { linger() }
             }  // on a change only: each move on the canvas sets nil again
             if inside != nil { canvasScroll = false }  // a scroll from here on began in the tile (scrollWheel)
             if let o = old, o !== inside, !systemSheetOver.contains(o.id) {
@@ -565,7 +565,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         set { if newValue { pressMode = .aborted } else if pressMode.isAborted { pressMode = .idle } }
     }
     var realClicks = 0
-    var barsNear = false, barsUp = false, headUp = false, barsAt = 0.0, dwellAt = 0.0,
+    var barsNear = false, headUp = false, barsAt = 0.0, dwellAt = 0.0,
         // your press in a window, and where the window was then
         pageDown: (at: CGPoint, frame: CGRect)?,
         // your press inside a floating PiP window, and its parked stage frame

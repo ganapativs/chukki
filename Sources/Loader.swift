@@ -1308,7 +1308,6 @@ extension CanvasView {
                 t.fullWas = f.was
                 full = nil
                 dwellAt = 0
-                hideBars()
                 hideHead()
             }  // no order for its old size: it closes (closeCheck gives it back to one that stays)
             // else the keys go to Chrome's next window, which you do not see

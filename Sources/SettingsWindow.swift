@@ -1843,7 +1843,6 @@ struct AppearancePane: View {
     @State private var isDropTargeted = false
     @State private var isImporting = false
     @State private var customNotice: (text: String, isWarning: Bool)? = nil
-    @State private var lastAngleSnap = -1
 
     private var customThemes: [Theme] {
         customEntries.reversed().map(Theme.customTheme)
@@ -1874,7 +1873,6 @@ struct AppearancePane: View {
         let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let noRipple = calm || s.gridStyle == .off
         let variantIdx = s.bgVariantIndex
-        let lightAngleVal = Double(s.bgLightAngle(for: th))
         let shownThemes = visibleThemes
         let customCount = customEntries.count
         let atCustomCap = customCount >= CustomWallStore.maxCount
@@ -2044,7 +2042,7 @@ struct AppearancePane: View {
             }
 
             if th.hasCustomizations {
-                Section(th.supportsParallax ? Copy.Pref.worldTuning : Copy.Pref.customize) {
+                Section(Copy.Pref.customize) {
                     if th.supportsFinish {
                         Picker(selection: s.pick(.finish)) {
                             ForEach(Finish.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
@@ -2172,51 +2170,6 @@ struct AppearancePane: View {
                         }
                         .settingsSearchAnchor(
                             "appearance.colours", when: !th.isAxial && !th.supportsColourWells && !th.isHalftone)
-                    }
-                    if th.supportsParallax {
-                        let depthOff = !s.bool(.depth)
-                        let disabled = calm || depthOff
-                        percent(
-                            Copy.Pref.parallax, .bgParallax,
-                            note: calm
-                                ? Copy.Pref.parallaxCalm
-                                : depthOff
-                                    ? "Turn on Depth vignette below to enable 3D parallax."
-                                    : Copy.Pref.parallaxNote,
-                            off: disabled)
-                    }
-                    if th.supportsLightAngle {
-                        LabeledContent {
-                            HStack(spacing: 8) {
-                                Slider(
-                                    value: Binding(
-                                        get: { lightAngleVal },
-                                        set: { next in
-                                            let stepped = Int(next.rounded())
-                                            if stepped % 90 == 0, stepped != lastAngleSnap {
-                                                lastAngleSnap = stepped
-                                                haptic(.snap)
-                                            }
-                                            s.set(.bgLightAngle, String(stepped))
-                                        }
-                                    ),
-                                    in: 0...345,
-                                    step: 15
-                                )
-                                .frame(width: 170)
-                                Button(Copy.Pref.reset) {
-                                    haptic(.change)
-                                    s.set(.bgLightAngle, "")
-                                }
-                                .disabled(s.string(.bgLightAngle).isEmpty)
-                                Text("\(Int(lightAngleVal))\u{00B0}")
-                                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 38, alignment: .trailing)
-                            }
-                        } label: {
-                            SettingsRowLabel(title: Copy.Pref.lightAngle, note: Copy.Pref.lightAngleNote)
-                        }
                     }
                 }
             }
@@ -4085,14 +4038,6 @@ struct GeneralPane: View {
                         .settingsSearchAnchor("general.permissions")
                     }
                     GridRow {
-                        Button {
-                            haptic(.press)
-                            SettingsWindow.window?.close()
-                            (NSApp.delegate as? AppDelegate)?.canvas?.openBrowserPicker()
-                        } label: {
-                            Label(Copy.BrowserPicker.title, systemImage: "globe")
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
                         Button {
                             haptic(.press)
                             SettingsWindow.window?.close()
