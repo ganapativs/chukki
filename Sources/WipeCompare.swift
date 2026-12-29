@@ -215,7 +215,9 @@ final class WipeCompareOverlay: NSView {
         )
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel("Wipe compare. Use left and right arrow keys to move the divider, or Escape to exit.")
+        setAccessibilityLabel(
+            "Wipe compare. Left and right arrows move the divider, Space, R, or 0 resets to 50%, S swaps sides, Escape exits."
+        )
     }
     required init?(coder: NSCoder) { nil }
 
@@ -350,7 +352,8 @@ final class WipeCompareOverlay: NSView {
     }
 
     func handleKey(_ e: NSEvent) -> Bool {
-        let step = e.modifierFlags.contains(.shift) ? WipeCompareState.shiftArrowStep : WipeCompareState.arrowStep
+        let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let step = mods.contains(.shift) ? WipeCompareState.shiftArrowStep : WipeCompareState.arrowStep
         switch e.keyCode {
         case 123:  // Left arrow
             state.nudge(by: -step)
@@ -359,6 +362,16 @@ final class WipeCompareOverlay: NSView {
         case 124:  // Right arrow
             state.nudge(by: step)
             layoutCurtain()
+            return true
+        case 49, 15,
+            29 where !mods.contains(.command):  // Space, R, 0
+            setRatio(0.50, animated: true)
+            haptic(.snap)
+            return true
+        case 1 where !mods.contains(.command):  // S
+            state.swap()
+            onSwap?()
+            haptic(.change)
             return true
         case 53:  // Escape
             onExit?()
@@ -521,6 +534,7 @@ final class QuickPeekOverlay: NSView {
 
 private final class WipePeekHost {
     var wipeOverlay: WipeCompareOverlay?
+    weak var wipePriorResponder: NSResponder?
     var quickPeek: QuickPeekOverlay?
     var quickPeekPendingWork: DispatchWorkItem?
     var quickPeekPendingTileID: CGWindowID?
@@ -539,6 +553,15 @@ extension CanvasView {
     // MARK: Live Wipe Compare
 
     func startWipeCompare(left: Tile, right: Tile) {
+        let rawResponder = window?.firstResponder
+        let savedResponder: NSResponder? =
+            if let tv = rawResponder as? NSTextView, tv.isFieldEditor, let owner = tv.delegate as? NSResponder {
+                owner
+            } else {
+                rawResponder
+            }
+        closeTabDrawer(animated: false, restoreFocus: false)
+        hideFilterLensBar(reset: false)
         dismissWipeCompare()
         dismissQuickPeek()
         guard left.id != right.id, tiles[left.id] === left, tiles[right.id] === right,
@@ -552,7 +575,9 @@ extension CanvasView {
             rightTitle: "Right \u{00B7} \(title(right, profile: false))")
         overlay.onSwap = { [weak self] in self?.syncWipeCompare() }
         overlay.onExit = { [weak self] in self?.dismissWipeCompare() }
-        wipePeekHost(for: self).wipeOverlay = overlay
+        let host = wipePeekHost(for: self)
+        host.wipePriorResponder = savedResponder
+        host.wipeOverlay = overlay
         addSubview(overlay)
         window?.makeFirstResponder(overlay)
         syncWipeCompare()
@@ -586,9 +611,21 @@ extension CanvasView {
     func dismissWipeCompare() {
         let host = wipePeekHost(for: self)
         guard let overlay = host.wipeOverlay else { return }
+        let restoreTo = host.wipePriorResponder
+        host.wipePriorResponder = nil
         host.wipeOverlay = nil
         overlay.removeFromSuperview()
-        if modal == nil, newWindowPopover == nil { window?.makeFirstResponder(self) }
+        guard modal == nil, newWindowPopover == nil else { return }
+        if let restoreTo,
+            restoreTo !== overlay,
+            let vResp = restoreTo as? NSView,
+            vResp.window === window,
+            !vResp.isDescendant(of: overlay)
+        {
+            window?.makeFirstResponder(vResp)
+        } else {
+            window?.makeFirstResponder(self)
+        }
     }
 
     func handleWipeCompareKey(_ event: NSEvent) -> Bool {
@@ -700,7 +737,14 @@ extension CanvasView {
 
     func syncQuickPeek() {
         guard let peek = wipePeekHost(for: self).quickPeek else { return }
-        guard let tile = tiles[peek.tileID], !tile.closing, !isConcealed(tile), tile.paused != .concealed else {
+        guard cam.scale < QuickPeekPolicy.maxOverviewZoom,
+            inside == nil,
+            modal == nil,
+            renaming == nil,
+            wipeCompareOverlay == nil,
+            !isCutoutCropActive,
+            let tile = tiles[peek.tileID], !tile.closing, !isConcealed(tile), tile.paused != .concealed
+        else {
             dismissQuickPeek()
             return
         }

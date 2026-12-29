@@ -131,15 +131,18 @@ extension CanvasView {
         refresh()
     }
     /// Until the window is there: a busy Chrome drops an order, and macOS does while a window leaves full
-    /// screen. After 15 looks it is a tile again, never lost on the hidden display.
+    /// screen. After 18 looks it is a tile again, never lost on the hidden display.
     private func putOut(
         _ id: CGWindowID, _ ax: AXUIElement, _ pid: pid_t, _ to: CGRect, front: Bool,
         clearMovedOut: Bool = false, _ n: Int = 0
     ) {
         guard movedOut[id] != nil, !Tile.quitting else { return }  // asked back, or closed
         guard n < 18 else {
+            let label = outName(id)
             movedOut[id] = nil
+            outNames[id] = nil
             lookDue = true
+            showToast("Could not move \(label) out. It stayed on the canvas.")
             return log("moved out: window \(id) did not go, it is a tile again")
         }
         axQueue.async { [weak self] in

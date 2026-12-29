@@ -2586,6 +2586,271 @@ func renderLayoutAndDisplayFixes() {
             ok(
                 "review P1: savedPlaceCompatible rejects same-browser domain swaps across reboots",
                 domMatch && domMismatch)
+
+            // MARK: Switcher, WipeCompare, QuickPeek, Scenes, CanvasZones, AppStates, SmartRules, PageCutout, NewWindowPopover fixes
+            func toastTexts(_ view: CanvasView) -> [String] {
+                guard let root = view.toast else { return [] }
+                var out: [String] = []
+                func walk(_ node: NSView) {
+                    if let tf = node as? NSTextField, !tf.stringValue.isEmpty { out.append(tf.stringValue) }
+                    if let btn = node as? NSButton, !btn.title.isEmpty { out.append(btn.title) }
+                    for s in node.subviews { walk(s) }
+                }
+                walk(root)
+                return out
+            }
+            func clickToastButton(_ view: CanvasView, title: String) -> Bool {
+                guard let root = view.toast else { return false }
+                func walk(_ node: NSView) -> Bool {
+                    if let btn = node as? NSButton, btn.title == title {
+                        btn.performClick(nil)
+                        return true
+                    }
+                    for s in node.subviews where walk(s) { return true }
+                    return false
+                }
+                return walk(root)
+            }
+
+            // 1. Modal zPosition beats all overlays and openModal dismisses transient overlays.
+            v.cam = Camera(scale: 0.45, offset: CGPoint(x: 600, y: 500))
+            v.apply()
+            let qpR = v.cam.toView(ta.layer.frame)
+            v.startCutoutCrop(for: ta)
+            v.startWipeCompare(left: ta, right: tb)
+            v.updateQuickPeek(at: CGPoint(x: qpR.midX, y: qpR.midY), optionHeld: true, holdDelay: 0)
+            v.openSwitcher()
+            let modalZOK =
+                (v.modal?.backdrop.layer?.zPosition ?? 0) == 60
+                && (v.modal?.panel.layer?.zPosition ?? 0) == 61
+                && !v.isCutoutCropActive
+                && v.wipeCompareOverlay == nil
+                && v.quickPeekOverlay == nil
+            v.togglePageWatch(for: ta, mode: .anyChange)
+            v.syncPageWatchBadges()
+            let badgeBelowBackdrop = (v.pageWatchBadge(for: ta.id)?.layer?.zPosition ?? 99) < 60
+            v.clearPageWatch(for: ta.id)
+            ok(
+                "switcher/wb: modal zPosition (60/61) beats overlays, PageWatch badge sits below Backdrop, openModal dismisses transient overlays",
+                modalZOK && badgeBelowBackdrop)
+
+            // 2. Switcher aligned labels, pullWindow shortcutCap == nil, Tabs scope command fallback + copy.
+            if let sw = v.switcher {
+                let titles = Set(sw.allCommands.map(\.title))
+                let pullCapNil = sw.allCommands.first(where: { $0.id == "pullWindow" })?.shortcutCap == nil
+                let labelsOK =
+                    titles.contains("Split with Last Window")
+                    && titles.contains("Pin Live Cutout")
+                    && titles.contains("Saved Scenes")
+                    && pullCapNil
+                let wasScope = Settings.shared.string(.switcherScope)
+                let wasTabs = Settings.shared.bool(.switcherTabs)
+                Settings.shared.set(.switcherTabs, false)
+                sw.tabItems = []
+                sw.setScope(.tabs, animated: false)
+                sw.field.stringValue = "cutout"
+                sw.filter()
+                let tabsShowsCmd = sw.shownItems.isEmpty && sw.shownCommands.contains(where: { $0.id == "pageCutout" })
+                sw.field.stringValue = " "
+                sw.filter()
+                let tabsScopeCopy = sw.empty.stringValue.contains("Tabs scope")
+                Settings.shared.set(.switcherScope, wasScope)
+                Settings.shared.set(.switcherTabs, wasTabs)
+                ok(
+                    "switcher: aligned Command Bar labels, nil pullWindow cap, and Tabs scope keeps matching commands with scope-aware empty copy",
+                    labelsOK && tabsShowsCmd && tabsScopeCopy)
+            } else {
+                ok("switcher: openSwitcher created switcher", false)
+            }
+            v.closeModal(animated: false, restoreFocus: false)
+
+            // 3. Empty canvas Switcher shows Quick Open / > cue.
+            let empView = CanvasView(frame: CGRect(x: 0, y: 0, width: 1200, height: 800))
+            empView.openSwitcher()
+            let emptyCueOK =
+                empView.switcher?.empty.stringValue.contains("URL") == true
+                && empView.switcher?.empty.stringValue.contains(">") == true
+            empView.closeModal(animated: false, restoreFocus: false)
+            ok("switcher: empty canvas copy hints URL, search, and > actions", emptyCueOK)
+
+            // 4. QuickPeek dismisses via syncQuickPeek() when zoom exits Overview.
+            v.cam = Camera(scale: 0.40, offset: CGPoint(x: 600, y: 500))
+            v.apply()
+            let qpR2 = v.cam.toView(ta.layer.frame)
+            v.updateQuickPeek(at: CGPoint(x: qpR2.midX, y: qpR2.midY), optionHeld: true, holdDelay: 0)
+            let qpShown = v.quickPeekOverlay != nil
+            v.cam = Camera(scale: QuickPeekPolicy.maxOverviewZoom + 0.05, offset: CGPoint(x: 600, y: 500))
+            v.syncQuickPeek()
+            let qpDismissedOnZoom = v.quickPeekOverlay == nil
+            ok(
+                "quickPeek: syncQuickPeek dismisses overlay when camera leaves Overview zoom",
+                qpShown && qpDismissedOnZoom)
+
+            // 5. WipeCompare keyboard reset (Space/R/0), swap (S), and prior responder restore.
+            final class FocusableProbe: NSView {
+                override var acceptsFirstResponder: Bool { true }
+            }
+            let wProbe = CanvasView(frame: CGRect(x: 0, y: 0, width: 1200, height: 800))
+            let wWin = NSWindow(
+                contentRect: wProbe.bounds, styleMask: .borderless, backing: .buffered, defer: true)
+            wWin.isReleasedWhenClosed = false
+            wWin.contentView = wProbe
+            let wa = wProbe.add(
+                id: 9801, window: nil2(), size: CGSize(width: 600, height: 400),
+                centre: CGPoint(x: 300, y: 300), appearing: false)
+            let wb = wProbe.add(
+                id: 9802, window: nil2(), size: CGSize(width: 600, height: 400),
+                centre: CGPoint(x: 900, y: 300), appearing: false)
+            let priorBtn = FocusableProbe(frame: NSRect(x: 0, y: 0, width: 10, height: 10))
+            wProbe.addSubview(priorBtn)
+            let madePrior = wWin.makeFirstResponder(priorBtn)
+            wProbe.startWipeCompare(left: wa, right: wb)
+            let wipeOv2 = wProbe.wipeCompareOverlay!
+            let startLeft = wipeOv2.state.leftID
+            if let evR = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: "r", charactersIgnoringModifiers: "r", isARepeat: false, keyCode: 15),
+                let evS = NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                    characters: "s", charactersIgnoringModifiers: "s", isARepeat: false, keyCode: 1)
+            {
+                wipeOv2.setRatio(0.25, animated: false)
+                _ = wipeOv2.handleKey(evR)
+                let resetOK = abs(wipeOv2.state.ratio - 0.50) < 0.01
+                _ = wipeOv2.handleKey(evS)
+                let swapOK = wipeOv2.state.leftID == wb.id && wipeOv2.state.rightID == startLeft
+                wProbe.dismissWipeCompare()
+                let restoredPrior = madePrior && wWin.firstResponder === priorBtn
+                ok(
+                    "wipeCompare: R resets ratio to 50%, S swaps sides, and dismiss restores prior responder",
+                    resetOK && swapOK && restoredPrior)
+            } else {
+                wProbe.dismissWipeCompare()
+                ok("wipeCompare: create synthetic key events", false)
+            }
+            priorBtn.removeFromSuperview()
+            wWin.contentView = nil
+            wWin.close()
+
+            // 6. CanvasZones shared header geometry at zoom < 0.33, Rename menu item, Undo toast on remove, concealed reconcile.
+            let zgSuite = "chukki.zone.geo.\(UUID().uuidString)"
+            let zgDefaults = UserDefaults(suiteName: zgSuite)!
+            defer { zgDefaults.removePersistentDomain(forName: zgSuite) }
+            let zgStore = CanvasZoneStore(defaults: zgDefaults)
+            v.setZoneStore(zgStore)
+            let zTile2 = v.add(
+                id: 9750, window: nil2(), size: CGSize(width: 600, height: 400),
+                centre: CGPoint(x: 9000, y: 2000), appearing: false)
+            let z2 = v.createZone(named: "GeoZone", colorIndex: 1, around: [zTile2])
+            let zGeo = zoneHeaderGeometry(zone: z2, camScale: 0.20)
+            let headerMatchesGeo =
+                zGeo.invScale == 3.0
+                && abs(zGeo.headerRect.maxY - (z2.worldRect.maxY - 12)) < 0.01
+                && z2.headerRect(camScale: 0.20) == zGeo.headerRect
+                && z2.hideButtonRect(camScale: 0.20) == zGeo.hideButtonRect
+            v.cam = Camera(scale: 0.20, offset: CGPoint(x: 600, y: 500))
+            v.apply()
+            let headerViewPt = v.cam.toView(
+                CGRect(x: zGeo.headerRect.midX, y: zGeo.headerRect.midY, width: 1, height: 1)
+            ).origin
+            let hasRenameItem =
+                v.zoneContextMenu(at: headerViewPt)?.items.contains(where: { $0.title.contains("Rename Zone") }) == true
+            // Concealed reconciliation when member tile is individually revealed.
+            v.toggleZoneConceal(id: z2.id)
+            let wasZoneConcealed = v.zoneStore.zone(id: z2.id)?.concealed == true
+            v.concealed.remove(String(zTile2.id))
+            v.layoutZones()
+            let clearedAfterReveal = v.zoneStore.zone(id: z2.id)?.concealed == false
+            // Remove + Undo toast restores zone.
+            v.removeZone(id: z2.id)
+            let removedGone = v.zoneStore.zone(id: z2.id) == nil
+            let clickedZoneUndo = clickToastButton(v, title: "Undo")
+            let restoredZone = v.zoneStore.zone(id: z2.id)?.name == "GeoZone"
+            ok(
+                "zones: shared header geometry matches < 0.33 zoom, context menu has Rename Zone, concealed clears on member reveal, remove has Undo",
+                headerMatchesGeo && hasRenameItem && wasZoneConcealed && clearedAfterReveal && removedGone
+                    && clickedZoneUndo && restoredZone)
+
+            // 7. Scenes: dynamic panel height growth, footer hints, delete Undo toast.
+            let scURL = FileManager.default.temporaryDirectory.appendingPathComponent(
+                "scenes-test-\(UUID().uuidString).json")
+            defer { try? FileManager.default.removeItem(at: scURL) }
+            let scStore = SceneStore(url: scURL)
+            v.openScenes(scStore)
+            if let sp = v.scenesPanel {
+                let h0 = sp.panel.frame.height
+                for i in 1...4 {
+                    v.saveScene(named: "Scene \(i)", store: scStore)
+                }
+                sp.show()
+                let grew = sp.panel.frame.height > h0
+                let footerOK =
+                    sp.hintBar.stringValue.contains("\u{2191}\u{2193}")
+                    && sp.hintBar.stringValue.contains("empty field")
+                let targetID = scStore.scenes[1].id
+                let targetName = scStore.scenes[1].name
+                v.deleteScene(id: targetID, store: scStore)
+                let deletedOK = !scStore.scenes.contains(where: { $0.id == targetID })
+                let clickedScUndo = clickToastButton(v, title: "Undo")
+                let restoredScOK =
+                    scStore.scenes.indices.contains(1) && scStore.scenes[1].id == targetID
+                    && scStore.scenes[1].name == targetName
+                ok(
+                    "scenes: panel grows past 3 rows, footer hints arrows and empty field, deleteScene offers working Undo",
+                    grew && footerOK && deletedOK && clickedScUndo && restoredScOK)
+            } else {
+                ok("scenes: openScenes created panel", false)
+            }
+            v.closeModal(animated: false, restoreFocus: false)
+
+            // 8. AppStates: companion apps stay .ok when no browser is running.
+            let asCompanionOK = appState(AppFacts(installed: true, running: false, tiles: 1)) == .ok
+            let asNoChromeOK = appState(AppFacts(installed: true, running: false, tiles: 0)) == .noChrome
+            let asNotInstalledOK = appState(AppFacts(installed: false, running: false, tiles: 1)) == .notInstalled
+            ok(
+                "appStates: companion windows stay visible with no browser running while empty/uninstalled still show cards",
+                asCompanionOK && asNoChromeOK && asNotInstalledOK)
+
+            // 9. SmartRules: refusal toast in Split mode, and order-insensitive pile comparison.
+            v.splitPair = SplitPair(
+                left: ta.id, right: tb.id,
+                leftWas: ta.size, rightWas: tb.size, leftZoom: ta.zoom, rightZoom: tb.zoom,
+                ratio: .even)
+            _ = v.applySmartRules(interactive: true)
+            let splitRefusalOK = toastTexts(v).contains(where: { $0.contains("Exit Split") })
+            v.splitPair = nil
+            ok("smartRules: interactive apply shows refusal toast while in Split mode", splitRefusalOK)
+
+            // 10. CutoutCropOverlay invokes onTooSmall for drags smaller than 80x60 pt.
+            let smallCrop = CutoutCropOverlay(
+                frame: CGRect(x: 0, y: 0, width: 400, height: 400), tileID: ta.id,
+                targetRect: CGRect(x: 0, y: 0, width: 400, height: 400))
+            var sawTooSmall = false
+            smallCrop.onTooSmall = { sawTooSmall = true }
+            smallCrop.setSelectionForTest(CGRect(x: 20, y: 20, width: 40, height: 30))
+            smallCrop.commitIfValid()
+            var sawZeroTooSmall = false
+            smallCrop.onTooSmall = { sawZeroTooSmall = true }
+            smallCrop.setSelectionForTest(.zero)
+            smallCrop.commitIfValid()
+            ok(
+                "pageCutout: CutoutCropOverlay reports drags smaller than 80x60 pt without firing on empty click",
+                sawTooSmall && !sawZeroTooSmall)
+
+            // 11. NewWindowLauncherModel reports overflow count when capped at 8 search matches.
+            let fakeBrowsers = (1...5).map { i in
+                BrowserDescriptor(
+                    bundleID: "com.example.browser\(i)", shortName: "B\(i)", fullName: "Test Browser \(i)",
+                    engine: .chromium, privateLabel: "Private", url: URL(fileURLWithPath: "/Applications"),
+                    isRunning: false, pid: nil)
+            }
+            let nwModel = NewWindowLauncherModel(
+                browsers: fakeBrowsers, profiles: [:], webApps: [], openWebAppBundleIDs: [],
+                selectedBrowserID: fakeBrowsers[0].bundleID, query: "Test")
+            let nwRes = nwModel.searchResultsWithOverflow()
+            ok(
+                "newWindowPopover: searchResultsWithOverflow caps at 8 and reports remaining match count",
+                nwRes.entries.count == 8 && nwRes.overflow == 2)
         }
     }
     Camera.maxScale = 1
