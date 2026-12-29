@@ -238,9 +238,11 @@ final class SplitSeamView: NSView {
         return takes(local) ? self : nil
     }
     /// The line, `wide` across, the center pill, and flanking title pills while out: one box round all would take
-    /// the pointer from the pages above, below, and beside the divider controls. p: in this view.
-    func takes(_ p: NSPoint, wide: CGFloat = 22) -> Bool {
-        if abs(p.x - bounds.midX) <= wide / 2 && bounds.minY...bounds.maxY ~= p.y { return true }
+    /// the pointer from the pages above, below, and beside the divider controls. When `!shown`, narrow the seam hit
+    /// width to the actual gap so adjacent pane scrollbars stay untouched. p: in this view.
+    func takes(_ p: NSPoint, wide: CGFloat? = nil) -> Bool {
+        let width = wide ?? (shown ? 22 : max(SplitSeamView.seamWidth * scale, 8))
+        if abs(p.x - bounds.midX) <= width / 2 && bounds.minY...bounds.maxY ~= p.y { return true }
         for v in [pill, leftTitlePill, rightTitlePill] where !v.isHidden && v.alphaValue > 0.05 {
             if v.frame.contains(p) { return true }
         }
@@ -373,7 +375,8 @@ final class SplitSeamView: NSView {
     /// where a hand between two pages comes to rest. On its buttons 5 s: they
     /// are the middle of the line. p: in this view; nil: not here.
     func pointer(at p: NSPoint?, _ now: Double = CACurrentMediaTime()) {
-        let here = p.flatMap { takes($0, wide: 28) ? $0 : nil }
+        let seamWide: CGFloat? = shown ? 28 : nil
+        let here = p.flatMap { takes($0, wide: seamWide) ? $0 : nil }
         if let here, last.map({ hypot($0.x - here.x, $0.y - here.y) >= 1 }) ?? true {
             last = here
             movedAt = now
@@ -438,8 +441,9 @@ final class SplitSeamView: NSView {
     }
     override func mouseUp(with e: NSEvent) {
         let moved = abs(e.locationInWindow.x - dragStartX)
+        let local = convert(e.locationInWindow, from: nil)
         dragging = false
-        if moved < 4 {
+        if moved < 4, abs(local.y - bounds.midY) <= 22 {
             let next = ratio.next()
             ratio = next
             haptic(.snap)
@@ -637,6 +641,38 @@ private func splitLookupEntry(for view: CanvasView) -> SplitLookupEntry {
     return fresh
 }
 
+/// Lightweight value snapshot used to select a Split-with-Last partner without touching live AppKit state.
+struct SplitCandidate: Equatable {
+    let id: CGWindowID
+    let closing: Bool
+    let concealed: Bool
+    let hasWindow: Bool
+    let used: Double
+    let inSameSplit: Bool
+}
+
+/// Pure selector for One-Tap Split-with-Last (`⌃⌥⇧D`). Picks the most recently focused eligible tile from
+/// `history` (falling back to highest `used` timestamp if history has no eligible match).
+func pickLastSplitPartner(
+    current: CGWindowID?,
+    history: [CGWindowID],
+    tiles: [SplitCandidate]
+) -> CGWindowID? {
+    var eligibleByID: [CGWindowID: SplitCandidate] = [:]
+    eligibleByID.reserveCapacity(tiles.count)
+    for t in tiles {
+        guard t.id != current, !t.closing, !t.concealed, t.hasWindow, !t.inSameSplit else { continue }
+        eligibleByID[t.id] = t
+    }
+    guard !eligibleByID.isEmpty else { return nil }
+    for id in history.reversed() where eligibleByID[id] != nil {
+        return id
+    }
+    return eligibleByID.values.min { a, b in
+        a.used != b.used ? a.used > b.used : a.id < b.id
+    }?.id
+}
+
 extension CanvasView {
     /// Whether proportional linked scrolling is active for the open split pair.
     var linkedScrollEnabled: Bool {
@@ -726,7 +762,7 @@ extension CanvasView {
 
     /// Forwards a vertical scroll delta proportionally to the twin split pane, guarded against re-entrancy loops.
     @discardableResult
-    func forwardLinkedScroll(deltaY: CGFloat, from source: Tile) -> CGFloat {
+    func forwardLinkedScroll(deltaY: CGFloat, from source: Tile, precise: Bool = true) -> CGFloat {
         let entry = splitLookupEntry(for: self)
         guard entry.linkedScroll, !entry.forwardingScroll else { return 0 }
         guard let pair = splitPair ?? split(of: source), pair.has(source.id) else { return 0 }
@@ -741,18 +777,23 @@ extension CanvasView {
         if let hook = entry.onLinkedScrollForwarded {
             hook(twin.id, scaled)
         } else if let pid = twin.pid {
-            entry.scrollRemainder += scaled
-            let whole = Int32(entry.scrollRemainder.rounded(.towardZero))
-            guard whole != 0 else { return scaled }
-            entry.scrollRemainder -= CGFloat(whole)
+            let whole: Int32
+            if precise {
+                entry.scrollRemainder += scaled
+                whole = Int32(entry.scrollRemainder.rounded(.towardZero))
+                guard whole != 0 else { return scaled }
+                entry.scrollRemainder -= CGFloat(whole)
+            } else {
+                whole = Int32(scaled > 0 ? max(1, scaled.rounded()) : min(-1, scaled.rounded()))
+            }
             if let ev = CGEvent(
-                scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                scrollWheelEvent2Source: nil, units: precise ? .pixel : .line, wheelCount: 1,
                 wheel1: whole, wheel2: 0, wheel3: 0)
             {
                 if let dest = place(twin), dest.width > 0, dest.height > 0 {
                     ev.location = CGPoint(x: dest.midX, y: dest.midY)
                 }
-                ev.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+                ev.setIntegerValueField(.scrollWheelEventIsContinuous, value: precise ? 1 : 0)
                 ev.setIntegerValueField(.eventSourceUserData, value: Self.linkedScrollEventTag)
                 ev.postToPid(pid)
             }
@@ -1049,6 +1090,68 @@ extension CanvasView {
         guard splitHasRoom() else { return }
         if let p = makeSplit(a, b, ratio, mid: a.layer.position) { openSplit(p, on: a) }
     }
+    /// One-Tap Split-with-Last (`⌃⌥⇧D`): exits cleanly if inside a split, else immediately pairs `current`
+    /// (`inside ?? pointed() ?? focus`) with the most recently focused eligible tile into a 50/50 Split.
+    func toggleSplitWithLast() {
+        if splitPair != nil {
+            endSplitPair()
+            if isVoiceOverEnabledCached(), let target = window ?? NSApp {
+                NSAccessibility.post(
+                    element: target, notification: .announcementRequested,
+                    userInfo: [
+                        .announcement: "Exited split",
+                        .priority: NSAccessibilityPriorityLevel.high.rawValue,
+                    ])
+            }
+            return
+        }
+        let eligible: (Tile) -> Bool = { t in
+            !t.closing && !self.isConcealed(t) && t.window != nil && t.paused != .minimized
+        }
+        let preferred = [inside, pointed(), focus].compactMap { $0 }.first(where: eligible)
+        let current = preferred ?? ordered.filter(eligible).max(by: { $0.used < $1.used })
+        guard let current else {
+            showToast(Copy.Toast.splitLastNeedsWindow)
+            return
+        }
+        let currentSplit = split(of: current)
+        let candidates = ordered.map { t in
+            SplitCandidate(
+                id: t.id,
+                closing: t.closing,
+                concealed: isConcealed(t),
+                hasWindow: t.window != nil && t.paused != .minimized,
+                used: t.used,
+                inSameSplit: currentSplit?.has(t.id) == true)
+        }
+        guard let partnerID = pickLastSplitPartner(current: current.id, history: history.list, tiles: candidates),
+            let partner = tiles[partnerID]
+        else {
+            if let currentSplit {
+                openSplit(currentSplit, on: current)
+            } else {
+                showToast(Copy.Toast.splitLastNeedsWindow)
+            }
+            return
+        }
+        guard page == nil else {
+            showToast(Copy.Toast.pageStays)
+            return
+        }
+        guard splitHasRoom() else { return }
+        leaveTile()
+        if let p = makeSplit(current, partner, .even, mid: current.layer.position) {
+            openSplit(p, on: current)
+            if isVoiceOverEnabledCached(), let target = window ?? NSApp {
+                NSAccessibility.post(
+                    element: target, notification: .announcementRequested,
+                    userInfo: [
+                        .announcement: "Split with \(baseName(partner))",
+                        .priority: NSAccessibilityPriorityLevel.high.rawValue,
+                    ])
+            }
+        }
+    }
     /// The view flies to a split on the canvas, and its halves fill the screen. t: the half that gets the keyboard.
     func openSplit(_ p: SplitPair, on t: Tile) {
         guard let a = tiles[p.left], let b = tiles[p.right] else { return }
@@ -1187,6 +1290,7 @@ extension CanvasView {
         }
         let open = splitSeam != nil
         splitPair = nil
+        linkedScrollEnabled = false
         splitState.gen += 1
         detachSplitSeam()
         solid(false)

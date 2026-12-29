@@ -143,6 +143,8 @@ struct Camera: Equatable {
 /// own resize border lies in the same points, and a drag at the corner of a window near full screen resized the
 /// real window. So the pointer is in the window only inside `inPage`.
 let edgeBand: CGFloat = 4
+/// Narrower edge band in Near-Full so brushing a page's side scrollbar or sidebar does not bounce out of the tile.
+let nearFullEdgeBand: CGFloat = 2
 let cornerBand: CGFloat = 12
 let gripOut: CGFloat = 8
 /// Your scale of a window. Over 100% too: every window starts at 100%, and with that as the limit a drag outward
@@ -153,8 +155,8 @@ func atCorner(_ p: CGPoint, of f: CGRect, _ k: CGFloat = 1) -> Bool {
     let c = cornerBand * max(1, k)
     return min(p.x - f.minX, f.maxX - p.x) < c && min(p.y - f.minY, f.maxY - p.y) < c
 }
-func inPage(_ p: CGPoint, of f: CGRect, _ k: CGFloat = 1) -> Bool {
-    let e = edgeBand * max(1, k)
+func inPage(_ p: CGPoint, of f: CGRect, _ k: CGFloat = 1, band: CGFloat = edgeBand) -> Bool {
+    let e = band * max(1, k)
     return f.insetBy(dx: e, dy: e).contains(p) && !atCorner(p, of: f, k)
 }
 /// p at the next whole point away from f's middle. macOS cuts a jump's target to whole points: out at 1626.6 past
@@ -174,10 +176,13 @@ func grip(_ p: CGPoint, of f: CGRect, _ k: CGFloat = 1) -> (dx: CGFloat, dy: CGF
     return dy < 0 ? (0, -1) : nil
 }
 /// Focus: the window lies edge to edge and the pointer reaches your screen's edges, but never Chrome's resize
-/// border: the last 16 points of your screen are the 12 points inside that border. d: from the window's edge, w:
-/// its length. `edgeIn` is the way back.
+/// border: the last 16 points of your screen are the 12 points inside that border. Outside `[edgeBand, w - edgeBand]`
+/// the mapping stays 1:1 linear so overflowing menus never stretch by 4/3. d: from the window's edge, w: its length.
+/// `edgeIn` is the way back.
 func edgeOut(_ d: CGFloat, _ w: CGFloat) -> CGFloat {
-    d < 16 ? (d - edgeBand) * 4 / 3 : d > w - 16 ? w - (w - d - edgeBand) * 4 / 3 : d
+    if d < edgeBand { return d - edgeBand }
+    if d > w - edgeBand { return w + (d - (w - edgeBand)) }
+    return d < 16 ? (d - edgeBand) * 4 / 3 : d > w - 16 ? w - (w - d - edgeBand) * 4 / 3 : d
 }
 func edgeIn(_ s: CGFloat, _ w: CGFloat) -> CGFloat {
     s < 16 ? edgeBand + s * 3 / 4 : s > w - 16 ? w - edgeBand - (w - s) * 3 / 4 : s
@@ -641,6 +646,49 @@ func spillFrame(tile f: CGRect, place r: CGRect, grown g: CGRect) -> CGRect {
 func holdsPointer(_ l: [(frame: CGRect, layer: Int)], _ p: CGPoint, place r: CGRect) -> Bool {
     l.contains { $0.frame.contains(p) || ($0.layer == 101 && $0.frame.intersects(r)) }
 }
+/// Drops Quick Look's transparent surrounding `layer 9` shadow container (both when enclosing a preview panel
+/// and when decoupled as a giant square transition backing) so shadow margins never trigger phantom canvas shifts.
+func effectivePopups(_ popups: [(frame: CGRect, layer: Int)]) -> [(frame: CGRect, layer: Int)] {
+    popups.filter { outer in
+        guard outer.layer == 9 else { return true }
+        let enclosesSmaller = popups.contains { inner in
+            inner.layer == 9 && outer.frame.contains(inner.frame)
+                && outer.frame.width > inner.frame.width + 40
+                && outer.frame.height > inner.frame.height + 40
+        }
+        if enclosesSmaller { return false }
+        let isDecoupledSquareBacking =
+            abs(outer.frame.width - outer.frame.height) <= 4 && outer.frame.width >= 900
+            && popups.contains { $0.layer == 9 && $0.frame != outer.frame }
+        return !isDecoupledSquareBacking
+    }
+}
+/// True when `popup` is an overflowing Quick Look (`layer 9`) preview panel that fits inside `tile` and will be
+/// clamped back inside it, so `menuReach` and `setAside` should never shift the canvas for its spawn frame.
+func isClampableQuickLook(_ popup: (frame: CGRect, layer: Int), inside tile: CGRect) -> Bool {
+    popup.layer == 9 && popup.frame.width >= 250 && popup.frame.height >= 250
+        && clampOverlayIntoTile(popup.frame, inside: tile) != nil
+}
+/// Returns a clamped origin frame inside `tile` when an overlay panel fits vertically within the tile but spawns
+/// past an edge by more than 4 pt. When wider than a narrow Split half (`frame.width > tile.width`), center-clamps
+/// horizontally over `tile`; returns nil when it already fits or is taller than the tile.
+func clampOverlayIntoTile(_ frame: CGRect, inside tile: CGRect, margin: CGFloat = 16) -> CGRect? {
+    guard frame.height <= tile.height,
+        frame.minX < tile.minX - 4 || frame.maxX > tile.maxX + 4
+            || frame.minY < tile.minY - 4 || frame.maxY > tile.maxY + 4
+    else { return nil }
+    let clampedX: CGFloat
+    if frame.width <= tile.width {
+        let mx = min(margin, max(0, (tile.width - frame.width) / 2))
+        clampedX = min(max(frame.minX, tile.minX + mx), tile.maxX - frame.width - mx).rounded()
+    } else {
+        clampedX = (tile.midX - frame.width / 2).rounded()
+    }
+    let my = min(margin, max(0, (tile.height - frame.height) / 2))
+    let clampedY = min(max(frame.minY, tile.minY + my), tile.maxY - frame.height - my).rounded()
+    guard abs(clampedX - frame.minX) > 4 || abs(clampedY - frame.minY) > 4 else { return nil }
+    return CGRect(x: clampedX, y: clampedY, width: frame.width, height: frame.height)
+}
 /// Clamps `p` into the 1 pt interior of each real display and returns the closest clamped point, keeping
 /// corner-crossing drags pinned smoothly at the real display corner instead of jumping to a stale cursor point.
 func nearestRealPoint(to p: CGPoint, in real: [CGRect]) -> CGPoint? {
@@ -692,6 +740,33 @@ func stageCut(_ b: CGRect, _ n: Int, _ grid: (across: Int, down: Int)) -> [CGRec
 /// screen. The window's own display ends there only for the last part (stageCut); at any other macOS sees no edge and
 /// opens the menu to the right. at: the menu's right end on the canvas, room: the canvas's width.
 func menuAside(_ at: CGFloat, room: CGFloat) -> CGFloat { max(0, at + 8 - room) }
+/// How far an open popup or context menu extends past each edge of its window on the stage (in stage points).
+struct MenuOverflow: Equatable {
+    var left: CGFloat = 0, right: CGFloat = 0, top: CGFloat = 0, bottom: CGFloat = 0
+    static let zero = MenuOverflow()
+    var isNonZero: Bool { left > 0 || right > 0 || top > 0 || bottom > 0 }
+}
+/// Computes the canvas camera offset shift `(dx, dy)` needed so a popup/context menu overflowing any edge of its
+/// tile stays fully inside the viewport (AppKit y increases upward: bottom is 0, top is `bounds.height`).
+func menuAsideShift(
+    tileViewRect v: CGRect, overflow: MenuOverflow, scale k: CGFloat, bounds: CGSize, pad: CGFloat = 8
+) -> CGPoint {
+    var dx: CGFloat = 0
+    var dy: CGFloat = 0
+    if overflow.right > 0 {
+        dx -= menuAside(v.maxX + overflow.right * k, room: bounds.width)
+    }
+    if overflow.left > 0 {
+        dx += max(0, pad - (v.minX - overflow.left * k))
+    }
+    if overflow.bottom > 0 {
+        dy += max(0, pad - (v.minY - overflow.bottom * k))
+    }
+    if overflow.top > 0 {
+        dy -= max(0, (v.maxY + overflow.top * k) + pad - bounds.height)
+    }
+    return CGPoint(x: dx, y: dy)
+}
 /// The hidden display.
 struct Area {
     var each: [CGRect] = []

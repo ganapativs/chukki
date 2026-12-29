@@ -105,6 +105,90 @@ extension CanvasView {
     /// direct scanout, stopping Split-divider and tile-edge ping-pong reconfigs.
     static let focusInsideGrace: Double = 1.2
 
+    /// Static reading dwell (seconds) on battery before stepping a focused `inside` tile from 120 fps to 60 fps
+    /// in-place while retaining 1.0x Retina pixels.
+    static let batteryReadingDwell: Double = 2.5
+
+    /// Pure battery reading cadence rule: drops focused `inside` tiles to `min(maxHz, 60)` after 2.5 s of static
+    /// reading on battery while leaving plugged-in, live-video, recording, and PageFull tiles at `maxHz`.
+    static func adaptiveReadingFPS(
+        maxHz: Int, onBattery: Bool, staticFor: Double, hasLiveVideo: Bool, isRecording: Bool, isPageFull: Bool
+    ) -> Int {
+        guard onBattery, !isRecording, !isPageFull, !hasLiveVideo, staticFor >= batteryReadingDwell else {
+            return maxHz
+        }
+        return min(maxHz, 60)
+    }
+
+    /// Caps non-inside focused tiles on battery (30 fps in quiet Overview, 60 fps when away, in Focus/Split, or
+    /// playing live video) while leaving plugged-in and recording tiles uncapped.
+    static func batteryPassiveFocusFPS(
+        maxHz: Int, rateForZoom: Int, activeTier: Bool, onBattery: Bool, isRecording: Bool
+    ) -> Int {
+        if onBattery, !isRecording {
+            return min(maxHz, rateForZoom, activeTier ? 60 : 30)
+        }
+        return min(maxHz, rateForZoom)
+    }
+
+    func effectiveOnBattery() -> Bool {
+        #if HOOKS
+            if let override = testOnBatteryOverride { return override }
+        #endif
+        return onBattery()
+    }
+
+    /// Snaps a battery-capped focused `inside` tile straight back to `effectiveMaxHz` in-place on frame 0 of any
+    /// scroll, keystroke, or pointer move, and updates the single coalesced 2.5 s check with zero IOKit IPCs.
+    func snapFocusReadingRateOnInput(now: Double = CACurrentMediaTime()) {
+        guard let t = inside, t === focus, !Tile.held, !t.rests, page?.id != t.id else { return }
+        let maxHz = effectiveMaxHz
+        if t.batteryReadingCapped, t.lod.res > 0, t.lod.fps > 0, t.lod.fps < maxHz {
+            t.batteryReadingCapped = false
+            let target = LOD(res: max(t.lod.res, 1.0), fps: maxHz)
+            t.wanted = target
+            _ = t.setLOD(target, priority: true)
+        }
+        if lastBatteryOn == true, maxHz > 60 {
+            scheduleBatteryReadingCheck(for: t, now: now)
+        }
+    }
+
+    /// Coalesces one single-shot `asyncAfter` check at `now + 2.55 s` while focused `inside` on battery.
+    /// Never schedules a timer when plugged in, on <= 60 Hz displays, out of sight, or already resting at 60 fps.
+    func scheduleBatteryReadingCheck(for t: Tile, now: Double = CACurrentMediaTime()) {
+        guard effectiveMaxHz > 60, !Tile.quitting, !outOfSight, !systemAsleep, inside === t, focus === t,
+            page?.id != t.id
+        else { return }
+        let due = now + Self.batteryReadingDwell + 0.05
+        batteryReadingDue = max(batteryReadingDue, due)
+        guard !batteryReadingScheduled else { return }
+        armBatteryReadingFire(at: batteryReadingDue)
+    }
+
+    private func armBatteryReadingFire(at due: Double) {
+        batteryReadingScheduled = true
+        let delay = max(0.05, due - CACurrentMediaTime())
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            self.batteryReadingScheduled = false
+            guard !Tile.quitting, !self.outOfSight, !self.systemAsleep,
+                let t = self.inside, t === self.focus, self.page?.id != t.id
+            else { return }
+            let now = CACurrentMediaTime()
+            if self.batteryReadingDue > now + 0.05 {
+                self.armBatteryReadingFire(at: self.batteryReadingDue)
+                return
+            }
+            guard self.effectiveOnBattery() else {
+                self.lastBatteryOn = false
+                return
+            }
+            self.settled = false
+            self.updateLOD(force: true)
+        }
+    }
+
     /// Rate cap for visible non-focused tiles (`t !== focus && t !== inside`): audio-only tabs without detected
     /// video (`media == .audio && videoAt == 0`) cap at 30 fps (`pool = 5`, ~90 MB IOSurface savings vs 120 fps),
     /// while moving or video-playing secondary tiles cap at 60 fps.
@@ -453,7 +537,8 @@ extension CanvasView {
         let views = window?.isVisible == false ? [] : fly.map { $0.near ? [$0.to] : [cam, $0.to] } ?? [cam]
         let around = bounds.insetBy(dx: -bounds.width, dy: -bounds.height)
         // Battery saver & system RAM/thermal pressure: asked once per pass at rest, never per frame.
-        let unplugged = onBattery()
+        let unplugged = effectiveOnBattery()
+        lastBatteryOn = unplugged
         if full, lastSteadyLightBattery != unplugged {
             lastSteadyLightBattery = unplugged
             steadyLight(
@@ -577,21 +662,49 @@ extension CanvasView {
                 let keepInsideRate =
                     inside === t
                     || (away === t && t.focusLeftInsideAt > 0 && now - t.focusLeftInsideAt < Self.focusInsideGrace)
-                best.fps =
-                    page?.id == t.id
-                    ? min(maxHz, 60)
-                    : keepInsideRate ? maxHz : min(maxHz, LOD.rate(zoom: effZoom))
-            } else if t === inside, part > 0 {
-                best.fps = maxHz
-            } else if part >= 0.5, !saver,
-                (t.media == .audio && effZoom >= 0.30) || (moving(t) && effZoom >= 0.50)
-            {
-                best.fps = Self.secondaryLiveFPS(
-                    zoom: effZoom, maxHz: maxHz, media: t.media, videoAt: t.videoAt)
+                if page?.id == t.id {
+                    best.fps = min(maxHz, 60)
+                    t.batteryReadingCapped = false
+                } else if keepInsideRate {
+                    if inside === t, unplugged {
+                        let directStatic = Tile.secondsSinceDirectInput(now: now)
+                        let sinceEnter = inAt > 0 ? max(0, now - inAt) : directStatic
+                        let staticFor = min(directStatic, sinceEnter)
+                        let hasLiveVideo = t.videoAt > 0 && t.media == .audio
+                        let targetFps = Self.adaptiveReadingFPS(
+                            maxHz: maxHz, onBattery: true, staticFor: staticFor, hasLiveVideo: hasLiveVideo,
+                            isRecording: t.isRecording, isPageFull: false)
+                        best.fps = targetFps
+                        t.batteryReadingCapped = targetFps < maxHz
+                        if maxHz > 60, !t.batteryReadingCapped, !t.isRecording, !hasLiveVideo {
+                            scheduleBatteryReadingCheck(for: t, now: now - staticFor)
+                        }
+                    } else {
+                        best.fps = maxHz
+                        t.batteryReadingCapped = false
+                    }
+                } else {
+                    let hasLiveVideo = t.videoAt > 0 && t.media == .audio
+                    best.fps = Self.batteryPassiveFocusFPS(
+                        maxHz: maxHz, rateForZoom: LOD.rate(zoom: effZoom),
+                        activeTier: away === t || fills(t) || inSplit(t) || hasLiveVideo,
+                        onBattery: unplugged, isRecording: t.isRecording)
+                    t.batteryReadingCapped = false
+                }
+            } else {
+                t.batteryReadingCapped = false
+                if t === inside, part > 0 {
+                    best.fps = maxHz
+                } else if part >= 0.5, !saver,
+                    (t.media == .audio && effZoom >= 0.30) || (moving(t) && effZoom >= 0.50)
+                {
+                    best.fps = Self.secondaryLiveFPS(
+                        zoom: effZoom, maxHz: maxHz, media: t.media, videoAt: t.videoAt)
+                }
             }
             let warmEligible =
                 t === inside || t === hovered || (t.hoverWarmed && t.hoverLeaveAt > 0 && now - t.hoverLeaveAt < 0.30)
-            if warmEligible, part > 0, let w = warmth(t) {
+            if warmEligible, !t.batteryReadingCapped, part > 0, let w = warmth(t) {
                 best = LOD(res: max(best.res, w.res), fps: max(best.fps, w.fps))
             }  // hover() asks for this pass; dwell/cooldown prevents reconfig thrashing
             let isMini = t === mini?.tile
@@ -614,6 +727,9 @@ extension CanvasView {
             if tiles.count <= 8, part > 0 {
                 best.res = max(best.res, 0.5)
             }
+            let batteryPeripheral =
+                part > 0 && inside != nil && unplugged && t !== focus && t !== inside && !inSplit(t) && !isMini
+                && !isPinnedLive(t) && t.media == .quiet && !t.isRecording
             best.res = Self.resWithHysteresis(
                 bestRes: best.res, currentRes: t.lod.res, bestFps: best.fps, part: part,
                 underPressure: underPressure, saver: saver)
@@ -635,6 +751,7 @@ extension CanvasView {
                 keepFocusRes
                 || (!underPressure && t.id == fullBefore && (effZoom >= 0.60 || overviewStill))
             if keepFullRes, part > 0 { best.res = 1.0 }
+            if batteryPeripheral { best.res = min(best.res, 0.5) }
             best.res = SystemPressure.shedRes(
                 best.res, focused: keepFocusRes, hovered: protectFromShed, underPressure: underPressure)
             // In edge-to-edge Focus Mode or PageFull (not split), suspend streams on completely hidden background
@@ -741,6 +858,7 @@ extension CanvasView {
             if let f = focus, !f.rests, f.wanted.fps > 0, f.wanted.res > 0,
                 f.lod.fps == 0 || (resumedAnchorID == f.id && (f.lod != f.wanted || f.offSpaceSlow))
                     || (f.wanted.res >= 1.0 && f.lod.res < 1.0)
+                    || (f === inside && f.lod.fps != f.wanted.fps)
             {
                 let needsWake = f.lod.fps == 0 || resumedAnchorID == f.id
                 if resumeStream(f, priority: true), needsWake { resumedAny = true }

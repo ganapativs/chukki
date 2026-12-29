@@ -69,7 +69,7 @@ extension CanvasView {
         let full = immersed
         let at = NSPoint(
             x: bounds.width - b.frame.width - 16,
-            y: full ? (barsUp ? (map?.frame.maxY ?? 4) + 12 : 16) : bounds.height - 28 - 12)
+            y: full ? 16 : bounds.height - 28 - 12)
         b.autoresizingMask = [.minXMargin, full ? .maxYMargin : .minYMargin]
         if b.frame.origin != at { b.setFrameOrigin(at) }
     }

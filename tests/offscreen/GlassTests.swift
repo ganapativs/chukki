@@ -238,4 +238,39 @@ func renderGlass() {
             "the same finish again makes nothing",
             v.picKey?.hasSuffix(" Frosted 48 0") == true && v.picKey == v.picWanted)
     }
+
+    // Live theme switch repaints active toast, captureCard, recordingPill, and BrowserPicker avoids doubled HC border.
+    wear("Graphite", "Sharp")
+    let live = CanvasView(frame: CGRect(origin: .zero, size: size))
+    live.wantsLayer = true
+    live.makeBackground()
+    live.showToast("Theme check", action: "OK") {}
+    let rec = CaptureRecordingPill(light: false) { 5 }
+    live.recordingPill = rec
+    live.addSubview(rec)
+    let paperTheme = Theme.all.first { $0.name == "Paper" }!
+    let cardArt = CaptureArtifact(
+        kind: .screenshot, filename: "card.png", title: "Card", pixelSize: CGSize(width: 200, height: 150),
+        duration: 0, thumbnail: nil, fileURL: URL(fileURLWithPath: "/tmp/none.png"), isTemporary: true, bytes: 512,
+        copiedToClipboard: false)
+    let card = CaptureCardOverlay(artifact: cardArt, needsFolderChoice: true, light: false)
+    live.captureCard = card
+    live.addSubview(card)
+    live.paintInk(paperTheme)
+    let toastLabel = live.toast?.descendants.compactMap { $0 as? NSTextField }.first
+    let toastDarkInk = (toastLabel?.textColor?.usingColorSpace(.sRGB)?.brightnessComponent ?? 1) < 0.35
+    let recDotLight =
+        rec.layer?.backgroundColor.map { NSColor(cgColor: $0)?.usingColorSpace(.sRGB)?.brightnessComponent ?? 0 } ?? 0
+        > 0.85
+    let cardCheckInk =
+        card.descendants.compactMap { $0 as? NSButton }.first { $0.title == Copy.Capture.rememberFolder }?
+        .attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+    let cardDarkInk = (cardCheckInk?.usingColorSpace(.sRGB)?.brightnessComponent ?? 1) < 0.35
+    ok(
+        "paintInk repaints active toast, recordingPill, and captureCard on live switch to Paper",
+        toastDarkInk && recDotLight && cardDarkInk)
+    rec.stopTimer()
+
+    let picker = BrowserPickerCardView(ink: paperTheme.ink, onDone: {})
+    ok("BrowserPickerCardView avoids redundant self-layer border", (picker.layer?.borderWidth ?? 0) == 0)
 }

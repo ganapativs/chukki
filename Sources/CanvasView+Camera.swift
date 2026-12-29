@@ -290,6 +290,7 @@ extension CanvasView {
                 if p != self.handWas {
                     self.handWatchStill = 0
                     Tile.noteDirectInput(scroll: false)
+                    self.snapFocusReadingRateOnInput()
                     self.followHand(stagePoint: p)
                     if self.inside != nil { self.refreshCursorShape() }
                 } else {
@@ -344,6 +345,17 @@ extension CanvasView {
     static func shouldWakePacedLink(more: Bool, sinceLastPaced: Double, recentInput: Bool) -> Bool {
         more || sinceLastPaced < 0.028 || recentInput
     }
+    /// Keeps Overview at rest on zero-tick single-hop delivery and keeps static battery reading off the 120 Hz link
+    /// when there is no camera motion, recent input, frame backlog, active Focus/Split, or live video.
+    static func allowPacedLinkWake(
+        inside: Bool, activeStage: Bool, hasLiveVideo: Bool, moving: Bool, onBattery: Bool, more: Bool,
+        recentInput: Bool
+    ) -> Bool {
+        if hasLiveVideo { return true }
+        if !inside && !activeStage && !moving { return false }
+        if onBattery && !moving && !recentInput && !more { return false }
+        return true
+    }
     /// New pictures of the tiles, all in one commit: per tick while the link runs, and by one hop to the main
     /// thread when it sleeps (Tile.present). Reuses double-buffered static dictionaries with zero per-tick heap allocations.
     /// Returns whether paced fast-tile delivery is still active so `stepIdle` avoids a second `Tile.lock` acquisition.
@@ -370,6 +382,7 @@ extension CanvasView {
             } else {
                 // Waking from sleep (for example on a keystroke while the mouse is still): show the newest frame at
                 // once instead of sitting behind an older pre-wake entry.
+                if Tile.paced.values[idx].count > 1 { more = true }
                 Self.onesSwap[id] = Tile.paced.values[idx].removeLast()
                 Self.emptyPacedIDs.append(id)
             }
@@ -406,9 +419,14 @@ extension CanvasView {
         // isolated blinking carets stay asleep.
         if !tick, !Self.onesSwap.isEmpty || more {
             let now = CACurrentMediaTime()
+            let recentInput = Tile.recentDirectInput(within: 0.5, now: now)
             if Self.shouldWakePacedLink(
-                more: more, sinceLastPaced: now - lastPacedWakeAt,
-                recentInput: Tile.recentDirectInput(within: 0.5, now: now))
+                more: more, sinceLastPaced: now - lastPacedWakeAt, recentInput: recentInput),
+                Self.allowPacedLinkWake(
+                    inside: inside != nil, activeStage: immersed || splitPair != nil,
+                    hasLiveVideo: (focus?.videoAt ?? 0) > 0 && focus?.media == .audio,
+                    moving: fly != nil || steering != nil || drag != nil,
+                    onBattery: lastBatteryOn == true, more: more, recentInput: recentInput)
             {
                 wake(force: true)
             }
@@ -720,8 +738,11 @@ extension CanvasView {
             c.scale = k > 0.99 * most ? most : k
             c.offset = CGPoint(x: room.midX - f.midX * c.scale, y: room.midY - f.midY * c.scale)
         }
-        if t === inside, menuPast > 0 {  // setAside
-            c.offset.x -= menuAside(c.toView(f).maxX + menuPast * c.scale * t.zoom, room: bounds.width)
+        if t === inside, menuOverflow.isNonZero {  // setAside
+            let shift = menuAsideShift(
+                tileViewRect: c.toView(f), overflow: menuOverflow, scale: c.scale * t.zoom, bounds: bounds.size)
+            c.offset.x += shift.x
+            c.offset.y += shift.y
         }
         c.pin(f)  // The tile's edge on a whole point
         return c
@@ -1140,10 +1161,38 @@ extension CanvasView {
     var keysTile: Tile? {
         inside ?? (!NSApp.isActive && familyFront && window?.isOnActiveSpace == true ? focus : nil)
     }
+    /// Restores `hold = .away(t, nil)` (and optionally reactivates `t.app` when Chukki is frontmost) for the active
+    /// Focus, Split, or Near-Full tile after a transient overlay, launcher, popover, or aborted lid close ends.
+    @discardableResult
+    func restoreFocusAnchorIfNeeded(reactivate: Bool = true) -> Tile? {
+        guard !Tile.quitting, inside == nil, modal == nil, newWindowPopover == nil, renaming == nil, fly == nil else {
+            return nil
+        }
+        let candidate: Tile?
+        if let sp = splitPair {
+            candidate = focus.flatMap { sp.has($0.id) ? $0 : nil } ?? tiles[sp.left] ?? tiles[sp.right]
+        } else if let fid = full?.id {
+            candidate = tiles[fid]
+        } else if let f = focus, centred === f || cam.near(tileView(f)) {
+            candidate = f
+        } else {
+            candidate = nil
+        }
+        guard let t = candidate, tiles[t.id] === t, !t.closing, t.staged, t.paused == nil, !isConcealed(t) else {
+            return nil
+        }
+        if hold == .free {
+            hold = holdStep(hold, .paused(t, nil))
+        }
+        if reactivate, NSApp.isActive, window?.isOnActiveSpace != false {
+            t.app?.activate()
+        }
+        return t
+    }
     /// macOS is about to show a panel of its own (Spotlight, the app switcher). With Chrome active its window makes
     /// the stage the active display (log: "menu bar on stage") and the panel opens there, unseen. Leaving the tile
-    /// cleanly clears `away` so hovering Spotlight never jumps back into the stage, and activating this app puts
-    /// the panel on your screen.
+    /// and activating this app puts the panel on your screen; leave hold free so mouse movement cannot dismiss the
+    /// opening system panel by jumping back into Chrome.
     func systemPanelHere(_ why: String) {
         leaveTile(why: why)
         if pipInside { leavePip() }
@@ -1206,6 +1255,7 @@ extension CanvasView {
                 handStill = 0
                 handAt = at
                 Tile.noteDirectInput(scroll: false)
+                snapFocusReadingRateOnInput()
             } else {
                 handStill += 1
             }
@@ -1223,6 +1273,7 @@ extension CanvasView {
                 handStill = 0
                 handAt = at
                 Tile.noteDirectInput(scroll: false)
+                snapFocusReadingRateOnInput()
             } else {
                 handStill += 1
             }

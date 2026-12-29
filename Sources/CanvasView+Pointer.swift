@@ -16,7 +16,7 @@ func liveCursorLocation() -> CGPoint? {
     #endif
     return CGEvent(source: nil)?.location
 }
-func warp(_ p: CGPoint) {
+func warp(_ p: CGPoint, from preRead: CGPoint? = nil) {
     hand?.aim(nil)  // the next frame, or goIn, says where it is then
     lastWarpTo = p
     #if HOOKS
@@ -27,7 +27,7 @@ func warp(_ p: CGPoint) {
             return
         }
     #endif
-    lastWarpFrom = CGEvent(source: nil)?.location
+    lastWarpFrom = preRead ?? CGEvent(source: nil)?.location
     let t0 = CACurrentMediaTime()
     CGWarpMouseCursorPosition(p)
     slow("warp: the jump", t0)
@@ -280,10 +280,10 @@ extension CanvasView {
 
     /// The pointer comes back from the hidden display, to the spot where you see it: only your hand moves the
     /// pointer you see.
-    func leaveTile(why: String = #function) {
+    func leaveTile(why: String = #function, yours: Bool = false) {
         topWindowCache = (0, .zero, -99)
         guard let t = inside else {
-            hold = holdStep(hold, .end)
+            if !yours { hold = holdStep(hold, .end) }
             return
             // you asked to leave (a key, a gesture, the overview): moving over the window again does
             // not go in, and no 2 s look takes you back
@@ -293,15 +293,15 @@ extension CanvasView {
             let cancel = Self.resolveOffStageExitWarp(
                 cursor: cur, stageBounds: stageBounds, lastWarp: lastWarp,
                 lastWarpTo: lastWarpTo, lastWarpFrom: lastWarpFrom, now: CACurrentMediaTime())
-            endInside(why: why, to: cancel ?? cur)
+            endInside(why: why, to: cancel ?? cur, yours: yours)
             if let cancel { warp(cancel) }
             seenAt = cur
             return
         }
         let to = cur.flatMap { onCanvas(t, $0) }
-        endInside(why: why, to: to)
+        endInside(why: why, to: to, yours: yours)
         if let to {
-            warp(to)
+            warp(to, from: cur)
             seenAt = to
         }
     }
@@ -382,8 +382,12 @@ extension CanvasView {
         warp(q)
         seenAt = keep
         let map = handMap(t, r)
-        arrow.position = map.onGlass(map.drawn(q))
-        if hand == nil { cursor.position = arrow.position }
+        let pos = map.onGlass(map.drawn(q))
+        if let hand {
+            hand.setPosition(pos)
+        } else {
+            cursor.position = pos
+        }
         cursor.isHidden = false
         hand?.aim(map)
         return q
@@ -572,6 +576,11 @@ extension CanvasView {
         }
         let t0 = CACurrentMediaTime()
         defer { slow("way in", t0) }
+        Tile.noteDirectInput(scroll: false, at: t0)
+        let focusChangedHere = focus !== t
+        let preWarpFrom: CGPoint? = (seenAt != .zero && !stageBounds.contains(seenAt)) ? seenAt : nil
+        // Coalesce quitHeld + fadeBars once across hold and focus transitions inside goIn.
+        inGoIn = true
         // before focusOn: its pass gives this tile its full rate, at once at rest, at 95% of a flight
         // (tick)
         hold = holdStep(hold, .enter(t))
@@ -580,14 +589,23 @@ extension CanvasView {
         let deferLOD =
             Self.shouldDeferLODOnGoIn(hasActiveStream: t.hasActiveStream, paused: t.paused, lod: t.lod)
             || Self.shouldDeferSuspendedLODOnGoIn(paused: t.paused)
-        focusOn(t, deferLOD: deferLOD)
+        focusOn(t, deferLOD: deferLOD, knownYours: true)
+        let focusCompleted = !inGoIn
+        inGoIn = false
+        if !focusChangedHere || !focusCompleted { quitHeld() }
+        if !focusCompleted { fadeBars() }
         let liveRect = place(t) ?? r
         let target = spot(t, u, v, in: liveRect)
         wake()
-        arrow.position = drawn(target, t, liveRect)
+        let pos = drawn(target, t, liveRect)
+        if let hand {
+            hand.setPosition(pos)
+        } else {
+            cursor.position = pos
+        }
         cursor.isHidden = false  // before the jump: no frame without a pointer
         resetTransparentCursorToArrow()
-        warp(target)
+        warp(target, from: preWarpFrom)
         if deferLOD, t.lod.fps == 0, !Tile.held, !t.rests {
             t.setLOD(LOD(res: 1.0, fps: effectiveMaxHz), priority: true)
         }
@@ -606,6 +624,11 @@ extension CanvasView {
             }
         }
     }
+    /// Narrower 2 pt edge band in Near-Full so brushing a scrollbar or sidebar does not bounce out of the tile;
+    /// Overview and Split keep the 4 pt band for resize grips and Focus/PageFull keep their own rules.
+    func pageEdgeBand(for t: Tile) -> CGFloat {
+        !fills(t) && splitPair == nil && cam.near(tileView(t)) ? nearFullEdgeBand : edgeBand
+    }
     /// A point of the window on the stage, never on Chrome's resize border.
     private func spot(_ t: Tile, _ u: CGFloat, _ v: CGFloat, in r: CGRect) -> CGPoint {
         let x = min(max(u, 0), 1) * r.width
@@ -616,7 +639,7 @@ extension CanvasView {
                 y: r.minY + min(max(y, 1), max(1, r.height - 2)))
         }
         let whole = edgeToEdge(t)
-        let e = edgeBand + 1
+        let e = pageEdgeBand(for: t) + 1
         return CGPoint(
             x: r.minX + (whole ? edgeIn(x, r.width) : min(max(x, e), r.width - e)),
             y: r.minY + (whole ? edgeIn(y, r.height) : min(max(y, e), r.height - e)))
@@ -698,6 +721,16 @@ extension CanvasView {
         return false
     }
 
+    /// Header strip parts whose click acts on the focused tile without releasing focus.
+    static func headerActionKeepsFocus(_ part: String) -> Bool {
+        ["shot", "rec", "recBadge", "more", "state", "title"].contains(part)
+    }
+
+    private func isOnFocusedHeaderAction(at pt: CGPoint) -> Bool {
+        guard let t = away ?? focus, headerTile(at: pt) === t else { return false }
+        return Self.headerActionKeepsFocus(headerPart(t, pt))
+    }
+
     /// Pure pre-entry screenshot/button/edge gate shared by `backIn` and tests.
     /// Foreign floating overlays are rejected via live `NSWindow.windowNumber(at:) == me` rather than stale `panels`.
     static func mayAttemptBackIn(
@@ -719,8 +752,10 @@ extension CanvasView {
                 edgeReleaseAt: edgeReleaseAt, edgeX: edgeReleaseX, edgeY: edgeReleaseY)
         else { return false }
         let f = screenRect(t)
+        let band = pageEdgeBand(for: t)
         guard f.contains(p),
-            edge || page?.id == t.id || (edgeToEdge(t) ? !atCorner(p, of: f, shown(t)) : inPage(p, of: f, shown(t))),
+            edge || page?.id == t.id
+                || (edgeToEdge(t) ? !atCorner(p, of: f, shown(t)) : inPage(p, of: f, shown(t), band: band)),
             let w = window,
             // the cheap test first: this runs on every move while away is set
             w.isOnActiveSpace, drag == nil, tiles[t.id] === t, t.staged, t.paused == nil, modal == nil,
@@ -771,10 +806,12 @@ extension CanvasView {
         guard var to = onCanvas(t, p) else { return endInside(why: why, yours: true) }
         // For 1.5 ms after an added move, Hand.seen is the last frame's place, still inside for a fast
         // hand: the pointer landed in the window and went in again. p is past the edge.
-        if why == "edge", inPage(to, of: f, shown(t)), let q = onCanvas(t, p, seen: false) { to = q }
+        if why == "edge", inPage(to, of: f, shown(t), band: pageEdgeBand(for: t)), let q = onCanvas(t, p, seen: false) {
+            to = q
+        }
         if why == "edge" { to = outward(to, of: f) }
         endInside(why: why, to: to, yours: true)
-        warp(to)
+        warp(to, from: p)
         seenAt = to
     }
 
@@ -784,18 +821,33 @@ extension CanvasView {
         case release(why: String)
     }
 
+    /// True when a PageFull tile's stage rect `r` is flush with its hidden display `d` on an edge and `at` sits
+    /// within 1 pt of that flush `bounds` edge, where the cursor cannot push past `d` by 5 pt.
+    static func isAtFlushPageEdge(at: CGPoint, bounds: CGRect, place r: CGRect, stage d: CGRect) -> Bool {
+        let flushLeft = abs(r.minX - d.minX) <= 1 && at.x <= bounds.minX + 1.05
+        let flushRight = abs(r.maxX - d.maxX) <= 1 && at.x >= bounds.maxX - 1.05
+        let flushTop = abs(r.minY - d.minY) <= 1 && at.y >= bounds.maxY - 1.05
+        let flushBottom = abs(r.maxY - d.maxY) <= 1 && at.y <= bounds.minY + 1.05
+        return flushLeft || flushRight || flushTop || flushBottom
+    }
+
     /// Stage-reachable physical edge release rule: preserves Focus Mode's top-edge Focus Bar (`immersed && !headUp`),
     /// releases immediately on top push once `headUp` is visible, and releases on bottom/left/right (or non-immersed
-    /// top) after pushing `past >= 5 pt` (reachable within the 8 pt stage margin in Focus and Split) for `>= 120 ms`.
+    /// top) after pushing `past >= 5 pt` (or sitting within `<= 1 pt` of a flush PageFull stage edge) for `>= 120 ms`.
     static func edgeReleaseDecision(
-        at: CGPoint, bounds: CGRect, past: CGFloat, immersed: Bool, headUp: Bool, dwellElapsed: Double?
+        at: CGPoint, bounds: CGRect, past: CGFloat, immersed: Bool, headUp: Bool, dwellElapsed: Double?,
+        flushEdge: Bool = false
     ) -> EdgeReleaseDecision {
-        let isTop = at.y >= bounds.maxY - 0.5
+        let isTop = at.y >= bounds.maxY - (flushEdge ? 1.05 : 0.5)
         if isTop {
             if headUp { return .release(why: "top") }
             if immersed { return .none }
         }
-        guard past >= 5 else { return .none }
+        let nearFlushEdge =
+            flushEdge
+            && (at.x <= bounds.minX + 1.05 || at.x >= bounds.maxX - 1.05
+                || at.y <= bounds.minY + 1.05 || at.y >= bounds.maxY - 1.05)
+        guard past >= 5 || nearFlushEdge else { return .none }
         if let elapsed = dwellElapsed, elapsed >= 0.12 {
             return .release(why: isTop ? "top" : "edge")
         }
@@ -811,17 +863,17 @@ extension CanvasView {
         var to = clampedScreenPoint
         var ex: CGFloat?
         var ey: CGFloat?
-        if at.x <= bounds.minX + 0.5 {
+        if at.x <= bounds.minX + 1.05 {
             if fullScreen || abs(windowScreenRect.minX - screenFrame.minX) <= 2 { to.x = screenFrame.minX }
             ex = to.x
-        } else if at.x >= bounds.maxX - 0.5 {
+        } else if at.x >= bounds.maxX - 1.05 {
             if fullScreen || abs(windowScreenRect.maxX - screenFrame.maxX) <= 2 { to.x = screenFrame.maxX - 1 }
             ex = to.x
         }
-        if at.y <= bounds.minY + 0.5 {
+        if at.y <= bounds.minY + 1.05 {
             if fullScreen || abs(windowScreenRect.maxY - screenFrame.maxY) <= 2 { to.y = screenFrame.maxY - 1 }
             ey = to.y
-        } else if at.y >= bounds.maxY - 0.5 {
+        } else if at.y >= bounds.maxY - 1.05 {
             if fullScreen || abs(windowScreenRect.minY - screenFrame.minY) <= 2 { to.y = screenFrame.minY }
             ey = to.y
         }
@@ -1028,8 +1080,10 @@ extension CanvasView {
             page?.id == t.id && pageWideCrop != nil
             ? (stageBounds.at(CGPoint(x: r.midX, y: r.midY)) ?? r)
             : stageRect(t)
+        // Disable 4/3 edgeOut stretch whenever a menu spills past the tile so drawn cursor stays 1:1 with spillFrame.
+        let useEdgeOut = edgeToEdge(t) && t.reach == nil && !menuOverflow.isNonZero
         return HandMap(
-            r: r, v: cam.toView(t.layer.frame), b: bounds, k: cam.scale * t.zoom, whole: edgeToEdge(t),
+            r: r, v: cam.toView(t.layer.frame), b: bounds, k: cam.scale * t.zoom, whole: useEdgeOut,
             stage: base.map { d in t.reach?.union(d) ?? d } ?? .zero)
     }
     /// The pointer at stage point p, drawn at `at`, is past the part of the window that is Chrome's.
@@ -1038,7 +1092,8 @@ extension CanvasView {
         if page?.id == t.id { return !r.contains(p) }
         let v = cam.toView(t.layer.frame)
         let k = shown(t)
-        return edgeToEdge(t) ? !r.contains(p) || atCorner(at, of: v, k) : !inPage(at, of: v, k)
+        return edgeToEdge(t)
+            ? !r.contains(p) || atCorner(at, of: v, k) : !inPage(at, of: v, k, band: pageEdgeBand(for: t))
     }
     /// How large t is shown now.
     func shown(_ t: Tile) -> CGFloat { cam.scale * t.zoom }
@@ -1084,7 +1139,6 @@ extension CanvasView {
         let tile = inside.map { c.toView(spillOf === $0 ? $0.layer.frame.union(spill.frame) : $0.layer.frame) }
         let full = immersed || splitPair != nil
         if !full {
-            hideBars()
             hideHead()
             solid(false)
         }
@@ -1096,7 +1150,7 @@ extension CanvasView {
             if let pill = zenPill {
                 pill.isHidden = false
                 backBar(pill, over: full || pages.contains { barHidden($0, bar: pill.frame) })
-                let to: CGFloat = (full ? !barsUp : barHidden(tile, bar: pill.frame) && !barsNear) ? 0 : 1
+                let to: CGFloat = (full ? true : barHidden(tile, bar: pill.frame) && !barsNear) ? 0 : 1
                 if to == 0 { pill.stopPulse() }  // each update starts it again
                 if pill.alphaValue != to {
                     if to == 1 { setGlassActive(pill, !outOfSight, allowHideLayer: false) }
@@ -1145,7 +1199,7 @@ extension CanvasView {
             backBar(v, over: full || pages.contains { barHidden($0, bar: v.frame) })
             let deferred = v === toolbar && toolbarDeferred
             let to: CGFloat =
-                deferred ? 0 : (full ? !barsUp : barHidden(tile, bar: v.frame) && !barsNear) ? 0 : 1
+                deferred ? 0 : (full ? true : barHidden(tile, bar: v.frame) && !barsNear) ? 0 : 1
             guard v.alphaValue != to else {
                 setGlassActive(v, to > 0.01 && !outOfSight, allowHideLayer: to <= 0.01)
                 continue
@@ -1177,31 +1231,53 @@ extension CanvasView {
         if let cur = curHovered, cur !== prevInside, cur !== prevHovered { cur.setPointerActive(true) }
     }
 
+    /// Unified zero-allocation hit-test across all floating canvas HUD overlays and chrome.
+    /// `toastCrossOnly`: when true (pointer tracking), non-actionable toasts only claim their dismiss button so
+    /// moving across passive toast text does not eject the pointer from a live tile.
+    func hitOverlayBar(at p: NSPoint, toastCrossOnly: Bool = false) -> Bool {
+        func barHit(_ v: NSView?) -> Bool {
+            guard let v, !v.isHidden, v.alphaValue > 0.01 else { return false }
+            return v.frame.contains(p)
+        }
+        if headZone?.contains(p) == true { return true }
+        if splitSeam.map({ !$0.isHidden && $0.alphaValue > 0.01 && $0.takes($0.convert(p, from: self)) }) == true {
+            return true
+        }
+        if barHit(toolbar) || barHit(playBar) || barHit(coach) || barHit(pickBar) || barHit(fpsBox) || barHit(zenPill)
+            || barHit(newWindowPopover) || barHit(tabDrawerPopover) || barHit(captureCard) || barHit(recordingPill)
+            || barHit(filterLensBar) || barHit(firstRunHint) || barHit(launchPill)
+            || barHit(cutoutCropOverlay()) || barHit(wipeCompareOverlay) || barHit(quickPeekOverlay)
+        {
+            return true
+        }
+        if let t = toast, !t.isHidden, t.alphaValue > 0.01 {
+            if !toastCrossOnly || toastActs {
+                if t.frame.contains(p) { return true }
+            } else if t.frame.insetBy(dx: -4, dy: -4).contains(p),
+                let cross = t.descendants.last(where: { $0 is Press }),
+                cross.convert(cross.bounds, to: self).insetBy(dx: -4, dy: -4).contains(p)
+            {
+                return true
+            }
+        }
+        if hitPageCutout(at: p) || hitPageWatchBadge(at: p) { return true }
+        return false
+    }
+
     /// What is under view point `at` (under(), Geometry.swift), and the tile when it is one. own: a titled
     /// window of this app (Settings) in front of the canvas. Zero-allocation fast path for both `tiles == false`
     /// and `tiles == true` (`mouseMoved` and `pointer()` at up to 120 Hz).
     func underPointer(_ at: CGPoint, tiles: Bool = true) -> (Under, Tile?) {
-        func barHit(_ v: NSView?) -> Bool {
-            guard let v, !v.isHidden, v.alphaValue > 0.01 else { return false }
-            return v.frame.contains(at)
-        }
         if AuxTitledWindowCache.shared.containsInFront(at, of: window, in: self)
             || (mini?.takesPointer(at: at) == true)
         {
             return (.own, nil)
         }
-        if barHit(toolbar) || barHit(map) || barHit(playBar) || barHit(zenPill) || barHit(newWindowPopover)
-            || (toastActs && barHit(toast)) || (headZone?.contains(at) == true) || (headRim?.contains(at) == true)
-            || (splitSeam.map { !$0.isHidden && $0.alphaValue > 0.01 && $0.takes($0.convert(at, from: self)) }
-                == true)
+        if (map.map { !$0.isHidden && $0.alphaValue > 0.01 && $0.frame.contains(at) } == true)
+            || (headRim?.contains(at) == true)
+            || hitOverlayBar(at: at, toastCrossOnly: true)
         {
             return (.bar, nil)
-        }
-        if !toastActs, let t = toast, !t.isHidden, t.alphaValue > 0.01,
-            t.frame.insetBy(dx: -4, dy: -4).contains(at),
-            let cross = t.descendants.last(where: { $0 is Press })
-        {
-            if cross.convert(cross.bounds, to: self).insetBy(dx: -4, dy: -4).contains(at) { return (.bar, nil) }
         }
         guard tiles else { return (.empty, nil) }
         let ordered = zOrdered
@@ -1315,26 +1391,51 @@ extension CanvasView {
             window?.isOnActiveSpace == true, NSApp.isActive || familyFront
         {
             if type == .leftMouseDown {
+                pipDragGen &+= 1
                 pipDragDown = (p, pf)
                 pipDragCheckAt = 0
             } else if type == .leftMouseDragged, let down = pipDragDown, let t = pip,
-                hypot(p.x - down.at.x, p.y - down.at.y) >= 3, t0 - pipDragCheckAt >= 0.03
+                hypot(p.x - down.at.x, p.y - down.at.y) >= 3, t0 - pipDragCheckAt >= 0.03, !pipDragChecking
             {
                 pipDragCheckAt = t0
-                if let live = pipWindowFrame(t.id),
-                    Self.shouldCancelPipWindowDrag(
-                        pressAt: down.at, currentAt: p, startFrame: down.frame, liveFrame: live)
-                {
-                    pipDragDown = nil
-                    cancelPipWindowDrag(tile: t, startFrame: down.frame, at: p)
+                pipDragChecking = true
+                let gen = pipDragGen
+                let tid = t.id
+                let pressAt = down.at
+                let startFrame = down.frame
+                let curP = p
+                DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                    let live = pipWindowFrame(tid)
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        self.pipDragChecking = false
+                        guard self.pipDragGen == gen, let live, self.pip === t, let activeDown = self.pipDragDown,
+                            activeDown.at == pressAt, activeDown.frame == startFrame,
+                            Self.shouldCancelPipWindowDrag(
+                                pressAt: pressAt, currentAt: curP, startFrame: startFrame, liveFrame: live)
+                        else { return }
+                        self.pipDragDown = nil
+                        self.cancelPipWindowDrag(tile: t, startFrame: startFrame, at: curP)
+                    }
                 }
             } else if type == .leftMouseUp, let down = pipDragDown {
+                let gen = pipDragGen
                 pipDragDown = nil
-                if let t = pip, let live = pipWindowFrame(t.id),
-                    Self.shouldCancelPipWindowDrag(
-                        pressAt: down.at, currentAt: p, startFrame: down.frame, liveFrame: live)
-                {
-                    pinPipToStageFrame(down.frame, tile: t)
+                if let t = pip {
+                    let tid = t.id
+                    let pressAt = down.at
+                    let startFrame = down.frame
+                    let curP = p
+                    DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                        let live = pipWindowFrame(tid)
+                        DispatchQueue.main.async {
+                            guard let self, self.pipDragGen == gen, let live, self.pip === t,
+                                Self.shouldCancelPipWindowDrag(
+                                    pressAt: pressAt, currentAt: curP, startFrame: startFrame, liveFrame: live)
+                            else { return }
+                            self.pinPipToStageFrame(startFrame, tile: t)
+                        }
+                    }
                 }
             }
             let vf = m.pipPictureFrame(in: self)
@@ -1404,7 +1505,13 @@ extension CanvasView {
                 {
                     closeNewWindowPopover(animated: true)
                 }
-                barPressed = onBars(pt) || mini?.takesPointer(at: pt) == true
+                if let pop = tabDrawerPopover, !pop.frame.contains(pt),
+                    onBars(pt) || mini?.takesPointer(at: pt) == true
+                {
+                    closeTabDrawer(animated: true, restoreFocus: false)
+                }
+                barPressed =
+                    onBars(pt) || mini?.takesPointer(at: pt) == true || isOnFocusedHeaderAction(at: pt)
             } else if mine, type == .leftMouseUp || type == .rightMouseDown {
                 let wasBar = barPressed
                 if type == .leftMouseUp {
@@ -1418,9 +1525,12 @@ extension CanvasView {
                 {
                     closeNewWindowPopover(animated: true)
                 }
+                if type == .rightMouseDown, let pop = tabDrawerPopover, !pop.frame.contains(pt) {
+                    closeTabDrawer(animated: true, restoreFocus: false)
+                }
                 // the end of a drag by the browser's header is no click outside, whoever saw it first (endLostPress)
                 if !onMap, !wasBar, type == .rightMouseDown || !pressOver, drag?.carried != true, !onBars(pt),
-                    mini?.takesPointer(at: pt) != true
+                    mini?.takesPointer(at: pt) != true, !isOnFocusedHeaderAction(at: pt)
                 {
                     hold = holdStep(hold, .clickOutside)
                     // a click on the canvas outside the window: it is no longer yours, and no 2 s look
@@ -1486,8 +1596,14 @@ extension CanvasView {
         // canvas's edge or past it there is nothing to go out to. Without this the pointer went out at the
         // window's edge, landed 2 points inside the canvas and so inside the tile, and the next move took
         // it in again, in and out on every move.
-        // half a point: the last row of a window that fills the screen is the screen's edge, not a way out
-        if !onView(at), !held(t), type != .leftMouseUp {  // a mouse-up always ends its press, below
+        let flushPageEdge =
+            page?.id == t.id
+            && (stageBounds.at(CGPoint(x: r.midX, y: r.midY)).map {
+                Self.isAtFlushPageEdge(at: at, bounds: bounds, place: r, stage: $0)
+            } ?? false)
+        // Half a point: the last row of a window that fills the screen is the screen's edge, not a way out;
+        // a mouse-up always ends its press below.
+        if (!onView(at) || flushPageEdge), !held(t), !holdsPointer(popups, p, place: r), type != .leftMouseUp {
             // held: in full screen the window covers the hidden display and the pointer may be anywhere
             // on it.
             let past = max(bounds.minX - at.x, at.x - bounds.maxX, bounds.minY - at.y, at.y - bounds.maxY, 0.01)
@@ -1496,7 +1612,8 @@ extension CanvasView {
             if type == .mouseMoved, NSEvent.pressedMouseButtons == 0 {
                 let elapsed = edgeDwellStart > 0 ? t0 - edgeDwellStart : nil
                 switch Self.edgeReleaseDecision(
-                    at: at, bounds: bounds, past: past, immersed: immersed, headUp: headUp, dwellElapsed: elapsed)
+                    at: at, bounds: bounds, past: past, immersed: immersed, headUp: headUp, dwellElapsed: elapsed,
+                    flushEdge: flushPageEdge)
                 {
                 case .release(let why):
                     return goOutAtExactEdge(t, p, at: at, why: why)
@@ -1509,13 +1626,19 @@ extension CanvasView {
                                 NSEvent.pressedMouseButtons == 0,
                                 let curP = CGEvent(source: nil)?.location, let curR = self.place(t)
                             else { return }
-                            let curAt = self.drawn(curP, t, curR)
+                            let curQ = hand?.paced(curP) ?? curP
+                            let curAt = self.drawn(curQ, t, curR)
                             let curPast = max(
                                 self.bounds.minX - curAt.x, curAt.x - self.bounds.maxX,
                                 self.bounds.minY - curAt.y, curAt.y - self.bounds.maxY, 0)
+                            let curFlush =
+                                self.page?.id == t.id
+                                && (self.stageBounds.at(CGPoint(x: curR.midX, y: curR.midY)).map {
+                                    Self.isAtFlushPageEdge(at: curAt, bounds: self.bounds, place: curR, stage: $0)
+                                } ?? false)
                             if case .release(let why) = Self.edgeReleaseDecision(
                                 at: curAt, bounds: self.bounds, past: curPast, immersed: self.immersed,
-                                headUp: self.headUp, dwellElapsed: 0.12)
+                                headUp: self.headUp, dwellElapsed: 0.12, flushEdge: curFlush)
                             {
                                 self.goOutAtExactEdge(t, curP, at: curAt, why: why)
                             }
@@ -1530,16 +1653,18 @@ extension CanvasView {
                 edgeDwellStart = 0
             }
             dwell(at)  // FocusMode.swift
-            if type == .leftMouseDown || type == .rightMouseDown {
-                pressedPage()
-                if type == .leftMouseDown, !r.contains(p), let q = edgeHome(t) {
-                    log(
-                        "pointer: a press while your hand pushed past the edge, the click goes where you see the pointer"
-                    )
-                    return madeClick(at: q) { self.inside === t }
+            if !onView(at) {
+                if type == .leftMouseDown || type == .rightMouseDown {
+                    pressedPage()
+                    if type == .leftMouseDown, !r.contains(p), let q = edgeHome(t) {
+                        log(
+                            "pointer: a press while your hand pushed past the edge, the click goes where you see the pointer"
+                        )
+                        return madeClick(at: q) { self.inside === t }
+                    }
                 }
+                return pullBack(t, past: past)
             }
-            return pullBack(t, past: past)
         }
         edgePast = 0
         edgeDwellStart = 0
@@ -1754,7 +1879,7 @@ extension CanvasView {
     /// (CGSSetActiveMenuBarDisplayIdentifier returns 0 and does nothing). So the panel is moved to your screen,
     /// at the same place there, no wider than it.
     func bringHome(_ id: CGWindowID, _ pid: pid_t, _ f: CGRect, _ name: String) {
-        leaveTile(why: "other window")
+        leaveTile(why: "other window", yours: true)
         let s = realScreenFrame(visible: false)
         let to = homeFrame(f, from: stageBounds.at(CGPoint(x: f.midX, y: f.midY)) ?? f, to: s)
         axQueue.async {
@@ -1799,7 +1924,11 @@ extension CanvasView {
                 return panel != nil
             }
             // none: it opened on your screen, or the key is nobody's
-            guard let panel else { return DispatchQueue.main.async { self?.launching = false } }
+            guard let panel else {
+                return DispatchQueue.main.async {
+                    self?.launching = false
+                }
+            }
             DispatchQueue.main.sync {
                 self?.leaveTile(why: "system key")
             }
@@ -1817,7 +1946,9 @@ extension CanvasView {
             log("panel: \(panel.name) opened on the hidden display, \(closed ? "opened again" : "it did not close")")
             DispatchQueue.main.async {
                 self?.launching = false
-                if let a = again { self?.bringHome(a.id, a.pid, a.frame, a.name) }
+                if let a = again {
+                    self?.bringHome(a.id, a.pid, a.frame, a.name)
+                }
             }
         }
     }
@@ -1918,15 +2049,28 @@ extension CanvasView {
     func handHolds() -> Bool { CGEventSource.buttonState(.hidSystemState, button: .left) }
     /// The button that drags is down.
     var dragHeld: Bool { NSEvent.pressedMouseButtons & 1 == 1 || drag?.carried == true && handHolds() }
-    /// Chrome's menus reach `past` points past the window's right edge: the view you work in moves aside as far as it
-    /// must to show them (tileView), and back when they close.
-    func setAside(_ t: Tile, _ past: CGFloat) {
-        guard abs(past - menuPast) > 1 else { return }
+    /// Chrome's menus reach past any edge of the window: the view you work in moves aside as far as it
+    /// must to keep them on screen (tileView), and back when they close.
+    func setAside(_ t: Tile, _ overflow: MenuOverflow) {
+        let changed =
+            abs(overflow.left - menuOverflow.left) > 1
+            || abs(overflow.right - menuOverflow.right) > 1
+            || abs(overflow.top - menuOverflow.top) > 1
+            || abs(overflow.bottom - menuOverflow.bottom) > 1
+        guard changed else { return }
         let there = (fly?.to ?? cam).near(tileView(t))
-        menuPast = there ? past : 0  // you look at the canvas, not at this window: its menu shows there as it is
+        // When looking at the canvas instead of this window, leave its menu where it is.
+        menuOverflow = there ? overflow : .zero
         let to = tileView(t)
-        aside = menuPast > 0 ? to : nil
+        aside = menuOverflow.isNonZero ? to : nil
+        asideTileID = menuOverflow.isNonZero ? t.id : nil
         if there, !(fly?.to ?? cam).near(to) { glide(to: to) }
+    }
+    /// Shared visibility predicate between stray-panel rescue (`movingHomeIDs` / `bringHome`) and in-tile stage
+    /// capture (`over`): any third-party panel on the hidden display that does not qualify here is rescued home
+    /// so compact pills never vanish uncaptured and unrescued.
+    static func canCaptureThirdPartyInTile(frame: CGRect, layer: Int, tileMap: HandMap) -> Bool {
+        layer <= 101 && frame.width > 60 && frame.height > 60 && tileMap.shows(frame)
     }
     /// Chrome's full-screen top toolbar (layer 0, <= 120 pt) and Esc toast (layer 999) belong inside the video's
     /// full-screen Space and should not flip `t.wide` mid-playback.
@@ -1976,7 +2120,10 @@ extension CanvasView {
             // Identify stray panels before scanning `over` so third-party launchers/clipboard shelves being moved
             // off the hidden display never flip the tile into stage-capture mode.
             let strays = strayPanels(list, on: hidden, not: pids)
-            let movingHomeIDs = Set(strays.filter { $0.auth || !tileMap.shows($0.frame) }.map(\.id))
+            let movingHomeIDs = Set(
+                strays.filter {
+                    $0.auth || !Self.canCaptureThirdPartyInTile(frame: $0.frame, layer: $0.layer, tileMap: tileMap)
+                }.map(\.id))
             var appCache: [pid_t: (path: String, bundleID: String?)] = [:]
             // What lies over the window and is not in its own surface: Chrome's menus and lists,
             // system XPC sheets (Open/Save file picker, AutoFill, Passkey, Input Methods, Dictation),
@@ -2027,7 +2174,9 @@ extension CanvasView {
                     } else {
                         // Ignore tiny third-party HUDs/tooltips, high-layer overlays, and panels extending beyond
                         // the tile view so unrelated utility overlays never thrash stage capture.
-                        guard layer <= 101, b.width > 60, b.height > 60, tileMap.shows(b) else { return nil }
+                        guard Self.canCaptureThirdPartyInTile(frame: b, layer: layer, tileMap: tileMap) else {
+                            return nil
+                        }
                     }
                     alien = true
                 }
@@ -2035,14 +2184,52 @@ extension CanvasView {
                     "\(w[kCGWindowOwnerName as String] as? String ?? "?") layer \(layer) \(Int(b.width))x\(Int(b.height)) at \(Int(b.minX - r.minX)),\(Int(b.minY - r.minY))"
             }
             let mine = browserPopups + systemOverlayPopups
+            let shapedMine = effectivePopups(mine)
+            let searchArea = r.insetBy(dx: -300, dy: -300)
+            let quickLookCandidates: [(id: CGWindowID, pid: pid_t, frame: CGRect)] = list.compactMap { w in
+                guard ((w[kCGWindowLayer as String] as? Int) ?? 0) == 9,
+                    let wid = w[kCGWindowNumber as String] as? CGWindowID, !ids.contains(wid),
+                    let ownerPID = w[kCGWindowOwnerPID as String] as? pid_t, ownerPID != me,
+                    ((w[kCGWindowAlpha as String] as? Double) ?? 1) > 0,
+                    let f = wsFrame(w), f.width >= 250, f.height >= 250, f.intersects(searchArea)
+                else { return nil }
+                // Skip Quick Look's transparent surrounding or decoupled square shadow wrapper.
+                let isShadowWrapper =
+                    shapedMine.contains {
+                        $0.layer == 9 && f.contains($0.frame) && f.width > $0.frame.width + 40
+                            && f.height > $0.frame.height + 40
+                    }
+                    || (abs(f.width - f.height) <= 4 && f.width >= 900
+                        && mine.contains { $0.layer == 9 && $0.frame != f })
+                guard !isShadowWrapper else { return nil }
+                if ownerPID == pid { return (wid, ownerPID, f) }
+                let info =
+                    appCache[ownerPID]
+                    ?? {
+                        let app = NSRunningApplication(processIdentifier: ownerPID)
+                        let path = processExecutablePath(ownerPID, runningAppPath: { _ in app?.bundleURL?.path }) ?? ""
+                        let v = (path, app?.bundleIdentifier)
+                        appCache[ownerPID] = v
+                        return v
+                    }()
+                return info.path.hasPrefix("/System/") ? (wid, ownerPID, f) : nil
+            }
+            if !quickLookCandidates.isEmpty { hasSystemSheet = true }
+            let reachMine = shapedMine.filter { !isClampableQuickLook($0, inside: r) }
             let g =
                 home
                 ? menuReach(
-                    place: r, popups: mine.map(\.frame), stage: stage,
+                    place: r, popups: reachMine.map(\.frame), stage: stage,
                     ahead: browserPopups.filter { $0.layer == 101 && $0.frame.intersects(r) }.map(\.frame)) : nil
-            let past = g.map { g in
-                (mine.filter { $0.frame.intersects(g) }.map(\.frame.maxX).max() ?? r.maxX) - r.maxX
-            }
+            let overflow: MenuOverflow =
+                g.map { g in
+                    let visible = reachMine.compactMap { $0.frame.intersects(g) ? $0.frame.intersection(g) : nil }
+                    return MenuOverflow(
+                        left: max(0, r.minX - (visible.map(\.minX).min() ?? r.minX)),
+                        right: max(0, (visible.map(\.maxX).max() ?? r.maxX) - r.maxX),
+                        top: max(0, r.minY - (visible.map(\.minY).min() ?? r.minY)),
+                        bottom: max(0, (visible.map(\.maxY).max() ?? r.maxY) - r.maxY))
+                } ?? .zero
             let foreign = alien
             let ncOnStage = Set(
                 list.compactMap { w -> CGWindowID? in
@@ -2082,6 +2269,31 @@ extension CanvasView {
                 } else {
                     self.systemSheetOver.remove(t.id)
                 }
+                let liveQLIDs = Set(quickLookCandidates.map(\.id))
+                self.clampedQuickLookAt = self.clampedQuickLookAt.filter { liveQLIDs.contains($0.key) }
+                let qlNow = CACurrentMediaTime()
+                for q in quickLookCandidates {
+                    let prev = self.clampedQuickLookAt[q.id]
+                    let firstSeen = prev?.firstSeen ?? qlNow
+                    let lastClamped = prev?.lastClamped ?? 0
+                    guard qlNow - firstSeen < 0.6, qlNow - lastClamped >= 0.06 else { continue }
+                    guard let to = clampOverlayIntoTile(q.frame, inside: r) else {
+                        if prev == nil { self.clampedQuickLookAt[q.id] = (firstSeen, 0) }
+                        continue
+                    }
+                    self.clampedQuickLookAt[q.id] = (firstSeen, qlNow)
+                    axQueue.async {
+                        guard let ax = axWindow(q.id, pid: q.pid, known: nil) else { return }
+                        self.move(ax, to: to) {
+                            log(
+                                "menu: clamped Quick Look \(q.id) inside window \(t.id) to \(Int(to.minX)),\(Int(to.minY))"
+                            )
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                                self.lookMenus()
+                            }
+                        }
+                    }
+                }
                 // A screen recording pushed the pointer out about 20 times in 8 s (why=screenshot),
                 // because the recording keeps the tool's window up. So only a window that is new
                 // since the last look starts a screenshot, and only a new press of the keys: held,
@@ -2093,7 +2305,9 @@ extension CanvasView {
                 self.strayAt = self.strayAt.filter { $0.value > CACurrentMediaTime() }
                 for s in strays
                 where CACurrentMediaTime() > self.strayAt[s.id] ?? 0
-                    && (s.auth || self.inside !== t || !self.handMap(t, r).shows(s.frame))
+                    && (s.auth || self.inside !== t
+                        || !Self.canCaptureThirdPartyInTile(
+                            frame: s.frame, layer: s.layer, tileMap: self.handMap(t, r)))
                 {
                     self.strayAt[s.id] = CACurrentMediaTime() + 0.5
                     self.bringHome(s.id, s.pid, s.frame, s.name)
@@ -2107,7 +2321,7 @@ extension CanvasView {
                 guard self.inside === t else { return }
                 self.popups = mine  // pointer() reads this, not a window list of its own on every move
                 self.followFrame(t, real, r, menus: !mine.isEmpty)
-                self.setAside(t, max(0, past ?? 0))
+                self.setAside(t, overflow)
                 // Command-W in a tile; the tile goes within 0.3 s, not at the next 2 s
                 // look
                 if gone { self.pollFast = max(self.pollFast, CACurrentMediaTime() + 1) }
@@ -2120,7 +2334,7 @@ extension CanvasView {
                 }
                 if newNCBanner {
                     log("panel: Notification Center appeared on the hidden display, pointer back on the canvas")
-                    return self.leaveTile(why: "other window")
+                    return self.leaveTile(why: "other window", yours: true)
                 }
                 // The pointer past the window's edge with no menu there (pointer() asked this
                 // look), or a menu that held it has closed: out. There is no hold at the edge,
@@ -2188,7 +2402,7 @@ func strayPanels(
         let bid = running?.bundleIdentifier
         return path != nil || bid != nil ? (path, bid) : nil
     }
-) -> [(id: CGWindowID, pid: pid_t, frame: CGRect, name: String, auth: Bool)] {
+) -> [(id: CGWindowID, pid: pid_t, frame: CGRect, layer: Int, name: String, auth: Bool)] {
     let me = getpid()
     return list.compactMap { w in
         guard let n = w[kCGWindowNumber as String] as? CGWindowID,
@@ -2210,6 +2424,6 @@ func strayPanels(
                 !path.contains("/Input Methods/")
             else { return nil }
         }
-        return (n, o, b, name, auth)
+        return (n, o, b, l, name, auth)
     }
 }

@@ -870,6 +870,7 @@ final class IssueReportSession: ObservableObject {
 
 private struct ShareButtonBridge: NSViewRepresentable {
     let title: String
+    let isEnabled: Bool
     let action: (NSView) -> Void
 
     func makeNSView(context: Context) -> NSButton {
@@ -878,6 +879,7 @@ private struct ShareButtonBridge: NSViewRepresentable {
         b.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: nil)
         b.imagePosition = .imageLeading
         b.controlSize = .regular
+        b.isEnabled = isEnabled
         // as its neighbours, which SwiftUI draws
         b.font = .systemFont(ofSize: 12, weight: .medium)
         b.symbolConfiguration = .init(pointSize: 12, weight: .medium)
@@ -887,6 +889,7 @@ private struct ShareButtonBridge: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSButton, context: Context) {
         nsView.title = title
+        nsView.isEnabled = isEnabled
         context.coordinator.action = action
     }
 
@@ -902,6 +905,7 @@ private struct ShareButtonBridge: NSViewRepresentable {
 struct ReportIssueView: View {
     @ObservedObject var session: IssueReportSession
     @Environment(\.colorScheme) private var colorScheme
+    @FocusState private var noteFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -933,6 +937,7 @@ struct ReportIssueView: View {
                         .background(Color.primary.opacity(0.08), in: Circle())
                 }
                 .buttonStyle(.plain)
+                .settingsCapsuleFocusRing()
                 .keyboardShortcut(.cancelAction)
                 .accessibilityLabel(Copy.Issue.close)
             }
@@ -942,6 +947,7 @@ struct ReportIssueView: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: 12.5))
                 .lineLimit(2...3)
+                .focused($noteFocused)
                 .accessibilityLabel(Copy.Issue.notePlaceholder)
                 .overlay(alignment: .topLeading) {  // the field's own hint is as bright as what you type
                     if session.note.isEmpty {
@@ -954,7 +960,9 @@ struct ReportIssueView: View {
                 .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                        .strokeBorder(
+                            noteFocused ? Color.accentColor.opacity(0.75) : Color.primary.opacity(0.12),
+                            lineWidth: noteFocused ? 1.5 : 1)
                 )
                 .onChange(of: session.note) { _, _ in session.scheduleRebuild() }
 
@@ -1002,12 +1010,17 @@ struct ReportIssueView: View {
 
             // Diagnostic summary preview
             ScrollView {
-                Text(session.bundle?.summaryMarkdown ?? Copy.Issue.preparing)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.primary.opacity(0.88))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
+                Text(
+                    session.bundle?.summaryMarkdown
+                        ?? (session.failed
+                            ? "Could not prepare the diagnostic bundle. Click Retry above to try again."
+                            : Copy.Issue.preparing)
+                )
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.primary.opacity(0.88))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(
@@ -1029,7 +1042,7 @@ struct ReportIssueView: View {
                 }
                 .disabled(session.ready == nil)
 
-                ShareButtonBridge(title: Copy.Issue.share) { anchor in
+                ShareButtonBridge(title: Copy.Issue.share, isEnabled: session.ready != nil) { anchor in
                     session.share(from: anchor)
                 }
                 .fixedSize()
@@ -1046,8 +1059,8 @@ struct ReportIssueView: View {
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(
                         session.statusIsError
-                            ? (colorScheme == .light ? Color(red: 0.72, green: 0.25, blue: 0.05) : Color.orange)
-                            : (colorScheme == .light ? Color(red: 0.08, green: 0.48, blue: 0.22) : Color.green)
+                            ? SettingsSemanticColor.warning(colorScheme)
+                            : SettingsSemanticColor.success(colorScheme)
                     )
                     .transition(.opacity.combined(with: .scale(scale: 0.94)))
                 }
@@ -1055,22 +1068,16 @@ struct ReportIssueView: View {
                 Button {
                     session.copySummary()
                 } label: {
-                    Label(
-                        session.statusBadge == Copy.Issue.copied ? Copy.Issue.copied : Copy.Issue.copySummary,
-                        systemImage: session.statusBadge == Copy.Issue.copied ? "checkmark" : "doc.on.doc"
-                    )
-                    .font(.system(size: 12, weight: .medium))
+                    Label(Copy.Issue.copySummary, systemImage: "doc.on.doc")
+                        .font(.system(size: 12, weight: .medium))
                 }
                 .disabled(session.ready == nil)
 
                 Button {
                     session.saveZip()
                 } label: {
-                    Label(
-                        session.statusBadge == Copy.Issue.saved ? Copy.Issue.saved : Copy.Issue.saveZip,
-                        systemImage: session.statusBadge == Copy.Issue.saved ? "checkmark" : "arrow.down.doc"
-                    )
-                    .font(.system(size: 12, weight: .semibold))
+                    Label(Copy.Issue.saveZip, systemImage: "arrow.down.doc")
+                        .font(.system(size: 12, weight: .semibold))
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(session.ready == nil)
@@ -1145,7 +1152,9 @@ extension CanvasView {
         modal?.backdrop.onClick = { [weak self] in
             self?.closeModal()
         }
+        NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+        window?.makeFirstResponder(host)
         log("diagnostics: report issue sheet opened")
     }
 }

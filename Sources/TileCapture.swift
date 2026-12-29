@@ -414,9 +414,10 @@ final class CaptureArtifact {
     }
 }
 
-/// Draggable preview thumbnail so captures can drop directly into Slack, GitHub, Linear, or Finder.
-private final class CaptureThumbView: NSImageView, NSDraggingSource {
+/// Draggable preview thumbnail so captures can drop directly onto another canvas window, Slack, GitHub, or Finder.
+final class CaptureThumbView: NSImageView, NSDraggingSource {
     var fileURLProvider: (() -> URL?)?
+    weak var artifact: CaptureArtifact?
 
     func draggingSession(
         _ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext
@@ -440,6 +441,7 @@ final class CaptureCardOverlay: NSView {
     let needsFolderChoice: Bool
     var onChooseFolder: ((URL, Bool) -> Void)?
     var onCopy: (() -> Void)?
+    var onCopyText: (() -> Void)?
     var onReveal: (() -> Void)?
     var onDiscard: (() -> Void)?
     var onDismiss: (() -> Void)?
@@ -450,6 +452,12 @@ final class CaptureCardOverlay: NSView {
     private var rememberCheck: NSButton?
     private var cardView: NSView!
     private var popoverView: NSView?
+    private var thumbView: CaptureThumbView!
+    private var titleField: NSTextField!
+    private var subField: NSTextField!
+    private var popoverTitle: NSTextField?
+    private var popoverSub: NSTextField?
+    private var actionButtons: [(button: Press, primary: Bool)] = []
 
     init(artifact: CaptureArtifact, needsFolderChoice: Bool, light: Bool) {
         self.artifact = artifact
@@ -502,10 +510,12 @@ final class CaptureCardOverlay: NSView {
         thumb.layer?.borderColor = border
         thumb.imageScaling = .scaleProportionallyUpOrDown
         thumb.image = artifact.thumbnail
+        thumb.artifact = artifact
         thumb.fileURLProvider = { [weak self] in self?.artifact.fileURL }
         thumb.toolTip = Copy.Capture.dragHint
         thumb.setAccessibilityLabel("\(artifact.title) preview")
         card.addSubview(thumb)
+        thumbView = thumb
 
         if artifact.kind == .recording {
             let badge = NSTextField(labelWithString: CaptureStorage.formattedDuration(artifact.duration))
@@ -515,7 +525,8 @@ final class CaptureCardOverlay: NSView {
             badge.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.76).cgColor
             badge.layer?.cornerRadius = 4
             badge.alignment = .center
-            badge.frame = NSRect(x: 34, y: 4, width: 40, height: 14)
+            let bw = min(thumb.bounds.width - 8, max(40, badge.fittingSize.width.rounded(.up) + 8))
+            badge.frame = NSRect(x: thumb.bounds.width - bw - 4, y: 4, width: bw, height: 14)
             thumb.addSubview(badge)
         }
 
@@ -525,6 +536,7 @@ final class CaptureCardOverlay: NSView {
         titleField.lineBreakMode = .byTruncatingTail
         titleField.frame = NSRect(x: 98, y: 74, width: width - 110, height: 17)
         card.addSubview(titleField)
+        self.titleField = titleField
 
         let dims =
             artifact.pixelSize.width > 0
@@ -540,6 +552,7 @@ final class CaptureCardOverlay: NSView {
         subField.lineBreakMode = .byTruncatingTail
         subField.frame = NSRect(x: 98, y: 58, width: width - 110, height: 15)
         card.addSubview(subField)
+        self.subField = subField
 
         statusLabel.font = .systemFont(ofSize: 10.5, weight: .medium)
         statusLabel.textColor = accentInk
@@ -552,32 +565,56 @@ final class CaptureCardOverlay: NSView {
         card.addSubview(statusLabel)
 
         let btnY: CGFloat = 10
-        let btnW: CGFloat = (width - 20 - 12) / 3
-        let copyBtn = makeActionButton(
-            title: artifact.kind == .recording ? Copy.Capture.copyFile : Copy.Capture.copy,
-            frame: NSRect(x: 10, y: btnY, width: btnW, height: 24),
-            primary: false, light: light
-        ) { [weak self] in
-            self?.onCopy?()
-            self?.setStatus(Copy.Capture.copied)
+        let specs: [(title: String, frame: NSRect, tip: String?, action: () -> Void)] =
+            artifact.kind == .screenshot
+            ? [
+                (
+                    Copy.Capture.copy, NSRect(x: 10, y: btnY, width: 58, height: 24), "Copy image",
+                    { [weak self] in
+                        self?.onCopy?()
+                        self?.setStatus(Copy.Capture.copied)
+                    }
+                ),
+                (
+                    Copy.Context.copyText, NSRect(x: 74, y: btnY, width: 84, height: 24),
+                    Copy.tip(Copy.Context.copyText, "ocrWindow"),
+                    { [weak self] in self?.onCopyText?() }
+                ),
+                (
+                    Copy.Capture.reveal, NSRect(x: 164, y: btnY, width: 66, height: 24), nil,
+                    { [weak self] in self?.onReveal?() }
+                ),
+                (
+                    Copy.Capture.done, NSRect(x: 236, y: btnY, width: 58, height: 24), nil,
+                    { [weak self] in self?.onDismiss?() }
+                ),
+            ]
+            : {
+                let btnW: CGFloat = (width - 20 - 12) / 3
+                return [
+                    (
+                        Copy.Capture.copyFile, NSRect(x: 10, y: btnY, width: btnW, height: 24), nil,
+                        { [weak self] in
+                            self?.onCopy?()
+                            self?.setStatus(Copy.Capture.copied)
+                        }
+                    ),
+                    (
+                        Copy.Capture.reveal, NSRect(x: 10 + btnW + 6, y: btnY, width: btnW, height: 24), nil,
+                        { [weak self] in self?.onReveal?() }
+                    ),
+                    (
+                        Copy.Capture.done, NSRect(x: 10 + (btnW + 6) * 2, y: btnY, width: btnW, height: 24), nil,
+                        { [weak self] in self?.onDismiss?() }
+                    ),
+                ]
+            }()
+        for spec in specs {
+            let b = makeActionButton(
+                title: spec.title, frame: spec.frame, primary: false, light: light, action: spec.action)
+            b.toolTip = spec.tip
+            card.addSubview(b)
         }
-        let revealBtn = makeActionButton(
-            title: Copy.Capture.reveal,
-            frame: NSRect(x: 10 + btnW + 6, y: btnY, width: btnW, height: 24),
-            primary: false, light: light
-        ) { [weak self] in
-            self?.onReveal?()
-        }
-        let doneBtn = makeActionButton(
-            title: Copy.Capture.done,
-            frame: NSRect(x: 10 + (btnW + 6) * 2, y: btnY, width: btnW, height: 24),
-            primary: false, light: light
-        ) { [weak self] in
-            self?.onDismiss?()
-        }
-        card.addSubview(copyBtn)
-        card.addSubview(revealBtn)
-        card.addSubview(doneBtn)
 
         // Optional attached Save Popover when no default save folder is configured yet.
         if needsFolderChoice {
@@ -590,12 +627,14 @@ final class CaptureCardOverlay: NSView {
             pt.textColor = inkPrimary
             pt.frame = NSRect(x: 12, y: popH - 28, width: width - 24, height: 17)
             pop.addSubview(pt)
+            popoverTitle = pt
 
             let ps = NSTextField(labelWithString: Copy.Capture.savePopoverNote)
             ps.font = .systemFont(ofSize: 10.5, weight: .regular)
             ps.textColor = inkSecondary
             ps.frame = NSRect(x: 12, y: popH - 44, width: width - 24, height: 15)
             pop.addSubview(ps)
+            popoverSub = ps
 
             let fw = (width - 24 - 6) / 2
             let fh: CGFloat = 26
@@ -624,6 +663,9 @@ final class CaptureCardOverlay: NSView {
             let check = NSButton(checkboxWithTitle: Copy.Capture.rememberFolder, target: nil, action: nil)
             check.state = .on
             check.font = .systemFont(ofSize: 11, weight: .regular)
+            check.attributedTitle = NSAttributedString(
+                string: Copy.Capture.rememberFolder,
+                attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .regular), .foregroundColor: inkPrimary])
             check.frame = NSRect(x: 10, y: 34, width: width - 20, height: 20)
             pop.addSubview(check)
             rememberCheck = check
@@ -660,8 +702,9 @@ final class CaptureCardOverlay: NSView {
         panel.allowsMultipleSelection = false
         panel.prompt = Copy.Capture.choosePrompt
         panel.title = Copy.Capture.choosePanelTitle
-        if panel.runModal() == .OK, let url = panel.url {
-            onChooseFolder?(url, remember)
+        panel.begin { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            self?.onChooseFolder?(url, remember)
         }
     }
 
@@ -674,21 +717,67 @@ final class CaptureCardOverlay: NSView {
         b.press = true
         b.wantsLayer = true
         b.font = .systemFont(ofSize: 11, weight: .medium)
-        b.layer?.cornerRadius = 7
+        b.layer?.cornerRadius = Tokens.Radius.button
         b.layer?.cornerCurve = .continuous
+        styleActionButton(b, primary: primary, light: light)
+        b.setAccessibilityLabel(title)
+        actionButtons.append((b, primary))
+        return b
+    }
+
+    private func styleActionButton(_ b: Press, primary: Bool, light: Bool) {
         let bg =
             primary
             ? Tokens.accent
             : (light ? NSColor(white: 0, alpha: 0.065) : NSColor(white: 1, alpha: 0.08))
         b.layer?.backgroundColor = bg.cgColor
+        b.layer?.borderWidth = highContrast ? 1 : 0
+        b.layer?.borderColor =
+            highContrast ? (light ? NSColor(white: 0, alpha: 0.45) : NSColor(white: 1, alpha: 0.50)).cgColor : nil
+        b.hoverInk = primary ? .white : (light ? NSColor(white: 0.08, alpha: 1) : .white)
         b.contentTintColor =
             primary ? .white : (light ? NSColor(white: 0.1, alpha: 0.92) : NSColor(white: 1, alpha: 0.90))
-        b.setAccessibilityLabel(title)
-        return b
+    }
+
+    func restyle(light: Bool) {
+        let hudFill = Tokens.hudFill(light: light, alphaLight: 0.96, alphaDark: 0.94)
+        let border =
+            (light
+            ? NSColor(white: 0, alpha: highContrast ? 0.34 : 0.14)
+            : NSColor(white: 1, alpha: highContrast ? 0.36 : 0.16))
+            .cgColor
+        let inkPrimary = light ? NSColor(white: 0.08, alpha: 0.94) : NSColor(white: 1, alpha: 0.93)
+        let inkSecondary = light ? NSColor(white: 0.12, alpha: 0.72) : NSColor(white: 1, alpha: 0.68)
+        let accentInk = Tokens.semanticText(named: "Mint", light: light)
+        for box in [cardView, popoverView].compactMap({ $0 }) {
+            box.layer?.backgroundColor = hudFill.cgColor
+            box.layer?.borderColor = border
+            box.layer?.shadowOpacity = light ? 0.16 : 0.45
+        }
+        thumbView?.layer?.borderColor = border
+        titleField?.textColor = inkPrimary
+        subField?.textColor = inkSecondary
+        statusLabel.textColor = accentInk
+        popoverTitle?.textColor = inkPrimary
+        popoverSub?.textColor = inkSecondary
+        rememberCheck?.attributedTitle = NSAttributedString(
+            string: Copy.Capture.rememberFolder,
+            attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .regular), .foregroundColor: inkPrimary])
+        for entry in actionButtons {
+            styleActionButton(entry.button, primary: entry.primary, light: light)
+        }
     }
 
     func setStatus(_ text: String) {
         statusLabel.stringValue = text
+        guard isVoiceOverEnabledCached(), let target = window ?? NSApp else { return }
+        NSAccessibility.post(
+            element: target,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: text,
+                .priority: NSAccessibilityPriorityLevel.high.rawValue,
+            ])
     }
 
     func hidePopoverAndArmDismiss(status: String) {
@@ -743,62 +832,57 @@ final class CaptureRecordingPill: NSView {
     private let dotLayer = CALayer()
     private let timeLabel = NSTextField(labelWithString: "00:00")
     private let pauseBtn: Press
+    private let stopBtn: Press
     private var tickTimer: Timer?
     private let elapsedProvider: () -> TimeInterval
 
     init(light: Bool, elapsedProvider: @escaping () -> TimeInterval) {
         self.elapsedProvider = elapsedProvider
-        let width: CGFloat = 216
+        let width: CGFloat = 232
         let height: CGFloat = 34
         let pauseButton = Press(title: Copy.Capture.pause) {}
         self.pauseBtn = pauseButton
+        let stopButton = Press(title: Copy.Capture.stop) {}
+        self.stopBtn = stopButton
         super.init(frame: NSRect(x: 0, y: 0, width: width, height: height))
         wantsLayer = true
         layer?.cornerRadius = height / 2
         layer?.cornerCurve = .continuous
-        layer?.backgroundColor = Tokens.hudFill(light: light, alphaLight: 0.96, alphaDark: 0.94).cgColor
         layer?.borderWidth = 1
-        layer?.borderColor = Tokens.danger(light: light).withAlphaComponent(0.42).cgColor
         layer?.shadowColor = NSColor.black.cgColor
-        layer?.shadowOpacity = light ? 0.16 : 0.44
         layer?.shadowRadius = 14
         layer?.shadowOffset = CGSize(width: 0, height: -4)
 
         dotLayer.frame = CGRect(x: 13, y: (height - 8) / 2, width: 8, height: 8)
         dotLayer.cornerRadius = 4
-        dotLayer.backgroundColor = Tokens.dangerFill(light: light).cgColor
         layer?.addSublayer(dotLayer)
         startPulse()
 
         timeLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-        timeLabel.textColor = light ? NSColor(white: 0.08, alpha: 0.94) : NSColor(white: 1, alpha: 0.94)
-        timeLabel.frame = NSRect(x: 28, y: 9, width: 44, height: 16)
+        timeLabel.frame = NSRect(x: 28, y: 9, width: 60, height: 16)
         addSubview(timeLabel)
 
-        pauseBtn.frame = NSRect(x: 78, y: 5, width: 66, height: 24)
+        pauseBtn.frame = NSRect(x: 94, y: 5, width: 66, height: 24)
         pauseBtn.isBordered = false
         pauseBtn.press = true
         pauseBtn.wantsLayer = true
         pauseBtn.font = .systemFont(ofSize: 11, weight: .medium)
         pauseBtn.layer?.cornerRadius = 12
-        pauseBtn.layer?.backgroundColor =
-            (light ? NSColor(white: 0, alpha: 0.07) : NSColor(white: 1, alpha: 0.10)).cgColor
-        pauseBtn.contentTintColor = light ? NSColor(white: 0.1, alpha: 0.92) : NSColor(white: 1, alpha: 0.92)
         pauseBtn.setAccessibilityLabel(Copy.Capture.pause)
         pauseBtn.act = { [weak self] in self?.onTogglePause?() }
         addSubview(pauseBtn)
 
-        let stopBtn = Press(title: Copy.Capture.stop) { [weak self] in self?.onStop?() }
-        stopBtn.frame = NSRect(x: 150, y: 5, width: 58, height: 24)
+        stopBtn.frame = NSRect(x: 166, y: 5, width: 58, height: 24)
         stopBtn.isBordered = false
         stopBtn.press = true
         stopBtn.wantsLayer = true
         stopBtn.font = .systemFont(ofSize: 11, weight: .semibold)
         stopBtn.layer?.cornerRadius = 12
-        stopBtn.layer?.backgroundColor = Tokens.dangerFill(light: light).cgColor
         stopBtn.contentTintColor = .white
         stopBtn.setAccessibilityLabel(Copy.Capture.stopRecordingLabel)
+        stopBtn.act = { [weak self] in self?.onStop?() }
         addSubview(stopBtn)
+        restyle(light: light)
 
         setAccessibilityElement(false)
         setAccessibilityRole(.toolbar)
@@ -813,6 +897,24 @@ final class CaptureRecordingPill: NSView {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    func restyle(light: Bool) {
+        layer?.backgroundColor = Tokens.hudFill(light: light, alphaLight: 0.96, alphaDark: 0.94).cgColor
+        layer?.borderColor = Tokens.danger(light: light).withAlphaComponent(highContrast ? 0.72 : 0.42).cgColor
+        layer?.shadowOpacity = light ? 0.16 : 0.44
+        dotLayer.backgroundColor = Tokens.dangerFill(light: light).cgColor
+        timeLabel.textColor = light ? NSColor(white: 0.08, alpha: 0.94) : NSColor(white: 1, alpha: 0.94)
+        pauseBtn.layer?.backgroundColor =
+            (light ? NSColor(white: 0, alpha: 0.07) : NSColor(white: 1, alpha: 0.10)).cgColor
+        pauseBtn.layer?.borderWidth = highContrast ? 1 : 0
+        pauseBtn.layer?.borderColor =
+            highContrast ? (light ? NSColor(white: 0, alpha: 0.45) : NSColor(white: 1, alpha: 0.50)).cgColor : nil
+        pauseBtn.contentTintColor = light ? NSColor(white: 0.1, alpha: 0.92) : NSColor(white: 1, alpha: 0.92)
+        stopBtn.layer?.backgroundColor = Tokens.dangerFill(light: light).cgColor
+        stopBtn.layer?.borderWidth = highContrast ? 1 : 0
+        stopBtn.layer?.borderColor = highContrast ? NSColor.white.withAlphaComponent(0.65).cgColor : nil
+        stopBtn.contentTintColor = .white
+    }
 
     func updatePaused(_ paused: Bool) {
         pauseBtn.title = paused ? Copy.Capture.resume : Copy.Capture.pause
@@ -1200,8 +1302,37 @@ extension CanvasView {
         card.onCopy = { [weak self] in
             self?.copyCaptureArtifactToPasteboard(artifact)
         }
+        card.onCopyText = { [weak self, weak card] in
+            guard let self else { return }
+            captureQueue.async {
+                let cg: CGImage? =
+                    CGImageSourceCreateWithURL(artifact.fileURL as CFURL, nil)
+                    .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+                    ?? artifact.thumbnail?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                guard let cg else {
+                    DispatchQueue.main.async {
+                        self.showToast(Copy.Context.ocrFailed)
+                        card?.setStatus(Copy.Context.ocrFailed)
+                    }
+                    return
+                }
+                DispatchQueue.main.async {
+                    self.ocrImage(cg) { result in
+                        guard let result else {
+                            card?.setStatus(Copy.Context.ocrFailed)
+                            return
+                        }
+                        if result.lineCount > 0 {
+                            card?.setStatus(Copy.Context.ocrCopied(result.lineCount))
+                        } else {
+                            card?.setStatus(Copy.Context.ocrEmpty)
+                        }
+                    }
+                }
+            }
+        }
         card.onReveal = {
-            NSWorkspace.shared.activateFileViewerSelecting([artifact.fileURL])
+            ExtensionBridge.revealInFinder(artifact.fileURL, select: true)
         }
         card.onDiscard = { [weak self] in
             if artifact.isTemporary { try? FileManager.default.removeItem(at: artifact.fileURL) }
@@ -1349,6 +1480,12 @@ extension CanvasView {
                 let text = CaptureStorage.formattedDuration(rec.elapsedSeconds)
                 if (t.recBadgeText.string as? String) != text {
                     t.recBadgeText.string = text
+                    let textW = (text as NSString).size(withAttributes: [
+                        .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+                    ]).width.rounded(.up)
+                    let fullW = max(56, textW + 24)
+                    t.recBadge.bounds.size.width = fullW
+                    t.recBadgeText.frame = CGRect(x: 17, y: 2, width: max(35, textW + 3), height: 14)
                 }
                 paintCaptureBadge(t, hovered: recBadgeHoveredTile === t)
                 if rec.isPaused || calm {
@@ -1427,12 +1564,17 @@ extension CanvasView {
             if let m = mini, !m.held, m.frame.maxX > bounds.width - card.frame.width - 36 {
                 bottomY = max(bottomY, m.frame.maxY + 12)
             }
-            let x = max(18, bounds.width - card.frame.width - 18)
+            let x = max(18, bounds.width - card.frame.width - 18 - rightDockClearance())
             let y = min(max(18, bottomY), max(18, bounds.height - card.frame.height - 18))
             card.setFrameOrigin(NSPoint(x: x.rounded(), y: y.rounded()))
         }
         if let pill = recordingPill {
-            let topOffset = focusHeadBarTopOffset + (headUp ? 50 : 12)
+            var topOffset = focusHeadBarTopOffset + (headUp ? 50 : 12)
+            if !immersed, !zenMode, Settings.shared.string(.toolbarPlace) != "Left",
+                let tools = toolbar, !tools.isHidden, tools.alphaValue > 0.01
+            {
+                topOffset = max(topOffset, bounds.height - tools.frame.minY + 8)
+            }
             let x = ((bounds.width - pill.frame.width) / 2).rounded()
             let y = max(18, bounds.height - topOffset - pill.frame.height)
             pill.setFrameOrigin(NSPoint(x: x, y: y.rounded()))

@@ -128,17 +128,48 @@ enum Chrome {
     static func onColour(_ c: NSColor) -> NSColor {
         contrast(.black, 1, on: c) >= contrast(.white, 1, on: c) ? .black : .white
     }
-    /// The hover plate: one for the canvas, under the strip's action at the pointer (close, Window Size, Fit).
-    /// 20 by 20, the native toolbar button's feel.
-    static let plate: CALayer = {
+    /// Per-canvas hover plate under the strip's action at the pointer so multiple views never steal one shared layer.
+    private final class WeakPlate {
+        weak var owner: CanvasView?
+        let layer: CALayer
+        init(owner: CanvasView) {
+            self.owner = owner
+            let l = CALayer()
+            l.opacity = 0
+            l.bounds = CGRect(x: 0, y: 0, width: 20, height: 20)
+            l.cornerRadius = 5
+            l.cornerCurve = .continuous
+            l.actions = Chrome.still("position", "bounds", "backgroundColor")
+            self.layer = l
+        }
+    }
+    private static var plates: [ObjectIdentifier: WeakPlate] = [:]
+    private static weak var lastPlateCanvas: CanvasView?
+    private static let fallbackPlate: CALayer = {
         let l = CALayer()
         l.opacity = 0
         l.bounds = CGRect(x: 0, y: 0, width: 20, height: 20)
         l.cornerRadius = 5
         l.cornerCurve = .continuous
-        l.actions = Chrome.still("position", "bounds", "backgroundColor")  // opacity and the press's scale ease
+        l.actions = Chrome.still("position", "bounds", "backgroundColor")
         return l
     }()
+    static func plate(for canvas: CanvasView) -> CALayer {
+        let key = ObjectIdentifier(canvas)
+        if let hit = plates[key], hit.owner === canvas {
+            lastPlateCanvas = canvas
+            return hit.layer
+        }
+        plates = plates.filter { $0.value.owner != nil }
+        let holder = WeakPlate(owner: canvas)
+        plates[key] = holder
+        lastPlateCanvas = canvas
+        return holder.layer
+    }
+    static var plate: CALayer {
+        if let c = lastPlateCanvas { return plate(for: c) }
+        return fallbackPlate
+    }
 }
 
 extension CanvasView {
@@ -187,7 +218,7 @@ extension CanvasView {
         t.mono.cornerRadius = 8
         t.mono.isHidden = true
         t.mono.addSublayer(t.monoText)
-        for m in [t.hideMark, t.focusMark, t.moreMark, t.shotMark, t.recMark, t.stateMark] {
+        for m in [t.hideMark, t.backMark, t.focusMark, t.moreMark, t.shotMark, t.recMark, t.stateMark] {
             m.anchorPoint = .zero
             m.bounds = CGRect(x: 0, y: 0, width: 18, height: 16)
             m.position.y = 8
@@ -196,6 +227,7 @@ extension CanvasView {
         }
         t.stateMark.bounds.size.width = 16
         t.stateMark.isHidden = true
+        t.backMark.isHidden = true
         t.shotMark.isHidden = true
         t.recMark.isHidden = true
         t.recBadge.anchorPoint = .zero
@@ -223,12 +255,13 @@ extension CanvasView {
         t.browserMark.contentsScale = scale
         t.browserMark.isHidden = true
         t.focusMark.contents = headMarks["focus"]
+        t.backMark.contents = headMarks["back"]
         t.moreMark.contents = headMarks["more"]
         t.shotMark.contents = headMarks["shot"]
         t.recMark.contents = headMarks["rec"]
         paintHideMark(t)
         paintCaptureBadge(t)
-        for m in [t.hideMark, t.focusMark, t.moreMark, t.shotMark, t.recMark] { m.opacity = 0 }
+        for m in [t.hideMark, t.backMark, t.focusMark, t.moreMark, t.shotMark, t.recMark] { m.opacity = 0 }
         t.monoText.font = Tokens.font(Tokens.monoLetter)
         t.monoText.fontSize = Tokens.monoLetter.size
         t.monoText.alignmentMode = .center
@@ -246,11 +279,11 @@ extension CanvasView {
         for l in [
             t.keyCap, t.keyText, t.browserMark, t.mono, t.monoText, t.dot, clip, t.label, t.stateMark,
             t.recBadge, t.recDot, t.recBadgeText,
-            t.shotMark, t.recMark, t.hideMark, t.focusMark, t.moreMark, t.closer,
+            t.shotMark, t.recMark, t.backMark, t.hideMark, t.focusMark, t.moreMark, t.closer,
         ] {
             l.actions = still
-            if l === t.shotMark || l === t.recMark || l === t.hideMark || l === t.focusMark || l === t.moreMark
-                || l === t.closer
+            if l === t.shotMark || l === t.recMark || l === t.backMark || l === t.hideMark || l === t.focusMark
+                || l === t.moreMark || l === t.closer
             {
                 t.actionsBox.addSublayer(l)
             } else if l !== t.keyText, l !== t.monoText, l !== t.label, l !== t.recDot, l !== t.recBadgeText {
@@ -383,7 +416,7 @@ extension CanvasView {
         }
         if showMono {
             t.mono.frame = CGRect(x: x, y: 8, width: 16, height: 16)
-            t.monoText.frame = CGRect(x: 0, y: -2, width: 16, height: 16)
+            t.monoText.frame = CGRect(x: 0, y: -1, width: 16, height: 15)
             x += 22
         }
         t.label.position.x = x
@@ -433,7 +466,6 @@ extension CanvasView {
     // rest.
     func focusChanged(_ old: Tile?) {
         endDirect()  // Presenter.swift: only the window you work in
-        hideBars()
         hideHead()  // FocusMode.swift: another window
         if let o = old { paintCap(o) }
         // a colour only: nothing eases on the others, a flight may be on its way
@@ -585,7 +617,12 @@ extension CanvasView {
             c.map { Chrome.onColour($0).cgColor }
                 ?? (on ? Tokens.onAccent(self) : ink.withAlphaComponent(Tokens.onCanvas(Tokens.inkSecondary)).cgColor),
             Tokens.focusRingFade)
-        t.mono.backgroundColor = ink.withAlphaComponent(Tokens.monogram).cgColor
+        t.mono.backgroundColor =
+            glassOn
+            ? Settings.shared.theme.base.withAlphaComponent(0.6).cgColor
+            : ink.withAlphaComponent(highContrast ? max(Tokens.monogram, 0.24) : Tokens.monogram).cgColor
+        t.mono.borderWidth = highContrast ? 0.75 : 0
+        t.mono.borderColor = highContrast ? ink.withAlphaComponent(0.45).cgColor : nil
         t.monoText.ink(ink.withAlphaComponent(Tokens.inkPrimary).cgColor, Tokens.focusRingFade)
         CATransaction.commit()
     }
@@ -680,6 +717,7 @@ extension CanvasView {
             switch part ?? "" {
             case "close": return Copy.Tip.close
             case "focus": return Copy.Strip.focusMark
+            case "back": return Copy.tip(Copy.Tip.backToCanvas, "all")
             case "conceal": return Copy.Strip.hideTip(isConcealed(t))
             case "more": return Copy.Tip.tileMore
             case "shot": return Copy.tip(Copy.Capture.screenshotWindow, "screenshot")
@@ -694,6 +732,7 @@ extension CanvasView {
                 let pinned = isPinnedLive(t)
                 if t.media == .recording { return Copy.Strip.recording }
                 if t.media == .audio { return pinned ? Copy.Strip.audioPinTip : Copy.Strip.audio }
+                if isWatchingPage(t.id) { return "Watching for changes" }
                 if pinned { return Copy.Strip.pinTip }
                 if t.paused == .shared { return Copy.Strip.saver }
                 return nil
@@ -770,7 +809,7 @@ extension CanvasView {
                     u.actionsBox.isHidden = true
                 }
             }
-            for m in [u.closer, u.moreMark, u.focusMark, u.hideMark, u.shotMark, u.recMark] {
+            for m in [u.closer, u.moreMark, u.focusMark, u.hideMark, u.backMark, u.shotMark, u.recMark] {
                 m.opacity = showActions ? 1 : 0
             }
             CATransaction.commit()
@@ -821,16 +860,17 @@ extension CanvasView {
             halo.add(a, forKey: "in")
         }
     }
-    /// The hover plate (Chrome.plate) under the action at the pointer: close, size or centre of t's strip; else
+    /// The hover plate for this canvas under the action at the pointer: close, size or centre of t's strip; else
     /// it fades. In 80 ms, out 150 ms, the key cap's faint ink.
     func showPlate(_ t: Tile?, _ part: String?) {
-        let pl = Chrome.plate
+        let pl = Chrome.plate(for: self)
         var m: CALayer? = nil
         if let t {
             switch part {
             case "close": m = t.closer
             case "more": m = t.moreMark
             case "focus": m = t.focusMark
+            case "back": m = t.backMark
             case "conceal": m = t.hideMark
             case "shot": m = t.shotMark
             case "rec": m = t.recMark
@@ -872,12 +912,13 @@ extension CanvasView {
     }
     /// A press on an action: the plate to 0.97, back on the release (Tokens.press). Reduce Motion: no scale.
     func pressPlate(_ down: Bool) {
+        let pl = Chrome.plate(for: self)
         let k: CGFloat = down && !calm ? 0.97 : 1
-        guard Chrome.plate.affineTransform().a != k else { return }
+        guard pl.affineTransform().a != k else { return }
         CATransaction.begin()
         CATransaction.setAnimationDuration(Tokens.press)
         CATransaction.setAnimationTimingFunction(easeOut)
-        Chrome.plate.setAffineTransform(CGAffineTransform(scaleX: k, y: k))
+        pl.setAffineTransform(CGAffineTransform(scaleX: k, y: k))
         CATransaction.commit()
     }
 
@@ -963,15 +1004,20 @@ extension CanvasView {
             item(pinTitle, "pinLive", #selector(pinLiveItem(_:)))
             m.items.last?.isEnabled = pinned || canPinLive(t)
             m.items.last?.state = pinned ? .on : .off
-            let tabsItem = m.addItem(withTitle: "Tabs\u{2026}", action: #selector(tabDrawerItem(_:)), keyEquivalent: "")
-            tabsItem.image = NSImage(systemSymbolName: "square.on.square", accessibilityDescription: nil)
-            tabsItem.target = self
-            tabsItem.tag = Int(t.id)
-            if let bm = switchBrowserMenu(for: t) {
-                let bi = NSMenuItem(title: bm.title, action: nil, keyEquivalent: "")
-                bi.submenu = bm
-                bi.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: bm.title)
-                m.addItem(bi)
+            let isCompanion = isCompanionTile(t)
+            if !isCompanion {
+                let tabsItem = m.addItem(
+                    withTitle: "Tabs\u{2026}", action: #selector(tabDrawerItem(_:)), keyEquivalent: "")
+                tabsItem.image = NSImage(systemSymbolName: "square.on.square", accessibilityDescription: nil)
+                tabsItem.target = self
+                tabsItem.tag = Int(t.id)
+                if let bm = switchBrowserMenu(for: t) {
+                    let bi = NSMenuItem(title: bm.title, action: nil, keyEquivalent: "")
+                    bi.submenu = bm
+                    bi.image = NSImage(
+                        systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: bm.title)
+                    m.addItem(bi)
+                }
             }
             if !isConcealed(t) {
                 item(Copy.key("screenshot").title, "screenshot", #selector(screenshotMenuItem(_:)), keyId: "screenshot")
@@ -1010,7 +1056,7 @@ extension CanvasView {
                 watchItem.submenu = watchMenu
                 m.addItem(watchItem)
             }
-            if splitPair != nil || split(of: t) != nil {
+            if splitPair?.has(t.id) == true || split(of: t) != nil {
                 let wipeItem = m.addItem(
                     withTitle: "Wipe Compare\u{2026}", action: #selector(wipeCompareItem(_:)), keyEquivalent: "")
                 wipeItem.image = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: nil)
@@ -1041,11 +1087,17 @@ extension CanvasView {
         item(
             hidden ? Copy.Strip.reveal : Copy.Strip.conceal, hidden ? "reveal" : "conceal", #selector(concealItem(_:)),
             keyId: "conceal")
+        let isCompanion = n == 1 && isCompanionTile(t)
+        let isPulledOnly = n == 1 && isPulledCompanionTile(t)
+        if !isCompanion {
+            m.addItem(.separator())
+            item(Copy.Strip.copyLink(n), "copyLink", #selector(copyLinkItem(_:)), keyId: "copyLink")  // Links.swift
+            item(Copy.Strip.share, "share", #selector(shareItem(_:)), keyId: "share")
+        }
         m.addItem(.separator())
-        item(Copy.Strip.copyLink(n), "copyLink", #selector(copyLinkItem(_:)), keyId: "copyLink")  // Links.swift
-        item(Copy.Strip.share, "share", #selector(shareItem(_:)), keyId: "share")
-        m.addItem(.separator())
-        item(Copy.Strip.moveOut(n), "moveOut", #selector(moveOutItem(_:)), keyId: "moveOut")  // MoveOut.swift
+        item(
+            isPulledOnly ? Copy.Companion.sendBack : Copy.Strip.moveOut(n),
+            "moveOut", #selector(moveOutItem(_:)), keyId: "moveOut")  // MoveOut.swift
         item(Copy.Strip.close(n), "closeWindow", #selector(closeItem(_:)), keyId: n == 1 ? "closeWindow" : nil)
         return m
     }

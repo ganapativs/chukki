@@ -15,7 +15,7 @@ private let letters: [String: Int] = [
     "n": kVK_ANSI_N,
     "o": kVK_ANSI_O, "p": kVK_ANSI_P, "r": kVK_ANSI_R, "s": kVK_ANSI_S, "t": kVK_ANSI_T, "u": kVK_ANSI_U,
     "v": kVK_ANSI_V, "w": kVK_ANSI_W, "x": kVK_ANSI_X, "y": kVK_ANSI_Y, "z": kVK_ANSI_Z, "[": kVK_ANSI_LeftBracket,
-    "]": kVK_ANSI_RightBracket, "/": kVK_ANSI_Slash,
+    "]": kVK_ANSI_RightBracket, "/": kVK_ANSI_Slash, "\\": kVK_ANSI_Backslash,
     "`": kVK_ANSI_Grave, "\r": kVK_Return, "4": kVK_ANSI_4, "5": kVK_ANSI_5,
 ]
 
@@ -460,16 +460,15 @@ func renderKeys() {
         v.fadeBars()
         RunLoop.main.run(until: Date().addingTimeInterval(0.25))
         ok(
-            "Zen pill hides during Focus until bottom edge dwell",
+            "Zen pill hides during Focus Mode",
             v.immersed && pill.alphaValue < 0.01 && !pill.isHidden)
-        v.showBars()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
-        ok(
-            "Zen pill appears on bottom-edge dwell in Focus and beats tile in underPointer",
-            pill.alphaValue > 0.99 && v.underPointer(mid).0 == .bar)
         v.endFull()
         v.cam = v.allView()!
         v.fadeBars()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        ok(
+            "Zen pill returns after exiting Focus and beats tile in underPointer",
+            pill.alphaValue > 0.99 && v.underPointer(mid).0 == .bar)
         // Direct click on the Zen pill expands bottom bars back.
         let down = NSEvent.mouseEvent(
             with: .leftMouseDown, location: mid, modifierFlags: [], timestamp: 0, windowNumber: win.windowNumber,
@@ -552,24 +551,21 @@ func renderKeys() {
     v.cancelToolbarDefer()
     ok("cancelToolbarDefer releases toolbar immediately", !v.toolbarDeferred)
     // Focus Mode bottom edge belongs 100% to the macOS Dock and Chrome pages; only top edge reveals the Focus Bar.
-    ok(
-        "bottomEdgeDwell is disabled (0) and topEdgeDwell stays 0.20 s",
-        CanvasView.edgeDwellDelay(low: true) == 0 && CanvasView.edgeDwellDelay(low: false) == 0.20)
+    ok("topEdgeDwell stays 0.20 s", CanvasView.topEdgeDwell == 0.20)
     v.fly = nil
     v.focus = t[0]
     v.full = (t[0].id, t[0].size)
     v.cam = v.tileView(t[0])
-    v.hideBars()
     v.dwellAt = 0
     v.dwell(CGPoint(x: 600, y: 1))
-    ok("bottom-edge dwell never triggers bars in Focus Mode", v.dwellAt == 0 && !v.barsUp)
+    ok("bottom-edge dwell never triggers bars in Focus Mode", v.dwellAt == 0 && !v.headUp)
     v.dwell(CGPoint(x: 600, y: v.bounds.maxY - 1))
     ok("top-edge dwell arms unified Focus Bar", v.dwellAt > 0)
     v.dwell(CGPoint(x: 600, y: v.bounds.maxY - 120))
     ok("leaving top edge cancels pending reveal", v.dwellAt == 0)
     v.dwell(CGPoint(x: 600, y: v.bounds.maxY - 1))
     v.pressedPage()
-    ok("pressedPage suppresses top-edge reveal", v.dwellAt == -1 && !v.barsUp)
+    ok("pressedPage suppresses top-edge reveal", v.dwellAt == -1 && !v.headUp)
     v.dwell(CGPoint(x: 600, y: 140))
     v.endFull()
     v.cam = v.allView()!
@@ -591,7 +587,10 @@ func renderKeys() {
     v.layoutToolbar()
     ok(
         "toolbarPlace Top centers Command Pill at top edge",
-        v.toolbar.map { abs($0.frame.midX - v.bounds.midX) < 2 && $0.frame.maxY > v.bounds.height - 40 } ?? false)
+        v.toolbar.map {
+            abs($0.frame.midX - v.bounds.midX) < 2
+                && abs($0.frame.maxY - (v.bounds.height - v.centeredTopSafeInset())) < 2
+        } ?? false)
     let migSuite = "chukki.migrate"
     UserDefaults().removePersistentDomain(forName: migSuite)
     let migS = Settings(UserDefaults(suiteName: migSuite)!)
@@ -802,6 +801,72 @@ func renderKeys() {
             v.fly != nil && v.idle == 0 && v.full?.id == t[0].id)
         v.endFull()
         v.fly = nil
+    }
+    // Regressions: effectiveWithCommand, Copy/QuickShortcuts hygiene, Window menu title preservation,
+    // subjects.first menu targeting, and new View/Arrange/Help menu items & icons.
+    do {
+        ok(
+            "effectiveWithCommand reflects withCommand || VoiceOver",
+            Settings.shared.effectiveWithCommand == (Settings.shared.withCommand || isVoiceOverEnabledCached()))
+        let qOff = Copy.quickShortcuts(command: false)
+        let qOn = Copy.quickShortcuts(command: true)
+        ok(
+            "Quick shortcuts have zero en/em dashes, no duplicate Close Selected, and follow effectiveWithCommand",
+            qOff.allSatisfy {
+                !$0.title.contains("\u{2013}") && !$0.title.contains("\u{2014}")
+                    && !$0.cap.contains("\u{2013}") && !$0.cap.contains("\u{2014}")
+            }
+                && !qOff.contains(where: { $0.title.contains("Close Selected") })
+                && qOff.contains(where: { $0.title == "Go to Window" })
+                && qOff.contains(where: { $0.cap == "\u{2318}1-7" })
+                && qOff.first(where: { $0.id == "quick.filterLenses" })?.cap == "\u{2303}\u{2325}\\"
+                && qOn.first(where: { $0.id == "quick.filterLenses" })?.cap == "\u{2303}\u{2325}\u{2318}\\")
+        ok(
+            "Copy.keys has zero en/em dashes",
+            Copy.keys.allSatisfy {
+                !$0.title.contains("\u{2013}") && !$0.title.contains("\u{2014}")
+                    && !$0.key.contains("\u{2013}") && !$0.key.contains("\u{2014}")
+            })
+        ok(
+            "Meter.chrome is Browser, arrangeStyleHelp is dynamic, and Chrome-only bridge copy is accurate",
+            Copy.Meter.chrome == "Browser"
+                && Copy.Pref.arrangeStyleHelp.contains(Copy.cap(Copy.key("layout.fill")))
+                && Copy.Pref.extBridgeNote.contains("Google Chrome only")
+                && Copy.CommandBar.muteNeedsBridge.contains("Google Chrome"))
+        for iconID in ["size", "applyRules", "tour", "filterLenses", "linkedScroll", "reloadBoth", "splitLast"] {
+            ok("menu icon \(iconID) resolves", Copy.icon(iconID) != nil)
+        }
+        // Window menu preserves leading numbers/symbols and falls back cleanly for blank titles.
+        rest()
+        v.tileNames[String(t[0].id)] = "1Password"
+        v.tileNames[String(t[1].id)] = "[WIP] PR #42"
+        v.tileNames[String(t[2].id)] = "404"
+        v.tileNames[String(t[3].id)] = ""
+        let winMenu = NSMenu(title: Copy.Menu.window)
+        let sizesItem = NSMenuItem(title: Copy.Strip.sizes, action: nil, keyEquivalent: "")
+        sizesItem.submenu = NSMenu(title: Copy.Strip.sizes)
+        winMenu.addItem(sizesItem)
+        d.menuNeedsUpdate(winMenu)
+        let jumpTitles = Dictionary(
+            uniqueKeysWithValues: winMenu.items.filter { $0.action == #selector(AppDelegate.jumpItem(_:)) }
+                .map { ($0.tag, $0.title) })
+        ok(
+            "Window menu preserves titles starting with numbers or symbols",
+            jumpTitles[Int(t[0].id)] == "1Password" && jumpTitles[Int(t[1].id)] == "[WIP] PR #42"
+                && jumpTitles[Int(t[2].id)] == "404" && jumpTitles[Int(t[3].id)] == Copy.Strip.fallback(t[3].number))
+        // Window Size and Stack With follow subjects.first (e.g. selected tile when focus is nil).
+        v.focus = nil
+        v.hover(nil)
+        v.choose([t[0].id])
+        d.menuNeedsUpdate(winMenu)
+        let stackMenu = NSMenu(title: Copy.Strip.stackWith)
+        d.menuNeedsUpdate(stackMenu)
+        ok(
+            "Window Size and Stack With target subjects.first when focus is nil",
+            sizesItem.submenu?.items.first?.title != Copy.Strip.noWindow
+                && stackMenu.items.first?.title != Copy.Strip.noWindow)
+        v.choose([])
+        for x in t.prefix(4) { v.tileNames.removeValue(forKey: String(x.id)) }
     }
     ok("nothing of this came on your screen or took your keys", !win.isVisible && !NSApp.isActive)
     d.window = nil
@@ -1063,8 +1128,17 @@ func renderSwitches() {
         s.set("captureFolder", "/tmp") && s.string("captureFolder") == "/tmp"
             && !s.set("captureFolder", "relative/path") && s.string("captureFolder") == "/tmp"
             && s.set("captureFolder", "") && s.string("captureFolder") == "")
+    ok(
+        "canvasApps: normalizes, refuses excluded IDs, and clears cleanly",
+        s.set("canvasApps", " com.apple.Notes , com.apple.TextEdit,com.apple.Notes ")
+            && s.string("canvasApps") == "com.apple.Notes,com.apple.TextEdit"
+            && !s.set("canvasApps", "com.apple.finder")
+            && s.string("canvasApps") == "com.apple.Notes,com.apple.TextEdit"
+            && s.set("canvasApps", "") && s.string("canvasApps") == "")
     let all = Set(Settings.defaults.keys)
-    let named = Set(values.keys).union(["gradient", "newWindowProfile", "disabledBrowsers", "captureFolder"]).union(
+    let named = Set(values.keys).union([
+        "gradient", "newWindowProfile", "disabledBrowsers", "captureFolder", "canvasApps",
+    ]).union(
         Settings.defaults.filter { $0.value is Bool }.keys)
     ok("every setting is in this test: \(all.subtracting(named).sorted())", all.subtracting(named).isEmpty)
 
@@ -2423,15 +2497,15 @@ private func sharedStage(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Voi
     v.fly = nil
     v.cam = v.tileView(a)
     let edge = v.cam.toView(a.layer.frame).maxX
-    v.setAside(a, 250)
+    v.setAside(a, MenuOverflow(right: 250))
     let to = v.fly?.to ?? v.cam
     let k = to.scale * a.zoom
     let end = to.toView(a.layer.frame).maxX + 250 * k
     ok("a menu past the screen's edge: the view moves aside until all of it shows", end <= v.bounds.width && end > edge)
     ok("and stays the view of that window", to.near(v.tileView(a)))
-    v.setAside(a, 0)
+    v.setAside(a, .zero)
     ok("the menu closes: the view goes back", abs((v.fly?.to ?? v.cam).toView(a.layer.frame).maxX - edge) < 1)
-    v.setAside(a, 250)
+    v.setAside(a, MenuOverflow(right: 250))
     v.hold = holdStep(v.hold, .end)
     ok(
         "the pointer leaves with the menu open: the view goes back at once",
@@ -2441,7 +2515,7 @@ private func sharedStage(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Voi
     v.cam.scale /= 3
     let far = v.cam
     v.hold = holdStep(v.hold, .enter(a))
-    v.setAside(a, 250)
+    v.setAside(a, MenuOverflow(right: 250))
     v.hold = holdStep(v.hold, .end)
     ok("a menu of a window you see small: the view stays where it is", v.fly == nil && v.cam.near(far))
 }
@@ -2848,6 +2922,8 @@ private func focusCrispnessChecks(_ ok: (String, Bool) -> Void) {
             vp.focus = a
             vp.cam = Camera(scale: 0.75, offset: CGPoint(x: 400, y: 450))
             // Focus tile stays full maxHz while non-focus audio-only tile caps at <= 30 fps and preferWindowCapture never thrashes.
+            vp.testOnBatteryOverride = false
+            defer { vp.testOnBatteryOverride = nil }
             vp.hold = .inside(a)
             vp.updateLOD(force: true)
             let focusFullRate = a.wanted.fps == vp.effectiveMaxHz
@@ -5546,6 +5622,29 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
         ok(
             "pipsHome consumes pipFirst on .moveToStage and clearOtherDesktopFailures clears otherMissed/scanAt",
             pipsHomeMovedOK && clearedBackoff)
+
+        // (c2) Ghost PiP cooldown skips unmoved or absent bounds, retries when expired or moved, and survives Space reset.
+        let oldPipRect = CGRect(x: 100, y: 120, width: 320, height: 180)
+        let movedPipRect = CGRect(x: 140, y: 120, width: 320, height: 180)
+        let skipStillBackedOff = shouldSkipBackedOffPip(
+            now: 100, until: 400, oldBounds: oldPipRect, liveBounds: oldPipRect)
+        let skipNilLiveBounds = shouldSkipBackedOffPip(
+            now: 100, until: 400, oldBounds: oldPipRect, liveBounds: nil)
+        let retryWhenExpired = !shouldSkipBackedOffPip(
+            now: 400, until: 400, oldBounds: oldPipRect, liveBounds: oldPipRect)
+        let retryWhenMoved = !shouldSkipBackedOffPip(
+            now: 100, until: 400, oldBounds: oldPipRect, liveBounds: movedPipRect)
+        testClearPipBackoff()
+        testSeedPipBackoff(9799, bounds: oldPipRect, until: CACurrentMediaTime() + 300)
+        let pipBackoffBeforeClear = testPipBackoffCount()
+        clearOtherDesktopFailures()
+        let pipBackoffAfterClear = testPipBackoffCount()
+        testClearPipBackoff()
+        let pipBackoffAfterReset = testPipBackoffCount()
+        ok(
+            "shouldSkipBackedOffPip handles cooldown/bounds and pipBackoff survives clearOtherDesktopFailures",
+            skipStillBackedOff && skipNilLiveBounds && retryWhenExpired && retryWhenMoved
+                && pipBackoffBeforeClear == 1 && pipBackoffAfterClear == 1 && pipBackoffAfterReset == 0)
 
         // (d) pageEnd(onRestored:) sequences follow-up transitions strictly after restorePageOrigin completes.
         let pageTile = v.add(

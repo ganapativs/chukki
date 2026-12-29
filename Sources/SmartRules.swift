@@ -231,7 +231,19 @@ extension CanvasView {
     ) -> SmartRulePlan {
         let empty = SmartRulePlan(stackGroups: [], colours: [:], pins: [])
         guard drag == nil, page == nil, fan == nil, full == nil, splitPair == nil else {
-            if interactive, page != nil { showToast(Copy.Toast.pageStays) }
+            if interactive {
+                if page != nil {
+                    showToast(Copy.Toast.pageStays)
+                } else if splitPair != nil {
+                    showToast("Exit Split to apply smart rules.")
+                } else if full != nil {
+                    showToast("Exit Focus mode to apply smart rules.")
+                } else if fan != nil {
+                    showToast("Close the spread stack to apply smart rules.")
+                } else if drag != nil {
+                    showToast("Finish dragging before applying smart rules.")
+                }
+            }
             return empty
         }
         if lock.contains(.arrange) {
@@ -284,7 +296,7 @@ extension CanvasView {
         }
         let changedColours = nextColours != beforeColours
         let changedPins = nextPins != beforePins
-        let changedPiles = nextPiles != beforePiles
+        let changedPiles = Set(nextPiles.map(Set.init)) != Set(beforePiles.map(Set.init))
         guard changedColours || changedPins || changedPiles else {
             if interactive { showToast("No smart rule changes to apply") }
             return plan

@@ -122,26 +122,56 @@ struct CanvasZone: Codable, Equatable, Identifiable {
         return copy
     }
 
-    /// World-space header band at the top edge of the zone (guaranteed >= 32 pt on screen).
+    /// World-space header band at the top edge of the zone, matching `CanvasZoneLayer` rendering.
     func headerRect(camScale: CGFloat) -> CGRect {
-        let safeScale = max(camScale, 0.15)
-        let h = min(worldRect.height, max(Self.headerHeight, Self.headerHeight / safeScale))
-        return CGRect(x: worldRect.minX, y: worldRect.maxY - h, width: worldRect.width, height: h)
+        zoneHeaderGeometry(zone: self, camScale: camScale).headerRect
     }
 
-    /// World-space hit rect for the trailing Hide/Show toggle capsule in the header (>= 56x24 pt on screen).
+    /// World-space hit rect for the trailing Hide/Show toggle capsule in the header, matching `CanvasZoneLayer`.
     func hideButtonRect(camScale: CGFloat) -> CGRect {
-        let safeScale = max(camScale, 0.15)
-        let header = headerRect(camScale: safeScale)
-        let bw = min(header.width * 0.4, max(56, 56 / safeScale))
-        let bh = min(header.height - 4, max(24, 24 / safeScale))
-        let pad = max(10, 12 / safeScale)
-        return CGRect(
-            x: header.maxX - bw - pad,
-            y: header.midY - bh / 2,
-            width: bw,
-            height: bh)
+        zoneHeaderGeometry(zone: self, camScale: camScale).hideButtonRect
     }
+}
+
+/// Shared world-space header geometry used by both `CanvasZoneLayer` rendering and `CanvasZone` hit testing.
+struct ZoneHeaderGeometry: Equatable {
+    let invScale: CGFloat
+    let localWidth: CGFloat
+    let localHeight: CGFloat
+    let topOffset: CGFloat
+    let headerRect: CGRect
+    let hideButtonRect: CGRect
+}
+
+func zoneHeaderGeometry(zone: CanvasZone, camScale: CGFloat) -> ZoneHeaderGeometry {
+    let rect = zone.worldRect
+    let safeScale = max(camScale, 0.15)
+    let invScale = min(max(1 / safeScale, 1.0), 3.0)
+    let localWidth = rect.width / invScale
+    let localHeight = CanvasZone.headerHeight
+    let topOffset = 4 * invScale
+    let worldHeaderH = min(rect.height, localHeight * invScale)
+    let maxY = max(rect.minY, rect.maxY - topOffset)
+    let minY = max(rect.minY, maxY - worldHeaderH)
+    let headerRect = CGRect(x: rect.minX, y: minY, width: rect.width, height: max(0, maxY - minY))
+    let toggleW: CGFloat = 54
+    let toggleH: CGFloat = 22
+    let toggleLocalX = max(120, localWidth - toggleW - 12)
+    let btnW = min(rect.width, toggleW * invScale)
+    let btnH = min(headerRect.height, max(24, toggleH) * invScale)
+    let btnX = min(rect.maxX - btnW, rect.minX + toggleLocalX * invScale)
+    let hideRect = CGRect(
+        x: max(rect.minX, btnX),
+        y: headerRect.midY - btnH / 2,
+        width: btnW,
+        height: btnH)
+    return ZoneHeaderGeometry(
+        invScale: invScale,
+        localWidth: localWidth,
+        localHeight: localHeight,
+        topOffset: topOffset,
+        headerRect: headerRect,
+        hideButtonRect: hideRect)
 }
 
 /// Pure reconciliation for Auto-Hide on Screen Share: hides unmarked-concealed protected zones when sharing starts
@@ -376,12 +406,13 @@ final class CanvasZoneLayer: CALayer {
         borderLayer.lineDashPattern =
             zone.concealed ? [NSNumber(value: Double(4 / safeScale)), NSNumber(value: Double(4 / safeScale))] : nil
 
-        // Screen-clamped header geometry so zone labels remain legible when zoomed out.
-        let invScale = min(max(1 / safeScale, 1.0), 3.0)
-        let headerW = bounds.width / invScale
-        let headerH: CGFloat = CanvasZone.headerHeight
+        // Shared header geometry so rendering and hit testing match at every zoom level.
+        let geo = zoneHeaderGeometry(zone: zone, camScale: camScale)
+        let invScale = geo.invScale
+        let headerW = geo.localWidth
+        let headerH = geo.localHeight
         headerLayer.bounds = CGRect(x: 0, y: 0, width: headerW, height: headerH)
-        headerLayer.position = CGPoint(x: bounds.midX, y: bounds.maxY - (headerH * invScale) / 2 - 4 * invScale)
+        headerLayer.position = CGPoint(x: bounds.midX, y: bounds.maxY - (headerH * invScale) / 2 - geo.topOffset)
         headerLayer.setAffineTransform(CGAffineTransform(scaleX: invScale, y: invScale))
 
         let pixelScale = max(1, backingScale)
@@ -589,15 +620,43 @@ extension CanvasView {
         return zone
     }
 
-    /// Removes a zone frame (never closes the windows inside it).
+    /// Removes a zone frame (never closes the windows inside it), with Undo support via toast and Command-Z.
     func removeZone(id: String) {
         let rt = zoneRuntime()
-        let oldName = rt.store.zone(id: id)?.name ?? "Zone"
+        guard let removed = rt.store.zone(id: id) else { return }
         rt.store.remove(id: id)
         rt.layers[id]?.removeFromSuperlayer()
         rt.layers[id] = nil
         haptic(.press)
-        postZoneAnnouncement("Removed zone \(oldName)")
+        showToast("Removed zone \"\(removed.name)\"", action: "Undo") { [weak self] in
+            self?.restoreZone(removed)
+        }
+        registerZoneRemoveUndo(removed)
+        postZoneAnnouncement("Removed zone \(removed.name)")
+    }
+
+    private func restoreZone(_ zone: CanvasZone) {
+        zoneStore.upsert(zone)
+        layoutZones()
+        haptic(.snap)
+        postZoneAnnouncement("Restored zone \(zone.name)")
+    }
+
+    private func registerZoneRemoveUndo(_ zone: CanvasZone) {
+        undoStep("Remove Zone") {
+            $0.registerUndo(withTarget: self) { v in
+                v.restoreZone(zone)
+                v.undoStep("Remove Zone") {
+                    $0.registerUndo(withTarget: v) { v2 in
+                        let rt = v2.zoneRuntime()
+                        rt.store.remove(id: zone.id)
+                        rt.layers[zone.id]?.removeFromSuperlayer()
+                        rt.layers[zone.id] = nil
+                        v2.registerZoneRemoveUndo(zone)
+                    }
+                }
+            }
+        }
     }
 
     /// Renames a zone and updates its world header.
@@ -780,7 +839,15 @@ extension CanvasView {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for zone in rt.store.zones {
+        var clearedConcealed = false
+        for var zone in rt.store.zones {
+            let members = tilesInZone(zone.id)
+            if zone.concealed, !members.isEmpty, members.allSatisfy({ !isConcealed($0) }) {
+                zone.concealed = false
+                zone.autoHiddenByShare = false
+                rt.store.upsert(zone, persist: false)
+                clearedConcealed = true
+            }
             let layer: CanvasZoneLayer
             if let existing = rt.layers[zone.id] {
                 layer = existing
@@ -792,11 +859,11 @@ extension CanvasView {
                 world.insertSublayer(layer, at: 0)
                 rt.layers[zone.id] = layer
             }
-            let count = tilesInZone(zone.id).count
             layer.update(
-                zone: zone, memberCount: count, camScale: cam.scale,
+                zone: zone, memberCount: members.count, camScale: cam.scale,
                 light: light, ink: inkColor, backingScale: backing)
         }
+        if clearedConcealed { rt.store.save() }
         CATransaction.commit()
     }
 
@@ -894,6 +961,12 @@ extension CanvasView {
         toggle.representedObject = zone.id
         menu.addItem(toggle)
 
+        let rename = NSMenuItem(
+            title: "Rename Zone\u{2026}", action: #selector(zoneRenameItem(_:)), keyEquivalent: "")
+        rename.target = self
+        rename.representedObject = zone.id
+        menu.addItem(rename)
+
         let autoHide = NSMenuItem(
             title: "Auto-Hide on Screen Share",
             action: #selector(zoneToggleAutoHideItem(_:)), keyEquivalent: "")
@@ -925,6 +998,22 @@ extension CanvasView {
 
     @objc private func zoneToggleConcealItem(_ sender: NSMenuItem) {
         if let id = sender.representedObject as? String { toggleZoneConceal(id: id) }
+    }
+
+    @objc private func zoneRenameItem(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let zone = zoneStore.zone(id: id) else { return }
+        let a = NSAlert()
+        let f = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        a.messageText = "Rename Zone"
+        a.informativeText = "Choose a label for this canvas zone."
+        f.stringValue = zone.name
+        a.accessoryView = f
+        a.addButton(withTitle: "Rename")
+        a.addButton(withTitle: Copy.Strip.cancel)
+        a.window.initialFirstResponder = f
+        a.window.preventsApplicationTerminationWhenModal = false
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        renameZone(id: id, to: f.stringValue)
     }
 
     @objc private func zoneToggleAutoHideItem(_ sender: NSMenuItem) {

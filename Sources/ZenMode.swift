@@ -249,7 +249,7 @@ extension CanvasView {
             layoutZen()
             pill.isHidden = false
             let hideChrome = immersed || splitPair != nil
-            let showNow = !hideChrome || barsUp
+            let showNow = !hideChrome
             if animated, !calm {
                 for v in bottomViews where !v.isHidden && v.alphaValue > 0.01 {
                     let dx = centerX - v.frame.midX
@@ -353,7 +353,7 @@ extension CanvasView {
                 v.isHidden = false
                 let hideChrome = immersed || splitPair != nil
                 let hiddenByTile = !hideChrome && barHidden(coveredTile, bar: v.frame) && !barsNear
-                if (!hideChrome || barsUp) && !hiddenByTile {
+                if !hideChrome && !hiddenByTile {
                     // Activate glass before the expand spring so bars never animate in hidden or unblurred.
                     setGlassActive(v, !outOfSight, allowHideLayer: false)
                     if animated, !calm, let l = v.layer {

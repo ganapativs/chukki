@@ -97,12 +97,16 @@ func isInteractiveScreenCaptureWindow(_ w: [String: Any], screenAreas: [CGFloat]
 func realScreenAreas() -> [CGFloat] {
     NSScreen.screens.filter { !isChukkiStage($0.displayID) }.map { $0.frame.width * $0.frame.height }
 }
-func isTap4(most: Int32, moved: Float, held: Double) -> Bool { most == 4 && moved < 0.075 && held < 0.35 }
+func isTap4(most: Int32, moved: Float, held: Double, swiped: Bool = false) -> Bool {
+    !swiped && most == 4 && moved < 0.075 && held < 0.35
+}
 var tapFrom = 0.0
 var tapMost: Int32 = 0
 var tapMoved: Float = 0
 var tapAt: [Int32: (x: Float, y: Float)] = [:]
+var prevTouchAt: [Int32: (x: Float, y: Float)] = [:]  // under tapLock
 var swipeSent = false  // under tapLock: each trackpad calls on its own thread
+var gestureSwiped = false  // under tapLock: true once this gesture triggered a swipe so lifting never fires onTap4
 var pinchSent = false  // under tapLock
 var pinchFrom: (n: Int, wide: Float) = (0, 0)  // under tapLock: the widest hand since the finger count changed
 var pinchMid: (x: Float, y: Float) = (0, 0)  // under tapLock: the middle of the hand when it was that wide
@@ -137,9 +141,11 @@ func setCanvasTouchActive(_ on: Bool) {
         swipeFrom.removeAll(keepingCapacity: true)
         fingers = 0
         swipeSent = false
+        gestureSwiped = false
         pinchSent = false
         tapMost = 0
         tapAt.removeAll(keepingCapacity: true)
+        prevTouchAt.removeAll(keepingCapacity: true)
         pinchFrom = (0, 0)
         tapLock.unlock()
     }
@@ -155,17 +161,50 @@ func currentFingers() -> Int32 {
 /// changed. A finger that lands or lifts starts every finger again: a thumb that rests through a minute of scroll
 /// strokes drifts past swipeMove since it landed, but not within one stroke.
 var swipeFrom: [Int: (n: Int32, at: [Int32: (x: Float, y: Float)])] = [:]  // under tapLock
-/// Whether finger `id` of trackpad `pad`, with n fingers on it now, went past swipeMove since that pad's count last
-/// changed.
-func swipeMoved(pad: Int, n: Int32, id: Int32, x: Float, y: Float) -> Bool {
+/// Returns the finger's displacement from its start point on `pad` once it exceeds `swipeMove`, or nil if it
+/// has not moved past `swipeMove` since the touch count last changed.
+func swipeDelta(pad: Int, n: Int32, id: Int32, x: Float, y: Float) -> (dx: Float, dy: Float)? {
     var s = swipeFrom[pad] ?? (0, [:])
     if s.n != n { s = (n, [:]) }
     defer { swipeFrom[pad] = s }
     guard let a = s.at[id] else {
         s.at[id] = (x, y)
-        return false
+        return nil
     }
-    return hypot(x - a.x, y - a.y) > swipeMove
+    let dx = x - a.x
+    let dy = y - a.y
+    return hypot(dx, dy) > swipeMove ? (dx, dy) : nil
+}
+/// Whether finger `id` of trackpad `pad`, with n fingers on it now, went past swipeMove since that pad's count last
+/// changed.
+func swipeMoved(pad: Int, n: Int32, id: Int32, x: Float, y: Float) -> Bool {
+    swipeDelta(pad: pad, n: n, id: id, x: x, y: y) != nil
+}
+/// Counts how many moved fingers travel in a consistent shared direction (rejecting rolling taps or pinches whose
+/// fingers splay or move in opposing directions).
+func consistentSwipeMovingCount(_ deltas: [(dx: Float, dy: Float)]) -> Int32 {
+    var units: [(ux: Float, uy: Float)] = []
+    units.reserveCapacity(deltas.count)
+    var sumX: Float = 0
+    var sumY: Float = 0
+    for d in deltas {
+        let len = hypot(d.dx, d.dy)
+        guard len > 0 else { continue }
+        let ux = d.dx / len
+        let uy = d.dy / len
+        units.append((ux, uy))
+        sumX += ux
+        sumY += uy
+    }
+    let mag = hypot(sumX, sumY)
+    guard !units.isEmpty, mag > 0.001 else { return 0 }
+    let dirX = sumX / mag
+    let dirY = sumY / mag
+    var aligned: Int32 = 0
+    for u in units where (u.ux * dirX + u.uy * dirY) >= 0.65 {
+        aligned += 1
+    }
+    return aligned
 }
 /// True when a window's owner/path/bundle belongs to macOS's Open/Save file-picker XPC service.
 func isOpenSavePanelOwner(name: String? = nil, path: String? = nil, bundleID: String? = nil) -> Bool {
@@ -173,6 +212,11 @@ func isOpenSavePanelOwner(name: String? = nil, path: String? = nil, bundleID: St
     return fields.contains {
         $0.contains("openandsavepanelservice") || $0.contains("savepanel") || $0.contains("openpanel")
     }
+}
+/// Stamps direct input on initial touch-down or when an active finger moves past trackpad micro-jitter, so a
+/// stationary resting finger does not keep resetting the 2.5 s battery reading dwell.
+func shouldStampDirectInput(touchCount: Int32, prevFingers: Int32, padNeed: Int32, maxDelta: Float) -> Bool {
+    touchCount > 0 && touchCount < padNeed && (touchCount > prevFingers || maxDelta > 0.0015)
 }
 /// The finger rule: 3 or more moving fingers leave the tile (a swipe between desktops); a resting thumb with a
 /// two-finger scroll is 2 moving and stays. Pure, so the self-check and do=fingers test the trackpad thread's rule.
@@ -188,7 +232,17 @@ func swipeFingersNeeded(_ p: UserDefaults?) -> Int32 {
 func swipeFingersNeeded(builtIn: UserDefaults?, bluetooth: UserDefaults?) -> Int32 {
     max(swipeFingersNeeded(builtIn), swipeFingersNeeded(bluetooth))
 }
+/// Resolves swipe finger count for one specific trackpad type so an idle Bluetooth plist with 3-finger drag does
+/// not break 3-finger Space swipes on the built-in trackpad (and vice versa).
+func swipeFingersNeeded(isBuiltIn: Bool, builtIn: UserDefaults?, bluetooth: UserDefaults?) -> Int32 {
+    swipeFingersNeeded(isBuiltIn ? builtIn : bluetooth)
+}
 private let swipeFingersLock = NSLock()
+private var touchDeviceBuiltIn: [Int: Bool] = [:]
+private var _swipeFingersBuiltIn: Int32 = swipeFingersNeeded(
+    UserDefaults(suiteName: "com.apple.AppleMultitouchTrackpad"))
+private var _swipeFingersBluetooth: Int32 = swipeFingersNeeded(
+    UserDefaults(suiteName: "com.apple.driver.AppleBluetoothMultitouch.trackpad"))
 private var _swipeFingers: Int32 = swipeFingersNeeded(
     builtIn: UserDefaults(suiteName: "com.apple.AppleMultitouchTrackpad"),
     bluetooth: UserDefaults(suiteName: "com.apple.driver.AppleBluetoothMultitouch.trackpad"))
@@ -197,12 +251,33 @@ var swipeFingers: Int32 {
     defer { swipeFingersLock.unlock() }
     return _swipeFingers
 }
-func refreshSwipeFingers() {
-    let n = swipeFingersNeeded(
-        builtIn: UserDefaults(suiteName: "com.apple.AppleMultitouchTrackpad"),
-        bluetooth: UserDefaults(suiteName: "com.apple.driver.AppleBluetoothMultitouch.trackpad"))
+func swipeFingersForDevice(pad: Int) -> Int32 {
     swipeFingersLock.lock()
-    _swipeFingers = n
+    defer { swipeFingersLock.unlock() }
+    if let builtIn = touchDeviceBuiltIn[pad] {
+        return builtIn ? _swipeFingersBuiltIn : _swipeFingersBluetooth
+    }
+    return _swipeFingers
+}
+func refreshSwipeFingers() {
+    let builtIn = swipeFingersNeeded(UserDefaults(suiteName: "com.apple.AppleMultitouchTrackpad"))
+    let bluetooth = swipeFingersNeeded(UserDefaults(suiteName: "com.apple.driver.AppleBluetoothMultitouch.trackpad"))
+    swipeFingersLock.lock()
+    _swipeFingersBuiltIn = builtIn
+    _swipeFingersBluetooth = bluetooth
+    if !touchDeviceBuiltIn.isEmpty {
+        let hasBuiltIn = touchDeviceBuiltIn.values.contains(true)
+        let hasBluetooth = touchDeviceBuiltIn.values.contains(false)
+        if hasBuiltIn && !hasBluetooth {
+            _swipeFingers = builtIn
+        } else if hasBluetooth && !hasBuiltIn {
+            _swipeFingers = bluetooth
+        } else {
+            _swipeFingers = min(builtIn, bluetooth)
+        }
+    } else {
+        _swipeFingers = max(builtIn, bluetooth)
+    }
     swipeFingersLock.unlock()
 }
 func watchFingers() {
@@ -215,6 +290,20 @@ func watchFingers() {
     touchDevices =
         (unsafeBitCast(list, to: (@convention(c) () -> Unmanaged<CFArray>?).self)()?.takeRetainedValue() as? [AnyObject])
         ?? []
+    let isBuiltInFn = dlsym(h, "MTDeviceIsBuiltIn").map {
+        unsafeBitCast($0, to: (@convention(c) (UnsafeMutableRawPointer?) -> Bool).self)
+    }
+    if let isBuiltInFn {
+        var map: [Int: Bool] = [:]
+        for d in touchDevices {
+            let p = Unmanaged.passUnretained(d).toOpaque()
+            map[Int(bitPattern: p)] = isBuiltInFn(p)
+        }
+        swipeFingersLock.lock()
+        touchDeviceBuiltIn = map
+        swipeFingersLock.unlock()
+        refreshSwipeFingers()
+    }
     // ponytail: the finger count (`fingers`) and the tap (`tapAt`, `tapMost`) are shared by all trackpads,
     // under tapLock. Two trackpads used at once mix their counts, which can give a second no-op hop or a missed
     // change to 3 fingers. The swipe test is per trackpad already (swipeFrom). Upgrade when that matters: keep
@@ -223,18 +312,22 @@ func watchFingers() {
     // thread
     let frame: Frame = { dev, touches, n, at, _ in
         guard isCanvasTouchActive() else { return 0 }
+        if n > 0 { hand?.wakeFromInput() }
+        let pad = Int(bitPattern: dev)
+        let padNeed = swipeFingersForDevice(pad: pad)
         tapLock.lock()
         defer { tapLock.unlock() }
-        let pad = Int(bitPattern: dev)
         if n == 0 { swipeFrom[pad] = nil }
         if n > 0 {
-            if n < swipeFingers { Tile.noteDirectInput(scroll: n == 2) }
+            let prevFingers = fingers
             if fingers == 0 {
                 tapFrom = at
                 tapMost = 0
                 tapMoved = 0
                 tapAt = [:]
+                prevTouchAt.removeAll(keepingCapacity: true)
                 swipeSent = false
+                gestureSwiped = false
                 pinchSent = false
                 pinchFrom = (0, 0)
             }
@@ -244,8 +337,11 @@ func watchFingers() {
             // no touch is ever a tap (log row "moved 9"). At most 5 touches are read: a tap has 4, so a
             // short buffer of another layout is never read past its end.
             if n > 5 { tapMoved = 9 }
-            var moving: Int32 = 0
+            let checkSwipe = n >= padNeed
+            var deltas: [(dx: Float, dy: Float)] = []
+            if checkSwipe { deltas.reserveCapacity(min(Int(n), 5)) }
             var spots: [(x: Float, y: Float)] = []
+            var maxDelta: Float = 0
             for i in 0..<min(Int(n), 5) {
                 guard let f = touches.map({ $0 + i * 96 }) else {
                     tapMoved = 9
@@ -258,18 +354,28 @@ func watchFingers() {
                     tapMoved = 9
                     break
                 }
+                if let prev = prevTouchAt[id] {
+                    maxDelta = max(maxDelta, hypot(x - prev.x, y - prev.y))
+                }
+                prevTouchAt[id] = (x, y)
                 if let s = tapAt[id] { tapMoved = max(tapMoved, hypot(x - s.x, y - s.y)) } else { tapAt[id] = (x, y) }
-                if swipeMoved(pad: pad, n: n, id: id, x: x, y: y) { moving += 1 }
+                if checkSwipe, let delta = swipeDelta(pad: pad, n: n, id: id, x: x, y: y) { deltas.append(delta) }
                 spots.append((x, y))
             }
+            if shouldStampDirectInput(touchCount: n, prevFingers: prevFingers, padNeed: padNeed, maxDelta: maxDelta) {
+                Tile.noteDirectInput(scroll: n == 2)
+            }
             // A thumb or palm resting on the trackpad during a two-finger scroll counted as 3 fingers
-            // and took the pointer out of the window. Now only 3 fingers that move leave the window: a
-            // swipe between desktops.
-            if fingersLeave(moving), !swipeSent {
-                swipeSent = true
-                DispatchQueue.main.async {
-                    onFingers?(moving)
-                    if Perf.on { Perf.shared.swiping() }
+            // and took the pointer out of the window. Now only fingers moving together in one direction leave.
+            if checkSwipe {
+                let moving = consistentSwipeMovingCount(deltas)
+                if fingersLeave(moving, need: padNeed), !swipeSent {
+                    swipeSent = true
+                    gestureSwiped = true
+                    DispatchQueue.main.async {
+                        onFingers?(moving)
+                        if Perf.on { Perf.shared.swiping() }
+                    }
                 }
             }
             if !pinchSent, pinches(spots) {
@@ -278,7 +384,7 @@ func watchFingers() {
             }
             // all fingers up after 4 or more: a row in the log each time, so a tap that did nothing can
             // be explained
-            if swipeSent, n < swipeFingers {
+            if swipeSent, n < padNeed {
                 swipeSent = false
                 DispatchQueue.main.async { onFingersEnd?() }
             }
@@ -291,7 +397,8 @@ func watchFingers() {
                 let most = tapMost
                 let moved = tapMoved
                 let held = at - tapFrom
-                let tap = isTap4(most: most, moved: moved, held: held)
+                let swiped = gestureSwiped
+                let tap = isTap4(most: most, moved: moved, held: held, swiped: swiped)
                 DispatchQueue.main.async {
                     log(
                         "touch: \(most) fingers for \(Int(held * 1000)) ms, moved \(moved) of the trackpad: \(tap ? "a tap, all windows" : "no tap")"
@@ -299,6 +406,7 @@ func watchFingers() {
                     if tap { onTap4?() }
                 }
             }
+            gestureSwiped = false
         }
         fingers = n
         return 0

@@ -19,8 +19,10 @@ extension CanvasView {
         guard let screen = window?.screen, let win = window else { return 0 }
         return max(0, screen.visibleFrame.minX - win.frame.minX)
     }
-    /// Top padding for top-anchored pills (stays cleanly below edge; Focus Mode uses menu-bar clearance separately).
+    /// Top padding for top-corner pills (sit beside any camera notch on full-screen MacBooks).
     func topSafeInset() -> CGFloat { Shelf.edge }
+    /// Top padding for top-centered pills: clears the MacBook camera notch when full screen spans the display.
+    func centeredTopSafeInset() -> CGFloat { Shelf.edge + notchOverlap }
     /// Bottom-right widget shelf: PlayBar owns bottom-right exclusively; Minimap is opt-in at Top-Right.
     var widgets: [NSView] { [playBar].compactMap { $0 }.filter { !$0.isHidden } }
     /// Places PlayBar flush in the bottom-right corner, well clear of the centered macOS Dock.
@@ -36,7 +38,9 @@ extension CanvasView {
         let c = timeClock.layer
         if place == "Left", c.frame.maxX + 24 > x || c.opacity > 0 { layoutClock() }
         layoutFilterLensBar()
+        layoutToastAndCoach()
         layoutFirstRunHint()
+        layoutCaptureOverlays()
     }
     /// How high the bottom-right shelf is with what is open now, for what stands over it.
     var shelfTop: CGFloat {

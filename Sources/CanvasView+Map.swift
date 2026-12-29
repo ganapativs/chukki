@@ -137,7 +137,7 @@ extension CanvasView {
         guard let tools = toolbar else { return }
         let isTop = Settings.shared.string(.toolbarPlace) != "Left"
         let x: CGFloat = isTop ? ((bounds.width - tools.frame.width) / 2).rounded() : Shelf.edge
-        let y: CGFloat = isTop ? bounds.height - topSafeInset() - tools.frame.height : Shelf.edge
+        let y: CGFloat = isTop ? bounds.height - centeredTopSafeInset() - tools.frame.height : Shelf.edge
         let at = NSPoint(x: max(Shelf.edge, x), y: max(Shelf.edge, y))
         if tools.frame.origin != at { tools.setFrameOrigin(at) }
         tools.autoresizingMask = isTop ? [.minXMargin, .maxXMargin, .minYMargin] : []
@@ -147,6 +147,7 @@ extension CanvasView {
             chev.image = NSImage(
                 systemSymbolName: isTop ? "chevron.down" : "chevron.up", accessibilityDescription: Copy.LockText.menu)
         }
+        layoutCaptureOverlays()
     }
     /// Name and key, from the table in Copy.swift. Again when the hot-key modifiers or the last layout change.
     func toolTips() {
@@ -177,6 +178,40 @@ extension CanvasView {
         let scenes = Copy.menuItem("scenes", #selector(AppDelegate.showScenes))
         scenes.target = NSApp.delegate
         m.addItem(scenes)
+        let workbench = NSMenuItem(title: Copy.CommandBar.workbenchMenu, action: nil, keyEquivalent: "")
+        workbench.image = NSImage(systemSymbolName: "wrench.and.screwdriver", accessibilityDescription: nil)
+        let wbMenu = NSMenu(title: Copy.CommandBar.workbenchMenu)
+        wbMenu.autoenablesItems = false
+        let hasTile = !ordered.isEmpty
+        let hasUnconcealed = ordered.contains { !isConcealed($0) }
+        func wbItem(
+            _ title: String, _ symbol: String, _ action: Selector, enabled: Bool = true,
+            key: String = "", mods: NSEvent.ModifierFlags = [], state: NSControl.StateValue = .off
+        ) {
+            let item = wbMenu.addItem(withTitle: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = mods
+            item.target = self
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            item.isEnabled = enabled
+            item.state = state
+        }
+        wbItem("Tab Drawer", "square.on.square", #selector(wbTabDrawerItem), enabled: hasTile)
+        wbItem(
+            "Filter Lenses", "line.3.horizontal.decrease.circle", #selector(wbFilterLensesItem),
+            key: "\\",
+            mods: Copy.mask(
+                Copy.Key(id: "filterLenses", title: "Filter Lenses", key: "\\", mods: .hot, group: nil, symbol: nil)))
+        wbItem(
+            "Wipe Compare", "rectangle.split.2x1", #selector(wbWipeCompareItem),
+            enabled: ordered.filter { !isConcealed($0) }.count >= 2 || splitPair != nil)
+        wbItem("New Zone from Window", "rectangle.dashed", #selector(wbNewZoneItem), enabled: hasTile)
+        wbItem("Pin Live Cutout", "crop", #selector(wbPageCutoutItem), enabled: hasUnconcealed)
+        let activeWatch = aimed.map { isWatchingPage($0.id) } ?? false
+        wbItem(
+            activeWatch ? "Stop Watching Page" : "Watch for Changes", "eye", #selector(wbToggleWatchItem),
+            enabled: hasUnconcealed, state: activeWatch ? .on : .off)
+        workbench.submenu = wbMenu
+        m.addItem(workbench)
         m.addItem(.separator())
         let mapToggle = m.addItem(
             withTitle: Copy.Pref.showMap, action: #selector(toggleShowMapItem), keyEquivalent: "")
@@ -214,6 +249,51 @@ extension CanvasView {
     @objc func toggleShowMapItem() {
         Settings.shared.set(.showMap, !Settings.shared.bool(.showMap))
     }
+    private func workbenchTargetTile() -> Tile? {
+        inside ?? pointed() ?? focus ?? ordered.first
+    }
+    @objc func wbTabDrawerItem() {
+        guard let t = workbenchTargetTile() else { return showToast(Copy.CommandBar.noTargetWindow) }
+        toggleTabDrawer(for: t)
+    }
+    @objc func wbFilterLensesItem() {
+        toggleFilterLensBar()
+    }
+    @objc func wbWipeCompareItem() {
+        if splitPair != nil {
+            startWipeCompareFromSplit()
+            return
+        }
+        let eligible = ordered.filter { !$0.closing && !isConcealed($0) && $0.window != nil }
+        guard let left = eligible.first(where: { $0 === workbenchTargetTile() }) ?? eligible.first else {
+            return showToast(Copy.CommandBar.noWipePair)
+        }
+        let candidates = eligible.map {
+            SplitCandidate(
+                id: $0.id, closing: $0.closing, concealed: false, hasWindow: true, used: $0.used, inSameSplit: false)
+        }
+        guard let rightID = pickLastSplitPartner(current: left.id, history: history.list, tiles: candidates),
+            let right = tiles[rightID]
+        else {
+            return showToast(Copy.CommandBar.noWipePair)
+        }
+        startWipeCompare(left: left, right: right)
+    }
+    @objc func wbNewZoneItem() {
+        let members = chosen.isEmpty ? (workbenchTargetTile().map { [$0] } ?? []) : picks
+        guard !members.isEmpty else { return showToast(Copy.CommandBar.noTargetWindow) }
+        let idx = canvasZones.count + 1
+        _ = createZone(
+            named: "Zone \(idx)", colorIndex: canvasZones.count % CanvasZone.paletteNames.count, around: members)
+    }
+    @objc func wbPageCutoutItem() {
+        guard let t = workbenchTargetTile(), !isConcealed(t) else { return showToast(Copy.CommandBar.noTargetWindow) }
+        startCutoutCrop(for: t)
+    }
+    @objc func wbToggleWatchItem() {
+        guard let t = workbenchTargetTile(), !isConcealed(t) else { return showToast(Copy.CommandBar.noTargetWindow) }
+        togglePageWatch(for: t, mode: .untilStill)
+    }
     /// Right-click on the Arrange button or menu fallback: the layouts.
     func layoutMenu() {
         guard let bar = toolbar else { return }
@@ -234,6 +314,7 @@ extension CanvasView {
         if let h {
             if [
                 mini, playBar, zenPill, splitSeam, newWindowPopover, tabDrawerPopover, filterLensBar,
+                captureCard, recordingPill,
                 cutoutCropOverlay(), wipeCompareOverlay, quickPeekOverlay,
             ].contains(where: { $0.map(h.isDescendant) == true }) {
                 return h
@@ -250,19 +331,7 @@ extension CanvasView {
     /// reach the canvas (hitTest) and go into the tile under them, so mouseDown and rightMouseDown keep such a
     /// press with them, as the map keeps its own.
     func onBars(_ p: CGPoint) -> Bool {
-        headZone?.contains(p) == true
-            || splitSeam.map { !$0.isHidden && $0.alphaValue > 0 && $0.takes($0.convert(p, from: self)) } == true
-            || [
-                toolbar, playBar, toast, coach, pickBar, fpsBox, zenPill, newWindowPopover, tabDrawerPopover,
-                filterLensBar, firstRunHint, cutoutCropOverlay(), wipeCompareOverlay, quickPeekOverlay,
-            ]
-            .contains {
-                $0.map { !$0.isHidden && $0.alphaValue > 0 && $0.frame.contains(p) } ?? false
-            }
-            || subviews.contains {
-                ($0 is PageCutoutView || $0 is PageWatchBadge) && !$0.isHidden && $0.alphaValue > 0
-                    && $0.frame.contains(p)
-            }
+        hitOverlayBar(at: p, toastCrossOnly: false)
     }
 
     /// The map's place when open by `o`: anchored Top-Right, growing downward so PlayBar owns Bottom-Right

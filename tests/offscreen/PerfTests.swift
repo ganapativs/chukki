@@ -167,6 +167,177 @@ func renderPerf() {
         CanvasView.rests(pictures: 30, in: 1, typing: true) && !CanvasView.rests(pictures: 110, in: 1, typing: true))
     ok("a film is one when the timer comes early", !CanvasView.rests(pictures: 19, in: 0.8))
 
+    // Faster direct scanout entry: 8-frame warmup with 150 ms read-pause hold across scroll bursts.
+    var burstRun = 0
+    for _ in 0..<5 { burstRun = CanvasView.directStep(run: burstRun, dt: 0.0083, scrolling: true, holdPause: true) }
+    burstRun = CanvasView.directStep(run: burstRun, dt: 0.120, scrolling: true, holdPause: true)
+    for _ in 0..<3 { burstRun = CanvasView.directStep(run: burstRun, dt: 0.0083, scrolling: true, holdPause: true) }
+    let resetAfterLongPause = CanvasView.directStep(run: burstRun, dt: 0.200, scrolling: true, holdPause: true)
+    ok(
+        "directStep holds warmup across 120 ms read pause and activates Metal at 8 scroll frames",
+        burstRun == 8 && CanvasView.runs(burstRun, activeMotion: true) && resetAfterLongPause == 0)
+
+    // Adaptive battery reading cadence: 120 -> 60 fps after 2.5 s static on battery, 1.0x Retina kept,
+    // instant frame-0 snap-back on input, and fast goIn transition without synchronous stalls.
+    let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+    let stagePlace = CGRect(x: 2000, y: 0, width: 1440, height: 900)
+    v.places = [stagePlace]
+    v.stageBounds = Area(each: [stagePlace])
+    let ft = v.addTile(
+        id: 77_001, window: nil, size: CGSize(width: 1440, height: 900), zoom: 1,
+        centre: CGPoint(x: 720, y: 450), appearing: false)
+    ft.staged = true
+    ft.slot = 0
+    ft.region = stagePlace
+    v.cam.show(ft.layer.frame, in: v.bounds.size, margin: 1)
+    let savedWarp = warpHook
+    warpHook = { _ in }
+    defer {
+        warpHook = savedWarp
+        Tile.resetDirectInputForTest()
+    }
+    let goInMs = (0..<5).map { _ -> Double in
+        v.hold = holdStep(v.hold, .end)
+        let g0 = CACurrentMediaTime()
+        v.goIn(ft, u: 0.5, v: 0.5, click: false, fly: false)
+        return (CACurrentMediaTime() - g0) * 1000.0
+    }.min()!
+    ok(
+        String(format: "goIn transition stays fast (%.3f ms < 4 ms) with inside set", goInMs),
+        goInMs < 4.0 && v.inside === ft)
+    v.focus = ft
+    v.hold = holdStep(v.hold, .enter(ft))
+    let capHz = v.effectiveMaxHz
+    ft.lod = LOD(res: 1.0, fps: capHz)
+    v.lastMove = CACurrentMediaTime() - 1.0
+    v.testOnBatteryOverride = true
+    let nowT = CACurrentMediaTime()
+    Tile.resetDirectInputForTest()
+    Tile.noteDirectInput(scroll: false, at: nowT)
+    v.inAt = nowT
+    v.updateLOD(force: true)
+    ok(
+        "battery reading stays at full maxHz before 2.5 s static dwell",
+        ft.wanted.fps == capHz && ft.wanted.res == 1.0 && !ft.batteryReadingCapped)
+    Tile.resetDirectInputForTest()
+    Tile.noteDirectInput(scroll: false, at: nowT - 3.0)
+    v.inAt = nowT - 3.0
+    v.updateLOD(force: true)
+    let expectedStaticFps = min(capHz, 60)
+    ok(
+        "battery static reading caps focused inside tile to 60 fps while preserving 1.0x Retina",
+        ft.lod.fps == expectedStaticFps && ft.lod.res == 1.0 && ft.wanted.res == 1.0
+            && ft.batteryReadingCapped == (capHz > 60))
+    Tile.noteDirectInput(scroll: true, at: CACurrentMediaTime())
+    v.snapFocusReadingRateOnInput()
+    ok(
+        "any input snaps battery-capped focused tile back to maxHz on frame 0 at 1.0x Retina",
+        ft.lod.fps == capHz && ft.lod.res == 1.0 && !ft.batteryReadingCapped)
+    v.testOnBatteryOverride = false
+    Tile.resetDirectInputForTest()
+    Tile.noteDirectInput(scroll: false, at: nowT - 5.0)
+    v.inAt = nowT - 5.0
+    v.updateLOD(force: true)
+    ok(
+        "plugged-in static reading stays at full maxHz without capping",
+        ft.lod.fps == capHz && ft.lod.res == 1.0 && !ft.batteryReadingCapped)
+    v.hold = holdStep(v.hold, .end)
+    v.testOnBatteryOverride = nil
+    Tile.resetDirectInputForTest()
+
+    // Passive focus battery cap, peripheral resolution cap while inside on battery, stationary-finger touch gate,
+    // and paced display link wake policy.
+    ok(
+        "batteryPassiveFocusFPS caps quiet Overview to 30 fps and active tier to 60 fps on battery while leaving AC and recording uncapped",
+        CanvasView.batteryPassiveFocusFPS(
+            maxHz: 120, rateForZoom: 120, activeTier: false, onBattery: true, isRecording: false)
+            == 30
+            && CanvasView.batteryPassiveFocusFPS(
+                maxHz: 120, rateForZoom: 10, activeTier: false, onBattery: true, isRecording: false) == 10
+            && CanvasView.batteryPassiveFocusFPS(
+                maxHz: 120, rateForZoom: 120, activeTier: true, onBattery: true, isRecording: false) == 60
+            && CanvasView.batteryPassiveFocusFPS(
+                maxHz: 120, rateForZoom: 120, activeTier: false, onBattery: false, isRecording: false) == 120
+            && CanvasView.batteryPassiveFocusFPS(
+                maxHz: 120, rateForZoom: 120, activeTier: false, onBattery: true, isRecording: true) == 120
+    )
+    do {
+        let bv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        let focusTile = bv.addTile(
+            id: 77_011, window: nil, size: CGSize(width: 1200, height: 800), zoom: 1,
+            centre: CGPoint(x: 620, y: 450), appearing: false)
+        let neighbor = bv.addTile(
+            id: 77_012, window: nil, size: CGSize(width: 1200, height: 800), zoom: 1,
+            centre: CGPoint(x: 1860, y: 450), appearing: false)
+        bv.cam = Camera(scale: 1.0, offset: .zero)
+        bv.focus = focusTile
+        bv.lastMove = CACurrentMediaTime() - 1.0
+        focusTile.lod = LOD(res: 1.0, fps: 120)
+        neighbor.lod = LOD(res: 1.0, fps: 1)
+        neighbor.media = .quiet
+        bv.testOnBatteryOverride = true
+        bv.hold = .free
+        bv.updateLOD(force: true)
+        let overviewFocusCapped = focusTile.wanted.fps == min(bv.effectiveMaxHz, 30) && focusTile.wanted.res == 1.0
+
+        bv.hold = holdStep(bv.hold, .enter(focusTile))
+        bv.inAt = CACurrentMediaTime()
+        bv.updateLOD(force: true)
+        let peripheralCappedOnBattery = neighbor.wanted.res <= 0.5 && focusTile.wanted.res == 1.0
+
+        bv.pinnedLive = [neighbor.id]
+        bv.updateLOD(force: true)
+        let pinnedExempt = neighbor.wanted.res == 1.0
+        bv.pinnedLive = []
+
+        bv.testOnBatteryOverride = false
+        bv.updateLOD(force: true)
+        let pluggedInRestores = neighbor.wanted.res == 1.0
+
+        bv.hold = holdStep(bv.hold, .end)
+        bv.testOnBatteryOverride = nil
+        ok(
+            "battery Overview focus caps to 30 fps at 1.0x and inside-mode peripheral quiet neighbors cap to <= 0.5x",
+            overviewFocusCapped && peripheralCappedOnBattery && pinnedExempt && pluggedInRestores)
+    }
+    ok(
+        "shouldStampDirectInput stamps touch-down and motion but ignores stationary resting fingers and swipes",
+        shouldStampDirectInput(touchCount: 1, prevFingers: 0, padNeed: 3, maxDelta: 0)
+            && shouldStampDirectInput(touchCount: 2, prevFingers: 1, padNeed: 3, maxDelta: 0)
+            && !shouldStampDirectInput(touchCount: 1, prevFingers: 1, padNeed: 3, maxDelta: 0.001)
+            && !shouldStampDirectInput(touchCount: 1, prevFingers: 1, padNeed: 3, maxDelta: 0.0015)
+            && shouldStampDirectInput(touchCount: 1, prevFingers: 1, padNeed: 3, maxDelta: 0.002)
+            && shouldStampDirectInput(touchCount: 2, prevFingers: 2, padNeed: 3, maxDelta: 0.003)
+            && !shouldStampDirectInput(touchCount: 3, prevFingers: 0, padNeed: 3, maxDelta: 0.02)
+            && !shouldStampDirectInput(touchCount: 0, prevFingers: 0, padNeed: 3, maxDelta: 0.05))
+    ok(
+        "allowPacedLinkWake blocks Overview at rest and static battery reading while allowing video, stage, motion, input, backlog, and AC",
+        !CanvasView.allowPacedLinkWake(
+            inside: false, activeStage: false, hasLiveVideo: false, moving: false, onBattery: false, more: true,
+            recentInput: true)
+            && CanvasView.allowPacedLinkWake(
+                inside: false, activeStage: false, hasLiveVideo: true, moving: false, onBattery: true, more: false,
+                recentInput: false)
+            && CanvasView.allowPacedLinkWake(
+                inside: false, activeStage: true, hasLiveVideo: false, moving: false, onBattery: false, more: false,
+                recentInput: false)
+            && CanvasView.allowPacedLinkWake(
+                inside: false, activeStage: false, hasLiveVideo: false, moving: true, onBattery: true, more: false,
+                recentInput: false)
+            && !CanvasView.allowPacedLinkWake(
+                inside: true, activeStage: false, hasLiveVideo: false, moving: false, onBattery: true, more: false,
+                recentInput: false)
+            && CanvasView.allowPacedLinkWake(
+                inside: true, activeStage: false, hasLiveVideo: false, moving: false, onBattery: true, more: false,
+                recentInput: true)
+            && CanvasView.allowPacedLinkWake(
+                inside: true, activeStage: false, hasLiveVideo: false, moving: false, onBattery: true, more: true,
+                recentInput: false)
+            && CanvasView.allowPacedLinkWake(
+                inside: true, activeStage: false, hasLiveVideo: false, moving: false, onBattery: false, more: false,
+                recentInput: false)
+    )
+
     // the report: a page that stood still for 30 s and then scrolled had no picture 30 s late
     let told = dir.appendingPathComponent("told", isDirectory: true)
     let teller = Perf(dir: told)

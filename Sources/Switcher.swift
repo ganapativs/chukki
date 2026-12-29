@@ -5,6 +5,80 @@
 import AppKit
 import Carbon.HIToolbox
 
+/// One executable verb inside the Unified Command Bar (`⌃⌥K`).
+struct SwitcherCommand: Equatable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let symbol: String
+    let shortcutCap: String?
+    let keywords: String
+    let targetLabel: String?
+}
+
+/// Pure fuzzy ranking for Command Bar verbs. Strips an optional leading `>` and scores exact title prefix >
+/// whole-word title match > title substring > title subsequence > keyword/subtitle match.
+func commandBarOrder(_ commands: [SwitcherCommand], _ rawQuery: String) -> [Int] {
+    guard !commands.isEmpty else { return [] }
+    var q = rawQuery.trimmingCharacters(in: .whitespaces)
+    if q.hasPrefix(">") { q = String(q.dropFirst()).trimmingCharacters(in: .whitespaces) }
+    if q.isEmpty { return Array(commands.indices) }
+    let low = q.lowercased()
+    let compact = Array(low.filter { !$0.isWhitespace })
+    guard !compact.isEmpty else { return Array(commands.indices) }
+
+    func isSubsequence(_ hay: String, _ needle: [Character]) -> Bool {
+        var i = 0
+        for ch in hay where i < needle.count && ch == needle[i] { i += 1 }
+        return i == needle.count
+    }
+
+    var scored: [(idx: Int, score: Int)] = []
+    scored.reserveCapacity(commands.count)
+    for (idx, cmd) in commands.enumerated() {
+        let title = cmd.title.lowercased()
+        let meta = "\(cmd.keywords) \(cmd.subtitle)".lowercased()
+        let score: Int
+        if title.hasPrefix(low) {
+            score = 100
+        } else if title.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).contains(where: { $0.hasPrefix(low) }) {
+            score = 80
+        } else if title.contains(low) {
+            score = 65
+        } else if meta.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).contains(where: { $0.hasPrefix(low) }) {
+            score = 50
+        } else if meta.contains(low) {
+            score = 40
+        } else if isSubsequence(title, compact) {
+            score = 30
+        } else {
+            continue
+        }
+        scored.append((idx, score))
+    }
+    if scored.contains(where: { $0.score >= 40 }) {
+        scored = scored.filter { $0.score >= 40 }
+    }
+    scored.sort { a, b in a.score != b.score ? a.score > b.score : a.idx < b.idx }
+    return scored.map(\.idx)
+}
+
+/// Discriminated union of every row rendered inside the Unified Command Bar.
+enum CommandBarRow {
+    case item(SwitcherItem)
+    case command(SwitcherCommand)
+    case quickOpen(SwitcherQuickOpen)
+
+    var sectionTitle: String? {
+        switch self {
+        case .item(.window): Copy.CommandBar.windowsSection
+        case .item(.tab): Copy.CommandBar.tabsSection
+        case .command: Copy.CommandBar.actionsSection
+        case .quickOpen: nil
+        }
+    }
+}
+
 /// The windows you worked in, oldest first; `at` is the one you are on. A new window after a step back drops the
 /// ones ahead, as in a browser.
 struct History {
@@ -243,6 +317,18 @@ final class SwitcherRow: NSView {
         systemSymbolName: "magnifyingglass", accessibilityDescription: "Search")?
         .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
 
+    private static var commandSymbols: [String: NSImage] = [:]
+    static func commandSymbol(_ name: String, pointSize: CGFloat) -> NSImage? {
+        let key = "\(name)@\(Int((pointSize * 2).rounded()))"
+        if let hit = commandSymbols[key] { return hit }
+        guard
+            let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: pointSize, weight: .semibold))
+        else { return nil }
+        commandSymbols[key] = img
+        return img
+    }
+
     var onClick: (() -> Void)?
     var ink = NSColor.white, picked = false
 
@@ -253,6 +339,9 @@ final class SwitcherRow: NSView {
     private let tabPill = NSImageView(frame: NSRect(x: 12, y: 11, width: 22, height: 22))
     private let titleField: NSTextField
     private let detailField: NSTextField
+    private let actionCap: NSTextField
+    private let sectionDivider = CALayer()
+    private let sectionBadge: NSTextField
     private var wasHighlighted = false
 
     override init(frame: NSRect) {
@@ -260,10 +349,16 @@ final class SwitcherRow: NSView {
         mono = textLabel("", Tokens.monoLetter, .white)
         titleField = textLabel("", Tokens.body, .white)
         detailField = textLabel("", Tokens.caption, .white)
+        actionCap = textLabel("", Tokens.keyCap, .white)
+        sectionBadge = textLabel("", Tokens.badge, .white)
         super.init(frame: frame)
         wantsLayer = true
         layer!.cornerRadius = Tokens.Radius.button
         layer!.cornerCurve = .continuous
+        sectionDivider.frame = CGRect(x: 12, y: 43.5, width: 300, height: Tokens.hairline)
+        sectionDivider.actions = Chrome.still("backgroundColor", "hidden")
+        sectionDivider.isHidden = true
+        layer!.addSublayer(sectionDivider)
         dot.frame = CGRect(x: 12, y: 18, width: 8, height: 8)
         dot.cornerRadius = 4
         dot.actions = Chrome.still("backgroundColor", "hidden", "position", "bounds")
@@ -275,6 +370,19 @@ final class SwitcherRow: NSView {
         keyCap.layer!.cornerRadius = Tokens.Radius.keyCap
         keyCap.isHidden = true
         addSubview(keyCap)
+
+        actionCap.alignment = .center
+        actionCap.wantsLayer = true
+        actionCap.layer!.cornerRadius = Tokens.Radius.keyCap
+        actionCap.layer!.cornerCurve = .continuous
+        actionCap.isHidden = true
+        addSubview(actionCap)
+
+        sectionBadge.alignment = .right
+        sectionBadge.lineBreakMode = .byClipping
+        sectionBadge.usesSingleLineMode = true
+        sectionBadge.isHidden = true
+        addSubview(sectionBadge)
 
         mono.alignment = .center
         mono.wantsLayer = true
@@ -300,8 +408,36 @@ final class SwitcherRow: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    @discardableResult
+    private func applySectionHeader(_ label: String?, showDivider: Bool, fg: NSColor, on: Bool) -> CGFloat {
+        var badgeW: CGFloat = 0
+        if let label, !label.isEmpty {
+            if sectionBadge.stringValue != label { sectionBadge.stringValue = label }
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: Tokens.font(Tokens.badge),
+                .kern: 0.5,
+                .foregroundColor: fg.withAlphaComponent(on ? 0.90 : Tokens.inkSecondary),
+            ]
+            let attr = NSAttributedString(string: label, attributes: attrs)
+            sectionBadge.attributedStringValue = attr
+            badgeW = attr.size().width.rounded(.up) + 8
+            sectionBadge.frame = NSRect(x: 312 - badgeW, y: 16, width: badgeW, height: 12)
+            sectionBadge.isHidden = false
+        } else {
+            sectionBadge.isHidden = true
+        }
+        if showDivider {
+            sectionDivider.backgroundColor = fg.withAlphaComponent(highContrast ? 0.35 : 0.12).cgColor
+            sectionDivider.isHidden = false
+        } else {
+            sectionDivider.isHidden = true
+        }
+        return badgeW
+    }
+
     func configure(
         y: CGFloat, item: SwitcherItem, on: Bool, scope: SwitcherScope, query: String,
+        sectionHeader: String? = nil, showDivider: Bool = false,
         v: CanvasView, ink: NSColor, fg: NSColor, bodyFont: NSFont, matchFont: NSFont,
         onClick: @escaping () -> Void
     ) {
@@ -315,6 +451,8 @@ final class SwitcherRow: NSView {
         self.ink = fg
         self.picked = on
         self.onClick = onClick
+        actionCap.isHidden = true
+        let badgeW = applySectionHeader(sectionHeader, showDivider: showDivider, fg: fg, on: on)
 
         let t = item.tile
         var x: CGFloat = 12
@@ -352,7 +490,7 @@ final class SwitcherRow: NSView {
             } else {
                 mono.isHidden = true
             }
-            if scope == .all {
+            if scope == .all && sectionHeader == nil {
                 winBadge.contentTintColor = fg.withAlphaComponent(on ? 0.72 : Tokens.inkTertiary)
                 winBadge.isHidden = false
             } else {
@@ -366,7 +504,7 @@ final class SwitcherRow: NSView {
             let tint = tab.audible && !on ? Tokens.accent : fg
             tabPill.layer?.backgroundColor =
                 on
-                ? NSColor.white.withAlphaComponent(0.20).cgColor
+                ? fg.withAlphaComponent(0.20).cgColor
                 : (tab.audible ? Tokens.accent.withAlphaComponent(0.16) : ink.withAlphaComponent(0.08)).cgColor
             tabPill.image = tab.audible ? Self.speakerTabImage : Self.globeTabImage
             tabPill.contentTintColor = tint.withAlphaComponent(on || tab.audible ? 1 : Tokens.inkSecondary)
@@ -374,7 +512,9 @@ final class SwitcherRow: NSView {
             x += 30
         }
 
-        let rightEdge: CGFloat = (scope == .all && item.browserTab == nil) ? 292 : 312
+        let badgeReserve: CGFloat = badgeW > 0 ? badgeW + 8 : 0
+        let rightEdge: CGFloat = max(
+            120, ((scope == .all && item.browserTab == nil && sectionHeader == nil) ? 292 : 312) - badgeReserve)
         if query.isEmpty {
             if wasHighlighted || titleField.stringValue != item.name {
                 titleField.stringValue = item.name
@@ -399,8 +539,88 @@ final class SwitcherRow: NSView {
         if accessibilityLabel() != a11yLabel { setAccessibilityLabel(a11yLabel) }
     }
 
+    func configureCommand(
+        y: CGFloat, command: SwitcherCommand, on: Bool, query: String,
+        sectionHeader: String? = nil, showDivider: Bool = false,
+        v: CanvasView, ink: NSColor, fg: NSColor, bodyFont: NSFont, matchFont: NSFont,
+        onClick: @escaping () -> Void
+    ) {
+        let newFrame = NSRect(x: 0, y: y, width: 324, height: 44)
+        if frame != newFrame { frame = newFrame }
+        isHidden = false
+        layer?.removeAnimation(forKey: "tint")
+        layer?.backgroundColor = on ? Tokens.accentFill(v) : nil
+        layer?.borderWidth = (on && highContrast) ? Tokens.focusRing : 0
+        layer?.borderColor = (on && highContrast) ? Tokens.accent.cgColor : nil
+        self.ink = fg
+        self.picked = on
+        self.onClick = onClick
+
+        dot.isHidden = true
+        keyCap.isHidden = true
+        mono.isHidden = true
+        winBadge.isHidden = true
+        let badgeW = applySectionHeader(sectionHeader, showDivider: showDivider, fg: fg, on: on)
+
+        let tf = NSRect(x: 12, y: 11, width: 22, height: 22)
+        if tabPill.frame != tf { tabPill.frame = tf }
+        tabPill.layer?.backgroundColor =
+            on
+            ? fg.withAlphaComponent(0.20).cgColor
+            : ink.withAlphaComponent(highContrast ? 0.16 : 0.08).cgColor
+        tabPill.image = Self.commandSymbol(command.symbol, pointSize: 11.5)
+        tabPill.contentTintColor = fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary)
+        tabPill.isHidden = false
+
+        var rightEdge: CGFloat = 312
+        if let cap = command.shortcutCap, !cap.isEmpty {
+            if actionCap.stringValue != cap { actionCap.stringValue = cap }
+            actionCap.textColor = fg.withAlphaComponent(on ? 1 : Tokens.inkSecondary)
+            actionCap.layer?.backgroundColor = fg.withAlphaComponent(on ? 0.22 : Tokens.keyCapFill).cgColor
+            actionCap.layer?.borderWidth = highContrast ? 1 : 0
+            actionCap.layer?.borderColor = highContrast ? fg.withAlphaComponent(0.50).cgColor : nil
+            let cw = actionCap.intrinsicContentSize.width.rounded(.up) + 10
+            let cx: CGFloat = badgeW > 0 ? 312 - badgeW - 6 - cw : 312 - cw
+            let cf = NSRect(x: cx, y: 13, width: cw, height: 18)
+            if actionCap.frame != cf { actionCap.frame = cf }
+            actionCap.isHidden = false
+            rightEdge = cf.minX - 8
+        } else {
+            actionCap.isHidden = true
+            if badgeW > 0 { rightEdge = 312 - badgeW - 8 }
+        }
+
+        let cleanQ = query.trimmingCharacters(in: .whitespaces)
+        let rankQ = cleanQ.hasPrefix(">") ? String(cleanQ.dropFirst()).trimmingCharacters(in: .whitespaces) : cleanQ
+        if rankQ.isEmpty {
+            if wasHighlighted || titleField.stringValue != command.title {
+                titleField.stringValue = command.title
+                wasHighlighted = false
+            }
+            titleField.font = NSFont.systemFont(ofSize: bodyFont.pointSize, weight: .medium)
+            titleField.textColor = fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary)
+        } else {
+            wasHighlighted = true
+            titleField.attributedStringValue = highlightedTitle(
+                command.title, query: rankQ, base: fg.withAlphaComponent(on ? 0.85 : Tokens.inkSecondary),
+                match: fg.withAlphaComponent(on ? 1 : Tokens.inkPrimary), font: bodyFont, boldFont: matchFont)
+        }
+        let detailText = command.targetLabel.map { "\(command.subtitle) \u{00B7} \($0)" } ?? command.subtitle
+        if detailField.stringValue != detailText { detailField.stringValue = detailText }
+        detailField.textColor = fg.withAlphaComponent(on ? 0.82 : Tokens.inkSecondary)
+        let x: CGFloat = 42
+        let titleFrame = NSRect(x: x, y: detailText.isEmpty ? 13 : 21, width: max(20, rightEdge - x), height: 17)
+        let detailFrame = NSRect(x: x, y: 5, width: max(20, rightEdge - x), height: 15)
+        if titleField.frame != titleFrame { titleField.frame = titleFrame }
+        if detailField.frame != detailFrame { detailField.frame = detailFrame }
+        setAccessibilitySelected(on)
+        let spokenCap = command.shortcutCap.map { ", shortcut \($0)" } ?? ""
+        setAccessibilityLabel("Action: \(command.title), \(detailText)\(spokenCap)")
+    }
+
     func configureQuickOpen(
-        y: CGFloat, quickOpen: SwitcherQuickOpen, on: Bool, v: CanvasView, ink: NSColor, fg: NSColor,
+        y: CGFloat, quickOpen: SwitcherQuickOpen, on: Bool, showDivider: Bool = false,
+        v: CanvasView, ink: NSColor, fg: NSColor,
         bodyFont: NSFont, onClick: @escaping () -> Void
     ) {
         let newFrame = NSRect(x: 0, y: y, width: 324, height: 44)
@@ -418,9 +638,11 @@ final class SwitcherRow: NSView {
         keyCap.isHidden = true
         mono.isHidden = true
         winBadge.isHidden = true
+        actionCap.isHidden = true
+        applySectionHeader(nil, showDivider: showDivider, fg: fg, on: on)
         tabPill.layer?.backgroundColor =
             on
-            ? NSColor.white.withAlphaComponent(0.20).cgColor
+            ? fg.withAlphaComponent(0.20).cgColor
             : Tokens.accent.withAlphaComponent(highContrast ? 0.22 : 0.14).cgColor
         tabPill.image = quickOpen.isURL ? Self.globeTabImage : Self.quickSearchImage
         tabPill.contentTintColor = on ? fg : Tokens.accent
@@ -666,38 +888,60 @@ private final class SwitcherField: NSTextField {
 final class Switcher: NSObject, NSTextFieldDelegate {
     private static let searchIconImage = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
         .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
+    private static let commandIconImage = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+        .withSymbolConfiguration(.init(pointSize: 13.5, weight: .bold))
     #if HOOKS
         static var testTabsProvider: ((Tile) -> [BrowserTab])?
         static var testAsyncTabsLoader: ((CGWindowID) -> [BrowserTab])?
         static var testQuickOpenHandler: ((URL, String, Bool, Tile?) -> Void)?
+        static var testCommandHandler: ((String) -> Void)?
     #endif
     unowned let v: CanvasView
     let panel: NSView, field: NSTextField = SwitcherField(), rows: SwitcherRows, preview = CALayer(),
         previewWrap = CALayer()
+    let searchIcon = NSImageView()
     let quickOpenCard = NSView(), quickOpenIcon = NSImageView(), quickOpenHeading: NSTextField,
         quickOpenLegend: NSTextField
+    let commandCard = NSView(), commandIconWell = NSView(), commandIcon = NSImageView(),
+        commandHeading: NSTextField, commandSubtitle: NSTextField, commandCap: NSTextField,
+        commandTarget: NSTextField
     let empty: NSTextField, position: NSTextField, hintBar: NSTextField, previewCaption: NSTextField
     let scopePill: ScopePillView
     // Pre-computed search indexes built once at open; AX tab rows merge asynchronously without clearing query.
     var windowItems: [SwitcherItem] = []
     var tabItems: [SwitcherItem] = []
+    var allCommands: [SwitcherCommand] = []
     private(set) var isLoadingTabs = false
     private(set) var hasLoadedTabs = false
     var byID: [CGWindowID: (name: String, detail: String)] = [:]
     var scope: SwitcherScope
     var shownItems: [SwitcherItem] = []
+    var shownCommands: [SwitcherCommand] = []
+    var displayRows: [CommandBarRow] = []
     var quickOpenItem: SwitcherQuickOpen?
     /// Backwards-compatible window list for tests and callers inspecting matched parent tiles.
     var shown: [Tile] { shownItems.map(\.tile) }
-    var totalRowCount: Int { shownItems.count + (quickOpenItem != nil ? 1 : 0) }
-    var isQuickOpenSelected: Bool { quickOpenItem != nil && pick == shownItems.count }
+    var totalRowCount: Int { displayRows.count }
+    var isCommandMode: Bool { field.stringValue.trimmingCharacters(in: .whitespaces).hasPrefix(">") }
+    var currentDisplayRow: CommandBarRow? { displayRows.indices.contains(pick) ? displayRows[pick] : nil }
+    var isQuickOpenSelected: Bool {
+        if case .quickOpen = currentDisplayRow { return true }
+        return false
+    }
+    var currentCommand: SwitcherCommand? {
+        if case .command(let cmd) = currentDisplayRow { return cmd }
+        return nil
+    }
     var pick = 0, wasApp: NSRunningApplication?
     /// Latest modal-time frames keyed by tile ID so arrowing Down -> Up stays current without mutating occluded
     /// background tile layers underneath the static 4K modal blur.
     var modalPreviewCache: [CGWindowID: (surface: Any, rect: CGRect)] = [:]
     private var indexGen = 0
     private var rowPool: [SwitcherRow] = []
-    var currentItem: SwitcherItem? { shownItems.indices.contains(pick) ? shownItems[pick] : nil }
+    var currentItem: SwitcherItem? {
+        if case .item(let item) = currentDisplayRow { return item }
+        return nil
+    }
     var current: Tile? { currentItem?.tile }
 
     init(_ v: CanvasView) {
@@ -714,20 +958,26 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         position.alignment = .right
         previewCaption = textLabel("", Tokens.caption, ink.withAlphaComponent(Tokens.inkSecondary))
         previewCaption.alignment = .center
-        hintBar = textLabel(
-            "\u{21A9} Open \u{00B7} \u{2325}\u{21A9} Split \u{00B7} \u{21E7}\u{21A9} Private \u{00B7} \u{21E5} Filter \u{00B7} \u{2318}\u{232B} Close",
-            Tokens.caption, ink.withAlphaComponent(Tokens.inkTertiary))
+        hintBar = textLabel(Copy.CommandBar.hint, Tokens.caption, ink.withAlphaComponent(Tokens.inkTertiary))
         hintBar.alignment = .center
         quickOpenHeading = textLabel(
             "", (14, .semibold, -0.1), ink.withAlphaComponent(Tokens.inkPrimary), align: .center)
         quickOpenLegend = textLabel(
             "\u{21A9} Open new window\n\u{2325}\u{21A9} Split beside active\n\u{21E7}\u{21A9} Open in Private",
             Tokens.caption, ink.withAlphaComponent(Tokens.inkSecondary), align: .center)
+        commandHeading = textLabel(
+            "", (14, .semibold, -0.1), ink.withAlphaComponent(Tokens.inkPrimary), align: .center)
+        commandSubtitle = textLabel(
+            "", Tokens.caption, ink.withAlphaComponent(Tokens.inkSecondary), align: .center)
+        commandCap = textLabel(
+            "", Tokens.keyCap, ink.withAlphaComponent(Tokens.inkSecondary), align: .center)
+        commandTarget = textLabel(
+            "", Tokens.caption, ink.withAlphaComponent(Tokens.inkTertiary), align: .center)
         scopePill = ScopePillView(frame: NSRect(x: 16, y: H - 88, width: 196, height: 24), ink: ink, initial: scope)
         super.init()
-        scopePill.onSelect = { [weak self] next in self?.setScope(next) }
+        scopePill.onSelect = { [weak self] next in self?.setScope(next, animated: true) }
         rows.onStep = { [weak self] d in self?.move(d) }
-        let searchIcon = NSImageView(frame: NSRect(x: 18, y: H - 41, width: 18, height: 18))
+        searchIcon.frame = NSRect(x: 18, y: H - 41, width: 18, height: 18)
         searchIcon.image = Self.searchIconImage
         searchIcon.imageScaling = .scaleNone
         searchIcon.imageAlignment = .alignCenter
@@ -737,7 +987,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             placeholder: Copy.Switcher.placeholder, placeholderColor: ink.withAlphaComponent(Tokens.inkTertiary),
             tracking: Tokens.switcherField.tracking)
         field.delegate = self
-        (field as? SwitcherField)?.onScopeShortcut = { [weak self] s in self?.setScope(s) }
+        (field as? SwitcherField)?.onScopeShortcut = { [weak self] s in self?.setScope(s, animated: false) }
         field.setAccessibilityLabel(Copy.Switcher.placeholder)
         field.frame = NSRect(x: 42, y: H - 54, width: 284, height: 44)
         position.frame = NSRect(x: 220, y: H - 84, width: 104, height: 16)
@@ -780,7 +1030,9 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         previewWrap.addSublayer(preview)
         content.layer!.addSublayer(previewWrap)
 
-        quickOpenCard.frame = previewWrap.frame
+        let cardH = min(slotH, max(ph, 180))
+        let cardY = 48 + ((H - 64 - cardH) / 2).rounded()
+        quickOpenCard.frame = CGRect(x: 356, y: cardY, width: 288, height: cardH)
         quickOpenCard.wantsLayer = true
         quickOpenCard.layer!.cornerRadius = Tokens.Radius.tile
         quickOpenCard.layer!.cornerCurve = .continuous
@@ -788,22 +1040,69 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         quickOpenCard.layer!.borderWidth = highContrast ? 1 : Tokens.hairline
         quickOpenCard.layer!.borderColor = ink.withAlphaComponent(highContrast ? 0.50 : 0.12).cgColor
         quickOpenCard.isHidden = true
-        quickOpenIcon.frame = NSRect(x: (288 - 32) / 2, y: ph - 52, width: 32, height: 32)
+        var qy = cardH - 18
+        qy -= 32
+        quickOpenIcon.frame = NSRect(x: (288 - 32) / 2, y: qy, width: 32, height: 32)
         quickOpenIcon.imageScaling = .scaleProportionallyUpOrDown
+        qy -= 10 + 38
         quickOpenHeading.maximumNumberOfLines = 2
         quickOpenHeading.lineBreakMode = .byTruncatingMiddle
-        quickOpenHeading.frame = NSRect(x: 16, y: ph - 98, width: 256, height: 38)
+        quickOpenHeading.frame = NSRect(x: 16, y: qy, width: 256, height: 38)
+        qy -= 12 + 54
         quickOpenLegend.maximumNumberOfLines = 3
-        quickOpenLegend.frame = NSRect(x: 16, y: 14, width: 256, height: 54)
+        quickOpenLegend.frame = NSRect(x: 16, y: qy, width: 256, height: 54)
         quickOpenCard.addSubview(quickOpenIcon)
         quickOpenCard.addSubview(quickOpenHeading)
         quickOpenCard.addSubview(quickOpenLegend)
+
+        commandCard.frame = CGRect(x: 356, y: cardY, width: 288, height: cardH)
+        commandCard.wantsLayer = true
+        commandCard.layer!.cornerRadius = Tokens.Radius.tile
+        commandCard.layer!.cornerCurve = .continuous
+        commandCard.layer!.backgroundColor = ink.withAlphaComponent(0.05).cgColor
+        commandCard.layer!.borderWidth = highContrast ? 1 : Tokens.hairline
+        commandCard.layer!.borderColor = ink.withAlphaComponent(highContrast ? 0.50 : 0.12).cgColor
+        commandCard.isHidden = true
+        var cy = cardH - 18
+        cy -= 52
+        commandIconWell.frame = NSRect(x: (288 - 52) / 2, y: cy, width: 52, height: 52)
+        commandIconWell.wantsLayer = true
+        commandIconWell.layer!.cornerRadius = 14
+        commandIconWell.layer!.cornerCurve = .continuous
+        commandIconWell.layer!.backgroundColor = ink.withAlphaComponent(highContrast ? 0.18 : 0.08).cgColor
+        commandIconWell.layer!.borderWidth = highContrast ? 1 : Tokens.hairline
+        commandIconWell.layer!.borderColor = ink.withAlphaComponent(highContrast ? 0.50 : 0.12).cgColor
+        commandIcon.frame = NSRect(x: 12, y: 12, width: 28, height: 28)
+        commandIcon.imageAlignment = .alignCenter
+        commandIcon.imageScaling = .scaleProportionallyDown
+        commandIcon.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
+        commandIconWell.addSubview(commandIcon)
+        cy -= 10 + 20
+        commandHeading.frame = NSRect(x: 16, y: cy, width: 256, height: 20)
+        cy -= 4 + 18
+        commandSubtitle.frame = NSRect(x: 16, y: cy, width: 256, height: 18)
+        cy -= 10 + 20
+        commandCap.wantsLayer = true
+        commandCap.layer!.cornerRadius = Tokens.Radius.keyCap
+        commandCap.layer!.cornerCurve = .continuous
+        commandCap.layer!.backgroundColor = ink.withAlphaComponent(Tokens.keyCapFill).cgColor
+        commandCap.layer!.borderWidth = highContrast ? 1 : 0
+        commandCap.layer!.borderColor = highContrast ? ink.withAlphaComponent(0.50).cgColor : nil
+        commandCap.frame = NSRect(x: (288 - 64) / 2, y: cy, width: 64, height: 20)
+        cy -= 6 + 16
+        commandTarget.frame = NSRect(x: 16, y: cy, width: 256, height: 16)
+        commandCard.addSubview(commandIconWell)
+        commandCard.addSubview(commandHeading)
+        commandCard.addSubview(commandSubtitle)
+        commandCard.addSubview(commandCap)
+        commandCard.addSubview(commandTarget)
 
         previewCaption.frame = NSRect(x: 352, y: 34, width: 296, height: 16)
         hintBar.frame = NSRect(x: 346, y: 12, width: 308, height: 16)
         empty.frame = NSRect(x: 20, y: H - 126, width: 300, height: 18)
         for s in [
-            searchIcon, field, scopePill, position, across, down, rows, empty, quickOpenCard, previewCaption, hintBar,
+            searchIcon, field, scopePill, position, across, down, rows, empty, quickOpenCard, commandCard,
+            previewCaption, hintBar,
         ]
             as [NSView]
         {
@@ -824,10 +1123,10 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         }
     }
 
-    func setScope(_ next: SwitcherScope) {
+    func setScope(_ next: SwitcherScope, animated: Bool = true) {
         guard scope != next else { return }
         scope = next
-        scopePill.update(next, animated: true)
+        scopePill.update(next, animated: animated)
         if next == .tabs && tabItems.isEmpty && !hasLoadedTabs {
             loadTabs(force: true)
         }
@@ -858,6 +1157,188 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             }
         }
         if !instantTabs.isEmpty { tabItems = instantTabs }
+        allCommands = buildCommands()
+    }
+
+    private func targetTileForCommand() -> Tile? {
+        v.inside ?? v.pointed() ?? v.focus ?? v.ordered.first
+    }
+
+    private func buildCommands() -> [SwitcherCommand] {
+        let target = targetTileForCommand()
+        let isCompanion = target.map { v.isCompanionTile($0) } ?? false
+        let targetName: String? = target.map { t in
+            let base = byID[t.id]?.name ?? v.baseName(t)
+            return base.isEmpty ? Copy.Strip.fallback(t.number) : String(base.prefix(24))
+        }
+        let concealed = target.map { v.isConcealed($0) } ?? false
+        let recording = v.isRecordingWindow
+        let watching = target.map { v.pageWatchMode(for: $0.id) != nil } ?? false
+        let lensCap = Copy.cap(
+            Copy.Key(id: "filterLenses", title: "Filter Lenses", key: "\\", mods: .hot, group: nil, symbol: nil))
+        let cap = { (id: String) -> String in Copy.cap(Copy.key(id)) }
+        var cmds: [SwitcherCommand] = [
+            SwitcherCommand(
+                id: "splitLast",
+                title: v.splitPair != nil ? "Exit Split" : "Split with Last Window",
+                subtitle: v.splitPair != nil ? "Return to canvas" : "50/50 side-by-side",
+                symbol: "square.split.2x1",
+                shortcutCap: cap("splitLast"),
+                keywords: "split pair last mru side by side compare dual",
+                targetLabel: nil),
+            SwitcherCommand(
+                id: "screenshot",
+                title: "Screenshot Window",
+                subtitle: "Capture window PNG",
+                symbol: "camera",
+                shortcutCap: cap("screenshot"),
+                keywords: "capture png snap image screenshot photo",
+                targetLabel: targetName),
+        ]
+        if recording {
+            cmds.append(
+                SwitcherCommand(
+                    id: "stopRecording",
+                    title: "Stop Recording",
+                    subtitle: "Finish window video",
+                    symbol: "stop.circle",
+                    shortcutCap: cap("recordVideo"),
+                    keywords: "stop record video capture movie finish",
+                    targetLabel: nil))
+        } else {
+            cmds.append(
+                SwitcherCommand(
+                    id: "recordVideo",
+                    title: "Record Window Video",
+                    subtitle: "Record H.264 clip",
+                    symbol: "record.circle",
+                    shortcutCap: cap("recordVideo"),
+                    keywords: "record video movie capture clip screen",
+                    targetLabel: targetName))
+        }
+        cmds += [
+            SwitcherCommand(
+                id: "ocr",
+                title: Copy.key("ocrWindow").title,
+                subtitle: "Recognize text in window",
+                symbol: "text.viewfinder",
+                shortcutCap: cap("ocrWindow"),
+                keywords: "ocr copy text read recognize extract scan",
+                targetLabel: targetName),
+            SwitcherCommand(
+                id: "toggleConceal",
+                title: concealed ? "Show Contents" : "Hide Contents",
+                subtitle: concealed ? "Reveal hidden window" : "Blur for screen share",
+                symbol: concealed ? "eye" : "eye.slash",
+                shortcutCap: cap("conceal"),
+                keywords: "hide show conceal reveal blur privacy share",
+                targetLabel: targetName),
+            SwitcherCommand(
+                id: "rename",
+                title: "Rename Window",
+                subtitle: "Set a custom title",
+                symbol: "pencil",
+                shortcutCap: cap("rename"),
+                keywords: "rename title label name edit",
+                targetLabel: targetName),
+            SwitcherCommand(
+                id: "muteTab",
+                title: "Mute / Unmute Tab",
+                subtitle: "Toggle audible tab sound",
+                symbol: "speaker.slash",
+                shortcutCap: nil,
+                keywords: "mute unmute sound audio tab quiet silence",
+                targetLabel: nil),
+            SwitcherCommand(
+                id: "parkWorkspace",
+                title: "Park Workspace",
+                subtitle: "Save and close open windows",
+                symbol: "archivebox",
+                shortcutCap: nil,
+                keywords: "park archive save workspace close stash",
+                targetLabel: nil),
+        ]
+        if !isCompanion {
+            cmds += [
+                SwitcherCommand(
+                    id: "switchBrowser",
+                    title: "Switch Browser",
+                    subtitle: "Reopen page in another browser",
+                    symbol: "arrow.triangle.2.circlepath",
+                    shortcutCap: nil,
+                    keywords: "switch browser chrome safari firefox brave edge arc",
+                    targetLabel: targetName),
+                // Distilled 1.11.0 workbench tools
+                SwitcherCommand(
+                    id: "tabDrawer",
+                    title: "Tab Drawer",
+                    subtitle: "Browse and jump tabs",
+                    symbol: "square.on.square",
+                    shortcutCap: nil,
+                    keywords: "tab drawer list strip tabs sidebar",
+                    targetLabel: targetName),
+            ]
+        }
+        cmds += [
+            SwitcherCommand(
+                id: "filterLenses",
+                title: "Filter Lenses",
+                subtitle: "Filter canvas by browser or profile",
+                symbol: "line.3.horizontal.decrease.circle",
+                shortcutCap: lensCap,
+                keywords: "filter lens browser profile focus dim",
+                targetLabel: nil),
+            SwitcherCommand(
+                id: "wipeCompare",
+                title: "Wipe Compare",
+                subtitle: "Overlay divider comparison",
+                symbol: "rectangle.split.2x1",
+                shortcutCap: nil,
+                keywords: "wipe compare diff overlay slider split",
+                targetLabel: nil),
+            SwitcherCommand(
+                id: "canvasZones",
+                title: "Canvas Zones",
+                subtitle: "Group windows into a zone",
+                symbol: "rectangle.dashed",
+                shortcutCap: nil,
+                keywords: "zone canvas group frame area label",
+                targetLabel: nil),
+            SwitcherCommand(
+                id: "pageCutout",
+                title: "Pin Live Cutout",
+                subtitle: "Pin a live cropped region",
+                symbol: "crop",
+                shortcutCap: nil,
+                keywords: "cutout crop pin live region widget",
+                targetLabel: targetName),
+            SwitcherCommand(
+                id: "pageWatch",
+                title: watching ? "Stop Watching" : "Watch for Changes",
+                subtitle: watching ? "Clear active change watch" : "Alert when page updates",
+                symbol: "eye",
+                shortcutCap: nil,
+                keywords: "watch monitor change alert reload notify",
+                targetLabel: targetName),
+            SwitcherCommand(
+                id: "scenes",
+                title: "Saved Scenes",
+                subtitle: "Restore or save layouts",
+                symbol: "bookmark",
+                shortcutCap: cap("scenes"),
+                keywords: "scenes layout snapshot save restore preset",
+                targetLabel: nil),
+        ]
+        cmds.append(
+            SwitcherCommand(
+                id: "pullWindow",
+                title: Copy.Companion.pullHere,
+                subtitle: "Adopt a desktop window onto the canvas",
+                symbol: "arrow.down.backward.square",
+                shortcutCap: nil,
+                keywords: "pull bring back desktop window companion app restore",
+                targetLabel: nil))
+        return cmds
     }
 
     private func makeTabItems(_ tabs: [BrowserTab], tile t: Tile, windowName: String) -> [SwitcherItem] {
@@ -974,45 +1455,80 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         }
     }
 
+    private static func rowKey(_ row: CommandBarRow) -> String {
+        switch row {
+        case .item(let item): return itemKey(item)
+        case .command(let cmd): return "c:\(cmd.id)"
+        case .quickOpen: return "qo"
+        }
+    }
+
     func filter(isLiveRefresh: Bool = false) {
-        let prevID: String? = currentItem.map(Self.itemKey)
+        let prevKey: String? = currentDisplayRow.map(Self.rowKey)
         let prevOrder: [String: Int] =
             isLiveRefresh && !shownItems.isEmpty
             ? Dictionary(uniqueKeysWithValues: shownItems.enumerated().map { (Self.itemKey($0.element), $0.offset) })
             : [:]
         let q = field.stringValue
-        let pool = candidateItems()
-        let order = switcherOrder(pool.map { (text: $0.searchText, used: $0.used) }, q)
-        var nextItems = order.map { pool[$0] }
-        // On live background refreshes while the user is typing/navigating, keep already-visible rows in their
-        // existing slots and append newly arrived matches after them so nothing jumps under the cursor or Enter key.
-        if !prevOrder.isEmpty {
-            let kept = nextItems.filter { prevOrder[Self.itemKey($0)] != nil }.sorted {
-                (prevOrder[Self.itemKey($0)] ?? Int.max) < (prevOrder[Self.itemKey($1)] ?? Int.max)
-            }
-            let added = nextItems.filter { prevOrder[Self.itemKey($0)] == nil }
-            nextItems = kept + added
-        }
-        shownItems = nextItems
-        if let classified = classifyQuickOpenQuery(q),
-            case .url = classified
-        {
-            let bid = v.preferredBrowserForURL()
-            quickOpenItem = SwitcherQuickOpen(
-                kind: classified, browserID: bid, browserName: BrowserRegistry.shared.shortName(bid))
-        } else if shownItems.isEmpty, let classified = classifyQuickOpenQuery(q) {
-            let bid = v.preferredBrowserForURL()
-            quickOpenItem = SwitcherQuickOpen(
-                kind: classified, browserID: bid, browserName: BrowserRegistry.shared.shortName(bid))
-        } else {
+        let trimmed = q.trimmingCharacters(in: .whitespaces)
+        let commandMode = trimmed.hasPrefix(">")
+
+        // Swap leading glyph immediately on frame 0 so `>` mode reads like a command palette.
+        searchIcon.image = commandMode ? Self.commandIconImage : Self.searchIconImage
+
+        if commandMode {
+            shownItems = []
             quickOpenItem = nil
+            let order = commandBarOrder(allCommands, q)
+            shownCommands = order.map { allCommands[$0] }
+            displayRows = shownCommands.map { .command($0) }
+        } else {
+            let pool = candidateItems()
+            let order = switcherOrder(pool.map { (text: $0.searchText, used: $0.used) }, q)
+            var nextItems = order.map { pool[$0] }
+            // On live background refreshes while the user is typing/navigating, keep already-visible rows in their
+            // existing slots and append newly arrived matches after them so nothing jumps under the cursor or Enter key.
+            if !prevOrder.isEmpty {
+                let kept = nextItems.filter { prevOrder[Self.itemKey($0)] != nil }.sorted {
+                    (prevOrder[Self.itemKey($0)] ?? Int.max) < (prevOrder[Self.itemKey($1)] ?? Int.max)
+                }
+                let added = nextItems.filter { prevOrder[Self.itemKey($0)] == nil }
+                nextItems = kept + added
+            }
+            shownItems = nextItems
+            let classified = classifyQuickOpenQuery(q)
+            let isURLQuery: Bool = {
+                if case .url = classified { return true }
+                return false
+            }()
+            if !trimmed.isEmpty && !isURLQuery && (scope != .tabs || shownItems.isEmpty) {
+                let cmdOrder = commandBarOrder(allCommands, q)
+                shownCommands = cmdOrder.prefix(3).map { allCommands[$0] }
+            } else {
+                shownCommands = []
+            }
+            if isURLQuery, let classified {
+                let bid = v.preferredBrowserForURL()
+                quickOpenItem = SwitcherQuickOpen(
+                    kind: classified, browserID: bid, browserName: BrowserRegistry.shared.shortName(bid))
+            } else if shownItems.isEmpty && shownCommands.isEmpty, let classified {
+                let bid = v.preferredBrowserForURL()
+                quickOpenItem = SwitcherQuickOpen(
+                    kind: classified, browserID: bid, browserName: BrowserRegistry.shared.shortName(bid))
+            } else {
+                quickOpenItem = nil
+            }
+            var built: [CommandBarRow] = shownItems.map { .item($0) }
+            built += shownCommands.map { .command($0) }
+            if let qo = quickOpenItem { built.append(.quickOpen(qo)) }
+            displayRows = built
         }
 
-        if let prevID,
-            let kept = shownItems.firstIndex(where: { Self.itemKey($0) == prevID })
+        if let prevKey,
+            let kept = displayRows.firstIndex(where: { Self.rowKey($0) == prevKey })
         {
             pick = kept
-        } else if shownItems.isEmpty, quickOpenItem != nil {
+        } else if commandMode || (shownItems.isEmpty && !displayRows.isEmpty) {
             pick = 0
         } else {
             let topIsFocus =
@@ -1024,7 +1540,9 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         }
         show()
         let said: String
-        if isQuickOpenSelected, let qo = quickOpenItem {
+        if let cmd = currentCommand {
+            said = "Action: \(cmd.title)"
+        } else if isQuickOpenSelected, let qo = quickOpenItem {
             said = "Quick open: \(qo.title)"
         } else {
             said =
@@ -1046,7 +1564,9 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         show()
         if pick != was { haptic(.pass) }
         let announced: String?
-        if isQuickOpenSelected, let qo = quickOpenItem {
+        if let cmd = currentCommand {
+            announced = "Action: \(cmd.title)"
+        } else if isQuickOpenSelected, let qo = quickOpenItem {
             announced = "Quick open: \(qo.title)"
         } else if let item = currentItem {
             announced = [item.name, item.detail].filter { !$0.isEmpty }.joined(separator: ", ")
@@ -1072,17 +1592,26 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         let bodyFont = Tokens.font(Tokens.body)
         let matchFont = NSFont.systemFont(ofSize: Tokens.body.size, weight: .semibold)
         let onAccentColor = NSColor(cgColor: Tokens.onAccent(v)) ?? .alternateSelectedControlTextColor
+        let visibleSections = Set(displayRows.compactMap(\.sectionTitle))
+        let showSections = visibleSections.count > 1
         var poolIdx = 0
+        var prevSection: String?
         for n in start..<min(total, start + fit) {
             let on = n == pick
             let fg: NSColor = on ? onAccentColor : ink
             let y = rows.bounds.height - CGFloat(poolIdx + 1) * 44
             let r = rowPool[poolIdx]
+            let row = displayRows[n]
+            let sec = row.sectionTitle
+            let header = showSections && sec != prevSection ? sec : nil
+            let divider = poolIdx > 0 && sec != prevSection
+            prevSection = sec
             poolIdx += 1
-            if n < shownItems.count {
-                let item = shownItems[n]
+            switch row {
+            case .item(let item):
                 r.configure(
                     y: y, item: item, on: on, scope: scope, query: q,
+                    sectionHeader: header, showDivider: divider,
                     v: v, ink: ink, fg: fg, bodyFont: bodyFont, matchFont: matchFont
                 ) { [weak self] in
                     guard let self else { return }
@@ -1091,9 +1620,22 @@ final class Switcher: NSObject, NSTextFieldDelegate {
                         self.go()
                     }
                 }
-            } else if let qo = quickOpenItem {
+            case .command(let cmd):
+                r.configureCommand(
+                    y: y, command: cmd, on: on, query: q,
+                    sectionHeader: header, showDivider: divider,
+                    v: v, ink: ink, fg: fg, bodyFont: bodyFont, matchFont: matchFont
+                ) { [weak self] in
+                    guard let self else { return }
+                    withExtendedLifetime(self) {
+                        self.pick = n
+                        self.go()
+                    }
+                }
+            case .quickOpen(let qo):
                 r.configureQuickOpen(
-                    y: y, quickOpen: qo, on: on, v: v, ink: ink, fg: fg, bodyFont: bodyFont
+                    y: y, quickOpen: qo, on: on, showDivider: divider,
+                    v: v, ink: ink, fg: fg, bodyFont: bodyFont
                 ) { [weak self] in
                     guard let self else { return }
                     withExtendedLifetime(self) {
@@ -1112,12 +1654,52 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         empty.stringValue =
             total > 0
             ? ""
-            : scope == .tabs && tabItems.isEmpty
-                ? (isLoadingTabs ? "Loading tabs\u{2026}" : "No open browser tabs.")
-                : field.stringValue.isEmpty ? Copy.State.emptyTitle : Copy.Switcher.noMatch(field.stringValue)
-        position.stringValue = total > fit ? Copy.Switcher.position(pick + 1, total) : ""
+            : isCommandMode
+                ? Copy.CommandBar.noActionMatch
+                : scope == .tabs && tabItems.isEmpty
+                    ? (isLoadingTabs
+                        ? "Loading tabs\u{2026}"
+                        : field.stringValue.isEmpty
+                            ? "No open browser tabs."
+                            : "No tab matches \"\(field.stringValue)\" (Tabs scope).")
+                    : field.stringValue.isEmpty
+                        ? "No windows yet. Type a URL, search, or > for actions."
+                        : scope == .all
+                            ? Copy.Switcher.noMatch(field.stringValue)
+                            : "\(Copy.Switcher.noMatch(field.stringValue)) (\(scope.rawValue) scope)"
+        position.stringValue =
+            isCommandMode
+            ? (total > fit
+                ? "\(Copy.CommandBar.actionsSection) \u{00B7} \(Copy.Switcher.position(pick + 1, total))"
+                : Copy.CommandBar.actionsSection)
+            : (total > fit ? Copy.Switcher.position(pick + 1, total) : "")
 
-        if isQuickOpenSelected, let qo = quickOpenItem {
+        if let cmd = currentCommand {
+            previewWrap.isHidden = true
+            preview.isHidden = true
+            quickOpenCard.isHidden = true
+            commandCard.isHidden = false
+            commandIcon.image = SwitcherRow.commandSymbol(cmd.symbol, pointSize: 22)
+            commandHeading.stringValue = cmd.title
+            commandSubtitle.stringValue = cmd.subtitle
+            if let cap = cmd.shortcutCap, !cap.isEmpty {
+                commandCap.stringValue = cap
+                let cw = commandCap.intrinsicContentSize.width.rounded(.up) + 14
+                commandCap.frame = NSRect(x: (288 - cw) / 2, y: commandCap.frame.origin.y, width: cw, height: 20)
+                commandCap.isHidden = false
+            } else {
+                commandCap.isHidden = true
+            }
+            if let target = cmd.targetLabel, !target.isEmpty {
+                commandTarget.stringValue = target
+                commandTarget.isHidden = false
+            } else {
+                commandTarget.isHidden = true
+            }
+            previewCaption.stringValue = ""
+            previewCaption.isHidden = true
+        } else if isQuickOpenSelected, let qo = quickOpenItem {
+            commandCard.isHidden = true
             previewWrap.isHidden = true
             preview.isHidden = true
             quickOpenCard.isHidden = false
@@ -1131,6 +1713,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             previewCaption.stringValue = "In \(qo.browserName)"
             previewCaption.isHidden = false
         } else {
+            commandCard.isHidden = true
             quickOpenCard.isHidden = true
             previewWrap.isHidden = currentItem == nil
             preview.isHidden = currentItem == nil
@@ -1158,7 +1741,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             split
             ? (v.focus ?? v.ordered.first(where: \.staged))
             : nil
-        v.closeModal()
+        v.closeModal(restoreFocus: false)
         #if HOOKS
             if let handler = Switcher.testQuickOpenHandler {
                 handler(qo.url, qo.browserID, incognito, anchor)
@@ -1175,7 +1758,85 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         log("switcher: quick open (\(qo.isURL ? "url" : "search"), incognito=\(incognito), split=\(split))")
     }
 
+    private func executeCommand(_ cmd: SwitcherCommand) {
+        let v = self.v
+        let target = targetTileForCommand()
+        let inPlace = ["screenshot", "recordVideo", "stopRecording", "ocr", "muteTab", "pageWatch"].contains(cmd.id)
+        v.closeModal(restoreFocus: inPlace)
+        #if HOOKS
+            if let handler = Switcher.testCommandHandler {
+                handler(cmd.id)
+                return
+            }
+        #endif
+        switch cmd.id {
+        case "splitLast":
+            v.toggleSplitWithLast()
+        case "screenshot":
+            v.captureWindowScreenshot(for: target)
+        case "recordVideo":
+            v.toggleWindowRecording(for: target)
+        case "stopRecording":
+            v.stopWindowRecording()
+        case "ocr":
+            v.ocrWindowText(for: target)
+        case "toggleConceal":
+            if let target { v.toggleConcealed([target]) } else { v.showToast(Copy.CommandBar.noTargetWindow) }
+        case "rename":
+            if let target { v.rename(target) } else { v.showToast(Copy.CommandBar.noTargetWindow) }
+        case "muteTab":
+            if !BrowserRegistry.shared.isBridgeConnected {
+                v.showToast(Copy.CommandBar.muteNeedsBridge)
+            } else {
+                let audible = ExtensionBridge.shared.audibleTabs()
+                let chosen =
+                    target.flatMap { t in audible.first(where: { $0.windowID == t.id }) }
+                    ?? audible.first
+                if let chosen {
+                    _ = ExtensionBridge.shared.toggleMute(chosen.id)
+                } else {
+                    v.showToast("No tab is playing audio.")
+                }
+            }
+        case "parkWorkspace":
+            v.parkWorkspaceItem()
+        case "switchBrowser":
+            if let target, !v.isCompanionTile(target), let menu = v.switchBrowserMenu(for: target) {
+                let viewRect = v.cam.toView(target.layer.frame)
+                let pt = NSPoint(
+                    x: max(20, min(v.bounds.width - 20, viewRect.midX)),
+                    y: max(20, min(v.bounds.height - 20, viewRect.midY)))
+                menu.withIcons.popUp(positioning: nil, at: pt, in: v)
+            } else {
+                v.showToast(Copy.CommandBar.noTargetWindow)
+            }
+        case "pullWindow":
+            v.showPullWindowMenu()
+        case "tabDrawer":
+            v.wbTabDrawerItem()
+        case "filterLenses":
+            v.wbFilterLensesItem()
+        case "wipeCompare":
+            v.wbWipeCompareItem()
+        case "canvasZones":
+            v.wbNewZoneItem()
+        case "pageCutout":
+            v.wbPageCutoutItem()
+        case "pageWatch":
+            v.wbToggleWatchItem()
+        case "scenes":
+            v.openScenes()
+        default:
+            break
+        }
+        log("command bar: ran \(cmd.id)")
+    }
+
     func go(focusMode: Bool = false) {
+        if let cmd = currentCommand {
+            executeCommand(cmd)
+            return
+        }
         if isQuickOpenSelected, let qo = quickOpenItem {
             executeQuickOpen(qo, incognito: focusMode, split: false)
             return
@@ -1187,7 +1848,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         log(
             "switcher: go to \(tab == nil ? "window" : "tab in window") \(t.id)\(focusMode ? " (focus)" : ""), scope \(scope.rawValue), row \(pick + 1) of \(shownItems.count)"
         )
-        v.closeModal()
+        v.closeModal(restoreFocus: false)
         if focusMode { v.focusWindow(t) } else { v.jump(to: t) }
         if let tab, let pid = t.pid {
             let ax = t.ax
@@ -1201,6 +1862,10 @@ final class Switcher: NSObject, NSTextFieldDelegate {
     /// Opens the selected window side-by-side in Split with the active tile (`⌥↩` in Switcher), or opens the
     /// Quick Open URL side-by-side in Split when Quick Open is selected.
     func openInSplit() {
+        if let cmd = currentCommand {
+            executeCommand(cmd)
+            return
+        }
         if isQuickOpenSelected, let qo = quickOpenItem {
             executeQuickOpen(qo, incognito: false, split: true)
             return
@@ -1209,7 +1874,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         let target = item.tile
         let tab = item.browserTab
         let v = self.v
-        v.closeModal()
+        v.closeModal(restoreFocus: false)
         if let existing = v.split(of: target) {
             v.openSplit(existing, on: target)
         } else if let anchor = (v.focus.flatMap { $0 !== target ? $0 : nil })
@@ -1223,6 +1888,10 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             v.showToast(Copy.Toast.pageStays)
             return
         } else {
+            v.showToast(
+                !v.splitHasRoom()
+                    ? "Not enough room to split. Switched to window."
+                    : "No second window to split with. Switched to window.")
             v.jump(to: target)
         }
         if let tab, let pid = target.pid {
@@ -1251,6 +1920,11 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             } else {
                 // AX-discovered tabs have no safe close handle: never fall through and close the whole parent window.
                 haptic(.limit)
+                let message = "Cannot close this tab from here. Turn on the optional browser extension in Settings."
+                v.showToast(message)
+                NSAccessibility.post(
+                    element: panel, notification: .announcementRequested,
+                    userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
             }
             return
         }
@@ -1279,22 +1953,22 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             return true
         }
         if sel == #selector(NSResponder.insertTab(_:)) {
-            setScope(scope.next())
+            setScope(scope.next(), animated: false)
             return true
         }
         if sel == #selector(NSResponder.insertBacktab(_:)) {
-            setScope(scope.prev())
+            setScope(scope.prev(), animated: false)
             return true
         }
         if mods.contains(.command), let chars = NSApp.currentEvent?.charactersIgnoringModifiers {
             if chars == "1" {
-                setScope(.all)
+                setScope(.all, animated: false)
                 return true
             } else if chars == "2" {
-                setScope(.windows)
+                setScope(.windows, animated: false)
                 return true
             } else if chars == "3" {
-                setScope(.tabs)
+                setScope(.tabs, animated: false)
                 return true
             }
         }
@@ -1313,7 +1987,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         case #selector(NSResponder.cancelOperation(_:)):
             let v = self.v
             let back = wasApp
-            v.closeModal()
+            v.closeModal(restoreFocus: back == nil)
             log("switcher: closed with Escape")
             back?.activate()
         default: return false
@@ -1328,6 +2002,7 @@ extension CanvasView {
         var backdrop: Backdrop
         var gen: Int = 0
         weak var priorResponder: NSResponder?
+        weak var priorTile: Tile?
         var switcherLODWork: DispatchWorkItem?
         var switcherLODGen: UInt64 = 0
         init(owner: CanvasView, backdrop: Backdrop) {
@@ -1377,9 +2052,13 @@ extension CanvasView {
             } else {
                 rawResponder
             }
-        closeNewWindowPopover(animated: false)
+        let priorTile = inside ?? away
+        closeNewWindowPopover(animated: false, restoreFocus: false)
         closeTabDrawer(animated: false, restoreFocus: false)
-        closeModal(animated: false)
+        cancelCutoutCrop()
+        dismissWipeCompare()
+        dismissQuickPeek()
+        closeModal(animated: false, restoreFocus: false)
         endDirect(keep: true)
         leavePip()
         hideNearShade()
@@ -1388,11 +2067,12 @@ extension CanvasView {
         held = false
         rawL = nil
         leaveTile()
-        endRename(commit: true)
+        endRename(commit: true, restoreFocus: false)
         peekAt(nil)
         let b = obtainBackdrop(solid: solidMaterials, light: HotSettings.shared.themeLight)
         let poolEntry = Self.pooledBackdrops[ObjectIdentifier(self)]
         poolEntry?.priorResponder = savedResponder
+        poolEntry?.priorTile = priorTile
         poolEntry?.switcherLODWork?.cancel()
         poolEntry?.switcherLODWork = nil
         poolEntry?.switcherLODGen &+= 1
@@ -1410,12 +2090,16 @@ extension CanvasView {
         panel.alphaValue = quick ? 1 : 0  // The switcher shows and closes with no motion.
         b.wantsLayer = true
         panel.wantsLayer = true
-        b.layer?.zPosition = 8
-        panel.layer?.zPosition = 9
+        b.layer?.zPosition = 60
+        panel.layer?.zPosition = 61
         addSubview(b)
         addSubview(panel)
         modal = (kind, b, panel, top)
         layoutModal()
+        if quick {
+            b.layoutSubtreeIfNeeded()
+            panel.layoutSubtreeIfNeeded()
+        }
         if !quick {
             NSAnimationContext.runAnimationGroup {
                 $0.duration = Tokens.backdropIn
@@ -1485,7 +2169,7 @@ extension CanvasView {
     /// Closes the modal panel: it and the backdrop fade (140 ms), the lens comes back. The pictures come back
     /// with the next pass at rest (the 0.1 s timer), or with the flight that follows (glide's pass), never by a
     /// stream change in the middle of a move.
-    func closeModal(animated: Bool = true) {
+    func closeModal(animated: Bool = true, restoreFocus: Bool = true) {
         guard let m = modal else { return }
         modal = nil
         let cachedPreviews = switcher?.modalPreviewCache ?? [:]
@@ -1526,7 +2210,9 @@ extension CanvasView {
         poolEntry?.switcherLODWork = nil
         poolEntry?.switcherLODGen &+= 1
         let restoreTo = poolEntry?.priorResponder
+        let restoreTile = poolEntry?.priorTile
         poolEntry?.priorResponder = nil
+        poolEntry?.priorTile = nil
         if let restoreTo,
             restoreTo !== m.panel,
             let vResp = restoreTo as? NSView,
@@ -1536,6 +2222,12 @@ extension CanvasView {
             window?.makeFirstResponder(vResp)
         } else {
             window?.makeFirstResponder(self)
+        }
+        if restoreFocus, hold == .free, let t = restoreTile, tiles[t.id] === t, t.staged, t.paused == nil,
+            focus === t, full?.id == t.id || inSplit(t) || centred === t || cam.near(tileView(t))
+        {
+            hold = .away(t, nil)
+            if window?.isVisible == true { t.app?.activate() }
         }
         let views: [NSView] = [m.backdrop, m.panel]
         if animated, m.kind != .switcher {
@@ -1580,15 +2272,23 @@ extension CanvasView {
         if modal?.kind == .switcher { return closeModal() }
         let s = Switcher(self)
         s.wasApp = familyFront ? NSWorkspace.shared.frontmostApplication : nil
+        // Populate rows, icons, and preview before attaching so Frame 0 never flashes an empty panel.
+        s.field.stringValue = q
+        s.filter()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         openModal(.switcher, s.panel, top: 0.28)
         switcher = s
+        s.panel.layoutSubtreeIfNeeded()
         // Plain letters go to the field only while Chukki has the keyboard: the app comes to the front first.
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
         window?.makeFirstResponder(s.field)
-        (s.field.currentEditor() as? NSTextView)?.typingAttributes[.kern] = Tokens.switcherField.tracking
-        s.field.stringValue = q
-        s.filter()
+        if let editor = s.field.currentEditor() as? NSTextView {
+            editor.typingAttributes[.kern] = Tokens.switcherField.tracking
+            editor.selectedRange = NSRange(location: (q as NSString).length, length: 0)
+        }
+        CATransaction.commit()
         log("switcher: open, query of \(q.count) letters, \(s.shown.count) rows, row \(s.pick + 1) picked")
     }
 

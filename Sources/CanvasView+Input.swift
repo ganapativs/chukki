@@ -17,6 +17,9 @@ extension CanvasView {
         if id == 48, window?.isOnActiveSpace == true {
             return toggleWindowRecording()
         }
+        if id == 49, window?.isOnActiveSpace == true {
+            return ocrWindowText()
+        }
         // Command-Q with the keyboard in a window showed a toast and quit nothing. You see one app, Chukki:
         // it quits, Chrome stays.
         if id == 55, let t = inside ?? focus {
@@ -63,7 +66,8 @@ extension CanvasView {
             closeModal()
             if again { return }
         }
-        closeNewWindowPopover(animated: false)
+        closeNewWindowPopover(animated: false, restoreFocus: false)
+        closeTabDrawer(animated: false, restoreFocus: false)
         if id == 52 { return openSwitcher() }
         if id == 43 { return openScenes() }
         if id == 53 { return openShortcuts() }
@@ -74,6 +78,7 @@ extension CanvasView {
             // nearest the middle), again: gather
         }
         if id == 41 { return focusSplitPair() }
+        if id == 39 { return toggleSplitWithLast() }
         if id == 42 { return swapSplitPair() }
         if id == 44 { return toggleFilterLensBar() }
         if id == 45 {
@@ -151,13 +156,26 @@ extension CanvasView {
         dropAt = nil
         return draggingUpdated(s)
     }
-    override func draggingExited(_ s: NSDraggingInfo?) { dropAt = nil }
+    override func draggingExited(_ s: NSDraggingInfo?) {
+        dropAt = nil
+        clearContextDropRing()
+    }
     override func draggingEnded(_ s: NSDraggingInfo) {
         dropAt = nil
+        clearContextDropRing()
         if NSEvent.pressedMouseButtons == 0 { dropping = false }
     }
     override func draggingUpdated(_ s: NSDraggingInfo) -> NSDragOperation {
         let p = convert(s.draggingLocation, from: nil)
+        if let thumb = s.draggingSource as? CaptureThumbView, thumb.artifact != nil {
+            if let target = contextDropTile(at: p) {
+                showContextDropRing(on: target)
+                return .copy
+            }
+            clearContextDropRing()
+            return []
+        }
+        clearContextDropRing()
         let now = CACurrentMediaTime()
         guard s.draggingSource == nil, inside == nil, modal == nil, newWindowPopover == nil,
             bounds.insetBy(dx: 8, dy: 8).contains(p),
@@ -184,6 +202,16 @@ extension CanvasView {
         dropping = inside === t
         return []
     }
+    override func performDragOperation(_ s: NSDraggingInfo) -> Bool {
+        defer { clearContextDropRing() }
+        guard let thumb = s.draggingSource as? CaptureThumbView, let artifact = thumb.artifact else {
+            return false
+        }
+        let p = convert(s.draggingLocation, from: nil)
+        guard let target = contextDropTile(at: p) else { return false }
+        sendCaptureCardContext(artifact: artifact, to: target)
+        return true
+    }
 
     func tile(at viewPoint: CGPoint) -> Tile? {
         let wp = cam.toWorld(viewPoint)
@@ -203,20 +231,23 @@ extension CanvasView {
     /// This scroll goes on in the page under the pointer: a new event, not a copy, which would still name this
     /// app's window as its target. Chrome needs the gesture's first phase; without it the page did not move.
     func pageScroll(_ e: NSEvent, first: Bool) {
+        let precise = e.hasPreciseScrollingDeltas
         guard
             let c = CGEvent(
-                scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(e.scrollingDeltaY.rounded()),
+                scrollWheelEvent2Source: nil, units: precise ? .pixel : .line, wheelCount: 2,
+                wheel1: Int32(e.scrollingDeltaY.rounded()),
                 wheel2: Int32(e.scrollingDeltaX.rounded()), wheel3: 0)
         else { return }
-        if first {
+        if precise {
             c.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
-            c.setIntegerValueField(.scrollWheelEventScrollPhase, value: 1)
+            if first { c.setIntegerValueField(.scrollWheelEventScrollPhase, value: 1) }
         }
         c.flags = e.cgEvent?.flags ?? []
         c.post(tap: .cghidEventTap)
     }
     override func scrollWheel(with e: NSEvent) {
         Tile.noteDirectInput(scroll: true)
+        snapFocusReadingRateOnInput()
         clearSwipeFreeze()
         if e.phase == .ended || e.phase == .cancelled {
             held = false
@@ -237,6 +268,8 @@ extension CanvasView {
             return
         }
         let starts = e.phase == .began || e.phase == .mayBegin || (scrollWaits && e.phase == .changed)
+        let hasDelta = e.scrollingDeltaX != 0 || e.scrollingDeltaY != 0
+        let scrollStartsPage = e.phase == .began || hasDelta
         if isTabDrawerOpen, starts || (e.phase.isEmpty && e.momentumPhase.isEmpty) { closeTabDrawer() }
         if let pop = newWindowPopover {
             let p = convert(e.locationInWindow, from: nil)
@@ -246,27 +279,87 @@ extension CanvasView {
             return
         }
         scrollWaits = false
-        if !e.modifierFlags.contains(.command), starts || (e.phase.isEmpty && e.momentumPhase.isEmpty), let a = away,
-            tiles[a.id] === a, let p = CGEvent(source: nil)?.location, overYours(a, p)
-        {
-            canvasScroll = false
-            // over its title: the window's, so not a pan of the canvas; there is no page under the
-            // pointer to scroll
-            guard screenRect(a).contains(p) else { return }
-            if backIn(a, p, edge: true) {
-                pageScroll(e, first: starts)
-                if splitPair != nil, linkedScrollEnabled {
-                    _ = forwardLinkedScroll(deltaY: e.scrollingDeltaY, from: a)
+        if !e.modifierFlags.contains(.command), starts || (e.phase.isEmpty && e.momentumPhase.isEmpty) {
+            if let sp = splitPair, scrollStartsPage, let p = liveCursorLocation() {
+                canvasScroll = false
+                let hoveredHalf = [tiles[sp.left], tiles[sp.right]].compactMap { $0 }.first {
+                    !$0.closing && $0.staged && $0.paused == nil && screenRect($0).contains(p)
                 }
-            } else {
-                log("scroll: over window \(a.id), which is still yours, but the pointer cannot go in now: no pan")
+                if let target = hoveredHalf {
+                    let at = viewPoint(p)
+                    if underPointer(at).1 === target {
+                        let f = screenRect(target)
+                        if away === target {
+                            if backIn(target, p, edge: true) {
+                                pageScroll(e, first: starts)
+                                if linkedScrollEnabled {
+                                    _ = forwardLinkedScroll(
+                                        deltaY: e.scrollingDeltaY, from: target,
+                                        precise: e.hasPreciseScrollingDeltas)
+                                }
+                            }
+                        } else if f.width > 0, f.height > 0, window?.isOnActiveSpace != false,
+                            NSApp.isActive || familyFront
+                        {
+                            goIn(
+                                target, u: (p.x - f.minX) / f.width, v: (p.y - f.minY) / f.height,
+                                click: false, fly: false)
+                            if inside === target {
+                                pageScroll(e, first: starts)
+                                if linkedScrollEnabled {
+                                    _ = forwardLinkedScroll(
+                                        deltaY: e.scrollingDeltaY, from: target,
+                                        precise: e.hasPreciseScrollingDeltas)
+                                }
+                            }
+                        }
+                    }
+                    return
+                }
             }
-            return
+            if let a = away, tiles[a.id] === a, let p = liveCursorLocation(), overYours(a, p) {
+                canvasScroll = false
+                // over its title: the window's, so not a pan of the canvas; there is no page under the
+                // pointer to scroll
+                guard screenRect(a).contains(p) else { return }
+                guard scrollStartsPage else { return }
+                if backIn(a, p, edge: true) {
+                    pageScroll(e, first: starts)
+                    if splitPair != nil, linkedScrollEnabled {
+                        _ = forwardLinkedScroll(
+                            deltaY: e.scrollingDeltaY, from: a, precise: e.hasPreciseScrollingDeltas)
+                    }
+                } else {
+                    log("scroll: over window \(a.id), which is still yours, but the pointer cannot go in now: no pan")
+                }
+                return
+            }
+            if away == nil, let l = locked, tiles[l.id] === l, scrollStartsPage,
+                let p = liveCursorLocation(), screenRect(l).contains(p)
+            {
+                canvasScroll = false
+                let at = viewPoint(p)
+                let f = screenRect(l)
+                if underPointer(at).1 === l, f.width > 0, f.height > 0, l.staged, l.paused == nil,
+                    window?.isOnActiveSpace != false, NSApp.isActive || familyFront
+                {
+                    goIn(l, u: (p.x - f.minX) / f.width, v: (p.y - f.minY) / f.height, click: false, fly: false)
+                    if inside === l {
+                        pageScroll(e, first: starts)
+                    }
+                }
+                return
+            }
         }
         // Focus mode: the canvas stays. Command-scroll and a pinch leave.
         if !e.modifierFlags.contains(.command), locked != nil || splitPair != nil {
             canvasScroll = false
             if e.phase == .ended || e.phase == .cancelled { held = false }
+            return
+        }
+        // Block Command-scroll zoom while PageFull owns the screen so video cannot shrink into the black backdrop.
+        if page != nil {
+            canvasScroll = false
             return
         }
         let zoomScroll = e.modifierFlags.contains(.command)
@@ -324,6 +417,7 @@ extension CanvasView {
             rawL = nil
         }
         guard modal == nil else { return }
+        if page != nil { return }
         let p = convert(e.locationInWindow, from: nil)
         if let pop = newWindowPopover {
             if !pop.frame.contains(p), e.phase == .began { closeNewWindowPopover(animated: true) }
@@ -376,8 +470,11 @@ extension CanvasView {
             // under(): the map's padding too, never the tile under it
             || (underPointer(convert(downAt, from: nil)).0 == .bar && mapPoint(e) == nil)
         if onBar {
+            if let pop = tabDrawerPopover, !pop.frame.contains(convert(downAt, from: nil)) {
+                closeTabDrawer(animated: true, restoreFocus: false)
+            }
             dragTile = nil
-            return endRename(commit: true)
+            return endRename(commit: true, restoreFocus: false)
             // the toolbar's padding, the toast's text, the coach line: the press is theirs (mouseUp and
             // mouseDragged then do nothing)
         }
@@ -453,6 +550,15 @@ extension CanvasView {
             pressMark(ph, true)
         }
     }
+    /// Keeps scrolling anchored to `t` when clicking a non-defocusing header utility action on the focused tile.
+    func keepTileAnchored(_ t: Tile) {
+        if hold == .free, tiles[t.id] === t, t.staged, t.paused == nil, focus === t,
+            fills(t) || centred === t || cam.near(tileView(t))
+        {
+            hold = .away(t, nil)
+        }
+    }
+
     /// The close mark hit area matches `headerPart(_:_:)` and `showPlate` so hover plate, press dim,
     /// tooltip, and click share one exact hitbox.
     func onCloseMark(_ t: Tile, _ p: CGPoint) -> Bool {
@@ -462,17 +568,18 @@ extension CanvasView {
     /// `recBadge`, `rec`, `shot`), then left slots (`key`, `state`, `icon`, `mono`), or `title`.
     func headerPart(_ t: Tile, _ p: CGPoint) -> String {
         let x = (cam.toWorld(p).x - t.layer.frame.minX) * cam.scale
+        let leftUsed = t.label.position.x
         if !t.recBadge.isHidden, t.recBadge.opacity > 0.05,
+            t.recBadge.frame.minX >= leftUsed,
             x >= t.recBadge.frame.minX - 2 && x <= t.recBadge.frame.maxX + 2
         {
             return "recBadge"
         }
         for (part, l) in [
             ("close", t.closer), ("more", t.moreMark), ("focus", t.focusMark), ("conceal", t.hideMark),
-            ("rec", t.recMark), ("shot", t.shotMark),
+            ("back", t.backMark), ("rec", t.recMark), ("shot", t.shotMark),
             ("key", t.keyCap), ("state", t.stateMark), ("icon", t.browserMark), ("mono", t.mono),
         ] where !l.isHidden && l.opacity > 0.05 && x >= l.frame.minX - 2 && x <= l.frame.maxX + 2 {
-            if part == "state", !isPinnedLive(t) { continue }
             return part
         }
         return "title"
@@ -494,7 +601,7 @@ extension CanvasView {
     override func mouseDragged(with e: NSEvent) {
         if handleZoneMouseDragged(at: convert(e.locationInWindow, from: nil)) { return }
         if pressOver || openerDown != nil { return }
-        if splitPair != nil { return }  // no window and no view moves in an open split
+        if splitPair != nil || full != nil || page != nil { return }
         let p = e.locationInWindow
         if !dragged, hypot(p.x - downAt.x, p.y - downAt.y) < 4 { return }  // a click with a shaky hand is still a click
         if let t = dragTile, t.id == 0 { return }
@@ -507,7 +614,7 @@ extension CanvasView {
         // locked it says so (lockedDrag)
         let adds = !e.modifierFlags.isDisjoint(with: [.shift, .command])
         if !dragged, dragTile == nil, !onMap, resizing == nil,
-            adds || !lock.contains(.pan) && !e.modifierFlags.contains(.option)
+            adds || !e.modifierFlags.contains(.option)
         {
             dragged = true
             boxBegin(convert(downAt, from: nil), adds: adds, flips: e.modifierFlags.contains(.command))
@@ -526,6 +633,18 @@ extension CanvasView {
         if let bt = recBadgePressedTile {
             pressRecBadge(bt, false)
             recBadgePressedTile = nil
+        }
+        if isContextDragging {
+            dragged = true
+            updateContextDrag(at: convert(p, from: nil))
+            return
+        }
+        // Option-dragging a standalone tile strip sends its link/context without moving windows on the canvas.
+        // Pile strips keep their existing Option-drag tear-off gesture.
+        if !dragged, !onMap, let t = dragTile, onHeader, e.modifierFlags.contains(.option), pile(t) == nil {
+            dragged = true
+            beginContextDrag(from: t, at: convert(p, from: nil))
+            return
         }
         if !onMap, lockedDrag(p) { return }  // Lock.swift: a locked part keeps the press
         if resizing != nil {
@@ -573,6 +692,7 @@ extension CanvasView {
     /// second.
     /// Single cleanup path for any active pointer press (drag, resize, selection box, map, opener, or locked hold).
     func clearActivePress() {
+        cancelContextDrag()
         _ = lockedUp()
         if let ph = markDown {
             markDown = nil
@@ -662,6 +782,12 @@ extension CanvasView {
             pressRecBadge(bt, false)
             recBadgePressedTile = nil
         }
+        if isContextDragging {
+            endContextDrag(at: convert(e.locationInWindow, from: nil))
+            settled = false
+            updateLOD()
+            return
+        }
         guard !dragged else {
             // the grid catches it if no guide did; it rests on whole points
             if dragTile != nil { dragEnd(free: e.modifierFlags.contains(.command)) } else { panEnded() }
@@ -701,19 +827,36 @@ extension CanvasView {
         if let t = dragTile, onHeader {
             switch headerPart(t, p) {
             case "close": requestClose(t)
-            case "more": popTileMoreMenu(t)
+            case "more":
+                keepTileAnchored(t)
+                popTileMoreMenu(t)
             case "focus": focusWindow(t)
             case "conceal": toggleConcealed([t], at: p)
-            case "shot": captureWindowScreenshot(for: t)
-            case "rec", "recBadge": toggleWindowRecording(for: t)
-            case "state": if isPinnedLive(t) { togglePinLive(t) }
+            case "back": overview()
+            case "shot":
+                keepTileAnchored(t)
+                captureWindowScreenshot(for: t)
+            case "rec", "recBadge":
+                keepTileAnchored(t)
+                toggleWindowRecording(for: t)
+            case "state":
+                if isPinnedLive(t) {
+                    keepTileAnchored(t)
+                    togglePinLive(t)
+                } else {
+                    if handleDimmedTileClick(t) { return }
+                    headerClicked = t
+                    let alreadyHere = (fly?.to ?? cam).near(tileView(t))
+                    if alreadyHere || e.clickCount != 1 || !clickFocus(t) { jump(to: t) }
+                }
             default:
                 if onBadge(t, p) {
                     fanOut(t)
                 } else {
                     if handleDimmedTileClick(t) { return }
                     headerClicked = t
-                    if !clickFocus(t) { jump(to: t) }
+                    let alreadyHere = (fly?.to ?? cam).near(tileView(t))
+                    if alreadyHere || e.clickCount != 1 || !clickFocus(t) { jump(to: t) }
                 }  // the pile's badge; else the name: go there (a second click renames)
             }
         } else if let t = dragTile {
@@ -740,6 +883,7 @@ extension CanvasView {
     /// Option-Tab. In a tile the tap is Chrome's: the pointer is on the stage.
     override func smartMagnify(with e: NSEvent) {
         guard modal == nil else { return }
+        if page != nil { return }
         let p = convert(e.locationInWindow, from: nil)
         hover(at: p)
         goPointed()
@@ -783,7 +927,7 @@ extension CanvasView {
     }
 
     /// Handles plain Overview keyboard navigation under `canHandleCanvasKey`. Returns true if consumed.
-    func handleOverviewKey(code: Int, mods: NSEvent.ModifierFlags) -> Bool {
+    func handleOverviewKey(code: Int, mods: NSEvent.ModifierFlags, appActive: Bool = NSApp.isActive) -> Bool {
         let nonShift = mods.intersection([.command, .option, .control])
         let allowed = Self.canHandleCanvasKey(
             inside: inside != nil, pipInside: pipInside, modalOpen: modal != nil,
@@ -792,7 +936,7 @@ extension CanvasView {
             cutoutCrop: isCutoutCropActive, wipeActive: wipeCompareOverlay != nil,
             tabDrawerOpen: isTabDrawerOpen, filterLensOpen: filterLensBar != nil,
             firstResponderIsText: window?.firstResponder is NSText,
-            appActive: NSApp.isActive, hasShortcutMods: !nonShift.isEmpty)
+            appActive: appActive, hasShortcutMods: !nonShift.isEmpty)
         guard allowed else { return false }
         let visible = ordered.filter { !isHiddenCard($0) }
         guard !visible.isEmpty else { return false }
@@ -844,7 +988,7 @@ extension CanvasView {
             guard let id = overviewFocusID, let t = tiles[id] else { return false }
             clearOverviewFocus()
             if mods.contains(.shift), code != kVK_Space {
-                enterFull(t)
+                focusWindow(t)
             } else {
                 jump(to: t)
             }
@@ -872,6 +1016,7 @@ extension CanvasView {
 
     override func keyDown(with e: NSEvent) {
         Tile.noteDirectInput(scroll: false)
+        snapFocusReadingRateOnInput()
         clearSwipeFreeze()
         if newWindowPopover != nil {
             if Int(e.keyCode) == kVK_Escape { closeNewWindowPopover(animated: true) }
@@ -981,11 +1126,14 @@ extension CanvasView {
             return showToast(Copy.Toast.chromeDidntStart)
         }
         askAllBrowserProfiles()
-        let savedID = NewWindowPopoverView.lastBrowserBundleID ?? chromeID
-        let initialBrowser =
-            browsers.first(where: { $0.bundleID == savedID })?.bundleID
-            ?? browsers.first(where: { $0.bundleID == focus?.app?.bundleIdentifier })?.bundleID
-            ?? browsers[0].bundleID
+        let resolved = NewWindowPopoverView.resolveNewWindowTarget(
+            browsers: browsers,
+            savedBrowserID: NewWindowPopoverView.lastBrowserBundleID,
+            savedProfile: NewWindowPopoverView.lastBrowserProfile,
+            focusBrowserID: focus?.app?.bundleIdentifier,
+            focusProfile: focus?.profile,
+            fixedProfile: fixed)
+        let initialBrowser = resolved?.bundleID ?? browsers[0].bundleID
         let openWebApps = Set(
             tiles.values.compactMap { $0.app?.bundleIdentifier }.filter {
                 BrowserRegistry.shared.isWebApp(bundleID: $0, executable: nil)
@@ -1016,7 +1164,7 @@ extension CanvasView {
         pop.onPick = { [weak self] target in
             guard let self else { return }
             let spot = self.menuSpot
-            self.closeNewWindowPopover(animated: true)
+            self.closeNewWindowPopover(animated: true, restoreFocus: false)
             switch target {
             case .browser(let bid, let prof, let incog):
                 self.openWindow(browserID: bid, profile: prof, incognito: incog, at: spot)
@@ -1025,6 +1173,7 @@ extension CanvasView {
             }
         }
         pop.onDismiss = { [weak self] in self?.closeNewWindowPopover(animated: true) }
+        newWindowPreviousResponder = window?.firstResponder
         addSubview(pop)
         newWindowPopover = pop
         pop.animateIn(instant: !fromBar && NSApp.currentEvent?.type == .keyDown)
@@ -1032,13 +1181,21 @@ extension CanvasView {
         NSAccessibility.post(element: self, notification: .layoutChanged, userInfo: nil)
         log("launcher: opened with \(browsers.count) browser(s)")
     }
-    func closeNewWindowPopover(animated: Bool = true) {
+    func closeNewWindowPopover(animated: Bool = true, restoreFocus: Bool = true) {
         guard let pop = newWindowPopover else { return }
         newWindowPopover = nil
+        let prev = newWindowPreviousResponder
+        newWindowPreviousResponder = nil
         NSAccessibility.post(element: self, notification: .layoutChanged, userInfo: nil)
         pop.dismiss(animated: animated) { [weak self] in
-            if self?.modal == nil, self?.newWindowPopover == nil, self?.renaming == nil {
-                self?.window?.makeFirstResponder(self)
+            guard let self, self.modal == nil, self.newWindowPopover == nil, self.renaming == nil else { return }
+            if let prev, (prev as? NSView)?.window === self.window || prev === self {
+                self.window?.makeFirstResponder(prev)
+            } else {
+                self.window?.makeFirstResponder(self)
+            }
+            if restoreFocus {
+                self.restoreFocusAnchorIfNeeded(reactivate: true)
             }
         }
     }
@@ -1098,13 +1255,14 @@ extension CanvasView {
         return m
     }
     /// The profile names of every enabled browser that runs, for the launcher and the menu.
+    /// Runs browser discovery and AX profile reads off the main thread so `refresh()` never stalls on LaunchServices.
     func askAllBrowserProfiles() {
         let now = CACurrentMediaTime()
         guard now - browserProfilesAt > 20 else { return }
         browserProfilesAt = now
-        let running = BrowserRegistry.shared.installedBrowsers().filter { $0.isRunning && $0.pid != nil }
-        guard !running.isEmpty else { return }
         mediaQueue.async {
+            let running = BrowserRegistry.shared.installedBrowsers().filter { $0.isRunning && $0.pid != nil }
+            guard !running.isEmpty else { return }
             var found: [String: [String]] = [:]
             for b in running {
                 guard let pid = b.pid else { continue }
@@ -1112,6 +1270,7 @@ extension CanvasView {
                 let names = adapter.profiles(pid: pid).map(\.name).filter { !$0.isEmpty }
                 if !names.isEmpty { found[b.bundleID] = names }
             }
+            guard !found.isEmpty else { return }
             DispatchQueue.main.async {
                 self.browserProfiles.merge(found) { _, new in new }
                 self.newWindowPopover?.updateProfiles(self.browserProfiles)

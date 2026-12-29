@@ -428,11 +428,16 @@ extension CanvasView {
     func openerY(_ v: CGRect, _ w: CGFloat) -> CGFloat {
         let lo = v.midX - w / 2
         let hi = v.midX + w / 2
+        func overlaps(_ b: NSView) -> Bool {
+            !b.isHidden
+                && b.frame.minX - 12 < hi && b.frame.maxX + 12 > lo
+                && v.minY < b.frame.maxY + 12 && v.maxY > b.frame.minY - 12
+        }
         var under = false
-        if let b = toolbar, !b.isHidden, b.frame.minX - 12 < hi, b.frame.maxX + 12 > lo {
+        if let b = toolbar, overlaps(b) {
             under = true
         } else {
-            for b in widgets where !b.isHidden && b.frame.minX - 12 < hi && b.frame.maxX + 12 > lo {
+            for b in widgets where overlaps(b) {
                 under = true
                 break
             }
@@ -1212,9 +1217,12 @@ extension CanvasView {
     func fanKey(_ code: Int) -> Bool {
         guard var f = fan else { return false }
         switch code {
-        case kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow:
-            if code == kVK_LeftArrow || code == kVK_RightArrow {
-                f.pick = (f.pick + (code == kVK_LeftArrow ? -1 : 1) + f.pile.count) % f.pile.count
+        case kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow, kVK_Tab:
+            if code == kVK_LeftArrow || code == kVK_RightArrow || code == kVK_Tab {
+                let back =
+                    code == kVK_LeftArrow
+                    || (code == kVK_Tab && NSApp.currentEvent?.modifierFlags.contains(.shift) == true)
+                f.pick = (f.pick + (back ? -1 : 1) + f.pile.count) % f.pile.count
             } else if let t = tiles[f.pile[f.pick]],
                 let n = neighbour(
                     of: t.layer.position, CGPoint(x: 0, y: code == kVK_UpArrow ? 1 : -1),

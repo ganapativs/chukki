@@ -1771,6 +1771,51 @@
         )
         for id in 10..<70 as Range<CGWindowID> { h.push(id) }
         assert(h.list.count == 50 && h.list.last == 69 && h.at == 49, "capped at 50, newest kept")
+        // Split-with-Last MRU selector (SplitFocus.swift)
+        let splitCands: [SplitCandidate] = [
+            SplitCandidate(id: 10, closing: false, concealed: false, hasWindow: true, used: 100, inSameSplit: false),
+            SplitCandidate(id: 20, closing: false, concealed: true, hasWindow: true, used: 95, inSameSplit: false),
+            SplitCandidate(id: 30, closing: true, concealed: false, hasWindow: true, used: 90, inSameSplit: false),
+            SplitCandidate(id: 40, closing: false, concealed: false, hasWindow: false, used: 85, inSameSplit: false),
+            SplitCandidate(id: 50, closing: false, concealed: false, hasWindow: true, used: 60, inSameSplit: true),
+            SplitCandidate(id: 60, closing: false, concealed: false, hasWindow: true, used: 40, inSameSplit: false),
+            SplitCandidate(id: 70, closing: false, concealed: false, hasWindow: true, used: 70, inSameSplit: false),
+        ]
+        assert(
+            pickLastSplitPartner(current: 10, history: [70, 20, 30, 40, 50, 60, 10], tiles: splitCands) == 60,
+            "pickLastSplitPartner selects MRU eligible history entry, skipping current/concealed/closing/windowless/sameSplit"
+        )
+        assert(
+            pickLastSplitPartner(current: 10, history: [], tiles: splitCands) == 70,
+            "pickLastSplitPartner falls back to highest used eligible tile when history is empty"
+        )
+        assert(
+            pickLastSplitPartner(
+                current: 10, history: [10, 20, 30], tiles: Array(splitCands.prefix(5))) == nil,
+            "pickLastSplitPartner returns nil when no eligible partner exists"
+        )
+        // Unified Command Bar fuzzy verb ranking (Switcher.swift)
+        let cmds: [SwitcherCommand] = [
+            SwitcherCommand(
+                id: "splitLast", title: "Split with Last", subtitle: "50/50 side-by-side",
+                symbol: "rectangle.split.2x1.fill", shortcutCap: "⌃⌥⇧D", keywords: "pair mru", targetLabel: nil),
+            SwitcherCommand(
+                id: "ocr", title: "Copy Text (OCR)", subtitle: "Recognize text",
+                symbol: "doc.text.viewfinder", shortcutCap: nil, keywords: "read scan extract", targetLabel: nil),
+            SwitcherCommand(
+                id: "filterLenses", title: "Filter Lenses", subtitle: "Filter canvas",
+                symbol: "line.3.horizontal.decrease.circle", shortcutCap: "⌃⌥\\", keywords: "browser profile dim",
+                targetLabel: nil),
+            SwitcherCommand(
+                id: "wipeCompare", title: "Wipe Compare", subtitle: "Overlay divider",
+                symbol: "rectangle.split.2x1", shortcutCap: nil, keywords: "diff slider split", targetLabel: nil),
+        ]
+        assert(commandBarOrder(cmds, ">") == [0, 1, 2, 3], "empty > query keeps curated order")
+        assert(commandBarOrder(cmds, ">split").first == 0, "prefix match ranks Split with Last first")
+        assert(commandBarOrder(cmds, ">ocr") == [1], "whole-word match finds Copy Text (OCR)")
+        assert(commandBarOrder(cmds, "scan") == [1], "keyword match finds OCR")
+        assert(commandBarOrder(cmds, "flns") == [2], "subsequence match finds Filter Lenses")
+        assert(commandBarOrder(cmds, ">zzzz").isEmpty, "unknown command yields empty list")
     }
 
     // VideoPart.swift
@@ -2571,22 +2616,22 @@
     }
 
     private func roundOneRegressionCheck() {
-        // 1. Complete 13-theme capability truth table (all 7 flags verified per built-in theme).
-        typealias Caps = (v: Bool, p: Bool, l: Bool, c: Bool, g: Bool, r: Bool, h: Bool)
+        // 1. Complete 13-theme capability truth table (all 5 flags verified per built-in theme).
+        typealias Caps = (v: Bool, c: Bool, g: Bool, r: Bool, h: Bool)
         let table: [String: Caps] = [
-            "Chukki": (true, false, false, true, true, true, true),
-            "Graphite": (false, false, false, true, true, true, true),
-            "Blueprint": (false, false, false, true, true, true, true),
-            "Topo": (false, false, false, true, true, true, true),
-            "Wave": (false, false, false, true, true, true, true),
-            "Paper": (false, false, false, true, true, true, true),
-            "Dusk": (false, false, false, false, true, true, true),
-            "Ember": (true, false, false, true, true, true, true),
-            "Tide": (true, false, false, true, true, true, true),
-            "Dawn": (true, false, false, true, true, true, true),
-            "Halftone": (false, false, false, true, true, false, true),
-            "Desktop": (false, false, false, false, true, true, true),
-            "Void": (false, false, false, false, false, false, false),
+            "Chukki": (true, true, true, true, true),
+            "Graphite": (false, true, true, true, true),
+            "Blueprint": (false, true, true, true, true),
+            "Topo": (false, true, true, true, true),
+            "Wave": (false, true, true, true, true),
+            "Paper": (false, true, true, true, true),
+            "Dusk": (false, false, true, true, true),
+            "Ember": (true, true, true, true, true),
+            "Tide": (true, true, true, true, true),
+            "Dawn": (true, true, true, true, true),
+            "Halftone": (false, true, true, false, true),
+            "Desktop": (false, false, true, true, true),
+            "Void": (false, false, false, false, false),
         ]
         assert(table.count == Theme.all.count, "capability truth table covers all 13 built-in themes")
         for th in Theme.all {
@@ -2595,8 +2640,7 @@
                 continue
             }
             assert(
-                th.supportsVariants == want.v && th.supportsParallax == want.p
-                    && th.supportsLightAngle == want.l && th.supportsColourWells == want.c
+                th.supportsVariants == want.v && th.supportsColourWells == want.c
                     && th.supportsGrid == want.g && th.supportsRipple == want.r
                     && th.hasCustomizations == want.h,
                 "capability mismatch for \(th.name)")
@@ -3602,8 +3646,36 @@
                 && Copy.cap(Copy.key("screenshot"), command: false) == "\u{2303}\u{2325}\u{21E7}4"
                 && Copy.cap(Copy.key("screenshot"), command: true) == "\u{2303}\u{2325}\u{21E7}\u{2318}4"
                 && Copy.cap(Copy.key("recordVideo"), command: false) == "\u{2303}\u{2325}\u{21E7}5"
-                && Copy.cap(Copy.key("recordVideo"), command: true) == "\u{2303}\u{2325}\u{21E7}\u{2318}5",
+                && Copy.cap(Copy.key("recordVideo"), command: true) == "\u{2303}\u{2325}\u{21E7}\u{2318}5"
+                && Copy.cap(Copy.key("ocrWindow"), command: false) == "\u{2303}\u{2325}\u{21E7}O"
+                && Copy.cap(Copy.key("ocrWindow"), command: true) == "\u{2303}\u{2325}\u{21E7}\u{2318}O",
             "CaptureNaming, duration format, and .hotShift shortcuts behave cleanly")
+        assert(
+            ContextDropFormatter.markdownLink(title: "Release [Notes]\nDraft", url: "https://example.com/a\n")
+                == "[Release Notes Draft](https://example.com/a)"
+                && ContextDropFormatter.markdownLink(title: "", url: "https://example.com") == "https://example.com"
+                && ContextDropFormatter.markdownLink(title: "Standalone Title", url: "") == "Standalone Title"
+                && ContextDropFormatter.markdownLink(title: "[]", url: "") == "",
+            "ContextDropFormatter builds safe Markdown links and fallbacks")
+        let joinedOCR = ContextDropOCR.joinLines(observations: [
+            ContextDropTextBox(text: "world", rect: CGRect(x: 0.45, y: 0.80, width: 0.20, height: 0.06)),
+            ContextDropTextBox(text: "Second line", rect: CGRect(x: 0.10, y: 0.40, width: 0.40, height: 0.06)),
+            ContextDropTextBox(text: "Hello", rect: CGRect(x: 0.10, y: 0.80, width: 0.20, height: 0.06)),
+            ContextDropTextBox(text: "   ", rect: CGRect(x: 0.10, y: 0.20, width: 0.10, height: 0.05)),
+        ])
+        assert(
+            joinedOCR.lineCount == 2 && joinedOCR.text == "Hello world\nSecond line",
+            "ContextDropOCR.joinLines orders segments top-to-bottom and left-to-right")
+        let contextCopySamples = [
+            Copy.Context.sent(to: "Editor"), Copy.Context.ocrCopied(1), Copy.Context.ocrCopied(14),
+            Copy.Context.ocrEmpty, Copy.Context.ocrNoWindow, Copy.Context.ocrHiddenBlocked,
+            Copy.Context.ocrFailed, Copy.Context.ocrNoAccess, Copy.Context.copyText,
+            Copy.Context.dragContextTip, Copy.Context.dropNoLink,
+            Copy.Context.ocrVoiceCopied(1), Copy.Context.ocrVoiceCopied(4), Copy.Context.ocrVoiceEmpty,
+        ]
+        assert(
+            contextCopySamples.allSatisfy { !$0.contains("\u{2014}") && !$0.contains("\u{2013}") },
+            "ContextDrop copy stays free of em and en dashes")
         let capSuite = "chukki.selfcheck.capture.\(getpid())"
         UserDefaults().removePersistentDomain(forName: capSuite)
         let capSt = Settings(UserDefaults(suiteName: capSuite)!)
@@ -5107,6 +5179,128 @@
                         liveLayer: 0, frame: CGRect(x: 1200, y: 800, width: 320, height: 120),
                         subrole: kAXStandardWindowSubrole as String, title: "") == .excludePopup,
                 "pipsHomeAction computes fresh stage spots and promoted layer-3 PiPs bypass excludedPopups")
+
+            // Pillar D: adaptive battery reading cadence (120 -> 60 fps after 2.5 s static on battery, 1.0x Retina),
+            // 8-frame active scroll/video Metal warmup, and 150 ms read-pause hold preserving typing safety.
+            assert(
+                CanvasView.adaptiveReadingFPS(
+                    maxHz: 120, onBattery: true, staticFor: 2.5, hasLiveVideo: false, isRecording: false,
+                    isPageFull: false) == 60
+                    && CanvasView.adaptiveReadingFPS(
+                        maxHz: 120, onBattery: true, staticFor: 2.49, hasLiveVideo: false, isRecording: false,
+                        isPageFull: false) == 120
+                    && CanvasView.adaptiveReadingFPS(
+                        maxHz: 120, onBattery: false, staticFor: 10.0, hasLiveVideo: false, isRecording: false,
+                        isPageFull: false) == 120
+                    && CanvasView.adaptiveReadingFPS(
+                        maxHz: 120, onBattery: true, staticFor: 10.0, hasLiveVideo: true, isRecording: false,
+                        isPageFull: false) == 120
+                    && CanvasView.adaptiveReadingFPS(
+                        maxHz: 120, onBattery: true, staticFor: 10.0, hasLiveVideo: false, isRecording: true,
+                        isPageFull: false) == 120
+                    && CanvasView.adaptiveReadingFPS(
+                        maxHz: 120, onBattery: true, staticFor: 10.0, hasLiveVideo: false, isRecording: false,
+                        isPageFull: true) == 120
+                    && CanvasView.adaptiveReadingFPS(
+                        maxHz: 60, onBattery: true, staticFor: 5.0, hasLiveVideo: false, isRecording: false,
+                        isPageFull: false) == 60,
+                "CanvasView.adaptiveReadingFPS caps static battery reading to 60 fps after 2.5 s while keeping plugged-in, video, recording, and PageFull at maxHz"
+            )
+            assert(
+                !CanvasView.runs(7, activeMotion: true) && CanvasView.runs(8, activeMotion: true)
+                    && !CanvasView.runs(26, activeMotion: false) && CanvasView.runs(30, activeMotion: false)
+                    && CanvasView.directStep(run: 5, dt: 0.120, scrolling: true, holdPause: true) == 5
+                    && CanvasView.directStep(run: 5, dt: 0.150, scrolling: true, holdPause: true) == 5
+                    && CanvasView.directStep(run: 5, dt: 0.151, scrolling: true, holdPause: true) == 0
+                    && CanvasView.directStep(run: 0, dt: 0.100, scrolling: true, holdPause: true) == 0
+                    && CanvasView.directStep(run: 5, dt: 0.025, scrolling: true, holdPause: true) == 6,
+                "CanvasView.runs enters Metal in 8 frames during active scroll/video, holds warmup across <= 150 ms read pauses, and keeps 30-frame typing safety"
+            )
+            Tile.resetDirectInputForTest()
+            let tInput = CACurrentMediaTime()
+            Tile.noteDirectInput(scroll: false, at: tInput)
+            assert(
+                abs(Tile.secondsSinceDirectInput(now: tInput + 2.75) - 2.75) < 1e-6
+                    && Tile.secondsSinceDirectInput(now: tInput - 0.1) == 0,
+                "Tile.secondsSinceDirectInput reports non-negative elapsed time since direct input")
+            Tile.resetDirectInputForTest()
+
+            // CompanionAppStore eligibility classifier and Settings.canvasApps validation.
+            let stdSub = kAXStandardWindowSubrole as String
+            let okFrame = CGRect(x: 0, y: 0, width: 800, height: 600)
+            let tinyFrame = CGRect(x: 0, y: 0, width: 299, height: 600)
+            let tinyH = CGRect(x: 0, y: 0, width: 600, height: 199)
+            let optSet: Set<String> = ["dev.zed.Zed"]
+            let pullSet: Set<CGWindowID> = [4242]
+            assert(
+                CompanionAppStore.isEligibleCompanionWindow(
+                    bundleID: "dev.zed.Zed", subrole: stdSub, layer: 0, frame: okFrame, isSheet: false, isModal: false,
+                    optedIn: optSet, pulled: [])
+                    && CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "com.example.Notes", subrole: stdSub, layer: 0, frame: okFrame, isSheet: false,
+                        isModal: false, windowID: 4242, optedIn: [], pulled: pullSet)
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "com.example.Notes", subrole: stdSub, layer: 0, frame: okFrame, isSheet: false,
+                        isModal: false, windowID: 9999, optedIn: optSet, pulled: pullSet)
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "com.apple.Spotlight", subrole: stdSub, layer: 0, frame: okFrame, isSheet: false,
+                        isModal: false, windowID: 4242, optedIn: ["com.apple.Spotlight"], pulled: pullSet)
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "com.wiheads.paste", subrole: stdSub, layer: 0, frame: okFrame, isSheet: false,
+                        isModal: false, windowID: 4242, optedIn: ["com.wiheads.paste"], pulled: pullSet)
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "com.raycast.macos", subrole: stdSub, layer: 0, frame: okFrame, isSheet: false,
+                        isModal: false, optedIn: ["com.raycast.macos"], pulled: [])
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "com.runningwithcrayons.Alfred", subrole: stdSub, layer: 0, frame: okFrame,
+                        isSheet: false, isModal: false, optedIn: ["com.runningwithcrayons.Alfred"], pulled: [])
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "com.apple.dock", subrole: stdSub, layer: 0, frame: okFrame, isSheet: false,
+                        isModal: false, optedIn: ["com.apple.dock"], pulled: [])
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "app.chukki.mac", subrole: stdSub, layer: 0, frame: okFrame, isSheet: false,
+                        isModal: false, optedIn: ["app.chukki.mac"], pulled: [])
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "com.google.Chrome", subrole: stdSub, layer: 0, frame: okFrame, isSheet: false,
+                        isModal: false, optedIn: ["com.google.Chrome"], pulled: [])
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "dev.zed.Zed", subrole: kAXDialogSubrole as String, layer: 0, frame: okFrame,
+                        isSheet: false, isModal: false, optedIn: optSet, pulled: [])
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "dev.zed.Zed", subrole: stdSub, layer: 3, frame: okFrame, isSheet: false,
+                        isModal: false, optedIn: optSet, pulled: [])
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "dev.zed.Zed", subrole: stdSub, layer: 0, frame: okFrame, isSheet: true,
+                        isModal: false, optedIn: optSet, pulled: [])
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "dev.zed.Zed", subrole: stdSub, layer: 0, frame: okFrame, isSheet: false,
+                        isModal: true, optedIn: optSet, pulled: [])
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "dev.zed.Zed", subrole: stdSub, layer: 0, frame: tinyFrame, isSheet: false,
+                        isModal: false, optedIn: optSet, pulled: [])
+                    && !CompanionAppStore.isEligibleCompanionWindow(
+                        bundleID: "dev.zed.Zed", subrole: stdSub, layer: 0, frame: tinyH, isSheet: false,
+                        isModal: false, optedIn: optSet, pulled: []),
+                "CompanionAppStore.isEligibleCompanionWindow strictly filters launchers, browsers, dialogs, sheets, modals, tiny, and non-opted-in windows"
+            )
+
+            let tmpName = "chukki.selfcheck.companion.\(UUID().uuidString)"
+            let tmpDefaults = UserDefaults(suiteName: tmpName)!
+            let tmpSettings = Settings(tmpDefaults)
+            defer { tmpDefaults.removePersistentDomain(forName: tmpName) }
+            assert(
+                tmpSettings.string(.canvasApps) == ""
+                    && tmpSettings.apply(line: "canvasApps=dev.zed.Zed, com.mitchellh.ghostty, dev.zed.Zed")
+                    && tmpSettings.string(.canvasApps) == "dev.zed.Zed,com.mitchellh.ghostty"
+                    && !tmpSettings.apply(line: "canvasApps=com.apple.Spotlight")
+                    && !tmpSettings.apply(line: "canvasApps=com.wiheads.paste")
+                    && !tmpSettings.apply(line: "canvasApps=com.google.Chrome")
+                    && !tmpSettings.apply(line: "canvasApps=not a bundle id")
+                    && tmpSettings.string(.canvasApps) == "dev.zed.Zed,com.mitchellh.ghostty"
+                    && tmpSettings.apply(line: "canvasApps=")
+                    && tmpSettings.string(.canvasApps) == "",
+                "Settings.canvasApps defaults empty, deduplicates valid bundle IDs, and refuses excluded or malformed values"
+            )
         }
     }
 #endif

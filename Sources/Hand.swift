@@ -103,15 +103,20 @@ struct Pace {
 final class Hand: NSObject {
     let layer = CALayer(), host = CALayerHost()
     private let context: CAContext, lock = NSLock(), moved: () -> Void
-    // map, pace, quiet, moves: under lock; link, rest, was, still: this thread's
+    // map, pace, quiet, moves, isResting: under lock; link, rest, was, still: this thread's
     private var map: HandMap?, loop: CFRunLoop?, link: CADisplayLink!, rest: Timer!
+    private var isResting = false
     private var restingNow = false, restStartedAt = 0.0
-    /// Progressive idle-poll interval while resting inside a tile: 30 ms for the first 2 s, 100 ms up to 8 s,
-    /// then 250 ms (4 polls/s) so stationary reading/video watching avoids 33.3/s CoreGraphics IPCs without a tap.
+    /// Progressive idle-poll schedule while resting inside a tile.
     static func restInterval(idleFor seconds: Double) -> Double {
         if seconds < 2.0 { return 0.03 }
         if seconds < 8.0 { return 0.10 }
         return 0.25
+    }
+    /// Runtime idle-poll cap (80 ms) so external mice never suffer a 300+ ms frozen cursor on first move after idle.
+    static let maxActiveRestInterval: Double = 0.08
+    static func activeRestInterval(idleFor seconds: Double) -> Double {
+        min(restInterval(idleFor: seconds), maxActiveRestInterval)
     }
     // Dedicated serial queue for put() so usleep and CGEvent polling never block the main thread.
     private let putQueue = DispatchQueue(label: "chukki.hand.put", qos: .userInteractive)
@@ -121,6 +126,7 @@ final class Hand: NSObject {
     private var pace: Pace?, quiet = 0.0, moves: HIDMoves?, sentAt = 0.0, lastAdd: (dx: Int32, dy: Int32) = (0, 0),
         taken = false, misses = 0, putting = false
     private var pendingCursor: (contents: Any?, size: CGSize, anchor: CGPoint, scale: CGFloat)?
+    private var pendingPosition: CGPoint?
     private var pendingScale: CGFloat?
     private var pendingRate: Float?
     #if HOOKS
@@ -153,6 +159,8 @@ final class Hand: NSObject {
             let due = map != nil
             let queuedCursor = pendingCursor
             pendingCursor = nil
+            let queuedPos = pendingPosition
+            pendingPosition = nil
             let queuedScale = pendingScale
             pendingScale = nil
             let queuedRate = pendingRate
@@ -176,6 +184,17 @@ final class Hand: NSObject {
                 layer.contents = c.contents
                 layer.bounds.size = c.size
                 layer.anchorPoint = c.anchor
+                if let p = queuedPos {
+                    was = p
+                    layer.position = p
+                }
+                CATransaction.commit()
+                CATransaction.flush()
+            } else if let p = queuedPos {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                was = p
+                layer.position = p
                 CATransaction.commit()
                 CATransaction.flush()
             }
@@ -318,6 +337,28 @@ final class Hand: NSObject {
         }
         CFRunLoopWakeUp(l)
     }
+    /// Updates cursor position strictly on Hand's CAContext run loop so the main thread never mutates
+    /// `layer.position` cross-thread. Buffers updates arriving before `loop` starts.
+    func setPosition(_ point: CGPoint) {
+        lock.lock()
+        at = point
+        guard let l = loop else {
+            pendingPosition = point
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+        CFRunLoopPerformBlock(l, CFRunLoopMode.commonModes.rawValue) { [weak self] in
+            guard let self else { return }
+            self.was = point
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.layer.position = point
+            CATransaction.commit()
+            CATransaction.flush()
+        }
+        CFRunLoopWakeUp(l)
+    }
     func setBackingScale(_ scale: CGFloat) {
         lock.lock()
         guard let l = loop else {
@@ -434,23 +475,21 @@ final class Hand: NSObject {
             self.lock.unlock()
         }
     }
-    /// Wakes a backed-off resting cursor immediately on click, scroll, key, or modifier activity.
+    /// Wakes a backed-off resting cursor immediately on touch, click, scroll, key, or modifier activity.
+    /// Exits in one uncontended lock check when already awake so high-rate touch callbacks add zero overhead.
     func wakeFromInput() {
         lock.lock()
-        let l = loop
+        guard isResting, let l = loop else {
+            lock.unlock()
+            return
+        }
         lock.unlock()
-        guard let l else { return }
         CFRunLoopPerformBlock(l, CFRunLoopMode.commonModes.rawValue) { [weak self] in
             guard let self, self.restingNow else { return }
             self.restStartedAt = CACurrentMediaTime()
-            if let p = CGEvent(source: nil)?.location, p != self.was {
-                self.run(true)
-                DispatchQueue.main.async(execute: self.moved)
-            } else {
-                let dt = Self.restInterval(idleFor: 0)
-                self.rest.tolerance = dt * 0.25
-                self.rest.fireDate = Date(timeIntervalSinceNow: dt)
-            }
+            let movedNow = CGEvent(source: nil).map { $0.location != self.was } ?? false
+            self.run(true)
+            if movedNow { DispatchQueue.main.async(execute: self.moved) }
         }
         CFRunLoopWakeUp(l)
     }
@@ -459,10 +498,13 @@ final class Hand: NSObject {
         stillSince = 0
         was = .zero
         restingNow = resting
+        lock.lock()
+        isResting = resting
+        lock.unlock()
         link.isPaused = !on
         if resting {
             restStartedAt = CACurrentMediaTime()
-            let dt = Self.restInterval(idleFor: 0)
+            let dt = Self.activeRestInterval(idleFor: 0)
             rest.tolerance = dt * 0.25
             rest.fireDate = Date(timeIntervalSinceNow: dt)
         } else {
@@ -609,7 +651,7 @@ final class Hand: NSObject {
             DispatchQueue.main.async(execute: moved)
             return
         }
-        let dt = Self.restInterval(idleFor: CACurrentMediaTime() - restStartedAt)
+        let dt = Self.activeRestInterval(idleFor: CACurrentMediaTime() - restStartedAt)
         rest.tolerance = dt * 0.25
         rest.fireDate = Date(timeIntervalSinceNow: dt)
     }

@@ -22,8 +22,9 @@ func appState(_ f: AppFacts) -> AppState {
     if !f.screenAtLaunch { return .reopen }
     if !f.stageOK { return .noDisplay }
     if !f.installed { return .notInstalled }
+    if f.tiles > 0 { return .ok }
     if !f.running { return .noChrome }
-    return f.tiles == 0 ? .empty : .ok
+    return .empty
 }
 
 private var openChromeGen = 0
@@ -78,7 +79,7 @@ extension CanvasView {
         let returning = appStateDeferredAway
         if returning { appStateDeferredAway = false }
         let stale = returning || now - stateCacheAt >= 30.0
-        let running = chrome != nil || BrowserRegistry.shared.anyEnabledBrowserRunning
+        let running = BrowserRegistry.shared.anyEnabledBrowserRunning
         if running { chromeLate = false }
         let screen: Bool
         let access: Bool
@@ -87,9 +88,7 @@ extension CanvasView {
             stateCacheLock.unlock()
             screen = CGPreflightScreenCaptureAccess()
             access = AXIsProcessTrusted()
-            installed =
-                running || NSWorkspace.shared.urlForApplication(withBundleIdentifier: chromeID) != nil
-                || BrowserRegistry.shared.anyEnabledBrowserInstalled
+            installed = running || BrowserRegistry.shared.anyEnabledBrowserInstalled
             stateCacheLock.lock()
             cachedScreenOK = screen
             cachedAccessOK = access
@@ -109,8 +108,7 @@ extension CanvasView {
                     let sOK = CGPreflightScreenCaptureAccess()
                     let aOK = AXIsProcessTrusted()
                     let iOK =
-                        NSWorkspace.shared.urlForApplication(withBundleIdentifier: chromeID) != nil
-                        || enabledIDs.contains { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
+                        enabledIDs.contains { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
                     stateCacheLock.lock()
                     cachedScreenOK = sOK
                     cachedAccessOK = aOK
@@ -208,10 +206,15 @@ extension CanvasView {
                 c.noDisplayTitle, c.noDisplayBody, c.reopen, "exclamationmark.triangle", reopenApp
             )
         case .notInstalled:
-            (title, button, symbol, act) = (
-                c.notInstalled, c.getChrome, "arrow.down.circle",
-                { if let url = URL(string: "https://www.google.com/chrome/") { NSWorkspace.shared.open(url) } }
-            )
+            let hasDisabled = !BrowserRegistry.shared.allInstalledBrowsers().isEmpty
+            title = c.notInstalled
+            body =
+                hasDisabled
+                ? "Enable an installed browser in Settings to show its windows."
+                : "Supported browsers include Safari, Chrome, Firefox, Brave, Edge, Arc, and Dia."
+            button = "Open Settings"
+            symbol = "arrow.down.circle"
+            act = { SettingsWindow.show() }
         case .noChrome:
             (title, body, button) =
                 chromeLate ? (c.lateTitle, c.lateBody, c.openChrome) : (c.noChromeTitle, c.noChromeBody, c.openChrome)
@@ -419,10 +422,7 @@ extension CanvasView {
     /// Open Browser: starts the first enabled installed browser in the background. 10 s later, if none is running,
     /// the card says so and where to look.
     func openChrome() {
-        guard
-            let url = BrowserRegistry.shared.installedBrowsers().first?.url
-                ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: chromeID)
-        else {
+        guard let url = BrowserRegistry.shared.installedBrowsers().first?.url else {
             return checkState()
         }
         let cfg = NSWorkspace.OpenConfiguration()

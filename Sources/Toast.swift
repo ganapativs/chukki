@@ -517,15 +517,16 @@ extension CanvasView {
         close: (() -> Void)? = nil
     ) -> NSView {
         let label = textLabel(text, Tokens.pill, ink.withAlphaComponent(Tokens.inkPrimary))
-        let buttons = actions.map { a -> Press in
+        let buttons = actions.enumerated().map { idx, a -> Press in
             let b = Press(title: a.title, a.act)
             b.isBordered = false
             b.font = Tokens.font((Tokens.pill.size, .semibold, 0))
             b.contentTintColor = NSColor(cgColor: Tokens.onAccent(self))
             b.hoverInk = ink
-            if enter { b.keyEquivalent = "\r" }  // Return: Try Again
+            if enter && idx == 0 { b.keyEquivalent = "\r" }  // Return triggers only the primary action
             b.live = { [weak self] in
                 self?.modal == nil && self?.fan == nil && self?.newWindowPopover == nil
+                    && self?.tabDrawerPopover == nil && self?.wipeCompareOverlay == nil
             }
             b.press = true
             b.wantsLayer = true  // Try Again answers the press like the toolbar's buttons
@@ -533,10 +534,12 @@ extension CanvasView {
         }
         let lw = label.fittingSize.width.rounded(.up)
         let bw = buttons.map { $0.fittingSize.width.rounded(.up) + 20 }
-        let rawW = 16 + lw + bw.reduce(0) { $0 + 12 + $1 } + (close == nil ? 16 : 8 + 24 + 6)
-        let maxW = bounds.width > 0 ? max(180, bounds.width - 32 - rightDockClearance()) : rawW
-        let w = min(rawW, maxW)
-        let shownLW = max(40, lw - max(0, rawW - w))
+        let fixedW = 16 + bw.reduce(0) { $0 + 12 + $1 } + (close == nil ? 16 : 8 + 24 + 6)
+        let rawW = lw + fixedW
+        let dockW = leftDockClearance() + rightDockClearance()
+        let maxW = bounds.width > 0 ? max(180, bounds.width - 32 - dockW) : rawW
+        let shownLW = max(40, min(lw, maxW - fixedW))
+        let w = max(fixedW + shownLW, min(rawW, maxW))
         let (panel, content) = glass(NSSize(width: w, height: 36), radius: Tokens.Radius.toolbar)
         label.frame = NSRect(x: 16, y: 9, width: shownLW, height: 18)
         content.addSubview(label)
@@ -713,12 +716,43 @@ extension CanvasView {
             c.animator().alphaValue = 0
         }) { c.removeFromSuperview() }
     }
-    /// Positions the toast and coach line clear of a left/right Dock and clamped inside the current canvas bounds.
+    /// Repaints an existing pill surface (toast or coach) on live theme switches without recreating it.
+    func restylePill(_ panel: NSView, _ th: Theme) {
+        var content = panel.subviews.first
+        var system = false
+        if #available(macOS 26.0, *), let g = panel as? NSGlassEffectView {
+            content = g.contentView
+            system = true
+        }
+        content?.wantsLayer = true
+        content?.layer?.cornerRadius = Tokens.Radius.toolbar
+        content?.layer?.backgroundColor = solidMaterials ? Tokens.solid(light: th.light).cgColor : nil
+        if let content { machine(content, th, system: system) }
+        for sub in content?.subviews ?? [] {
+            if let l = sub as? NSTextField {
+                l.textColor = th.ink(Tokens.inkPrimary)
+            } else if let b = sub as? Press {
+                b.hoverInk = th.ink
+                if b.image != nil {
+                    b.contentTintColor = th.ink(Tokens.inkSecondary)
+                } else {
+                    b.ground = NSColor(cgColor: Tokens.accentFill(self))
+                    b.contentTintColor = NSColor(cgColor: Tokens.onAccent(self))
+                }
+            }
+        }
+    }
+
+    /// Positions the toast and coach line clear of a left/right Dock, bottom-left MiniPlayer, and clamped inside canvas bounds.
     func layoutToastAndCoach() {
         let isTop = Settings.shared.string(.toolbarPlace) != "Left"
         let minX = 16 + leftDockClearance()
         let rightClear = rightDockClearance()
-        let baseY: CGFloat = isTop ? 16 : CanvasView.aboveBar
+        var baseY: CGFloat = isTop ? 16 : CanvasView.aboveBar
+        let corner = UserDefaults.standard.object(forKey: "miniCorner") as? Int ?? 3
+        if let m = mini, !m.held, corner & 1 == 0, corner & 2 == 0 {
+            baseY = max(baseY, m.frame.maxY + 8)
+        }
         if let c = coach {
             let x = max(16, min(minX, bounds.maxX - c.frame.width - 16 - rightClear))
             let maxY = max(16, bounds.maxY - c.frame.height - 16 - notchOverlap)

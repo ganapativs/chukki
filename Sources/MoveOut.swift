@@ -88,6 +88,10 @@ extension CanvasView {
         var exitedFull = false
         for t in go {
             guard let ax = t.ax, let pid = t.pid else { continue }
+            let pulledOnly =
+                CompanionAppStore.shared.isPulled(t.id)
+                && !CompanionAppStore.shared.isOptedIn(t.app?.bundleIdentifier)
+            CompanionAppStore.shared.releasePulledWindow(id: t.id)
             movedOut[t.id] = ax
             if focus === t { focus = nil }  // no jump to the next window: you go with this one
             let size = split(of: t)?.was(t.id) ?? sizeKept(t)  // not the half's
@@ -99,21 +103,27 @@ extension CanvasView {
             let piled = piles.contains { $0.contains(t.id) }
             let seen = calm ? nil : still(t)
             forget(t)
-            let ph = markOut(
-                t.id, at: piled ? freeSpot(near: t.layer.position, among: occupied(), size: own) : t.layer.position,
-                name, size, zoom, t.appIcon ?? t.app?.icon)  // its own spot; beside the pile if it was a card of one
-            if let seen {
-                world.insertSublayer(seen, below: ph.layer)
-                iris(seen, ph.layer.frame.size, opens: false) {
-                    seen.removeFromSuperlayer()
-                    seen.contents = nil
+            if pulledOnly {
+                seen?.removeFromSuperlayer()
+                seen?.contents = nil
+            } else {
+                // Its own spot; beside the pile if it was a card of one.
+                let ph = markOut(
+                    t.id, at: piled ? freeSpot(near: t.layer.position, among: occupied(), size: own) : t.layer.position,
+                    name, size, zoom, t.appIcon ?? t.app?.icon)
+                if let seen {
+                    world.insertSublayer(seen, below: ph.layer)
+                    iris(seen, ph.layer.frame.size, opens: false) {
+                        seen.removeFromSuperlayer()
+                        seen.contents = nil
+                    }
                 }
             }
             if full?.id == t.id {
                 exitedFull = true
                 endFull(skipNearShade: true)
             }  // after the tile is gone: no order for its old size goes to Chrome
-            putOut(t.id, ax, pid, to, front: t === go.last)
+            putOut(t.id, ax, pid, to, front: t === go.last, clearMovedOut: pulledOnly)
         }
         if exitedFull, full == nil, splitPair == nil, fan == nil {
             glide(to: adaptCamera(lookout ?? allWindows() ?? cam))
@@ -121,12 +131,18 @@ extension CanvasView {
         refresh()
     }
     /// Until the window is there: a busy Chrome drops an order, and macOS does while a window leaves full
-    /// screen. After 15 looks it is a tile again, never lost on the hidden display.
-    private func putOut(_ id: CGWindowID, _ ax: AXUIElement, _ pid: pid_t, _ to: CGRect, front: Bool, _ n: Int = 0) {
+    /// screen. After 18 looks it is a tile again, never lost on the hidden display.
+    private func putOut(
+        _ id: CGWindowID, _ ax: AXUIElement, _ pid: pid_t, _ to: CGRect, front: Bool,
+        clearMovedOut: Bool = false, _ n: Int = 0
+    ) {
         guard movedOut[id] != nil, !Tile.quitting else { return }  // asked back, or closed
         guard n < 18 else {
+            let label = outName(id)
             movedOut[id] = nil
+            outNames[id] = nil
             lookDue = true
+            showToast("Could not move \(label) out. It stayed on the canvas.")
             return log("moved out: window \(id) did not go, it is a tile again")
         }
         axQueue.async { [weak self] in
@@ -150,10 +166,15 @@ extension CanvasView {
                             guard there else {
                                 return DispatchQueue.main.asyncAfter(deadline: .now() + (n < 5 ? 0.1 : 0.4)) {
                                     [weak self] in
-                                    self?.putOut(id, ax, pid, to, front: front, n + 1)
+                                    self?.putOut(
+                                        id, ax, pid, to, front: front, clearMovedOut: clearMovedOut, n + 1)
                                 }
                             }
                             dropHome(id)
+                            if clearMovedOut {
+                                self.movedOut[id] = nil
+                                self.outNames[id] = nil
+                            }
                             log("moved out: window \(id) to \(to) after \(n) looks")
                             if front {
                                 self.focusSuppressor.mark(pid: pid, tileID: id, duration: 0.85)

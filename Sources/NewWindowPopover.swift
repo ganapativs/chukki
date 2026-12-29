@@ -109,8 +109,12 @@ struct NewWindowLauncherModel {
 
     /// Unified search across ALL enabled browsers, profiles, Normal/Private modes, and Web Apps.
     func searchResults() -> [NewWindowEntry] {
+        searchResultsWithOverflow().entries
+    }
+
+    func searchResultsWithOverflow() -> (entries: [NewWindowEntry], overflow: Int) {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return selectedBrowserEntries() }
+        guard !q.isEmpty else { return (selectedBrowserEntries(), 0) }
         var pool: [NewWindowEntry] = []
         let wantsPriv =
             q.localizedCaseInsensitiveContains("incog")
@@ -183,7 +187,8 @@ struct NewWindowLauncherModel {
                     searchText: "\(name) app"))
         }
         let order = switcherOrder(pool.map { ($0.searchText, $0.isOpenOnCanvas ? 2.0 : 1.0) }, q)
-        return order.prefix(8).map { pool[$0] }
+        let capped = order.prefix(8).map { pool[$0] }
+        return (capped, max(0, order.count - capped.count))
     }
 }
 
@@ -305,10 +310,12 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         let host = BrowserRegistry.shared.hostBrowser(of: raw) ?? raw
         guard BrowserRegistry.shared.anyAdapter(for: host) != nil else { return }
         let prev = defaults.string(forKey: lastBrowserKey)
-        defaults.set(host, forKey: lastBrowserKey)
+        if prev != host { defaults.set(host, forKey: lastBrowserKey) }
         if let profile, !profile.isEmpty {
-            defaults.set(profile, forKey: lastBrowserProfileKey)
-        } else if prev != host {
+            if defaults.string(forKey: lastBrowserProfileKey) != profile {
+                defaults.set(profile, forKey: lastBrowserProfileKey)
+            }
+        } else if prev != host, defaults.object(forKey: lastBrowserProfileKey) != nil {
             defaults.removeObject(forKey: lastBrowserProfileKey)
         }
     }
@@ -479,6 +486,7 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
     private let statusLabel: NSTextField
     private let statusDot = NSView()
     private let emptyLabel: NSTextField
+    private let overflowLabel: NSTextField
     private let chipsDivider = NSView()
     private let chipsHead: NSTextField
     private let footerDivider = NSView()
@@ -504,6 +512,8 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         self.sectionHead = textLabel("", Tokens.sheetHead, ink.withAlphaComponent(Tokens.inkSecondary))
         self.statusLabel = textLabel("", (10, .medium, 0), ink.withAlphaComponent(Tokens.inkSecondary), align: .right)
         self.emptyLabel = textLabel("", Tokens.body, ink.withAlphaComponent(Tokens.inkTertiary), align: .center)
+        self.overflowLabel = textLabel(
+            "", (10.5, .medium, 0), ink.withAlphaComponent(Tokens.inkTertiary), align: .center)
         self.chipsHead = textLabel("Web Apps", Tokens.sheetHead, ink.withAlphaComponent(Tokens.inkSecondary))
         self.footerHint = textLabel("", (10, .medium, 0.1), ink.withAlphaComponent(Tokens.inkTertiary), align: .center)
         super.init(frame: NSRect(x: 0, y: 0, width: Self.popoverWidth, height: 320))
@@ -593,7 +603,7 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         statusDot.layer!.cornerRadius = 2.5
         statusDot.layer!.backgroundColor =
             (Tokens.tileColour(named: "Green") ?? hex(0x2CC76F)).withAlphaComponent(0.9).cgColor
-        for v in [sectionHead, statusLabel, statusDot, emptyLabel, chipsHead, footerHint] as [NSView] {
+        for v in [sectionHead, statusLabel, statusDot, emptyLabel, overflowLabel, chipsHead, footerHint] as [NSView] {
             bodyContainer.addSubview(v)
         }
     }
@@ -739,7 +749,9 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         let W = Self.popoverWidth
         let pad: CGFloat = 12
         let isSearching = !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        visibleEntries = model.searchResults()
+        let searchResult = model.searchResultsWithOverflow()
+        visibleEntries = searchResult.entries
+        let overflowCount = isSearching ? searchResult.overflow : 0
         let webChips = isSearching ? [] : model.webAppEntries()
         if pickIndex >= visibleEntries.count { pickIndex = max(0, visibleEntries.count - 1) }
 
@@ -750,12 +762,13 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         let maxRows = isSearching ? min(visibleEntries.count, 7) : min(visibleEntries.count, 5)
         visibleMaxRows = max(maxRows, 1)
         let rowsH: CGFloat = visibleEntries.isEmpty ? 48 : CGFloat(maxRows) * rowH
+        let overflowH: CGFloat = overflowCount > 0 ? 18 : 0
         let shownChips = Array(webChips.prefix(10))
         let chipRows = shownChips.isEmpty ? 0 : (shownChips.count + 1) / 2
         let chipsH: CGFloat = shownChips.isEmpty ? 0 : 26 + CGFloat(chipRows) * 32 + 4
         let footerH: CGFloat = 28
 
-        let totalH = min(Self.maxHeight, headerH + dockH + sectionHeadH + rowsH + chipsH + footerH + 8)
+        let totalH = min(Self.maxHeight, headerH + dockH + sectionHeadH + rowsH + overflowH + chipsH + footerH + 8)
         frame.size = NSSize(width: W, height: totalH)
         glassPanel.frame = bounds
         bodyContainer.frame = bounds
@@ -1083,10 +1096,20 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             for slot in chipSlots { slot.view.isHidden = true }
         }
 
+        if overflowCount > 0 {
+            cursorY -= overflowH
+            overflowLabel.isHidden = false
+            overflowLabel.stringValue =
+                "\(overflowCount) more match\(overflowCount == 1 ? "" : "es") \u{00B7} keep typing to narrow"
+            overflowLabel.frame = NSRect(x: pad, y: cursorY + 2, width: W - pad * 2, height: 14)
+        } else {
+            overflowLabel.isHidden = true
+        }
+
         // 6. Footer keyboard legend
         footerDivider.frame = NSRect(x: 0, y: footerH, width: W, height: Tokens.hairline)
         footerHint.stringValue =
-            "\u{21B5} Open   \u{00B7}   \u{2325}\u{21B5} Private   \u{00B7}   \u{2190}\u{2192} Browser   \u{00B7}   \u{2318}1\u{2013}\(min(max(model.browsers.count, 1), 7)) Jump"
+            "\u{21B5} Open  \u{00B7}  \u{2325}\u{21B5} Private  \u{00B7}  \u{2190}\u{2192} Browser  \u{00B7}  \u{2318}1-\(min(max(model.browsers.count, 1), 7)) Jump  \u{00B7}  Esc"
         footerHint.frame = NSRect(x: 8, y: 7, width: W - 16, height: 14)
     }
 

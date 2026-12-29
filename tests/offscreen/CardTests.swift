@@ -195,6 +195,135 @@ func renderCard() {
     ok("a drag on the line goes to 70%: \(now)", abs(now - 0.7) < 0.02)
     spin(1.5)
     print("after the player refused", v.songSpots[b.track.key]?.part(CACurrentMediaTime()) ?? -1)
+
+    // Regression checks for chrome & overlay polish fixes.
+    // 1. PlayBar in Top mode does not reserve bounds.midX + 120 on compact windows.
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "toolbarPlace": "Top"], forName: UserDefaults.argumentDomain)
+    HotSettings.shared.refresh()
+    let compact = CanvasView(frame: CGRect(x: 0, y: 0, width: 900, height: 640))
+    compact.wantsLayer = true
+    compact.ink = Settings.shared.theme.ink
+    let topBar = NSView(frame: CGRect(x: 319, y: 590, width: 262, height: 34))
+    compact.addSubview(topBar)
+    compact.toolbar = topBar
+    let ct = compact.add(
+        id: 77, window: nil2(), size: CGSize(width: 1000, height: 700), centre: .zero, appearing: false)
+    ct.staged = true
+    ct.media = .audio
+    ct.song = Song(title: "Compact Track Title", by: "Artist", cover: nil)
+    compact.layoutPlay()
+    let pbCompact = compact.playBar!
+    pbCompact.place()
+    ok(
+        "PlayBar keeps track words visible on compact Top-mode canvas",
+        pbCompact.wordsWant >= 48)
+
+    // 2. openerY checks vertical overlap so Top Command Pill never lifts a bottom stack handle.
+    let bottomCard = CGRect(x: 320, y: 20, width: 260, height: 180)
+    ok(
+        "openerY leaves bottom handle on card bottom edge when toolbar is at top",
+        compact.openerY(bottomCard, 48) == bottomCard.minY)
+    let topCard = CGRect(x: 320, y: 20, width: 260, height: 180)
+    let savedTopFrame = topBar.frame
+    topBar.frame = CGRect(x: 319, y: 16, width: 262, height: 34)
+    ok(
+        "openerY shifts handle when overlapping bottom toolbar vertically",
+        compact.openerY(topCard, 48) != topCard.minY)
+    topBar.frame = savedTopFrame
+
+    // 3. stripCaptureVisibility prevents narrow-tile recBadge overlap with leftUsed chrome.
+    let narrowBadge = CanvasView.stripCaptureVisibility(
+        focusedMode: false, recordingThisTile: true, concealed: false, waking: false,
+        placeholder: false, stripWidth: 120, half: false, leftUsed: 53, badgeWidth: 56)
+    let wideBadge = CanvasView.stripCaptureVisibility(
+        focusedMode: false, recordingThisTile: true, concealed: false, waking: false,
+        placeholder: false, stripWidth: 160, half: false, leftUsed: 53, badgeWidth: 56)
+    ok(
+        "stripCaptureVisibility gates recBadge on leftUsed clearance",
+        !narrowBadge.badge && wideBadge.badge)
+
+    // 4. CloseConfirm focus wrap order matches left-to-right layout and stackedFooter reserves 30 pt.
+    let c1 = CloseTargetSummary(
+        id: 1, displayName: "One", browserName: "Chrome", bundleID: nil, isWebApp: false,
+        incognito: false, concealed: false, tabCount: .exact(4), appIcon: nil)
+    let model = CloseConfirmModel(targets: [c1], confirmEnabled: true)
+    let cc = CloseConfirmController(canvas: compact, model: model, targets: [ct])
+    cc.moveFocus(1)
+    let afterRight = cc.focused
+    cc.moveFocus(1)
+    let afterWrap = cc.focused
+    ok(
+        "CloseConfirm Right Arrow moves cancel -> confirm -> dontAsk",
+        afterRight == .confirm && afterWrap == .dontAsk)
+
+    // 5. CaptureRecordingPill gives room for 100:00+ and CaptureCardOverlay styles rememberCheck with theme ink.
+    let recPill = CaptureRecordingPill(light: true) { 6125 }
+    ok(
+        "CaptureRecordingPill accommodates 6-char timer without clipping",
+        recPill.frame.width >= 232)
+    recPill.stopTimer()
+    let art = CaptureArtifact(
+        kind: .screenshot, filename: "test.png", title: "Test", pixelSize: CGSize(width: 400, height: 300),
+        duration: 0, thumbnail: nil, fileURL: URL(fileURLWithPath: "/tmp/nonexistent.png"), isTemporary: true,
+        bytes: 1024, copiedToClipboard: false)
+    let capCard = CaptureCardOverlay(artifact: art, needsFolderChoice: true, light: true)
+    let checkButtons = capCard.descendants.compactMap { $0 as? NSButton }.filter {
+        $0.title == Copy.Capture.rememberFolder
+    }
+    let hasInkAttr = checkButtons.first?.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) != nil
+    ok("CaptureCardOverlay rememberCheck uses explicit attributedTitle ink", hasInkAttr)
+
+    // 6. MiniPlayer pipWide is separate from miniWide, and top-right large MiniPlayer clears Top toolbar.
+    let savedMini = UserDefaults.standard.object(forKey: "miniWide")
+    let savedPip = UserDefaults.standard.object(forKey: "pipWide")
+    let savedCorner = UserDefaults.standard.object(forKey: "miniCorner")
+    defer {
+        if let savedMini {
+            UserDefaults.standard.set(savedMini, forKey: "miniWide")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "miniWide")
+        }
+        if let savedPip {
+            UserDefaults.standard.set(savedPip, forKey: "pipWide")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "pipWide")
+        }
+        if let savedCorner {
+            UserDefaults.standard.set(savedCorner, forKey: "miniCorner")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "miniCorner")
+        }
+    }
+    compact.miniWide = 400
+    compact.pipWide = 200
+    ok("MiniPlayer pipWide does not corrupt miniWide", compact.miniWide == 400 && compact.pipWide == 200)
+    UserDefaults.standard.set(3, forKey: "miniCorner")
+    compact.miniWide = 560
+    let mp = MiniPlayer(ct, compact)
+    let mpFrame = compact.miniFrame(mp)
+    let clearsTopBar =
+        !(mpFrame.minX < topBar.frame.maxX + 8 && mpFrame.maxX > topBar.frame.minX - 8
+        && mpFrame.maxY > topBar.frame.minY && mpFrame.minY < topBar.frame.maxY)
+    ok("Large top-right MiniPlayer clears Top Command Pill", clearsTopBar)
+    ok(
+        "MiniPlayer corner resize brackets stay white in Paper theme",
+        {
+            mp.restyle(Theme.all.first { $0.name == "Paper" }!)
+            return mp.cornerCues.first?.strokeColor.map {
+                NSColor(cgColor: $0)?.usingColorSpace(.sRGB)?.brightnessComponent ?? 0
+            } ?? 0 > 0.9
+        }())
+
+    // 7. Toast.pill assigns Return only to primary action button.
+    let multiPill = compact.pill("Msg", actions: [("First", {}), ("Second", {})], enter: true)
+    let pillButtons = multiPill.descendants.compactMap { $0 as? Press }
+    ok(
+        "Toast.pill assigns Return keyEquivalent only to primary button",
+        pillButtons.count >= 2 && pillButtons[0].keyEquivalent == "\r" && pillButtons[1].keyEquivalent.isEmpty)
+
+    // 8. Chrome.plate(for:) isolates hover plates per CanvasView instance.
+    ok("Chrome.plate(for:) returns distinct layers per canvas", Chrome.plate(for: v) !== Chrome.plate(for: compact))
 }
 
 extension NSImage {

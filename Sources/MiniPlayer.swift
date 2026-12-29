@@ -36,6 +36,7 @@ final class MiniPlayer: NSView {
     private(set) var cornerCues: [CAShapeLayer] = []
     private let cornerDirs: [(dx: CGFloat, dy: CGFloat)] = [(-1, -1), (1, -1), (-1, 1), (1, 1)]
     private var hoverOutWork: DispatchWorkItem?, hovered = false
+    private var pipEnterWork: DispatchWorkItem?, pendingPipEnterPoint: CGPoint?
     private var activeResize: (dx: CGFloat, dy: CGFloat)?
     private(set) var optionHover = false, dragCursorPushed = false
     private var drawn = 0, lateOnes = 0, since = 0.0  // frames of this drag, for its row
@@ -284,6 +285,7 @@ final class MiniPlayer: NSView {
     }
     deinit {
         hoverOutWork?.cancel()
+        pipEnterWork?.cancel()
         popDragCursorIfNeeded()
     }
     required init?(coder: NSCoder) { nil }
@@ -315,13 +317,26 @@ final class MiniPlayer: NSView {
             actions.append(
                 NSAccessibilityCustomAction(name: name) { [weak self] in
                     guard let self, let c = self.canvas else { return false }
-                    c.miniWide = CGFloat(width)
+                    if self.isPip {
+                        c.pipWide = CGFloat(width)
+                    } else {
+                        c.miniWide = CGFloat(width)
+                    }
                     c.saveMini()
                     c.settled = false
                     self.settle(.zero, Tokens.panelOpen)
                     return true
                 })
         }
+        actions.append(
+            NSAccessibilityCustomAction(name: "Move to next corner") { [weak self] in
+                guard let self, self.canvas != nil else { return false }
+                let cur = UserDefaults.standard.object(forKey: "miniCorner") as? Int ?? 3
+                let next = (cur + 1) % 4
+                UserDefaults.standard.set(next, forKey: "miniCorner")
+                self.settle(.zero, Tokens.panelOpen)
+                return true
+            })
         actions.append(
             NSAccessibilityCustomAction(name: Copy.Mini.close) { [weak self] in
                 self?.close()
@@ -383,6 +398,7 @@ final class MiniPlayer: NSView {
         guard pipBar.superview === self, let l = pipBar.layer else { return }
         let alpha: CGFloat = solidMaterials || highContrast ? (light ? 0.96 : 0.94) : (light ? 0.88 : 0.80)
         l.backgroundColor = NSColor(white: light ? 0.98 : 0.10, alpha: alpha).cgColor
+        l.borderWidth = highContrast ? 1 : Tokens.hairline
         l.borderColor =
             NSColor(white: light ? 0 : 1, alpha: highContrast ? (light ? 0.36 : 0.50) : (light ? 0.14 : 0.20)).cgColor
         l.shadowOpacity = light ? 0.18 : 0.35
@@ -459,8 +475,9 @@ final class MiniPlayer: NSView {
     private func updateCornerCues(animated: Bool, light: Bool = HotSettings.shared.themeLight) {
         let movingDrag = held && activeResize == nil
         let show = !movingDrag && (hovered || held || activeResize != nil)
-        let idleStroke = NSColor(white: light ? 0.10 : 1, alpha: highContrast ? 0.95 : 0.88).cgColor
-        let casingStroke = NSColor(white: light ? 1 : 0, alpha: light ? 0.55 : 0.42).cgColor
+        // Video frames are frequently dark regardless of canvas theme; keep white brackets with dark casing.
+        let idleStroke = NSColor(white: 1, alpha: highContrast ? 0.95 : 0.88).cgColor
+        let casingStroke = NSColor(white: 0, alpha: 0.48).cgColor
         let accentStroke = Tokens.accent.cgColor
         for (i, dir) in cornerDirs.enumerated() {
             let active = show && isCornerActive(dir)
@@ -532,6 +549,9 @@ final class MiniPlayer: NSView {
     func cancelDrag() {
         hoverOutWork?.cancel()
         hoverOutWork = nil
+        pipEnterWork?.cancel()
+        pipEnterWork = nil
+        pendingPipEnterPoint = nil
         let wasHeld = grab != nil
         let wasMoving = grab.map { $0.x == 0 && $0.y == 0 } ?? false
         let wasDragged = dragged
@@ -680,17 +700,50 @@ final class MiniPlayer: NSView {
         let ch = min(h + c, pic.height * 0.45)
         let ew = h + e
         let eEff = min(e, min(pic.width, pic.height) * 0.25)
-        // Four 20x20 pt corner resize targets (6 pt exterior + 14 pt interior).
-        addCursorRect(
+        // Four 20x20 pt corner resize targets (6 pt exterior + 14 pt interior), excluding revealed top buttons.
+        let excludedButtons: [NSRect] =
+            (!isPip && !controls.isHidden && controls.alphaValue > 0.05)
+            ? controls.subviews.prefix(3).map { $0.convert($0.bounds, to: self) } : []
+        func addResizeRect(_ r: NSRect, cursor: NSCursor) {
+            guard r.width > 0, r.height > 0 else { return }
+            var pieces = [r]
+            for ex in excludedButtons {
+                var next: [NSRect] = []
+                for p in pieces {
+                    let hit = p.intersection(ex)
+                    if hit.isNull || hit.width <= 0 || hit.height <= 0 {
+                        next.append(p)
+                        continue
+                    }
+                    if hit.minX > p.minX {
+                        next.append(NSRect(x: p.minX, y: p.minY, width: hit.minX - p.minX, height: p.height))
+                    }
+                    if hit.maxX < p.maxX {
+                        next.append(NSRect(x: hit.maxX, y: p.minY, width: p.maxX - hit.maxX, height: p.height))
+                    }
+                    if hit.minY > p.minY {
+                        next.append(NSRect(x: hit.minX, y: p.minY, width: hit.width, height: hit.minY - p.minY))
+                    }
+                    if hit.maxY < p.maxY {
+                        next.append(NSRect(x: hit.minX, y: hit.maxY, width: hit.width, height: p.maxY - hit.maxY))
+                    }
+                }
+                pieces = next
+            }
+            for piece in pieces where piece.width > 0.5 && piece.height > 0.5 {
+                addCursorRect(piece, cursor: cursor)
+            }
+        }
+        addResizeRect(
             NSRect(x: outer.minX, y: outer.minY, width: cw, height: ch),
             cursor: .frameResize(position: .bottomLeft, directions: .all))
-        addCursorRect(
+        addResizeRect(
             NSRect(x: outer.maxX - cw, y: outer.minY, width: cw, height: ch),
             cursor: .frameResize(position: .bottomRight, directions: .all))
-        addCursorRect(
+        addResizeRect(
             NSRect(x: outer.minX, y: outer.maxY - ch, width: cw, height: ch),
             cursor: .frameResize(position: .topLeft, directions: .all))
-        addCursorRect(
+        addResizeRect(
             NSRect(x: outer.maxX - cw, y: outer.maxY - ch, width: cw, height: ch),
             cursor: .frameResize(position: .topRight, directions: .all))
         // Four 14 pt edge resize targets between corners.
@@ -791,6 +844,9 @@ final class MiniPlayer: NSView {
         }
     }
     override func mouseExited(with e: NSEvent) {
+        pipEnterWork?.cancel()
+        pipEnterWork = nil
+        pendingPipEnterPoint = nil
         if isPip {
             if canvas?.pipInside != true, !held { scheduleHoverOut() }
         } else {
@@ -839,13 +895,45 @@ final class MiniPlayer: NSView {
                 local: local, bounds: bounds, isPip: true, pipBarFrame: pipBar.frame, pipBarVisible: barVis,
                 inset: MiniPlayer.edge + 2, corner: MiniPlayer.cornerEdge + 2)
             if enterZone == .videoBody {
-                c.enterPip(at: vp, in: self)
+                schedulePipEnter(at: vp)
+            } else {
+                cancelPipEnter()
+            }
+        } else if option {
+            cancelPipEnter()
+        }
+    }
+    private func cancelPipEnter() {
+        pipEnterWork?.cancel()
+        pipEnterWork = nil
+        pendingPipEnterPoint = nil
+    }
+    private func schedulePipEnter(at viewPoint: CGPoint) {
+        pendingPipEnterPoint = viewPoint
+        guard pipEnterWork == nil, canvas?.pipInside != true else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pipEnterWork = nil
+            guard let c = self.canvas, !self.held, !self.optionHover,
+                c.pipInside != true, !NSEvent.modifierFlags.contains(.option),
+                let pt = self.pendingPipEnterPoint
+            else { return }
+            let local = self.convert(pt, from: c)
+            let zone = Self.classifyHit(
+                local: local, bounds: self.bounds, isPip: true, pipBarFrame: self.pipBar.frame,
+                pipBarVisible: self.pipBarShown || self.pipBar.alphaValue > 0.05,
+                inset: MiniPlayer.edge + 2, corner: MiniPlayer.cornerEdge + 2)
+            if zone == .videoBody {
+                c.enterPip(at: pt, in: self)
             }
         }
+        pipEnterWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
     }
     func setPipBar(_ show: Bool) {
         hoverOutWork?.cancel()
         hoverOutWork = nil
+        if !show { cancelPipEnter() }
         let cuesChanged: Bool
         if show {
             cuesChanged = !hovered
@@ -912,7 +1000,9 @@ final class MiniPlayer: NSView {
             pipBarVisible: pipBarShown || pipBar.alphaValue > 0.05,
             inset: MiniPlayer.edge + 2, corner: MiniPlayer.cornerEdge + 2)
         if enterZone == .videoBody, !option, let sv = superview {
-            c.enterPip(at: convert(local, to: sv), in: self)
+            schedulePipEnter(at: convert(local, to: sv))
+        } else {
+            cancelPipEnter()
         }
     }
     private func mark(_ a: CGFloat) {
@@ -925,7 +1015,11 @@ final class MiniPlayer: NSView {
     override func scrollWheel(with e: NSEvent) {}  // not the canvas's: the view must not move under it
     override func magnify(with e: NSEvent) {
         guard let c = canvas else { return }
-        c.miniWide *= 1 + e.magnification
+        if tile === c.pip {
+            c.pipWide *= 1 + e.magnification
+        } else {
+            c.miniWide *= 1 + e.magnification
+        }
         placed = c.miniFrame(self)
         frame = placed
         if e.phase == .ended || e.phase == .cancelled {
@@ -1011,7 +1105,11 @@ final class MiniPlayer: NSView {
             g.x == 0 ? -.infinity : picW + g.x * d.x,
             g.y == 0 ? -.infinity : (picH + g.y * d.y) * picW / picH)
         let picShape = picW / picH
-        c.miniWide = tile === c.pip ? wide : MiniPlayer.wide(of: wide, shape: picShape)
+        if tile === c.pip {
+            c.pipWide = wide
+        } else {
+            c.miniWide = MiniPlayer.wide(of: wide, shape: picShape)
+        }
         let s = c.miniFrame(self).size
         let corner = UserDefaults.standard.object(forKey: "miniCorner") as? Int ?? 3
         let right = corner & 1 == 1
@@ -1100,6 +1198,8 @@ final class MiniPlayer: NSView {
         }  // turned round on its way: from where you see it
         placed = c.miniFrame(self)
         frame = placed
+        c.layoutCaptureOverlays()
+        c.layoutToastAndCoach()
         guard !calm else { return }
         for (key, by, speed) in [("X", from.x - placed.minX, v.x), ("Y", from.y - placed.minY, v.y)] {
             let a = Tokens.spring("position.\(key.lowercased())", hypot(v.x, v.y) > 400 ? Tokens.miniThrow : spring)
@@ -1347,20 +1447,51 @@ extension CanvasView {
         rise(m)
         log("mini: shows window \(t.id)")
     }
-    /// Its size, as the width of a 16:9 picture (or direct picture width in `[160, maxW]` for floating PiP); kept.
+    private static var pipWideCache: [ObjectIdentifier: (weak: WeakCanvasBox, value: CGFloat)] = [:]
+    private final class WeakCanvasBox {
+        weak var value: CanvasView?
+        init(_ value: CanvasView) { self.value = value }
+    }
+    /// Direct picture width in `[160, maxW]` for floating PiP; kept separately from area-normalized `miniWide`.
+    var pipWide: CGFloat {
+        get {
+            let key = ObjectIdentifier(self)
+            if let hit = Self.pipWideCache[key], hit.weak.value === self, hit.value > 0 { return hit.value }
+            let stored = UserDefaults.standard.double(forKey: "pipWide")
+            let initial = stored > 0 ? CGFloat(stored) : 400
+            Self.pipWideCache = Self.pipWideCache.filter { $0.value.weak.value != nil }
+            Self.pipWideCache[key] = (WeakCanvasBox(self), initial)
+            return initial
+        }
+        set {
+            let floor: CGFloat = 160
+            let cap = bounds.width > 0 ? max(floor, bounds.width * 0.6) : max(newValue, floor)
+            let clamped = min(max(newValue, floor), cap)
+            let key = ObjectIdentifier(self)
+            Self.pipWideCache = Self.pipWideCache.filter { $0.value.weak.value != nil }
+            Self.pipWideCache[key] = (WeakCanvasBox(self), clamped)
+        }
+    }
+    /// Its size, as the width of a 16:9 picture; kept separately from floating PiP width (`pipWide`).
     var miniWide: CGFloat {
         get {
             if miniNow == 0 { miniNow = UserDefaults.standard.double(forKey: "miniWide") }
             return miniNow > 0 ? miniNow : 400
         }
         set {
-            let floor: CGFloat = mini?.isPip == true ? 160 : 240
+            let floor: CGFloat = 240
             let cap = bounds.width > 0 ? max(floor, bounds.width * 0.6) : max(newValue, floor)
             miniNow = min(max(newValue, floor), cap)
         }
     }
     // when you let go, not at each step
-    func saveMini() { UserDefaults.standard.set(Double(miniWide), forKey: "miniWide") }
+    func saveMini() {
+        if mini?.isPip == true {
+            UserDefaults.standard.set(Double(pipWide), forKey: "pipWide")
+        } else {
+            UserDefaults.standard.set(Double(miniWide), forKey: "miniWide")
+        }
+    }
     /// In the corner you left it in (bit 0: right, bit 1: top), clear of the toolbar, the map, the playing bar,
     /// the Dock, the notch, and the frame-rate box. Uses structural presence and explicit hover-expand `want`
     /// rather than bar `alphaValue` so hovering the mini player never shifts it vertically.
@@ -1375,7 +1506,7 @@ extension CanvasView {
             let maxW = bounds.width > 0 ? max(160, bounds.width * 0.6) : max(tw, 160)
             let maxH = bounds.height > 0 ? max(120, bounds.height * 0.7) : max(th, 120)
             let aspect = tw / th
-            let targetW = min(max(miniWide, 160), maxW)
+            let targetW = min(max(pipWide, 160), maxW)
             let picH = max(1, min(targetW / aspect, maxH))
             let picW = min(maxW, max(130, (picH * aspect).rounded()))
             picSize = CGSize(width: picW, height: picH.rounded())
@@ -1402,16 +1533,23 @@ extension CanvasView {
             + notch
         let hasTopRightMap =
             !full && !zenMode && right && Settings.shared.bool(.showMap) && map != nil && !tiles.isEmpty
-        let topPic: CGFloat = max(
+        var topPic: CGFloat = max(
             baseTop,
             hasTopRightMap ? Shelf.edge + (mapWant == 1 ? 136 : Shelf.rest) + 12 + notch : 0)
         m.autoresizingMask = [right ? .minXMargin : .maxXMargin, up ? .minYMargin : .maxYMargin]
         let rawX = right ? bounds.width - s.width - 16 - rightClear + h : 16 + leftClear - h
+        let clampedX = bounds.width > 0 ? min(max(rawX, 0), max(0, bounds.width - s.width)) : rawX
+        if up, !full, !zenMode, HotSettings.shared.toolbarPlace != "Left",
+            let tools = toolbar, !tools.isHidden, tools.alphaValue > 0.01,
+            clampedX < tools.frame.maxX + 8, clampedX + s.width > tools.frame.minX - 8
+        {
+            topPic = max(topPic, (bounds.height - tools.frame.minY) + 8)
+        }
         let rawY =
             up
             ? (m.tile === pip ? bounds.height - s.height - topPic : bounds.height - s.height - topPic + h)
             : lowPic - h
-        let x = bounds.width > 0 ? min(max(rawX, 0), max(0, bounds.width - s.width)) : rawX
+        let x = clampedX
         let y = bounds.height > 0 ? min(max(rawY, 0), max(0, bounds.height - s.height)) : rawY
         return CGRect(origin: CGPoint(x: x, y: y), size: s)
     }
@@ -1467,7 +1605,11 @@ extension CanvasView {
         return menu
     }
     @objc func miniSizeItem(_ i: NSMenuItem) {
-        miniWide = CGFloat(i.tag)
+        if mini?.isPip == true {
+            pipWide = CGFloat(i.tag)
+        } else {
+            miniWide = CGFloat(i.tag)
+        }
         saveMini()
         settled = false
     }

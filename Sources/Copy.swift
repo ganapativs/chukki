@@ -51,7 +51,12 @@ enum Copy {
         k("forward", "Forward", "]", .hot, jump), k("all", "All Windows", "\t", .cmd(.option), move),
         k("zoomIn", "Zoom In", "=", .cmd(.command), move), k("zoomOut", "Zoom Out", "-", .cmd(.command), move),
         k("fit", "Fit This Window", "0", .cmd(.command), move), k("focus", "Focus This Window", "\r", .hot, move),
-        k("splitFocus", "Open Split", "d", .hot, move), k("swapSplit", "Swap Sides", "x", .hot, move),
+        k("splitFocus", "Open Split", "d", .hot, move),
+        k("splitLast", "Split with Last Window", "d", .hotShift, windows),
+        k("swapSplit", "Swap Sides", "x", .hot, move),
+        k("linkedScroll", "Linked Scroll", "l", .hotShift),
+        k("reloadBoth", "Reload Both", "r", .hotShift),
+        k("filterLenses", "Filter Lenses", "\\", .hot),
         k("zen", "Zen Mode", "z", .hot, move),
         k("grid", "Show Grid", "'", .cmd(.command), move),
         k("snap", "Snap to Grid", "'", .cmd([.command, .shift]), arrange),
@@ -72,13 +77,14 @@ enum Copy {
         k("conceal", Strip.conceal, "h", .hot, windows),
         k("screenshot", "Screenshot Window", "4", .hotShift, windows),
         k("recordVideo", "Record Window Video", "5", .hotShift, windows),
+        k("ocrWindow", "Copy Text from Window", "o", .hotShift, windows),
         k("moveOut", Strip.moveOut(1), "o", .hot, windows), k("bringBack", Strip.bringBack(1), "b", .hot, windows),
         // the hot key: it works also in a tile, where Command-? is Chrome's Help
         k("shortcuts", "Keyboard Shortcuts", "/", .hot, app),
         k("tour", "Interactive Tour\u{2026}"),
         k("reportIssue", "Report Issue\u{2026}"),
         // Sheet only: keys with no menu item of their own, and the gestures
-        k("number", "Window 1 to 9", "1\u{2013}9", .hot, jump), k("nearest", "Nearest Window", "Arrows", .hot, jump),
+        k("number", "Window 1 to 9", "1-9", .hot, jump), k("nearest", "Nearest Window", "Arrows", .hot, jump),
         k("last", "Last Window", "`", .hot, jump),
         g("g.scroll", "Pan", "Scroll, Option-drag", "arrow.up.and.down.and.arrow.left.and.right", move),
         g("g.pinch", "Zoom", "Pinch", "hand.pinch", move),
@@ -100,8 +106,29 @@ enum Copy {
     ]
     static func key(_ id: String) -> Key { keys.first { $0.id == id }! }  // selfCheck lists every id the code asks for
 
+    /// Shared quick and modal shortcuts shown in both the Shortcut Sheet and Settings > Shortcuts.
+    struct QuickShortcut: Identifiable {
+        let id: String
+        let title: String
+        let cap: String
+    }
+    static let quickShortcutsTitle = "Quick & Modal Shortcuts"
+    static func quickShortcuts(command: Bool = Settings.shared.effectiveWithCommand) -> [QuickShortcut] {
+        let hk = command ? "\u{2303}\u{2325}\u{2318}" : "\u{2303}\u{2325}"
+        return [
+            QuickShortcut(id: "quick.goto", title: "Go to Window", cap: "\u{2318}K"),
+            QuickShortcut(id: "quick.splitPrivate", title: "Split / Private", cap: "\u{2325}\u{21A9}"),
+            QuickShortcut(id: "quick.focusPrivate", title: "Focus / Private New", cap: "\u{21E7}\u{21A9}"),
+            QuickShortcut(id: "quick.jumpBrowser", title: "Jump Browser (Launcher)", cap: "\u{2318}1-7"),
+            QuickShortcut(id: "quick.confirmClose", title: "Confirm Close", cap: "\u{2318}\u{21A9}"),
+            QuickShortcut(id: "quick.linkedScroll", title: "Linked Scroll (Split)", cap: "\(hk)\u{21E7}L"),
+            QuickShortcut(id: "quick.reloadBoth", title: "Reload Both (Split)", cap: "\(hk)\u{21E7}R"),
+            QuickShortcut(id: "quick.filterLenses", title: "Filter Lenses", cap: "\(hk)\\"),
+        ]
+    }
+
     /// The key as a cap: "⌃⌥K", "⇧⌘N", "⌥Tab". Modifiers in Apple's order. A gesture: how you do it.
-    static func cap(_ k: Key, command: Bool = Settings.shared.withCommand || isVoiceOverEnabledCached()) -> String {
+    static func cap(_ k: Key, command: Bool = Settings.shared.effectiveWithCommand) -> String {
         let key = k.key == "\t" ? "Tab" : k.key == "\r" ? "\u{21A9}" : k.key.count == 1 ? k.key.uppercased() : k.key
         switch k.mods {
         case .hot: return (command ? "\u{2303}\u{2325}\u{2318}" : "\u{2303}\u{2325}") + key
@@ -121,10 +148,9 @@ enum Copy {
     static func mask(_ k: Key) -> NSEvent.ModifierFlags {
         switch k.mods {
         case .hot:
-            return (Settings.shared.withCommand || isVoiceOverEnabledCached())
-                ? [.control, .option, .command] : [.control, .option]
+            return Settings.shared.effectiveWithCommand ? [.control, .option, .command] : [.control, .option]
         case .hotShift:
-            return (Settings.shared.withCommand || isVoiceOverEnabledCached())
+            return Settings.shared.effectiveWithCommand
                 ? [.control, .option, .shift, .command] : [.control, .option, .shift]
         case .cmd(let f): return f
         case .none: return []
@@ -152,7 +178,10 @@ enum Copy {
         "lock": "lock", "unlock": "lock.open", "lock.view": "hand.draw", "lock.pan": "hand.draw",
         "lock.zoom": "arrow.up.left.and.down.right.magnifyingglass", "lock.positions": "macwindow",
         "lock.sizes": "aspectratio", "lock.arrange": "wand.and.rays", "eqLook": "waveform",
-        "scenes": "bookmark", "splitFocus": "rectangle.split.2x1.fill", "swapSplit": "arrow.left.arrow.right",
+        "scenes": "bookmark", "splitFocus": "rectangle.split.2x1.fill", "splitLast": "square.split.2x1",
+        "swapSplit": "arrow.left.arrow.right", "linkedScroll": "link.circle", "reloadBoth": "arrow.clockwise",
+        "filterLenses": "line.3.horizontal.decrease.circle", "applyRules": "checklist",
+        "tour": "sparkles.rectangle.stack",
         "pinLive": "bolt.circle.fill", "zen": "eye.slash", "conceal": "eye.slash.fill", "reveal": "eye.fill",
         "eqSmall": "chart.bar", "goto": "magnifyingglass", "all": "rectangle.3.group", "shortcuts": "keyboard",
         "settings": "gearshape", "update": "arrow.down.circle", "meter": "speedometer", "miniVideo": "pip",
@@ -169,6 +198,7 @@ enum Copy {
         "size.0": "desktopcomputer", "size.1": "laptopcomputer", "size.2": "ipad", "size.3": "iphone",
         "size.custom": "slider.horizontal.3", "size.reset": "arrow.counterclockwise",
         "reportIssue": "ladybug", "screenshot": "camera", "recordVideo": "record.circle",
+        "ocrWindow": "text.viewfinder",
     ]
     static func icon(_ id: String) -> NSImage? {
         icons[id].flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
@@ -187,7 +217,7 @@ enum Copy {
             close = "Close window", exitFocus = "Exit focus", exitFocusTitle = "Exit Focus", fitAll = "Fit all windows",
             share = "Share", closeSelected = "Close", deselect = "Deselect all",
             zen = "Zen mode", exitZen = "Show controls", more = "More", tileMore = "Window actions",
-            nowPlaying = "Play or pause"
+            nowPlaying = "Play or pause", backToCanvas = "Back to canvas"
     }
     static func tip(_ name: String, _ id: String?) -> String { id.map { "\(name)  \(cap(key($0)))" } ?? name }
 
@@ -279,7 +309,7 @@ enum Copy {
     enum LockText {
         static let menu = "Lock", lockAll = "Lock All", unlockAll = "Unlock All", unlock = "Unlock"
         static let firstTime =
-            "Layout locked. Pages still scroll and click, and tapping focuses windows. Use the arrow beside the lock to pick what stays."
+            "Layout locked. Pages still scroll and click, and four-finger tap still zooms windows. Use the arrow beside the lock to pick what stays."
         static func name(_ p: Lock) -> String {
             if p == .pan { return "Pan" }
             if p == .zoom { return "Zoom" }
@@ -320,6 +350,7 @@ enum Copy {
         }
         static let leftOut = "The window stays on your desktop. To bring it back, right-click Chukki in the Dock."
         static let splitNeedsWindows = "A split needs two open windows.",
+            splitLastNeedsWindow = "Open a second window to split.",
             noSplit = "Point at a split to swap its sides."
         static let notReady = "Chukki is still starting up. Try again in a moment."
         static let chromeDidntStart = "Browser didn't start. Check that it's installed in Applications."
@@ -377,22 +408,39 @@ enum Copy {
                 "Chukki means four dots. Four fingertips on your trackpad gather every browser onto one canvas."
         static let ch2Title = "Four fingers to fly.",
             ch2Body =
-                "Click a title bar, tap four fingers, or press Option-Tab to zoom in. Clicks inside a window interact directly unless \"Click inside a window to focus it\" is on."
+                "Click a title bar, tap four fingers, or press Option-Tab to zoom in; clicks inside a window work directly."
         static let ch3Title = "Stack, split, and snap.",
             ch3Body =
-                "Drag one window onto another to stack, split or swap them, or fan a stack open in place. The shortcuts work here too."
+                "Drag or click a window to stack and fan it out, split two windows side by side, or arrange them into a grid. The shortcuts work here too."
         static let ch4Title = "Every tab and song in reach.",
             ch4Body =
                 "Find any open tab, control your music from the corner, and keep a playing video in view."
-        static let ch5Title = "Tuned for your Mac.",
-            ch5Body =
-                "Pick a world, try trackpad and sound feedback, and start with every shortcut ready under Control-Option."
+        static let ch5Title = "Tuned for your Mac."
+        static var ch5Body: String {
+            let mods = Settings.shared.effectiveWithCommand ? "Control-Option-Command" : "Control-Option"
+            let voNote = isVoiceOverEnabledCached() ? " (VoiceOver reserves Control-Option)" : ""
+            return
+                "Pick a world, try trackpad and sound feedback, and start with every shortcut ready under \(mods)\(voNote)."
+        }
     }
     enum Switcher {
-        static let placeholder = "Search windows or tabs"
+        static let placeholder = "Windows, tabs, or > actions"
         // over 7 windows: the pick's place in the list, as there are more than show
         static func position(_ i: Int, _ n: Int) -> String { "\(i) of \(n)" }
         static func noMatch(_ q: String) -> String { "No window matches \"\(q)\"." }
+    }
+    enum CommandBar {
+        static let actionsSection = "ACTIONS"
+        static let windowsSection = "WINDOWS"
+        static let tabsSection = "TABS"
+        static let workbenchMenu = "Workbench"
+        static let noActionMatch = "No matching action."
+        static let hint = "\u{21A9} Open \u{00B7} \u{2325}\u{21A9} Split \u{00B7} > Actions"
+        static let muteNeedsBridge = "Turn on the optional Google Chrome extension in Settings > Canvas to mute tabs."
+        static let noTargetWindow = "Select or open a window first."
+        static let noWipePair = "Open a second window to compare."
+        static let watching = "Watching for changes."
+        static let stoppedWatching = "Stopped watching for changes."
     }
     enum Sheet { static let title = "Keyboard Shortcuts" }
     /// The frame-rate box (Meter.swift): new pictures in the last second at each step; the lowest of the last
@@ -400,7 +448,7 @@ enum Copy {
     enum Meter {
         static let tip =
             "Frames per second drawn by the browser, placed on the canvas, and shown on your display.\nLow is the 10-second minimum, Gap the longest wait, Delay the path to screen."
-        static let chrome = "Chrome", canvas = "Canvas", display = "Display", low = "Low", gap = "Gap", delay = "Delay"
+        static let chrome = "Browser", canvas = "Canvas", display = "Display", low = "Low", gap = "Gap", delay = "Delay"
     }
     enum Map {
         static func count(_ n: Int) -> String { n == 1 ? "1 window" : "\(n) windows" }
@@ -459,15 +507,10 @@ enum Copy {
             musicSettings = "Music Settings\u{2026}"
         static let reset = "Reset",
             rippleNone = "Turn on the Dots or Lines grid to see ripples."
-        static let worldTuning = "Palette and spatial depth", customize = "Customize",
+        static let customize = "Customize",
             surfaceMotion = "Grid and motion", motionSection = "Motion",
             variant = "World variant", meshVariant = "Variant", shuffle = "Shuffle",
-            parallax = "3D parallax",
-            parallaxNote = "Shifts the background subtly as you pan the canvas.",
-            lightAngle = "Light angle",
-            lightAngleNote = "Rotates the world's main light direction.",
             filterAll = "All",
-            parallaxCalm = "Paused while animations are off.",
             worldHelp =
                 "Choose a built-in studio background or drop your own images (up to 50). Controls below adjust automatically to match the selected world."
         static let addImage = "Add Image", uploadImages = "Add Images\u{2026}", removeImage = "Remove Image",
@@ -503,7 +546,7 @@ enum Copy {
             return nil
         }
         static let workspaceLayout = "Layout and controls",
-            newWindows = "Switcher and new windows", performance = "Performance and memory"
+            newWindows = "Go to Window and new windows", performance = "Performance and memory"
         static let finish = "Finish",
             finishNote = "Clear and Frosted blur your desktop picture into glass behind windows.",
             finishOwnNote = "Clear and Frosted blur this world's image behind windows.",
@@ -527,7 +570,7 @@ enum Copy {
             depth = "Depth vignette",
             depthNote = "Softly darkens screen edges as you zoom out to add depth.",
             depthHelp =
-                "Fades in smoothly below 100% zoom and fades out when you focus a window. Turning this off also pauses 3D parallax.",
+                "Fades in smoothly below 100% zoom and fades out when you focus a window.",
             ripple = "Ripple on click",
             rippleNote = "Sends a subtle wave across the grid when you click the canvas.",
             rippleHelp =
@@ -542,7 +585,7 @@ enum Copy {
         static func themeLabel(_ name: String) -> String { "\(name) theme" }
         static let snap = "Snap to grid",
             snapHelp =
-                "Aligns a window's top-left corner to the 40 pt canvas grid on release. Hold Command while dragging to place freely. Shortcut: \u{21E7}\u{2318}'.",
+                "Aligns a window's top-left corner to the canvas grid on release. Hold Command while dragging to place freely. Shortcut: \u{21E7}\u{2318}'.",
             guides = "Alignment guides",
             guidesHelp =
                 "Shows blue alignment lines and equal-gap spacing badges while dragging so windows line up cleanly. Hold Command to bypass temporarily. Shortcut: \u{2318};.",
@@ -550,8 +593,8 @@ enum Copy {
             videoNote = "Shows a small corner player when you pan away from a playing video.",
             videoHelp =
                 "When a browser video is playing off-screen on the canvas, Chukki floats a compact preview in the corner. Drag it to any corner, pinch to resize, or press \(Copy.cap(Copy.key("miniVideo"))) to toggle it.",
-            newWith = "Profile for new windows", askEachTime = "Ask each time",
-            newWithNote = "Choose a default browser profile, or pick each time you open a window.",
+            newWith = "Chrome profile for new windows", askEachTime = "Ask each time",
+            newWithNote = "Choose a default Google Chrome profile, or pick each time you open a window.",
             confirmCloseMultiTab = "Confirm before closing windows with multiple tabs",
             confirmCloseMultiTabNote = "Single-tab windows and standalone web apps still close right away.",
             confirmCloseMultiTabHelp =
@@ -596,16 +639,17 @@ enum Copy {
                 "Top Center (default) places the floating toolbar at the top middle so the macOS Dock and vertical tab bars stay clear. Bottom Left moves the toolbar and clock to the bottom-left corner.",
             toolbarPlaces = ["Top Center", "Bottom Left"],
             arrangeStyle = "Arrange wand style",
-            arrangeStyleNote = "Layout applied when you click the Arrange wand in the toolbar.",
-            arrangeStyleHelp =
-                "Sets the default layout for the Arrange wand in the toolbar. Fill Screen (Control-Option-R) scales windows cleanly across your canvas. Right-click the wand anytime to pick another layout.",
-            browsers = "Installed browsers",
+            arrangeStyleNote = "Layout applied when you click the Arrange wand in the toolbar."
+        static var arrangeStyleHelp: String {
+            "Sets the default layout for the Arrange wand in the toolbar. Fill Screen (\(Copy.cap(Copy.key("layout.fill")))) scales windows cleanly across your canvas. Right-click the wand anytime to pick another layout."
+        }
+        static let browsers = "Installed browsers",
             browsersNote = "Enabled browsers share your canvas and appear in the + window launcher.",
             browsersKeepOne = "Keep at least one browser enabled.",
             enableAll = "Enable All",
             extBridge = "Chrome extension bridge (Optional)",
             extBridgeNote =
-                "Chromium browsers only (Chrome, Brave, Edge, Dia). Chukki works completely without it; adds faster tab search, real URLs, and tab sleeping.",
+                "Google Chrome only. Chukki works completely without it; adds faster tab search, real URLs, and tab sleeping.",
             extBridgeHelp =
                 "This companion extension is completely optional. Without it, Chukki reads tabs through macOS Accessibility.\n\nInstall Native Host writes the manifest for Google Chrome (~/Library/Application Support/Google/Chrome/NativeMessagingHosts/app.chukki.bridge.json). Brave, Edge, and Dia keep working normally without it.",
             extBridgeToggle = "Enable optional Chrome bridge",
@@ -618,10 +662,10 @@ enum Copy {
             extInstalled = "Native host manifest installed. Reload the extension in Chrome to connect.",
             switcherTabs = "Search open browser tabs",
             switcherTabsNote =
-                "Include open tabs in the All Switcher view. Off keeps All instant and loads tabs only in Tabs.",
+                "Include open tabs in the All view of Go to Window. Off keeps All instant and loads tabs only in Tabs.",
             switcherTabsHelp =
                 "When on, Go to Window (\(Copy.cap(Copy.key("goto")))) searches open browser tabs alongside windows in the All view.\n\nWhen off, All stays instant with zero background tab reading. Picking the Tabs filter inside Go to Window still loads open tabs on demand.",
-            switcherScope = "Default Switcher scope",
+            switcherScope = "Default Go to Window scope",
             switcherScopeNote = "Which filter opens first in Go to Window.",
             switcherScopeHelp =
                 "Choose the starting view when you open Go to Window (\(Copy.cap(Copy.key("goto")))):\n\u{2022} All: windows (and tabs if enabled above).\n\u{2022} Windows: open browser windows only.\n\u{2022} Tabs: individual tabs across your browsers (loads on demand).",
@@ -748,7 +792,7 @@ enum Copy {
         static let title = "Report an Issue"
         static let buttonTitle = "Report Issue\u{2026}"
         static let subtitle =
-            "Collects logs, displays, and system stats. Its files are deleted when this closes."
+            "Nothing is uploaded automatically. Temporary files are deleted when you close this sheet."
         static let notePlaceholder = "What happened or steps to reproduce (optional)"
         static let redactLabel = "Redact titles, paths, and URLs"
         static let copySummary = "Copy Summary"
@@ -768,9 +812,9 @@ enum Copy {
     enum Capture {
         static let sectionTitle = "Screenshots and recordings"
         static let saveLocation = "Save location"
-        static let saveLocationNote = "Shows a non-blocking save card when unset."
+        static let saveLocationNote = "Asks where to save after each capture when not set."
         static let saveLocationHelp =
-            "Default folder for screenshots and recordings. Leave as Ask every time to pick a folder cleanly after capturing without losing open tooltips."
+            "Default folder for screenshots and recordings. Leave as Ask every time to pick a folder after each capture."
         static let askEveryTime = "Ask every time"
         static let choose = "Choose\u{2026}"
         static let chooseFolder = "Choose Folder\u{2026}"
@@ -834,6 +878,43 @@ enum Copy {
         static let voiceRecordingSaved = "Recording saved."
         static func savedFolderDefault(_ name: String) -> String { "Saved to \(name) (default)" }
         static func savedFolderOnce(_ name: String) -> String { "Saved to \(name)" }
+    }
+    enum Companion {
+        static let sectionTitle = "Canvas Apps"
+        static let sectionNote =
+            "Only apps you turn on here join the canvas and can split beside browsers."
+        static let sectionHelp =
+            "Only standard windows (300x200 or larger) join the canvas. Spotlight, Paste, launchers, sheets, dialogs, and other apps stay on your desktop."
+        static let emptyState = "No canvas apps enabled yet. Turn on an app below or click Add App."
+        static let emptyStateNoCatalog = "No canvas apps enabled yet. Click Add App to pick one."
+        static let addApp = "Add App\u{2026}"
+        static let addPanelTitle = "Add Canvas App"
+        static let addPanelPrompt = "Add"
+        static let sendBack = "Send Back to Desktop"
+        static let pullHere = "Pull Window Here"
+        static let noPullable = "No eligible desktop windows to pull."
+        static let notInstalled = "Not installed"
+        static let running = "Running"
+        static let onCanvas = "On canvas"
+        static let refusedBrowser = "Browsers are managed in Canvas > Installed browsers."
+        static let refusedSystem = "Launchers and system panels can't join the canvas."
+        static let refusedBundle = "Chukki can't add that app."
+    }
+    enum Context {
+        static func sent(to app: String) -> String { "Sent to \(app)" }
+        static func ocrCopied(_ lines: Int) -> String { lines == 1 ? "Copied 1 line." : "Copied \(lines) lines." }
+        static let ocrEmpty = "No text found."
+        static let ocrNoWindow = "Select or hover a window first."
+        static let ocrHiddenBlocked = "Show this window before copying text."
+        static let ocrFailed = "Couldn't read text from this window."
+        static let ocrNoAccess = "Accessibility permission is needed to paste automatically."
+        static let copyText = "Copy Text"
+        static let dragContextTip = "Drop on a window to send"
+        static let dropNoLink = "No link found to send from this window."
+        static func ocrVoiceCopied(_ lines: Int) -> String {
+            lines == 1 ? "Copied 1 line of text to clipboard." : "Copied \(lines) lines of text to clipboard."
+        }
+        static let ocrVoiceEmpty = "No text found in this window."
     }
 }
 

@@ -181,6 +181,38 @@ func renderNextGen() {
         at: hostManifestURL, hostScriptPath: "/tmp/chukki-bridge-host.py",
         allowedOrigins: ["chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/"])
     ok("installNativeHostManifest writes valid JSON manifest", (try? manifestResult.get()) != nil)
+    do {
+        ok(
+            "ExtensionBridge stages extension folder outside .app bundle",
+            !ExtensionBridge.stagedExtensionURL.path.contains(".app/"))
+        let srcExt = tmpDir.appendingPathComponent("src-ext", isDirectory: true)
+        let dstExt = tmpDir.appendingPathComponent("dst-ext", isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: srcExt.appendingPathComponent("host", isDirectory: true), withIntermediateDirectories: true)
+        for (rel, body) in [
+            ("manifest.json", "{\"version\":\"1\"}"),
+            ("background.js", "// v1"),
+            ("README.md", "# v1"),
+            ("host/chukki-bridge-host.py", "#!/usr/bin/env python3\n# v1\n"),
+        ] {
+            try? body.data(using: .utf8)?.write(to: srcExt.appendingPathComponent(rel))
+        }
+        _ = ExtensionBridge.prepareExtensionFolder(from: srcExt, to: dstExt)
+        // Update source and verify re-staging overwrites existing files cleanly.
+        try? "// v2".data(using: .utf8)?.write(to: srcExt.appendingPathComponent("background.js"))
+        let staged = ExtensionBridge.prepareExtensionFolder(from: srcExt, to: dstExt)
+        let allCopied = ["manifest.json", "background.js", "README.md", "host/chukki-bridge-host.py"].allSatisfy {
+            FileManager.default.fileExists(atPath: staged.appendingPathComponent($0).path)
+        }
+        let updated =
+            (try? String(contentsOf: staged.appendingPathComponent("background.js"), encoding: .utf8)) == "// v2"
+        let hostAttrs = try? FileManager.default.attributesOfItem(
+            atPath: staged.appendingPathComponent("host/chukki-bridge-host.py").path)
+        let perms = (hostAttrs?[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        ok(
+            "prepareExtensionFolder mirrors extension files, overwrites updates, and sets host executable bit",
+            staged == dstExt && allCopied && updated && (perms & 0o100) != 0)
+    }
     bridge.stop()
     ok("ExtensionBridge cleans up socket on stop", !FileManager.default.fileExists(atPath: sockURL.path))
     ok("ExtensionBridge removes token file on stop", !FileManager.default.fileExists(atPath: bridge.tokenURL.path))
@@ -2025,7 +2057,7 @@ func renderNextGen() {
             pb.wordsWant > 40)
         pb.alphaValue = 1
         let wide = pbView.bounds
-        pbView.bounds.size.width = 480  // no room for the words: they fold
+        pbView.bounds.size.width = 160  // no room for the words: they fold
         pb.place()
         let wordsAt = pb.words
         pbView.fly = Fly(from: pbView.cam, to: pbView.cam, view: pbView.bounds.size, at: CACurrentMediaTime())
@@ -4005,6 +4037,896 @@ func renderNextGen() {
         capWin.contentView = nil
         capWin.close()
         pbAttrs.removeAll()
+    }
+
+    // Companion apps search synonyms, pull/release/prune lifecycle, and zero interference with browser tiles.
+    do {
+        let companionSynonyms = ["claude", "terminal", "editor", "ide", "companion", "pull", "canvas apps"]
+        let searchOK = companionSynonyms.allSatisfy { q in
+            SettingsSearchIndex.search(q).contains(where: { $0.id == "general.canvasApps" })
+        }
+        let store = CompanionAppStore.shared
+        let testID: CGWindowID = 987654
+        _ = store.releasePulledWindow(id: testID)
+        let pullAdded = store.pullWindow(id: testID)
+        let isPulledAfterAdd = store.isPulled(testID)
+        store.prunePulled(keeping: [testID, 123456])
+        let keptWhenAlive = store.isPulled(testID)
+        store.prunePulled(keeping: [123456])
+        let prunedWhenGone = !store.isPulled(testID)
+        _ = store.pullWindow(id: testID)
+        let releasedOK = store.releasePulledWindow(id: testID) && !store.isPulled(testID)
+
+        let prevApps = Settings.shared.string(.canvasApps)
+        let refusedSpotlight = !Settings.shared.set(.canvasApps, "com.apple.Spotlight")
+        let validSet = Settings.shared.set(.canvasApps, "dev.zed.Zed,com.mitchellh.ghostty")
+        let optedOK =
+            store.isOptedIn("dev.zed.Zed")
+            && !store.isOptedIn("com.apple.Spotlight")
+            && !store.isOptedIn("com.google.Chrome")
+        Settings.shared.set(.canvasApps, prevApps)
+
+        let cv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        let browserTile = cv.addTile(
+            id: 777001, window: nil, size: CGSize(width: 900, height: 600), zoom: 1,
+            centre: CGPoint(x: 0, y: 0), appearing: false)
+        let noInterference = !cv.isCompanionTile(browserTile) && !cv.isPulledCompanionTile(browserTile)
+        let pullableSafe = cv.pullableWindows().allSatisfy { w in
+            !CompanionAppStore.isHardExcluded(bundleID: w.bundleID)
+                && w.frame.width >= CompanionAppStore.minWindowSize.width
+                && w.frame.height >= CompanionAppStore.minWindowSize.height
+        }
+        let copyNoDashes = [
+            Copy.Companion.sectionTitle, Copy.Companion.sectionNote, Copy.Companion.sectionHelp,
+            Copy.Companion.emptyState, Copy.Companion.sendBack, Copy.Companion.pullHere,
+        ].allSatisfy { !$0.contains("\u{2014}") && !$0.contains("\u{2013}") }
+        ok(
+            "Companion apps search synonyms, pull/release lifecycle, Settings validation, and browser tile isolation",
+            searchOK && pullAdded && isPulledAfterAdd && keptWhenAlive && prunedWhenGone && releasedOK
+                && refusedSpotlight && validSet && optedOK && noInterference && pullableSafe && copyNoDashes)
+    }
+
+    // Context Drop & Live-Frame Vision OCR tests.
+    do {
+        let win = CanvasWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
+            styleMask: .borderless, backing: .buffered, defer: true)
+        win.isReleasedWhenClosed = false
+        let v = CanvasView(frame: win.contentLayoutRect)
+        v.wantsLayer = true
+        win.contentView = v
+        v.places = [CGRect(x: 0, y: 0, width: 1280, height: 800)]
+        let srcTile = v.add(
+            id: 7001, window: nil2(), size: CGSize(width: 480, height: 320),
+            centre: CGPoint(x: 340, y: 400), appearing: false)
+        let dstTile = v.add(
+            id: 7002, window: nil2(), size: CGSize(width: 480, height: 320),
+            centre: CGPoint(x: 940, y: 400), appearing: false)
+        srcTile.staged = true
+        dstTile.staged = true
+        v.tileNames["7001"] = "Docs [Alpha]"
+        v.tileNames["7002"] = "Assistant"
+        v.piles = []
+        v.cam = v.allView()!
+        v.apply()
+        let srcHome = srcTile.layer.position
+
+        let board = NSPasteboard(name: NSPasteboard.Name("app.chukki.test.contextdrop.\(getpid())"))
+        board.clearContents()
+        var pasteEvents: [(CGWindowID, ContextDropPayload)] = []
+        v.contextPasteSink = { target, payload in
+            pasteEvents.append((target.id, payload))
+        }
+        v.contextPayloadResolver = { tile, done in
+            done(.markdownLink(title: v.baseName(tile), url: "https://example.com/guide"))
+        }
+
+        // Option-drag from standalone source strip highlights target ring without moving source tile.
+        let srcViewRect = v.cam.toView(srcTile.layer.frame)
+        let dstViewRect = v.cam.toView(dstTile.layer.frame)
+        let dragStart = CGPoint(x: srcViewRect.midX, y: srcViewRect.maxY + 12)
+        let dropPoint = CGPoint(x: dstViewRect.midX, y: dstViewRect.midY)
+        v.beginContextDrag(from: srcTile, at: dragStart)
+        v.updateContextDrag(at: dropPoint)
+        let ringShown =
+            v.contextDropTarget === dstTile
+            && v.layer?.sublayers?.contains(where: { $0.name == "contextDropRing" }) == true
+        let sourceAnchored = srcTile.layer.position == srcHome
+        // Explicit release writes Markdown link to clipboard, focuses target, fires paste sink once, clears ring, shows pill.
+        let targetBefore = v.contextDropTile(at: dropPoint, excluding: srcTile)
+        v.cancelContextDrag()
+        let ringCleared =
+            v.contextDropTarget == nil && v.layer?.sublayers?.contains(where: { $0.name == "contextDropRing" }) != true
+        if let targetBefore {
+            v.sendTileContext(from: srcTile, to: targetBefore, pasteboard: board)
+        }
+        let linkPasted = board.string(forType: .string) == "[Docs Alpha](https://example.com/guide)"
+        let sinkFiredOnce = pasteEvents.count == 1 && pasteEvents.first?.0 == dstTile.id
+        let sentPillShown = v.contextSentPill != nil
+        ok(
+            "Context drop Option-drag shows/clears ring, keeps source in place, pastes Markdown link once, and shows Sent pill",
+            ringShown && sourceAnchored && ringCleared && linkPasted && sinkFiredOnce && sentPillShown)
+
+        // CaptureCardOverlay shows "Copy Text" for screenshots and omits it for video recordings.
+        let tmpShot = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("chukki-ctx-\(getpid()).png")
+        let shotArtifact = CaptureArtifact(
+            kind: .screenshot, filename: "shot.png", title: "Shot", pixelSize: CGSize(width: 400, height: 240),
+            thumbnail: nil, fileURL: tmpShot, isTemporary: true, bytes: 128, copiedToClipboard: false)
+        let recArtifact = CaptureArtifact(
+            kind: .recording, filename: "rec.mp4", title: "Rec", pixelSize: CGSize(width: 400, height: 240),
+            duration: 5, thumbnail: nil, fileURL: tmpShot, isTemporary: true, bytes: 256, copiedToClipboard: false)
+        let shotCard = CaptureCardOverlay(artifact: shotArtifact, needsFolderChoice: false, light: false)
+        let recCard = CaptureCardOverlay(artifact: recArtifact, needsFolderChoice: false, light: false)
+        func buttonTitles(in root: NSView) -> [String] {
+            var out: [String] = []
+            for sub in root.subviews {
+                if let b = sub as? NSButton { out.append(b.title) }
+                out.append(contentsOf: buttonTitles(in: sub))
+            }
+            return out
+        }
+        let shotButtons = buttonTitles(in: shotCard)
+        let recButtons = buttonTitles(in: recCard)
+        ok(
+            "CaptureCardOverlay includes Copy Text button on screenshots only",
+            shotButtons.contains(Copy.Context.copyText) && !recButtons.contains(Copy.Context.copyText))
+
+        // Real Vision VNRecognizeTextRequest OCR on a synthetic high-contrast image containing two lines of text.
+        func makeTextImage(lines: [String], size: CGSize = CGSize(width: 900, height: 280)) -> CGImage {
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let ctx = CGContext(
+                data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
+                space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.setFillColor(NSColor.white.cgColor)
+            ctx.fill(CGRect(origin: .zero, size: size))
+            let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = nsCtx
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 48, weight: .semibold),
+                .foregroundColor: NSColor.black,
+            ]
+            for (idx, line) in lines.enumerated() {
+                let y = size.height - CGFloat(idx + 1) * 92
+                (line as NSString).draw(at: NSPoint(x: 48, y: y), withAttributes: attrs)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            return ctx.makeImage()!
+        }
+
+        let ocrBoard = NSPasteboard(name: NSPasteboard.Name("app.chukki.test.ocr.\(getpid())"))
+        ocrBoard.clearContents()
+        let textImg = makeTextImage(lines: ["Hello Chukki", "OCR Works 2026"])
+        var ocrDone = false
+        var ocrResult: ContextDropOCRResult?
+        v.ocrImage(textImg, tile: srcTile, pasteboard: ocrBoard) { res in
+            ocrResult = res
+            ocrDone = true
+        }
+        let deadline = Date().addingTimeInterval(45)
+        while !ocrDone && Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        }
+        let recognized = ocrBoard.string(forType: .string) ?? ""
+        let lower = recognized.lowercased()
+        let boxesValid = (ocrResult?.boxes ?? []).allSatisfy {
+            $0.minX >= -0.01 && $0.minY >= -0.01 && $0.maxX <= 1.01 && $0.maxY <= 1.01
+        }
+        ok(
+            "Vision OCR recognizes synthetic image text and copies to clipboard without auto-paste (got: \(recognized))",
+            ocrDone && (ocrResult?.lineCount ?? 0) >= 2 && lower.contains("hello") && lower.contains("ocr")
+                && lower.contains("2026") && boxesValid && pasteEvents.count == 1)
+
+        // Blank solid image returns empty OCR result cleanly.
+        let blankImg = makeTextImage(lines: [])
+        var blankDone = false
+        var blankResult: ContextDropOCRResult?
+        ocrBoard.clearContents()
+        v.ocrImage(blankImg, pasteboard: ocrBoard) { res in
+            blankResult = res
+            blankDone = true
+        }
+        let blankDeadline = Date().addingTimeInterval(45)
+        while !blankDone && Date() < blankDeadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        }
+        ok(
+            "Vision OCR handles blank image with zero lines and untouched pasteboard",
+            blankDone && (blankResult?.lineCount ?? -1) == 0 && (ocrBoard.string(forType: .string) ?? "").isEmpty)
+
+        // CPU-only fallback path used automatically on headless VMs without GPU/ANE Vision backends.
+        var cpuTextDone = false
+        var cpuTextResult: ContextDropOCRResult?
+        ContextDropOCR.recognizeText(in: textImg, forceCPUOnly: true) { res in
+            cpuTextResult = try? res.get()
+            cpuTextDone = true
+        }
+        let cpuDeadline = Date().addingTimeInterval(45)
+        while !cpuTextDone && Date() < cpuDeadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        }
+        let cpuLower = (cpuTextResult?.text ?? "").lowercased()
+        var cpuBlankDone = false
+        var cpuBlankResult: ContextDropOCRResult?
+        ContextDropOCR.recognizeText(in: blankImg, forceCPUOnly: true) { res in
+            cpuBlankResult = try? res.get()
+            cpuBlankDone = true
+        }
+        let cpuBlankDeadline = Date().addingTimeInterval(45)
+        while !cpuBlankDone && Date() < cpuBlankDeadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        }
+        ok(
+            "Vision OCR CPU-only fallback recognizes text and handles blank images cleanly",
+            cpuTextDone && (cpuTextResult?.lineCount ?? 0) >= 2 && cpuLower.contains("hello")
+                && cpuLower.contains("2026") && cpuBlankDone && (cpuBlankResult?.lineCount ?? -1) == 0)
+
+        win.contentView = nil
+        win.close()
+    }
+
+    // MARK: Pillar C: One-Tap Split-with-Last + 0 ms Unified Command Bar + Distilled Workbench Menu
+    do {
+        let prevCmdHandler = Switcher.testCommandHandler
+        defer { Switcher.testCommandHandler = prevCmdHandler }
+
+        let (cbWin, cbView, cbTiles) = makeCanvas(theme: "Graphite")
+        cbView.concealed = []
+        cbView.history = History()
+        cbView.history.push(cbTiles[2].id)
+        cbView.history.push(cbTiles[0].id)
+        cbView.focus = cbTiles[0]
+
+        // 0 ms frame-0 instant open on Command Bar
+        cbView.openSwitcher(">")
+        let instantOK =
+            cbView.modal?.kind == .switcher
+            && cbView.modal?.backdrop.alphaValue == 1
+            && cbView.modal?.panel.alphaValue == 1
+        var actionModeOK = false
+        var ocrFilterOK = false
+        var distilledOK = false
+        var executedCmdID: String?
+        if let sw = cbView.switcher {
+            actionModeOK =
+                sw.isCommandMode
+                && sw.shownItems.isEmpty
+                && !sw.shownCommands.isEmpty
+                && !sw.commandCard.isHidden
+                && sw.previewWrap.isHidden
+            snap(cbView, "\(dir)/commandbar-actions-dark.png")
+            let ids = Set(sw.shownCommands.map(\.id))
+            distilledOK = [
+                "splitLast", "screenshot", "recordVideo", "ocr", "toggleConceal", "rename", "muteTab",
+                "parkWorkspace", "switchBrowser", "tabDrawer", "filterLenses", "wipeCompare", "canvasZones",
+                "pageCutout", "pageWatch", "scenes",
+            ].allSatisfy(ids.contains)
+            sw.field.stringValue = ">ocr"
+            sw.filter()
+            ocrFilterOK = sw.shownCommands.count == 1 && sw.shownCommands[0].id == "ocr"
+            Switcher.testCommandHandler = { executedCmdID = $0 }
+            sw.go()
+            Switcher.testCommandHandler = nil
+        }
+        ok("Unified Command Bar opens at frame-0 with alpha 1 and zero fade", instantOK)
+        ok("Command Bar > mode renders action cards and hides window preview", actionModeOK)
+        ok("Command Bar > includes every core and distilled 1.11.0 workbench action", distilledOK)
+        ok("Command Bar >ocr filters cleanly and executes on Return", ocrFilterOK && executedCmdID == "ocr")
+
+        // Inline ACTIONS section appears below matching windows during normal search
+        cbView.openSwitcher("split")
+        let inlineActionsOK =
+            cbView.switcher.map {
+                !$0.isCommandMode && $0.shownCommands.contains(where: { $0.id == "splitLast" })
+            } ?? false
+        snap(cbView, "\(dir)/commandbar-inline-dark.png")
+        cbView.closeModal(animated: false)
+        ok("Command Bar normal search shows inline ACTIONS section", inlineActionsOK)
+
+        // Light mode Command Bar PNG for contrast review
+        let (cbLWin, cbLView, _) = makeCanvas(theme: "Paper")
+        cbLView.openSwitcher(">")
+        snap(cbLView, "\(dir)/commandbar-actions-light.png")
+        cbLView.closeModal(animated: false)
+        cbLWin.contentView = nil
+
+        // toggleSplitWithLast pairs current with MRU partner into 50/50 Split, and exits on repeat
+        cbView.toggleSplitWithLast()
+        let gotPair = cbView.splitPair
+        let splitMadeOK =
+            gotPair != nil
+            && gotPair?.ratio == .even
+            && gotPair?.has(cbTiles[0].id) == true
+            && gotPair?.has(cbTiles[2].id) == true
+        cbView.toggleSplitWithLast()
+        let splitExitOK = cbView.splitPair == nil
+        ok(
+            "toggleSplitWithLast pairs MRU partner into 50/50 Split and exits cleanly",
+            splitMadeOK && splitExitOK)
+        // Concealed MRU partner is skipped in favor of the next eligible tile
+        cbView.concealed = [String(cbTiles[2].id)]
+        cbView.toggleSplitWithLast()
+        let skipConcealedOK =
+            cbView.splitPair?.has(cbTiles[0].id) == true && cbView.splitPair?.has(cbTiles[1].id) == true
+        cbView.toggleSplitWithLast()
+        cbView.concealed = []
+        ok("toggleSplitWithLast skips concealed MRU partner", skipConcealedOK && cbView.splitPair == nil)
+        cbWin.contentView = nil
+        cbWin.close()
+
+        // Single-window canvas shows concise toast instead of crashing or creating a broken split
+        let (oneWin, oneView, _) = makeCanvas(theme: "Graphite")
+        oneView.concealed = []
+        for extra in oneView.ordered.dropFirst() { oneView.forget(extra) }
+        oneView.focus = oneView.ordered.first
+        oneView.toggleSplitWithLast()
+        let toastOK = oneView.splitPair == nil && oneView.toast != nil
+        oneWin.contentView = nil
+        oneWin.close()
+        ok("toggleSplitWithLast shows toast when no second window exists", toastOK)
+
+        // Switcher open->close preserves focused tile as `away` instead of dropping to `.free`.
+        let (swWin, swView, swTiles) = makeCanvas(theme: "Graphite")
+        let st = swTiles[0]
+        st.staged = true
+        swView.focus = st
+        swView.full = (st.id, st.size)
+        swView.hold = .away(st, nil)
+        swView.openSwitcher(">")
+        let populatedOnOpen = swView.switcher?.displayRows.isEmpty == false
+        swView.closeModal(animated: false)
+        let restoredAwayOnClose = swView.away === st
+        swView.hold = .free
+        swView.full = nil
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        let overviewStaysFree = swView.away == nil
+        swWin.contentView = nil
+        swWin.close()
+        ok(
+            "Command Bar populates rows before Frame 0, restores away tile on close, and keeps overview free",
+            populatedOnOpen && restoredAwayOnClose && overviewStaysFree)
+    }
+
+    // MARK: Cross-Pillar Integration (Companion + Split-with-Last + Context Drop + Command Bar)
+    do {
+        let prevCmdHandler = Switcher.testCommandHandler
+        defer { Switcher.testCommandHandler = prevCmdHandler }
+
+        let (xWin, xView, xTiles) = makeCanvas(theme: "Graphite")
+        let prevPasteSink = xView.contextPasteSink
+        defer { xView.contextPasteSink = prevPasteSink }
+        xView.concealed = []
+        let browser = xTiles[0]
+        let companion = xTiles[1]
+        browser.tabTitle = "PR 24 Review"
+        companion.appName = "Notes"
+        companion.tabTitle = "Scratchpad"
+        xView.history = History()
+        xView.history.push(companion.id)
+        xView.history.push(browser.id)
+        xView.focus = browser
+
+        // 1. Companion + browser tile pair via toggleSplitWithLast().
+        xView.toggleSplitWithLast()
+        let xSplitOK =
+            xView.splitPair?.has(browser.id) == true && xView.splitPair?.has(companion.id) == true
+        xView.toggleSplitWithLast()
+
+        // 2. Browser -> Companion Context Drop formats Markdown link, focuses target, fires paste sink once.
+        var pasteCount = 0
+        xView.contextPasteSink = { _, _ in pasteCount += 1 }
+        let board = NSPasteboard(name: NSPasteboard.Name("chukki.test.xpillar.\(UUID().uuidString)"))
+        board.clearContents()
+        xView.sendContext(
+            from: browser, to: companion,
+            payload: .markdownLink(title: "PR 24 Review", url: "https://github.com/example/repo/pull/24"),
+            pasteboard: board)
+        let copied = board.string(forType: .string) ?? ""
+        let xDropOK =
+            pasteCount == 1
+            && copied == "[PR 24 Review](https://github.com/example/repo/pull/24)"
+            && xView.focus === companion
+
+        // 3. Unified Command Bar exposes `pullWindow` and `ocr` directly.
+        xView.openSwitcher(">pull")
+        let pullCmdOK =
+            xView.switcher?.displayRows.contains(where: {
+                if case .command(let cmd) = $0 { return cmd.id == "pullWindow" }
+                return false
+            }) ?? false
+        var ocrCmdOK = false
+        if let sw = xView.switcher {
+            sw.field.stringValue = ">ocr"
+            sw.filter()
+            ocrCmdOK = sw.displayRows.contains(where: {
+                if case .command(let cmd) = $0 { return cmd.id == "ocr" }
+                return false
+            })
+        }
+        xView.closeModal(animated: false)
+        xWin.contentView = nil
+        xWin.close()
+        ok(
+            "Cross-pillar integration: Split-with-Last, Browser->Companion Context Drop, and Command Bar pull/ocr",
+            xSplitOK && xDropOK && pullCmdOK && ocrCmdOK)
+    }
+
+    // MARK: Quick Look Shadow Stripping, Clamp, and Screenshot Camera Hold
+    do {
+        let tileRect = CGRect(x: 1800, y: -1093, width: 1704, height: 1041)
+        let qlPanel = CGRect(x: 3119, y: -1071, width: 834, height: 1036)
+        let qlShadow = CGRect(x: 2917, y: -1104, width: 1135, height: 1135)
+        let chromeMenu = CGRect(x: 2212, y: -798, width: 240, height: 320)
+        let filtered = effectivePopups([
+            (chromeMenu, 101), (qlShadow, 9), (qlPanel, 9),
+        ])
+        let dropShadowOK =
+            filtered.count == 2
+            && filtered.contains(where: { $0.frame == qlPanel && $0.layer == 9 })
+            && filtered.contains(where: { $0.frame == chromeMenu && $0.layer == 101 })
+            && !filtered.contains(where: { $0.frame == qlShadow })
+        ok("effectivePopups strips Quick Look layer 9 shadow wrapper while keeping panel and menus", dropShadowOK)
+
+        // Decoupled square transition backing (run.log 1590s #2) must still be stripped when it no longer contains the panel.
+        let stageTile = CGRect(x: 3608, y: 1159, width: 1704, height: 1041)
+        let decoupledPanel = CGRect(x: 2729, y: 1546, width: 1627, height: 299)
+        let decoupledBacking = CGRect(x: 3532, y: 778, width: 1854, height: 1853)
+        let decoupledFiltered = effectivePopups([(decoupledPanel, 9), (decoupledBacking, 9)])
+        let decoupledOK =
+            decoupledFiltered.count == 1
+            && decoupledFiltered[0].frame == decoupledPanel
+            && isClampableQuickLook((decoupledPanel, 9), inside: stageTile)
+            && !isClampableQuickLook((chromeMenu, 101), inside: stageTile)
+            && !isClampableQuickLook((decoupledBacking, 9), inside: stageTile)
+        ok(
+            "effectivePopups drops decoupled square Quick Look backing and isClampableQuickLook excludes spawn shift",
+            decoupledOK)
+
+        let clamped = clampOverlayIntoTile(qlPanel, inside: tileRect)
+        let clampOK =
+            clamped.map {
+                $0.maxX <= tileRect.maxX && $0.minX >= tileRect.minX
+                    && $0.maxY <= tileRect.maxY && $0.minY >= tileRect.minY
+                    && $0.size == qlPanel.size
+            } == true
+        let alreadyInside = clampOverlayIntoTile(
+            CGRect(x: 2000, y: -1000, width: 600, height: 700), inside: tileRect)
+        ok(
+            "clampOverlayIntoTile keeps overflowing Quick Look inside tile and ignores panels already inside",
+            clampOK && alreadyInside == nil)
+
+        let (qlWin, qlView, qlTiles) = makeCanvas(theme: "Graphite")
+        let t = qlTiles[0]
+        let savedAside = qlView.tileView(t)
+        qlView.hold = .inside(t)
+        qlView.menuPast = 449
+        qlView.aside = savedAside
+        qlView.systemSheetOver.insert(t.id)
+        // Simulate Command+Shift screenshot exit while Quick Look / Downloads sheet is open.
+        qlView.hold = .free
+        let keptWhileSheetOpen = qlView.aside != nil && qlView.menuPast == 449
+        // Once the sheet closes, clearing systemSheetOver resets aside and menuPast.
+        qlView.systemSheetOver.remove(t.id)
+        qlView.hold = .inside(t)
+        qlView.aside = savedAside
+        qlView.menuPast = 449
+        qlView.hold = .free
+        let clearedAfterSheetCloses = qlView.aside == nil && qlView.menuPast == 0
+        qlWin.contentView = nil
+        qlWin.close()
+        ok(
+            "systemSheetOver preserves aside/menuPast across screenshot exit and clears once closed",
+            keptWhileSheetOpen && clearedAfterSheetCloses)
+
+        // 4-edge MenuOverflow shifts Focus-mode camera so tall context menus stay visible and clickable.
+        let viewBounds = CGSize(width: 1440, height: 900)
+        let fullRect = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let downShift = menuAsideShift(
+            tileViewRect: fullRect, overflow: MenuOverflow(bottom: 52), scale: 1, bounds: viewBounds)
+        let rightShift = menuAsideShift(
+            tileViewRect: fullRect, overflow: MenuOverflow(right: 40), scale: 1, bounds: viewBounds)
+        let leftShift = menuAsideShift(
+            tileViewRect: fullRect, overflow: MenuOverflow(left: 30), scale: 1, bounds: viewBounds)
+        let topShift = menuAsideShift(
+            tileViewRect: fullRect, overflow: MenuOverflow(top: 24), scale: 1, bounds: viewBounds)
+        let shiftsOK =
+            downShift == CGPoint(x: 0, y: 60)
+            && rightShift == CGPoint(x: -48, y: 0)
+            && leftShift == CGPoint(x: 38, y: 0)
+            && topShift == CGPoint(x: 0, y: -32)
+
+        let (mWin, mView, mTiles) = makeCanvas(theme: "Graphite")
+        let mt = mTiles[0]
+        mt.size = mView.bounds.size
+        mt.layer.bounds = CGRect(origin: .zero, size: mView.bounds.size)
+        mView.full = (mt.id, mt.size)
+        mView.hold = .inside(mt)
+        let baseCam = mView.tileView(mt)
+        mView.cam = baseCam
+        mView.setAside(mt, MenuOverflow(bottom: 52))
+        let shiftedUpOK = (mView.aside?.offset.y ?? baseCam.offset.y) > baseCam.offset.y
+        mView.setAside(mt, .zero)
+        let clearedBackOK = mView.aside == nil && mView.menuOverflow == .zero
+        mWin.contentView = nil
+        mWin.close()
+        ok(
+            "4-edge MenuOverflow keeps overflowing Focus-mode context menus on screen and restores camera",
+            shiftsOK && shiftedUpOK && clearedBackOK)
+
+        // Involuntary external-window rescue exits keep the focused tile active (`away`) so scrolling never pans.
+        let (ltWin, ltView, ltTiles) = makeCanvas(theme: "Graphite")
+        let lt = ltTiles[0]
+        ltView.hold = .inside(lt)
+        ltView.leaveTile(why: "other window", yours: true)
+        let keptAfterInsideExit = ltView.inside == nil && ltView.away === lt
+        ltView.leaveTile(why: "other window", yours: true)
+        let keptWhileAlreadyAway = ltView.away === lt
+        ltView.leaveTile()
+        let clearedOnExplicitLeave = ltView.inside == nil && ltView.away == nil
+        ltWin.contentView = nil
+        ltWin.close()
+        ok(
+            "leaveTile(yours: true) preserves away tile across external-window rescues while default clears it",
+            keptAfterInsideExit && keptWhileAlreadyAway && clearedOnExplicitLeave)
+
+        // Header utility actions and capture overlays preserve focus; Back to canvas explicitly defocuses.
+        let keepsOK =
+            ["shot", "rec", "recBadge", "more", "state", "title"].allSatisfy(CanvasView.headerActionKeepsFocus)
+            && !["close", "conceal", "back"].contains(where: CanvasView.headerActionKeepsFocus)
+        let (hfWin, hfView, hfTiles) = makeCanvas(theme: "Graphite")
+        let ht = hfTiles[0]
+        ht.staged = true
+        hfView.focus = ht
+        hfView.full = (ht.id, ht.size)
+        hfView.hold = .free
+        hfView.keepTileAnchored(ht)
+        let anchorRestoredOK = hfView.away === ht
+        // Verify onBars covers captureCard and recordingPill so clicking them never fires .clickOutside.
+        let tmpShotURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(
+            "chukki-onbars-\(getpid()).png")
+        let shotArt = CaptureArtifact(
+            kind: .screenshot, filename: "shot.png", title: "Shot", pixelSize: CGSize(width: 200, height: 120),
+            thumbnail: nil, fileURL: tmpShotURL, isTemporary: true, bytes: 64, copiedToClipboard: false)
+        let cardOverlay = CaptureCardOverlay(artifact: shotArt, needsFolderChoice: false, light: false)
+        cardOverlay.frame = NSRect(x: 100, y: 100, width: 220, height: 140)
+        hfView.captureCard = cardOverlay
+        let pillOverlay = CaptureRecordingPill(light: false, elapsedProvider: { 0 })
+        pillOverlay.frame = NSRect(x: 500, y: 820, width: 180, height: 34)
+        hfView.recordingPill = pillOverlay
+        let captureBarsOK =
+            hfView.onBars(CGPoint(x: 150, y: 150)) && hfView.onBars(CGPoint(x: 550, y: 830))
+        hfView.captureCard = nil
+        hfView.recordingPill = nil
+        // Verify Focus Bar exposes accessible Back to canvas without shifting Press[0] / Press[1].
+        hfView.hold = .away(ht, nil)
+        hfView.cam = hfView.tileView(ht)
+        hfView.showHead(ht)
+        let barButtons = hfView.focusBar?.descendants.compactMap { $0 as? Press } ?? []
+        let barBackOK =
+            barButtons.count >= 2
+            && barButtons[0].accessibilityLabel()?.contains(Copy.Tip.exitFocus) == true
+            && barButtons.contains(where: {
+                $0.accessibilityLabel() == Copy.tip(Copy.Tip.backToCanvas, "all")
+            })
+        hfView.performOverview()
+        let overviewDefocusedOK = hfView.away == nil && hfView.full == nil
+        hfWin.contentView = nil
+        hfWin.close()
+        ok(
+            "Header capture actions and overlays preserve focus, and Back to canvas button defocuses cleanly",
+            keepsOK && anchorRestoredOK && captureBarsOK && barBackOK && overviewDefocusedOK)
+    }
+
+    // MARK: Focus, Pointer, Split, Input, and Touch UX Regressions
+    do {
+        // 1. executeHandoff in Focus Mode and Overview Shift+Return both transition camera + focus cleanly.
+        let (hWin, hView, hTiles) = makeCanvas(theme: "Graphite")
+        hView.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1117)]
+        let ha = hTiles[0]
+        let hb = hTiles[1]
+        ha.staged = true
+        hb.staged = true
+        hView.focusWindow(ha)
+        hView.fly = nil
+        hView.cam = hView.tileView(ha)
+        hView.apply()
+        hView.executeHandoff(to: hb, reason: .externalActivation)
+        let handoffFocusOK =
+            hView.full?.id == hb.id
+            && (hView.fly?.to ?? hView.cam).near(hView.tileView(hb))
+            && !(hView.fly?.to ?? hView.cam).near(hView.tileView(ha))
+        hView.endFull(skipNearShade: true)
+        hView.fly = nil
+        hView.cam = hView.allView() ?? hView.cam
+        hView.apply()
+        hView.overviewFocusID = ha.id
+        let shiftRet = hView.handleOverviewKey(code: kVK_Return, mods: .shift, appActive: true)
+        let shiftRetOK =
+            shiftRet && hView.full?.id == ha.id
+            && (hView.fly?.to ?? hView.cam).near(hView.tileView(ha))
+        hView.endFull(skipNearShade: true)
+        hb.paused = .concealed
+        hView.overviewFocusID = hb.id
+        _ = hView.handleOverviewKey(code: kVK_Return, mods: .shift, appActive: true)
+        let concealedGuardOK = hView.full == nil && (hView.fly?.to ?? hView.cam).near(hView.tileView(hb))
+        hb.paused = nil
+        hWin.contentView = nil
+        hWin.close()
+        ok(
+            "executeHandoff in Focus Mode and Overview Shift+Return update camera, focus, and guards",
+            handoffFocusOK && shiftRetOK && concealedGuardOK)
+
+        // 2. FocusMode: notchOverlap top offset, capture overlay relayout on showHead/hideHead,
+        // syncFocusBarPlayState, clickFocus fan/Near-Full title guard, and menu-end auto-hide.
+        let notchOffOK =
+            CanvasView.focusHeadBarTopOffset(fullScreen: true, safeAreaTop: 38, notchOverlap: 38, menuBarHeight: 24)
+            == 38
+            && CanvasView.focusHeadBarTopOffset(fullScreen: false, safeAreaTop: 38, notchOverlap: 0, menuBarHeight: 24)
+                == 0
+            && CanvasView.focusHeadBarTopOffset(fullScreen: true, safeAreaTop: 0, notchOverlap: 0, menuBarHeight: 24)
+                == 30
+        let (fWin, fView, fTiles) = makeCanvas(theme: "Graphite")
+        fView.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1117)]
+        let ft = fTiles[0]
+        ft.staged = true
+        fView.focus = ft
+        fView.full = (ft.id, ft.size)
+        fView.cam = fView.tileView(ft)
+        fView.apply()
+        let recPill = CaptureRecordingPill(light: false, elapsedProvider: { 0 })
+        fView.recordingPill = recPill
+        fView.addSubview(recPill)
+        fView.layoutCaptureOverlays()
+        let pillYHidden = recPill.frame.origin.y
+        let track = Track(title: "Track", app: "com.test.app", tile: nil, on: true, at: 1, deaf: true)
+        let pb = PlayBar(track, fView)
+        fView.playBar = pb
+        fView.showHead(ft)
+        let pillYShown = recPill.frame.origin.y
+        let playBtnDisabled = fView.focusBarPlayBtn != nil && fView.focusBarPlayBtn?.isEnabled == false
+        let reachableTrack = Track(title: "Track", app: "com.test.app", tile: nil, on: true, at: 1, deaf: false)
+        pb.show(reachableTrack)
+        fView.syncFocusBarPlayState()
+        let playBtnEnabled = fView.focusBarPlayBtn?.isEnabled == true
+        fView.hideHead()
+        let pillYRestored = recPill.frame.origin.y
+        let pillMovedOK = pillYShown < pillYHidden && abs(pillYRestored - pillYHidden) < 1
+        // clickFocus rejects open fan and Near-Full title clicks stay safe for double-click rename.
+        fView.endFull(skipNearShade: true)
+        fView.fly = nil
+        let prevClickFocus = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        var cfDom = prevClickFocus
+        cfDom["clickFocus"] = true
+        UserDefaults.standard.setVolatileDomain(cfDom, forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+        fView.fan = Fan(
+            pile: [ft.id], anchor: .zero, from: fView.cam, home: fView.cam, view: fView.bounds.size, pick: 0)
+        let fanBlockedOK = !fView.clickFocus(ft)
+        fView.fan = nil
+        fView.cam = fView.tileView(ft)
+        fView.apply()
+        fView.layoutLabel(ft)
+        let stripPt = CGPoint(
+            x: fView.cam.toView(ft.layer.frame).minX + ft.label.frame.minX + 12,
+            y: fView.cam.toView(ft.layer.frame).maxY + CanvasView.header / 2)
+        let md = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: stripPt, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 1)!
+        let mu = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: stripPt, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 1)!
+        fView.mouseDown(with: md)
+        fView.mouseUp(with: mu)
+        let nearFullTitleSafeOK = fView.full == nil
+        UserDefaults.standard.setVolatileDomain(prevClickFocus, forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+        fWin.contentView = nil
+        fWin.close()
+        ok(
+            "FocusMode: notch top offset, capture overlay shift, PlayBar sync, and clickFocus fan/Near-Full guards",
+            notchOffOK && pillMovedOK && playBtnDisabled && playBtnEnabled && fanBlockedOK && nearFullTitleSafeOK)
+
+        // 3. hitOverlayBar covers floating HUDs and routes underPointer(.bar) cleanly.
+        let (oWin, oView, _) = makeCanvas(theme: "Graphite")
+        let oPill = CaptureRecordingPill(light: false, elapsedProvider: { 0 })
+        oPill.frame = NSRect(x: 400, y: 780, width: 160, height: 34)
+        oView.recordingPill = oPill
+        oView.addSubview(oPill)
+        let lensBar = FilterLensBar(frame: NSRect(x: 200, y: 600, width: 240, height: 36))
+        lensBar.alphaValue = 1
+        lensBar.isHidden = false
+        oView.addSubview(lensBar)
+        let hitPillOK =
+            oView.hitOverlayBar(at: NSPoint(x: 450, y: 795))
+            && oView.underPointer(CGPoint(x: 450, y: 795)).0 == .bar
+        oView.recordingPill = nil
+        oPill.removeFromSuperview()
+        lensBar.removeFromSuperview()
+        oWin.contentView = nil
+        oWin.close()
+        ok("hitOverlayBar and underPointer cover floating capture and HUD overlays", hitPillOK)
+
+        // 4. edgeOut stays linear outside [edgeBand, w - edgeBand], handMap disables whole during menu overflow,
+        // and asideTileID tracks ownership.
+        let linearOutOK =
+            abs(edgeOut(-100, 1440) - (-104)) < 0.001
+            && abs(edgeOut(1540, 1440) - 1544) < 0.001
+            && abs(edgeOut(edgeIn(0, 1440), 1440) - 0) < 0.001
+            && abs(edgeOut(edgeIn(1440, 1440), 1440) - 1440) < 0.001
+        let (eWin, eView, eTiles) = makeCanvas(theme: "Graphite")
+        let et = eTiles[0]
+        et.size = eView.bounds.size
+        et.layer.bounds = CGRect(origin: .zero, size: eView.bounds.size)
+        eView.focus = et
+        eView.full = (et.id, et.size)
+        eView.cam = eView.tileView(et)
+        eView.apply()
+        let stageR = CGRect(x: 4000, y: 4000, width: et.size.width, height: et.size.height)
+        let wholeNormal = eView.handMap(et, stageR).whole
+        eView.menuOverflow = MenuOverflow(right: 120)
+        let wholeDuringOverflow = eView.handMap(et, stageR).whole
+        eView.menuOverflow = .zero
+        et.reach = stageR.insetBy(dx: -100, dy: 0)
+        let wholeDuringReach = eView.handMap(et, stageR).whole
+        et.reach = nil
+        eView.hold = .inside(et)
+        eView.setAside(et, MenuOverflow(right: 80))
+        let asideOwnedOK = eView.asideTileID == et.id
+        eView.setAside(et, .zero)
+        let asideClearedOK = eView.asideTileID == nil
+        eWin.contentView = nil
+        eWin.close()
+        ok(
+            "edgeOut stays linear outside tile bounds, handMap disables whole during menu spill, and asideTileID tracks owner",
+            linearOutOK && wholeNormal && !wholeDuringOverflow && !wholeDuringReach && asideOwnedOK && asideClearedOK)
+
+        // 5. PageFull flush edge release, Near-Full 2 pt edgeBand, Split-half Quick Look center-clamp,
+        // and shared third-party panel capture/rescue predicate.
+        let pBounds = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        let stageD = CGRect(x: 4000, y: 4000, width: 1728, height: 1117)
+        let atRightFlush = CGPoint(x: 1727, y: 500)
+        let atBottomFlush = CGPoint(x: 864, y: 1)
+        let flushOK =
+            CanvasView.isAtFlushPageEdge(at: atRightFlush, bounds: pBounds, place: stageD, stage: stageD)
+            && CanvasView.isAtFlushPageEdge(at: atBottomFlush, bounds: pBounds, place: stageD, stage: stageD)
+            && !CanvasView.isAtFlushPageEdge(
+                at: atRightFlush, bounds: pBounds, place: stageD.insetBy(dx: 20, dy: 20), stage: stageD)
+            && CanvasView.edgeReleaseDecision(
+                at: atRightFlush, bounds: pBounds, past: 0, immersed: false, headUp: false, dwellElapsed: 0.05,
+                flushEdge: true) == .armDwell
+            && CanvasView.edgeReleaseDecision(
+                at: atRightFlush, bounds: pBounds, past: 0, immersed: false, headUp: false, dwellElapsed: 0.12,
+                flushEdge: true) == .release(why: "edge")
+        let tileF = CGRect(x: 0, y: 0, width: 1400, height: 900)
+        let nearBandOK =
+            inPage(CGPoint(x: 3, y: 450), of: tileF, 1, band: nearFullEdgeBand)
+            && !inPage(CGPoint(x: 3, y: 450), of: tileF)
+        let splitHalf = CGRect(x: 4000, y: 4000, width: 860, height: 1041)
+        let wideQL = CGRect(x: 4300, y: 4100, width: 1000, height: 600)
+        let clampedWide = clampOverlayIntoTile(wideQL, inside: splitHalf)
+        let splitQLOK =
+            clampedWide.map { abs($0.midX - splitHalf.midX) <= 1 && clampOverlayIntoTile($0, inside: splitHalf) == nil }
+            == true
+        let mapForCapture = HandMap(r: stageD, v: pBounds, b: pBounds, k: 1, whole: false, stage: stageD)
+        let compactPill = CGRect(x: 4200, y: 4200, width: 220, height: 44)
+        let largePopover = CGRect(x: 4200, y: 4200, width: 220, height: 120)
+        let thirdPartyOK =
+            !CanvasView.canCaptureThirdPartyInTile(frame: compactPill, layer: 25, tileMap: mapForCapture)
+            && !CanvasView.canCaptureThirdPartyInTile(frame: largePopover, layer: 200, tileMap: mapForCapture)
+            && CanvasView.canCaptureThirdPartyInTile(frame: largePopover, layer: 25, tileMap: mapForCapture)
+        ok(
+            "PageFull flush edge release, Near-Full 2 pt edgeBand, Split-half Quick Look clamp, and third-party capture predicate",
+            flushOK && nearBandOK && splitQLOK && thirdPartyOK)
+
+        // 6. SplitSeamView narrow unhovered hit band, center-grip click-to-cycle, and linkedScroll reset on exit.
+        let sSeam = SplitSeamView(frame: NSRect(x: 0, y: 0, width: SplitSeamView.viewWidth, height: 900))
+        sSeam.relayout()
+        let midX = sSeam.bounds.midX
+        let narrowHitOK =
+            !sSeam.takes(NSPoint(x: midX + 6, y: 200))
+            && sSeam.takes(NSPoint(x: midX + 3, y: 200))
+        var ratioCycles = 0
+        sSeam.onRatioChange = { _ in ratioCycles += 1 }
+        let offCenterDown = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: NSPoint(x: midX, y: 100), modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        let offCenterUp = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: NSPoint(x: midX, y: 100), modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        sSeam.mouseDown(with: offCenterDown)
+        sSeam.mouseUp(with: offCenterUp)
+        let offCenterIgnored = ratioCycles == 0
+        let gripDown = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: NSPoint(x: midX, y: sSeam.bounds.midY), modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        let gripUp = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: NSPoint(x: midX, y: sSeam.bounds.midY), modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        sSeam.mouseDown(with: gripDown)
+        sSeam.mouseUp(with: gripUp)
+        let gripCycled = ratioCycles == 1
+        let (spWin, spView, spTiles) = makeCanvas(theme: "Graphite")
+        spView.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1117)]
+        spTiles[0].staged = true
+        spTiles[1].staged = true
+        let spPair = SplitPair(
+            left: spTiles[0].id, right: spTiles[1].id, leftWas: spTiles[0].size, rightWas: spTiles[1].size,
+            leftZoom: 1, rightZoom: 1, ratio: .even)
+        spView.splitPair = spPair
+        spView.linkedScrollEnabled = true
+        let restoredSplit = spView.restoreFocusAnchorIfNeeded(reactivate: false)
+        let splitAnchorOK = restoredSplit === spTiles[0] && spView.away === spTiles[0]
+        spView.endSplitPair(animated: false)
+        let linkedResetOK = !spView.linkedScrollEnabled
+        spWin.contentView = nil
+        spWin.close()
+        ok(
+            "SplitSeamView protects adjacent scrollbars, restricts cycle click to grip, restores anchor, and resets linked scroll",
+            narrowHitOK && offCenterIgnored && gripCycled && splitAnchorOK && linkedResetOK)
+
+        // 7. Input guards (Focus/PageFull drag guard, Pan-locked marquee boxBegin, state hover + narrow recBadge)
+        // and Hand/SystemHooks (activeRestInterval cap, per-device swipeFingersNeeded, gestureSwiped, aligned swipe).
+        let (iWin, iView, iTiles) = makeCanvas(theme: "Graphite")
+        let it = iTiles[0]
+        it.staged = true
+        iView.focus = it
+        iView.full = (it.id, it.size)
+        iView.dragTile = it
+        iView.downAt = CGPoint(x: 300, y: 300)
+        let dragEv = NSEvent.mouseEvent(
+            with: .leftMouseDragged, location: CGPoint(x: 340, y: 340), modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        iView.mouseDragged(with: dragEv)
+        let fullDragBlocked = iView.drag == nil
+        iView.endFull(skipNearShade: true)
+        iView.dragTile = nil
+        iView.setLock([.pan])
+        iView.downAt = CGPoint(x: 100, y: 100)
+        iView.dragged = false
+        iView.mouseDragged(with: dragEv)
+        let panLockedBoxOK = iView.box != nil
+        iView.boxEnd()
+        iView.setLock([])
+        // headerPart: stateMark hover works on non-pinned tiles; narrow recBadge behind leftUsed does not steal hits.
+        iView.cam = iView.tileView(it)
+        iView.apply()
+        it.stateMark.isHidden = false
+        it.stateMark.opacity = 1
+        it.stateMark.frame = CGRect(x: 32, y: 8, width: 16, height: 16)
+        it.label.position.x = 60
+        let tileViewMinX = iView.cam.toView(it.layer.frame).minX
+        let tileViewTopY = iView.cam.toView(it.layer.frame).maxY + 12
+        let stateHoverOK =
+            !iView.isPinnedLive(it)
+            && iView.headerPart(it, CGPoint(x: tileViewMinX + 40, y: tileViewTopY)) == "state"
+        it.recBadge.isHidden = false
+        it.recBadge.opacity = 1
+        it.recBadge.frame = CGRect(x: 20, y: 7, width: 56, height: 18)
+        let narrowBadgeBlocked = iView.headerPart(it, CGPoint(x: tileViewMinX + 40, y: tileViewTopY)) != "recBadge"
+        iWin.contentView = nil
+        iWin.close()
+
+        let restCapOK =
+            Hand.activeRestInterval(idleFor: 10.0) <= 0.08 && Hand.restInterval(idleFor: 10.0) == 0.25
+        let builtInSuite = UserDefaults(suiteName: "chukki.test.builtin.dev")!
+        let btSuite = UserDefaults(suiteName: "chukki.test.bt.dev")!
+        builtInSuite.removePersistentDomain(forName: "chukki.test.builtin.dev")
+        btSuite.removePersistentDomain(forName: "chukki.test.bt.dev")
+        btSuite.set(true, forKey: "TrackpadThreeFingerDrag")
+        let perDeviceOK =
+            swipeFingersNeeded(isBuiltIn: true, builtIn: builtInSuite, bluetooth: btSuite) == 3
+            && swipeFingersNeeded(isBuiltIn: false, builtIn: builtInSuite, bluetooth: btSuite) == 4
+        builtInSuite.removePersistentDomain(forName: "chukki.test.builtin.dev")
+        btSuite.removePersistentDomain(forName: "chukki.test.bt.dev")
+        let gestureOK =
+            !isTap4(most: 4, moved: 0.03, held: 0.15, swiped: true)
+            && isTap4(most: 4, moved: 0.03, held: 0.15, swiped: false)
+            && consistentSwipeMovingCount([(0.02, 0.001), (0.022, -0.001), (0.019, 0.002), (0.021, 0)]) == 4
+            && consistentSwipeMovingCount([(0.016, 0.005), (-0.016, 0.005), (0.005, -0.016), (-0.005, -0.016)]) < 3
+        ok(
+            "Input drag/box/headerPart guards and Hand/SystemHooks rest cap, per-device swipe, and gesture coherence",
+            fullDragBlocked && panLockedBoxOK && stateHoverOK && narrowBadgeBlocked && restCapOK && perDeviceOK
+                && gestureOK)
     }
 
     Backgrounds.clearCache()
