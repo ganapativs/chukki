@@ -313,6 +313,7 @@ final class PlayBar: NSView {
         keys[1].isEnabled = allowed
         keys[1].alphaValue = allowed ? 1 : 0.35
         deaf = !allowed
+        canvas?.syncFocusBarPlayState()
     }
     private var deaf = false
     private func skip(_ k: Int) { canvas?.press(track, k) }

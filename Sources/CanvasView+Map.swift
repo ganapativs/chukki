@@ -331,20 +331,7 @@ extension CanvasView {
     /// reach the canvas (hitTest) and go into the tile under them, so mouseDown and rightMouseDown keep such a
     /// press with them, as the map keeps its own.
     func onBars(_ p: CGPoint) -> Bool {
-        headZone?.contains(p) == true
-            || splitSeam.map { !$0.isHidden && $0.alphaValue > 0 && $0.takes($0.convert(p, from: self)) } == true
-            || [
-                toolbar, playBar, toast, coach, pickBar, fpsBox, zenPill, newWindowPopover, tabDrawerPopover,
-                captureCard, recordingPill,
-                filterLensBar, firstRunHint, cutoutCropOverlay(), wipeCompareOverlay, quickPeekOverlay,
-            ]
-            .contains {
-                $0.map { !$0.isHidden && $0.alphaValue > 0 && $0.frame.contains(p) } ?? false
-            }
-            || subviews.contains {
-                ($0 is PageCutoutView || $0 is PageWatchBadge) && !$0.isHidden && $0.alphaValue > 0
-                    && $0.frame.contains(p)
-            }
+        hitOverlayBar(at: p, toastCrossOnly: false)
     }
 
     /// The map's place when open by `o`: anchored Top-Right, growing downward so PlayBar owns Bottom-Right

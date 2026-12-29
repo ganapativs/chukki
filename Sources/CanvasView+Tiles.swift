@@ -390,7 +390,10 @@ extension CanvasView {
             tileNames[String(f.tag)] = n.isEmpty ? nil : n
             UserDefaults.standard.set(tileNames, forKey: "names")
         }
-        if modal == nil, newWindowPopover == nil { window?.makeFirstResponder(self) }
+        if modal == nil, newWindowPopover == nil {
+            window?.makeFirstResponder(self)
+            restoreFocusAnchorIfNeeded(reactivate: true)
+        }
         f.isEnabled = false
         sink(f, Tokens.hoverIn, to: 0)
         if let t = tiles[CGWindowID(f.tag)] {
