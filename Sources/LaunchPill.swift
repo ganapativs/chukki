@@ -109,7 +109,11 @@ extension CanvasView {
             hint.removeFromSuperview()
         }
         let p = LaunchPill(Set(due.map(\.expect)), ink: ink)
-        p.setFrameOrigin(NSPoint(x: ((bounds.width - p.frame.width) / 2).rounded(), y: 28))
+        let leftClear = Shelf.edge + leftDockClearance()
+        let rightClear = Shelf.edge + rightDockClearance()
+        let centeredX = ((bounds.width - p.frame.width) / 2).rounded()
+        let x = min(max(centeredX, leftClear), max(leftClear, bounds.maxX - rightClear - p.frame.width))
+        p.setFrameOrigin(NSPoint(x: x.rounded(), y: 28))
         p.autoresizingMask = [.minXMargin, .maxXMargin]  // the way into full screen comes after this
         addSubview(p)
         launchPill = p
@@ -196,7 +200,25 @@ extension CanvasView {
         let w = min(p.frame.width, maxW)
         let centeredX = ((bounds.width - w) / 2).rounded()
         let x = min(max(centeredX, leftClear), max(leftClear, bounds.maxX - rightClear - w))
-        p.setFrameOrigin(NSPoint(x: x.rounded(), y: 28))
+        var y: CGFloat = 28
+        let h = p.frame.height
+        let lo = x - 8
+        let hi = x + w + 8
+        for bar in [playBar, pickBar, toast, coach] {
+            guard let bar, !bar.isHidden, bar.alphaValue > 0.01,
+                bar.frame.minX < hi, bar.frame.maxX > lo,
+                bar.frame.maxY + 8 > y, bar.frame.minY < y + h + 8
+            else { continue }
+            y = bar.frame.maxY + 8
+        }
+        let maxY = max(Shelf.edge, bounds.height - topSafeInset() - h)
+        p.setFrameOrigin(NSPoint(x: x.rounded(), y: min(y, maxY).rounded()))
+    }
+
+    func handleFirstRunHintEscape() -> Bool {
+        guard firstRunHint != nil else { return false }
+        dismissFirstRunHint(permanent: true)
+        return true
     }
 
     func dismissFirstRunHint(permanent: Bool) {
@@ -412,7 +434,7 @@ enum BrowserPickerModel {
 
 /// Single glass card listing installed browsers with checkboxes wired directly to `BrowserRegistry`.
 final class BrowserPickerCardView: NSView {
-    private let ink: NSColor
+    private var ink: NSColor
     private let onDone: () -> Void
     private var rows: [BrowserDescriptor] = []
     private var orderedCheckboxes: [NSButton] = []
@@ -428,14 +450,15 @@ final class BrowserPickerCardView: NSView {
             Copy.BrowserPicker.subtitle, Tokens.caption, ink.withAlphaComponent(Tokens.inkSecondary))
         super.init(frame: NSRect(origin: .zero, size: size))
         wantsLayer = true
-        if highContrast {
-            layer?.borderWidth = 1
-            layer?.borderColor = ink.withAlphaComponent(0.50).cgColor
-            layer?.cornerRadius = Tokens.Radius.sheet
-        }
+        // Outer glass() already draws machine()'s 1 pt High Contrast border.
         build()
     }
     required init?(coder: NSCoder) { nil }
+
+    func restyle(ink: NSColor) {
+        self.ink = ink
+        build()
+    }
 
     override var acceptsFirstResponder: Bool { true }
     func focusInitialRow(in window: NSWindow?) {

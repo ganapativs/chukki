@@ -147,6 +147,7 @@ extension CanvasView {
             chev.image = NSImage(
                 systemSymbolName: isTop ? "chevron.down" : "chevron.up", accessibilityDescription: Copy.LockText.menu)
         }
+        layoutCaptureOverlays()
     }
     /// Name and key, from the table in Copy.swift. Again when the hot-key modifiers or the last layout change.
     func toolTips() {
@@ -197,7 +198,9 @@ extension CanvasView {
         wbItem("Tab Drawer", "square.on.square", #selector(wbTabDrawerItem), enabled: hasTile)
         wbItem(
             "Filter Lenses", "line.3.horizontal.decrease.circle", #selector(wbFilterLensesItem),
-            key: "\\", mods: [.control, .option])
+            key: "\\",
+            mods: Copy.mask(
+                Copy.Key(id: "filterLenses", title: "Filter Lenses", key: "\\", mods: .hot, group: nil, symbol: nil)))
         wbItem(
             "Wipe Compare", "rectangle.split.2x1", #selector(wbWipeCompareItem),
             enabled: ordered.filter { !isConcealed($0) }.count >= 2 || splitPair != nil)
@@ -289,13 +292,7 @@ extension CanvasView {
     }
     @objc func wbToggleWatchItem() {
         guard let t = workbenchTargetTile(), !isConcealed(t) else { return showToast(Copy.CommandBar.noTargetWindow) }
-        if pageWatchMode(for: t.id) != nil {
-            clearPageWatch(for: t.id)
-            showToast(Copy.CommandBar.stoppedWatching)
-        } else {
-            togglePageWatch(for: t, mode: .untilStill)
-            showToast(Copy.CommandBar.watching)
-        }
+        togglePageWatch(for: t, mode: .untilStill)
     }
     /// Right-click on the Arrange button or menu fallback: the layouts.
     func layoutMenu() {

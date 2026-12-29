@@ -12,7 +12,8 @@ extension CanvasView {
         let badge: Bool
     }
     /// Decides when the tile header strip shows inline screenshot/record shortcuts and the live recording badge.
-    /// Keeps Overview strips uncluttered unless a tile is actively recording.
+    /// Keeps Overview strips uncluttered unless a tile is actively recording, and ensures `recBadge` never overlaps
+    /// left-side chrome (`keyCap`, `stateMark`, icon) on narrow tiles.
     static func stripCaptureVisibility(
         focusedMode: Bool,
         recordingThisTile: Bool,
@@ -20,16 +21,25 @@ extension CanvasView {
         waking: Bool,
         placeholder: Bool,
         stripWidth: CGFloat,
-        half: Bool
+        half: Bool,
+        leftUsed: CGFloat = 0,
+        badgeWidth: CGFloat = 56
     ) -> StripCaptureVisibility {
         guard !concealed, !waking, !placeholder else {
             return StripCaptureVisibility(shot: false, rec: false, badge: false)
         }
         if recordingThisTile {
+            let showClose = stripWidth >= 60
+            let showMore = stripWidth >= 180
+            let showFocus = stripWidth >= 220 && !half
+            let showHide = stripWidth >= (half ? 220 : 260)
+            let baseW: CGFloat =
+                (showClose ? 30 : 8) + (showMore ? 22 : 0) + (showFocus ? 22 : 0) + (showHide ? 22 : 0)
+            let badgeFits = leftUsed > 0 ? stripWidth >= leftUsed + baseW + badgeWidth + 12 : stripWidth >= 110
             return StripCaptureVisibility(
                 shot: focusedMode && stripWidth >= (half ? 290 : 340),
                 rec: false,
-                badge: stripWidth >= 110)
+                badge: badgeFits)
         }
         let show = focusedMode && stripWidth >= (half ? 250 : 290)
         return StripCaptureVisibility(shot: show, rec: show, badge: false)
@@ -113,22 +123,30 @@ extension CanvasView {
         let showFocus = W >= 220 && !half
         let showHide = W >= (half ? 220 : 260)
         let showBack = showFocus && (centred === t || fills(t)) && splitPair == nil
+        let recordingThis = activeVideoRecorder?.tileID == t.id
+        let fullBadgeW = max(56, t.recBadgeText.bounds.width > 0 ? max(56, t.recBadge.bounds.width) : 56)
         let capVis = Self.stripCaptureVisibility(
             focusedMode: hidesFocusChrome(t),
-            recordingThisTile: activeVideoRecorder?.tileID == t.id,
+            recordingThisTile: recordingThis,
             concealed: isConcealed(t),
             waking: isWaking(t),
             placeholder: t.id == 0,
             stripWidth: W,
-            half: half)
+            half: half,
+            leftUsed: t.label.position.x,
+            badgeWidth: fullBadgeW)
         let baseActionsW: CGFloat =
             (showClose ? 30 : 8) + (showMore ? 22 : 0) + (showFocus ? 22 : 0) + (showHide ? 22 : 0)
             + (showBack ? 22 : 0)
-        let badgeW: CGFloat = 56
-        let capGap: CGFloat = (capVis.badge || capVis.rec || capVis.shot) ? 4 : 0
+        let compactDot =
+            recordingThis && !capVis.badge && !isConcealed(t) && !isWaking(t) && t.id != 0
+            && W >= t.label.position.x + baseActionsW + 18 + 8
+        let showRecBadge = capVis.badge || compactDot
+        let badgeW: CGFloat = capVis.badge ? fullBadgeW : 18
+        let capGap: CGFloat = (showRecBadge || capVis.rec || capVis.shot) ? 4 : 0
         let capW: CGFloat =
             capGap
-            + (capVis.badge ? badgeW : (capVis.rec ? 22 : 0))
+            + (showRecBadge ? badgeW : (capVis.rec ? 22 : 0))
             + (capVis.shot ? 22 : 0)
         let actionsW = baseActionsW + capW
         let hasStackBadge =
@@ -179,17 +197,20 @@ extension CanvasView {
             rx -= 22
             t.backMark.position.x = rx
         }
-        if capVis.badge || capVis.rec || capVis.shot {
+        if showRecBadge || capVis.rec || capVis.shot {
             var cx = W - baseActionsW - 4
-            if capVis.badge {
+            if showRecBadge {
                 cx -= badgeW
+                t.recBadge.bounds.size.width = badgeW
+                t.recBadgeText.isHidden = compactDot
+                t.recDot.frame = CGRect(x: compactDot ? 6 : 7, y: 6, width: 6, height: 6)
                 t.recBadge.position.x = cx
             } else if capVis.rec {
                 cx -= 18
                 t.recMark.position.x = cx
             }
             if capVis.shot {
-                cx -= (capVis.badge || capVis.rec ? 4 : 0) + 18
+                cx -= (showRecBadge || capVis.rec ? 4 : 0) + 18
                 t.shotMark.position.x = cx
             }
         }
@@ -200,7 +221,7 @@ extension CanvasView {
         t.backMark.blend(hidden: !showBack)
         t.shotMark.blend(hidden: !capVis.shot)
         t.recMark.blend(hidden: !capVis.rec)
-        t.recBadge.blend(hidden: !capVis.badge)
+        t.recBadge.blend(hidden: !showRecBadge)
         if !moving, isWaking(t) { fitWakeLine(t) }
         // Dock the stack count capsule cleanly right after the visible title text (clamped clear of actions).
         if showBadge, let badge = t.badge {
@@ -297,12 +318,38 @@ extension CanvasView {
         let m = t.layer.position
         let v = cam.toView(CGRect(x: m.x - w / 2, y: m.y - h / 2, width: w, height: h))
         let x = t.label.position.x
-        // Critique 15: the small control at its own height, 19, centred on the strip's parts (y 16); the
-        // live title, not the window list's.
-        let f = NSTextField(
-            frame: NSRect(
-                x: v.minX + max(x - 4, 4), y: v.maxY + 6.5, width: min(max(v.width - x - Chrome.actions, 120), 420),
-                height: 19))
+        let half = split(of: t) != nil
+        let W = v.width
+        let showClose = W >= 60
+        let showMore = W >= 180
+        let showFocus = W >= 220 && !half
+        let showHide = W >= (half ? 220 : 260)
+        let showBack = showFocus && (centred === t || fills(t)) && splitPair == nil
+        let capVis = Self.stripCaptureVisibility(
+            focusedMode: hidesFocusChrome(t),
+            recordingThisTile: activeVideoRecorder?.tileID == t.id,
+            concealed: isConcealed(t),
+            waking: isWaking(t),
+            placeholder: t.id == 0,
+            stripWidth: W,
+            half: half,
+            leftUsed: x,
+            badgeWidth: max(56, t.recBadge.bounds.width))
+        let baseActionsW: CGFloat =
+            (showClose ? 30 : 8) + (showMore ? 22 : 0) + (showFocus ? 22 : 0) + (showHide ? 22 : 0)
+            + (showBack ? 22 : 0)
+        let badgeVisible = !t.recBadge.isHidden && t.recBadge.opacity > 0.05
+        let capW: CGFloat =
+            (badgeVisible || capVis.rec || capVis.shot ? 4 : 0)
+            + (badgeVisible ? t.recBadge.bounds.width : (capVis.rec ? 22 : 0))
+            + (capVis.shot ? 22 : 0)
+        let stackW: CGFloat = (t.badge.map { !$0.isHidden ? $0.bounds.width + 6 : 0 }) ?? 0
+        let liveActionsW = max(Chrome.actions, baseActionsW + capW + stackW + 8)
+        let minX = max(8, v.minX + max(x - 4, 4))
+        let maxW = max(60, bounds.width - minX - 8)
+        let fieldW = min(max(v.width - x - liveActionsW, 120), 420, maxW)
+        let fieldY = min(max(8, v.maxY + 6.5), max(8, bounds.height - 19 - 8))
+        let f = NSTextField(frame: NSRect(x: minX.rounded(), y: fieldY.rounded(), width: fieldW.rounded(), height: 19))
         f.bezelStyle = .roundedBezel
         f.controlSize = .small
         f.focusRingType = .none

@@ -128,17 +128,48 @@ enum Chrome {
     static func onColour(_ c: NSColor) -> NSColor {
         contrast(.black, 1, on: c) >= contrast(.white, 1, on: c) ? .black : .white
     }
-    /// The hover plate: one for the canvas, under the strip's action at the pointer (close, Window Size, Fit).
-    /// 20 by 20, the native toolbar button's feel.
-    static let plate: CALayer = {
+    /// Per-canvas hover plate under the strip's action at the pointer so multiple views never steal one shared layer.
+    private final class WeakPlate {
+        weak var owner: CanvasView?
+        let layer: CALayer
+        init(owner: CanvasView) {
+            self.owner = owner
+            let l = CALayer()
+            l.opacity = 0
+            l.bounds = CGRect(x: 0, y: 0, width: 20, height: 20)
+            l.cornerRadius = 5
+            l.cornerCurve = .continuous
+            l.actions = Chrome.still("position", "bounds", "backgroundColor")
+            self.layer = l
+        }
+    }
+    private static var plates: [ObjectIdentifier: WeakPlate] = [:]
+    private static weak var lastPlateCanvas: CanvasView?
+    private static let fallbackPlate: CALayer = {
         let l = CALayer()
         l.opacity = 0
         l.bounds = CGRect(x: 0, y: 0, width: 20, height: 20)
         l.cornerRadius = 5
         l.cornerCurve = .continuous
-        l.actions = Chrome.still("position", "bounds", "backgroundColor")  // opacity and the press's scale ease
+        l.actions = Chrome.still("position", "bounds", "backgroundColor")
         return l
     }()
+    static func plate(for canvas: CanvasView) -> CALayer {
+        let key = ObjectIdentifier(canvas)
+        if let hit = plates[key], hit.owner === canvas {
+            lastPlateCanvas = canvas
+            return hit.layer
+        }
+        plates = plates.filter { $0.value.owner != nil }
+        let holder = WeakPlate(owner: canvas)
+        plates[key] = holder
+        lastPlateCanvas = canvas
+        return holder.layer
+    }
+    static var plate: CALayer {
+        if let c = lastPlateCanvas { return plate(for: c) }
+        return fallbackPlate
+    }
 }
 
 extension CanvasView {
@@ -385,7 +416,7 @@ extension CanvasView {
         }
         if showMono {
             t.mono.frame = CGRect(x: x, y: 8, width: 16, height: 16)
-            t.monoText.frame = CGRect(x: 0, y: -2, width: 16, height: 16)
+            t.monoText.frame = CGRect(x: 0, y: -1, width: 16, height: 15)
             x += 22
         }
         t.label.position.x = x
@@ -587,7 +618,12 @@ extension CanvasView {
             c.map { Chrome.onColour($0).cgColor }
                 ?? (on ? Tokens.onAccent(self) : ink.withAlphaComponent(Tokens.onCanvas(Tokens.inkSecondary)).cgColor),
             Tokens.focusRingFade)
-        t.mono.backgroundColor = ink.withAlphaComponent(Tokens.monogram).cgColor
+        t.mono.backgroundColor =
+            glassOn
+            ? Settings.shared.theme.base.withAlphaComponent(0.6).cgColor
+            : ink.withAlphaComponent(highContrast ? max(Tokens.monogram, 0.24) : Tokens.monogram).cgColor
+        t.mono.borderWidth = highContrast ? 0.75 : 0
+        t.mono.borderColor = highContrast ? ink.withAlphaComponent(0.45).cgColor : nil
         t.monoText.ink(ink.withAlphaComponent(Tokens.inkPrimary).cgColor, Tokens.focusRingFade)
         CATransaction.commit()
     }
@@ -697,6 +733,7 @@ extension CanvasView {
                 let pinned = isPinnedLive(t)
                 if t.media == .recording { return Copy.Strip.recording }
                 if t.media == .audio { return pinned ? Copy.Strip.audioPinTip : Copy.Strip.audio }
+                if isWatchingPage(t.id) { return "Watching for changes" }
                 if pinned { return Copy.Strip.pinTip }
                 if t.paused == .shared { return Copy.Strip.saver }
                 return nil
@@ -824,10 +861,10 @@ extension CanvasView {
             halo.add(a, forKey: "in")
         }
     }
-    /// The hover plate (Chrome.plate) under the action at the pointer: close, size or centre of t's strip; else
+    /// The hover plate for this canvas under the action at the pointer: close, size or centre of t's strip; else
     /// it fades. In 80 ms, out 150 ms, the key cap's faint ink.
     func showPlate(_ t: Tile?, _ part: String?) {
-        let pl = Chrome.plate
+        let pl = Chrome.plate(for: self)
         var m: CALayer? = nil
         if let t {
             switch part {
@@ -876,12 +913,13 @@ extension CanvasView {
     }
     /// A press on an action: the plate to 0.97, back on the release (Tokens.press). Reduce Motion: no scale.
     func pressPlate(_ down: Bool) {
+        let pl = Chrome.plate(for: self)
         let k: CGFloat = down && !calm ? 0.97 : 1
-        guard Chrome.plate.affineTransform().a != k else { return }
+        guard pl.affineTransform().a != k else { return }
         CATransaction.begin()
         CATransaction.setAnimationDuration(Tokens.press)
         CATransaction.setAnimationTimingFunction(easeOut)
-        Chrome.plate.setAffineTransform(CGAffineTransform(scaleX: k, y: k))
+        pl.setAffineTransform(CGAffineTransform(scaleX: k, y: k))
         CATransaction.commit()
     }
 
@@ -1019,7 +1057,7 @@ extension CanvasView {
                 watchItem.submenu = watchMenu
                 m.addItem(watchItem)
             }
-            if splitPair != nil || split(of: t) != nil {
+            if splitPair?.has(t.id) == true || split(of: t) != nil {
                 let wipeItem = m.addItem(
                     withTitle: "Wipe Compare\u{2026}", action: #selector(wipeCompareItem(_:)), keyEquivalent: "")
                 wipeItem.image = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: nil)

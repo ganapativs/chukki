@@ -326,9 +326,9 @@ final class CloseConfirmPanelView: NSView {
 
 final class CloseConfirmController: NSObject {
     enum FocusTarget: Int, CaseIterable {
-        case cancel = 0
-        case confirm = 1
-        case dontAsk = 2
+        case dontAsk = 0
+        case cancel = 1
+        case confirm = 2
     }
 
     unowned let canvas: CanvasView
@@ -403,7 +403,7 @@ final class CloseConfirmController: NSObject {
         let confirmW = Self.capsuleWidth(for: model.confirmButtonTitle, font: Tokens.font((13, .semibold, 0)))
         let buttonsW = cancelW + 8 + confirmW
         let stackedFooter = checkbox.frame.width + 16 + buttonsW > innerW
-        let footerH: CGFloat = stackedFooter ? 30 + 10 + 26 : 30
+        let footerH: CGFloat = stackedFooter ? 30 + 10 + 30 : 30
 
         let totalH = (pad + headerH + 16 + boxH + 16 + footerH + bottomPad).rounded(.up)
         let (glassPanel, content) = glass(NSSize(width: panelW, height: totalH), radius: Tokens.Radius.sheet)

@@ -536,10 +536,22 @@ extension CanvasView {
         panel.layer?.shadowRadius = 12
         panel.layer?.shadowOffset = CGSize(width: 0, height: -4)
 
-        let r = cam.toView(target.layer.frame)
+        let targetCam = fly?.to ?? cam
+        let r = targetCam.toView(target.layer.frame)
         let x = min(max(12, r.midX - w / 2), max(12, bounds.width - w - 12))
+        let topPad = topSafeInset()
+        var maxY = max(12, bounds.height - h - topPad)
+        let lo = x - 8
+        let hi = x + w + 8
+        for bar in [toolbar, focusBar, recordingPill] {
+            guard let bar, !bar.isHidden, bar.alphaValue > 0.01,
+                bar.frame.minX < hi, bar.frame.maxX > lo,
+                bar.frame.midY > bounds.midY
+            else { continue }
+            maxY = min(maxY, max(12, bar.frame.minY - h - 8))
+        }
         let idealY = r.maxY + CanvasView.header + 8
-        let y = min(max(12, idealY), max(12, bounds.height - h - 12))
+        let y = min(max(12, idealY), maxY)
         panel.setFrameOrigin(NSPoint(x: x.rounded(), y: y.rounded()))
         panel.setAccessibilityRole(.staticText)
         panel.setAccessibilityLabel(text)

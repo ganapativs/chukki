@@ -2511,7 +2511,41 @@ extension CanvasView {
             content?.layer?.backgroundColor = solidMaterials ? Tokens.solid(light: th.light).cgColor : nil
             if let content { machine(content, th, system: system) }
             if m.kind == .closeConfirm { closeConfirm?.paint(theme: th) }
+            if let bp = content?.subviews.first as? BrowserPickerCardView { bp.restyle(ink: th.ink) }
         }
+        if let fb = focusBar {
+            var content = fb.subviews.first
+            var system = false
+            if #available(macOS 26.0, *), let g = fb as? NSGlassEffectView {
+                content = g.contentView
+                system = true
+            }
+            content?.wantsLayer = true
+            content?.layer?.cornerRadius = Tokens.Radius.toolbar
+            content?.layer?.backgroundColor =
+                solidMaterials
+                ? Tokens.solid(light: th.light).cgColor
+                : Tokens.solid(light: th.light).withAlphaComponent(0.72).cgColor
+            if let content {
+                machine(content, th, system: system)
+                for sub in content.subviews {
+                    if let l = sub as? NSTextField {
+                        l.textColor = th.ink
+                    } else if let b = sub as? Press {
+                        b.hoverInk = th.ink
+                        if b.image != nil && b !== focusBarRecBtn {
+                            b.contentTintColor = th.ink(Tokens.inkPrimary)
+                        }
+                    } else if let iv = sub as? NSImageView, iv.image?.isTemplate == true {
+                        iv.contentTintColor = th.ink(Tokens.inkPrimary)
+                    }
+                }
+            }
+        }
+        if haloed != nil { halo.borderColor = th.ink(highContrast ? 0.9 : 0.5).cgColor }
+        captureCard?.restyle(light: th.light)
+        recordingPill?.restyle(light: th.light)
+        if let t = toast { restylePill(t, th) }
         mini?.restyle(th)
         if let b = playBar {
             playBar = nil

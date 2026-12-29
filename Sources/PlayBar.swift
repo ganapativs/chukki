@@ -649,7 +649,7 @@ final class PlayBar: NSView {
             }.max()!.rounded(.up) + 2
         let leftClear: CGFloat =
             Settings.shared.string(.toolbarPlace) == "Left"
-            ? (c.toolbar?.frame.maxX ?? (Shelf.edge + 262)) : c.bounds.midX + 120
+            ? (c.toolbar?.frame.maxX ?? (Shelf.edge + 262)) : (Shelf.edge + c.leftDockClearance())
         let room = c.bounds.maxX - Shelf.edge - c.rightDockClearance() - leftClear - 2 * Shelf.gap - PlayBar.least - 10
         wordsWant = c.playSmall || room < 48 ? 0 : min(w, 168, room)
         if calm || alphaValue < 0.01 || superview == nil {
@@ -691,7 +691,8 @@ final class PlayBar: NSView {
             setFrameSize(snapped)
             canvas?.layoutShelf()
         }
-        if bounds.size != lastGlassSize {
+        let sizeChanged = bounds.size != lastGlassSize
+        if sizeChanged {
             lastGlassSize = bounds.size
             panel.frame = bounds
         }
@@ -706,6 +707,12 @@ final class PlayBar: NSView {
         }
         content.frame = bounds
         content.layer!.cornerRadius = qR
+        if sizeChanged {
+            if #available(macOS 26.0, *), panel is NSGlassEffectView {
+            } else {
+                machine(content, Settings.shared.theme)
+            }
+        }
         eqOverlay.frame = bounds
         eqOverlay.layer!.cornerRadius = qR
         controlsOverlay.frame = bounds
@@ -1579,6 +1586,7 @@ extension CanvasView {
             playBar?.hear()
             syncKeyClock()
             syncZenStatus()
+            layoutCaptureOverlays()
         }
         guard t != playBar?.track || (t == nil) != (playBar == nil) else {
             if let b = playBar, !zenMode, b.isHidden || b.layer?.animation(forKey: "zenCollapse") != nil {
