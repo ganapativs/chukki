@@ -187,7 +187,7 @@ extension CanvasView {
         t.mono.cornerRadius = 8
         t.mono.isHidden = true
         t.mono.addSublayer(t.monoText)
-        for m in [t.hideMark, t.focusMark, t.moreMark, t.shotMark, t.recMark, t.stateMark] {
+        for m in [t.hideMark, t.backMark, t.focusMark, t.moreMark, t.shotMark, t.recMark, t.stateMark] {
             m.anchorPoint = .zero
             m.bounds = CGRect(x: 0, y: 0, width: 18, height: 16)
             m.position.y = 8
@@ -196,6 +196,7 @@ extension CanvasView {
         }
         t.stateMark.bounds.size.width = 16
         t.stateMark.isHidden = true
+        t.backMark.isHidden = true
         t.shotMark.isHidden = true
         t.recMark.isHidden = true
         t.recBadge.anchorPoint = .zero
@@ -223,12 +224,13 @@ extension CanvasView {
         t.browserMark.contentsScale = scale
         t.browserMark.isHidden = true
         t.focusMark.contents = headMarks["focus"]
+        t.backMark.contents = headMarks["back"]
         t.moreMark.contents = headMarks["more"]
         t.shotMark.contents = headMarks["shot"]
         t.recMark.contents = headMarks["rec"]
         paintHideMark(t)
         paintCaptureBadge(t)
-        for m in [t.hideMark, t.focusMark, t.moreMark, t.shotMark, t.recMark] { m.opacity = 0 }
+        for m in [t.hideMark, t.backMark, t.focusMark, t.moreMark, t.shotMark, t.recMark] { m.opacity = 0 }
         t.monoText.font = Tokens.font(Tokens.monoLetter)
         t.monoText.fontSize = Tokens.monoLetter.size
         t.monoText.alignmentMode = .center
@@ -246,11 +248,11 @@ extension CanvasView {
         for l in [
             t.keyCap, t.keyText, t.browserMark, t.mono, t.monoText, t.dot, clip, t.label, t.stateMark,
             t.recBadge, t.recDot, t.recBadgeText,
-            t.shotMark, t.recMark, t.hideMark, t.focusMark, t.moreMark, t.closer,
+            t.shotMark, t.recMark, t.backMark, t.hideMark, t.focusMark, t.moreMark, t.closer,
         ] {
             l.actions = still
-            if l === t.shotMark || l === t.recMark || l === t.hideMark || l === t.focusMark || l === t.moreMark
-                || l === t.closer
+            if l === t.shotMark || l === t.recMark || l === t.backMark || l === t.hideMark || l === t.focusMark
+                || l === t.moreMark || l === t.closer
             {
                 t.actionsBox.addSublayer(l)
             } else if l !== t.keyText, l !== t.monoText, l !== t.label, l !== t.recDot, l !== t.recBadgeText {
@@ -680,6 +682,7 @@ extension CanvasView {
             switch part ?? "" {
             case "close": return Copy.Tip.close
             case "focus": return Copy.Strip.focusMark
+            case "back": return Copy.tip(Copy.Tip.backToCanvas, "all")
             case "conceal": return Copy.Strip.hideTip(isConcealed(t))
             case "more": return Copy.Tip.tileMore
             case "shot": return Copy.tip(Copy.Capture.screenshotWindow, "screenshot")
@@ -770,7 +773,7 @@ extension CanvasView {
                     u.actionsBox.isHidden = true
                 }
             }
-            for m in [u.closer, u.moreMark, u.focusMark, u.hideMark, u.shotMark, u.recMark] {
+            for m in [u.closer, u.moreMark, u.focusMark, u.hideMark, u.backMark, u.shotMark, u.recMark] {
                 m.opacity = showActions ? 1 : 0
             }
             CATransaction.commit()
@@ -831,6 +834,7 @@ extension CanvasView {
             case "close": m = t.closer
             case "more": m = t.moreMark
             case "focus": m = t.focusMark
+            case "back": m = t.backMark
             case "conceal": m = t.hideMark
             case "shot": m = t.shotMark
             case "rec": m = t.recMark

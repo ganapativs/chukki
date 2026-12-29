@@ -2412,6 +2412,7 @@ extension CanvasView {
         closeMark = mark(th.ink(Tokens.inkSecondary), "xmark", Copy.Strip.closeMark)
         headMarks = [
             "focus": mark(th.ink(Tokens.inkSecondary), "arrow.up.left.and.arrow.down.right", Copy.Strip.focusMark),
+            "back": mark(th.ink(Tokens.inkSecondary), "rectangle.3.group", Copy.Tip.backToCanvas),
             "more": mark(th.ink(Tokens.inkSecondary), "ellipsis", Copy.Tip.tileMore),
             "conceal": mark(th.ink(Tokens.inkSecondary), "eye.slash", Copy.Strip.conceal),
             "reveal": mark(th.ink(Tokens.inkSecondary), "eye", Copy.Strip.reveal),
@@ -2448,6 +2449,7 @@ extension CanvasView {
             halo(t.label, th)
             t.closer.contents = closeMark
             t.focusMark.contents = headMarks["focus"]
+            t.backMark.contents = headMarks["back"]
             t.moreMark.contents = headMarks["more"]
             t.shotMark.contents = headMarks[t.shotConfirmed ? "shotDone" : "shot"]
             t.recMark.contents = headMarks[activeVideoRecorder?.tileID == t.id ? "recStop" : "rec"]

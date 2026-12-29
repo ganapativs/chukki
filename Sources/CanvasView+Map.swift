@@ -317,6 +317,7 @@ extension CanvasView {
         if let h {
             if [
                 mini, playBar, zenPill, splitSeam, newWindowPopover, tabDrawerPopover, filterLensBar,
+                captureCard, recordingPill,
                 cutoutCropOverlay(), wipeCompareOverlay, quickPeekOverlay,
             ].contains(where: { $0.map(h.isDescendant) == true }) {
                 return h
@@ -337,6 +338,7 @@ extension CanvasView {
             || splitSeam.map { !$0.isHidden && $0.alphaValue > 0 && $0.takes($0.convert(p, from: self)) } == true
             || [
                 toolbar, playBar, toast, coach, pickBar, fpsBox, zenPill, newWindowPopover, tabDrawerPopover,
+                captureCard, recordingPill,
                 filterLensBar, firstRunHint, cutoutCropOverlay(), wipeCompareOverlay, quickPeekOverlay,
             ]
             .contains {

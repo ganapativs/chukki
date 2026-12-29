@@ -765,10 +765,10 @@ final class Tile: NSObject, SCStreamOutput {
         closer = CALayer(), shadow = CALayer()
     let mono = CALayer(), monoText = CATextLayer()  // The profile's letter after the key cap
     // Consolidated header layers: one priority `stateMark` (audio > Always-Live > saver) on the left, and
-    // right-side hover actions (`hideMark`, `focusMark`, `moreMark`, `closer`, plus focus-mode `shotMark`/`recMark`)
+    // right-side hover actions (`backMark`, `hideMark`, `focusMark`, `moreMark`, `closer`, plus focus-mode `shotMark`/`recMark`)
     // inside one collapsible box. `recBadge` sits directly on `strip` so live recording status stays visible unhovered.
     let actionsBox = CALayer(), focusMark = CALayer(), moreMark = CALayer(), hideMark = CALayer(),
-        shotMark = CALayer(), recMark = CALayer(),
+        backMark = CALayer(), shotMark = CALayer(), recMark = CALayer(),
         recBadge = CALayer(), recDot = CALayer(), recBadgeText = CATextLayer(),
         stateMark = CALayer(),
         browserMark = CALayer()

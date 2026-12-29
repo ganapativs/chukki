@@ -27,6 +27,8 @@
 - Keep the 60 Hz battery reading loop idle at 60 Hz instead of polling repeatedly, and guard `switchBrowser`/`tabDrawer` off companion tiles
 - Shift the Focus-mode camera along all four edges when a tall context menu overflows past the bottom, top, left, or right of its tile so every menu item stays visible and clickable
 - Keep the focused tile active when rescuing transient external overlays (such as dictation pills, popups, or Notification Center banners) from the hidden display so scrolling stays inside the tile instead of panning the canvas
+- Keep tile focus when clicking screenshot, recording, live recording badge, More, or state actions in the tile header, plus the floating Capture Card and Recording Pill, so scrolling never switches to panning the canvas
+- Add an accessible `Back to canvas` button to zoomed-in tile headers and the top Focus Bar for one-click exit to overview
 
 ## 1.12.0
 

@@ -4568,6 +4568,53 @@ func renderNextGen() {
         ok(
             "leaveTile(yours: true) preserves away tile across external-window rescues while default clears it",
             keptAfterInsideExit && keptWhileAlreadyAway && clearedOnExplicitLeave)
+
+        // Header utility actions and capture overlays preserve focus; Back to canvas explicitly defocuses.
+        let keepsOK =
+            ["shot", "rec", "recBadge", "more", "state", "title"].allSatisfy(CanvasView.headerActionKeepsFocus)
+            && !["close", "conceal", "back"].contains(where: CanvasView.headerActionKeepsFocus)
+        let (hfWin, hfView, hfTiles) = makeCanvas(theme: "Graphite")
+        let ht = hfTiles[0]
+        ht.staged = true
+        hfView.focus = ht
+        hfView.full = (ht.id, ht.size)
+        hfView.hold = .free
+        hfView.keepTileAnchored(ht)
+        let anchorRestoredOK = hfView.away === ht
+        // Verify onBars covers captureCard and recordingPill so clicking them never fires .clickOutside.
+        let tmpShotURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(
+            "chukki-onbars-\(getpid()).png")
+        let shotArt = CaptureArtifact(
+            kind: .screenshot, filename: "shot.png", title: "Shot", pixelSize: CGSize(width: 200, height: 120),
+            thumbnail: nil, fileURL: tmpShotURL, isTemporary: true, bytes: 64, copiedToClipboard: false)
+        let cardOverlay = CaptureCardOverlay(artifact: shotArt, needsFolderChoice: false, light: false)
+        cardOverlay.frame = NSRect(x: 100, y: 100, width: 220, height: 140)
+        hfView.captureCard = cardOverlay
+        let pillOverlay = CaptureRecordingPill(light: false, elapsedProvider: { 0 })
+        pillOverlay.frame = NSRect(x: 500, y: 820, width: 180, height: 34)
+        hfView.recordingPill = pillOverlay
+        let captureBarsOK =
+            hfView.onBars(CGPoint(x: 150, y: 150)) && hfView.onBars(CGPoint(x: 550, y: 830))
+        hfView.captureCard = nil
+        hfView.recordingPill = nil
+        // Verify Focus Bar exposes accessible Back to canvas without shifting Press[0] / Press[1].
+        hfView.hold = .away(ht, nil)
+        hfView.cam = hfView.tileView(ht)
+        hfView.showHead(ht)
+        let barButtons = hfView.focusBar?.descendants.compactMap { $0 as? Press } ?? []
+        let barBackOK =
+            barButtons.count >= 2
+            && barButtons[0].accessibilityLabel()?.contains(Copy.Tip.exitFocus) == true
+            && barButtons.contains(where: {
+                $0.accessibilityLabel() == Copy.tip(Copy.Tip.backToCanvas, "all")
+            })
+        hfView.performOverview()
+        let overviewDefocusedOK = hfView.away == nil && hfView.full == nil
+        hfWin.contentView = nil
+        hfWin.close()
+        ok(
+            "Header capture actions and overlays preserve focus, and Back to canvas button defocuses cleanly",
+            keepsOK && anchorRestoredOK && captureBarsOK && barBackOK && overviewDefocusedOK)
     }
 
     Backgrounds.clearCache()

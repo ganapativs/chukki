@@ -707,6 +707,16 @@ extension CanvasView {
         return false
     }
 
+    /// Header strip parts whose click acts on the focused tile without releasing focus.
+    static func headerActionKeepsFocus(_ part: String) -> Bool {
+        ["shot", "rec", "recBadge", "more", "state", "title"].contains(part)
+    }
+
+    private func isOnFocusedHeaderAction(at pt: CGPoint) -> Bool {
+        guard let t = away ?? focus, headerTile(at: pt) === t else { return false }
+        return Self.headerActionKeepsFocus(headerPart(t, pt))
+    }
+
     /// Pure pre-entry screenshot/button/edge gate shared by `backIn` and tests.
     /// Foreign floating overlays are rejected via live `NSWindow.windowNumber(at:) == me` rather than stale `panels`.
     static func mayAttemptBackIn(
@@ -1438,7 +1448,8 @@ extension CanvasView {
                 {
                     closeNewWindowPopover(animated: true)
                 }
-                barPressed = onBars(pt) || mini?.takesPointer(at: pt) == true
+                barPressed =
+                    onBars(pt) || mini?.takesPointer(at: pt) == true || isOnFocusedHeaderAction(at: pt)
             } else if mine, type == .leftMouseUp || type == .rightMouseDown {
                 let wasBar = barPressed
                 if type == .leftMouseUp {
@@ -1454,7 +1465,7 @@ extension CanvasView {
                 }
                 // the end of a drag by the browser's header is no click outside, whoever saw it first (endLostPress)
                 if !onMap, !wasBar, type == .rightMouseDown || !pressOver, drag?.carried != true, !onBars(pt),
-                    mini?.takesPointer(at: pt) != true
+                    mini?.takesPointer(at: pt) != true, !isOnFocusedHeaderAction(at: pt)
                 {
                     hold = holdStep(hold, .clickOutside)
                     // a click on the canvas outside the window: it is no longer yours, and no 2 s look

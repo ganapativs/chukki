@@ -690,10 +690,11 @@ extension CanvasView {
         let recHere = activeVideoRecorder?.tileID == id
         let recW: CGFloat = recHere ? 66 : 28
         let shotW: CGFloat = 28
+        let backW: CGFloat = 28
         let moreW: CGFloat = 28
         let icon = t.appIcon ?? t.app?.icon
         let iconW: CGFloat = icon != nil ? 22 : 0
-        let rest = 4 + ew + 4 + 10 + iconW + 4 + 12 + 10 + audioW + shotW + recW + moreW + 4 + 28 + 4
+        let rest = 4 + ew + 4 + 10 + iconW + 4 + 12 + 10 + audioW + shotW + recW + backW + moreW + 4 + 28 + 4
         let nw = max(min(name.fittingSize.width.rounded(.up), 220, bounds.width - 32 - rest), 0)
         let W = rest + nw
         let (bar, content) = glass(NSSize(width: W, height: 36), radius: Tokens.Radius.toolbar)
@@ -762,6 +763,10 @@ extension CanvasView {
         _ = button(rx, moreW, Copy.Tip.more, "ellipsis") { [weak self] in
             guard let s = self, let b = s.focusBar else { return }
             s.moreMenu(from: b)
+        }
+        rx -= backW
+        _ = button(rx, backW, Copy.tip(Copy.Tip.backToCanvas, "all"), "rectangle.3.group") { [weak self] in
+            self?.overview()
         }
         rx -= recW
         let recBtn = button(

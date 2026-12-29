@@ -112,6 +112,7 @@ extension CanvasView {
         let showMore = W >= 180
         let showFocus = W >= 220 && !half
         let showHide = W >= (half ? 220 : 260)
+        let showBack = showFocus && (centred === t || fills(t)) && splitPair == nil
         let capVis = Self.stripCaptureVisibility(
             focusedMode: hidesFocusChrome(t),
             recordingThisTile: activeVideoRecorder?.tileID == t.id,
@@ -122,6 +123,7 @@ extension CanvasView {
             half: half)
         let baseActionsW: CGFloat =
             (showClose ? 30 : 8) + (showMore ? 22 : 0) + (showFocus ? 22 : 0) + (showHide ? 22 : 0)
+            + (showBack ? 22 : 0)
         let badgeW: CGFloat = 56
         let capGap: CGFloat = (capVis.badge || capVis.rec || capVis.shot) ? 4 : 0
         let capW: CGFloat =
@@ -173,6 +175,10 @@ extension CanvasView {
             rx -= 22
             t.hideMark.position.x = rx
         }
+        if showBack {
+            rx -= 22
+            t.backMark.position.x = rx
+        }
         if capVis.badge || capVis.rec || capVis.shot {
             var cx = W - baseActionsW - 4
             if capVis.badge {
@@ -191,6 +197,7 @@ extension CanvasView {
         t.moreMark.blend(hidden: !showMore)
         t.focusMark.blend(hidden: !showFocus)
         t.hideMark.blend(hidden: !showHide)
+        t.backMark.blend(hidden: !showBack)
         t.shotMark.blend(hidden: !capVis.shot)
         t.recMark.blend(hidden: !capVis.rec)
         t.recBadge.blend(hidden: !capVis.badge)

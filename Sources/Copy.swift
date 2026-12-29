@@ -192,7 +192,7 @@ enum Copy {
             close = "Close window", exitFocus = "Exit focus", exitFocusTitle = "Exit Focus", fitAll = "Fit all windows",
             share = "Share", closeSelected = "Close", deselect = "Deselect all",
             zen = "Zen mode", exitZen = "Show controls", more = "More", tileMore = "Window actions",
-            nowPlaying = "Play or pause"
+            nowPlaying = "Play or pause", backToCanvas = "Back to canvas"
     }
     static func tip(_ name: String, _ id: String?) -> String { id.map { "\(name)  \(cap(key($0)))" } ?? name }
 

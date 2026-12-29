@@ -481,6 +481,15 @@ extension CanvasView {
             pressMark(ph, true)
         }
     }
+    /// Keeps scrolling anchored to `t` when clicking a non-defocusing header utility action on the focused tile.
+    func keepTileAnchored(_ t: Tile) {
+        if hold == .free, tiles[t.id] === t, t.staged, t.paused == nil, focus === t,
+            fills(t) || centred === t || cam.near(tileView(t))
+        {
+            hold = .away(t, nil)
+        }
+    }
+
     /// The close mark hit area matches `headerPart(_:_:)` and `showPlate` so hover plate, press dim,
     /// tooltip, and click share one exact hitbox.
     func onCloseMark(_ t: Tile, _ p: CGPoint) -> Bool {
@@ -497,7 +506,7 @@ extension CanvasView {
         }
         for (part, l) in [
             ("close", t.closer), ("more", t.moreMark), ("focus", t.focusMark), ("conceal", t.hideMark),
-            ("rec", t.recMark), ("shot", t.shotMark),
+            ("back", t.backMark), ("rec", t.recMark), ("shot", t.shotMark),
             ("key", t.keyCap), ("state", t.stateMark), ("icon", t.browserMark), ("mono", t.mono),
         ] where !l.isHidden && l.opacity > 0.05 && x >= l.frame.minX - 2 && x <= l.frame.maxX + 2 {
             if part == "state", !isPinnedLive(t) { continue }
@@ -748,12 +757,21 @@ extension CanvasView {
         if let t = dragTile, onHeader {
             switch headerPart(t, p) {
             case "close": requestClose(t)
-            case "more": popTileMoreMenu(t)
+            case "more":
+                keepTileAnchored(t)
+                popTileMoreMenu(t)
             case "focus": focusWindow(t)
             case "conceal": toggleConcealed([t], at: p)
-            case "shot": captureWindowScreenshot(for: t)
-            case "rec", "recBadge": toggleWindowRecording(for: t)
-            case "state": if isPinnedLive(t) { togglePinLive(t) }
+            case "back": overview()
+            case "shot":
+                keepTileAnchored(t)
+                captureWindowScreenshot(for: t)
+            case "rec", "recBadge":
+                keepTileAnchored(t)
+                toggleWindowRecording(for: t)
+            case "state":
+                keepTileAnchored(t)
+                if isPinnedLive(t) { togglePinLive(t) }
             default:
                 if onBadge(t, p) {
                     fanOut(t)
