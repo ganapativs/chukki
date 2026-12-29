@@ -5202,6 +5202,28 @@ func renderNextGen() {
             veilLow && shimmerKept)
     }
 
+    // clearStaleShotGuardOnCanvasClick clears lingering screenshot guard state on real canvas click when keys are up.
+    do {
+        let (sgWin, sgView, _) = makeCanvas(theme: "Graphite")
+        sgView.stageBounds = Area(each: [CGRect(x: 2000, y: 2000, width: 1000, height: 800)])
+        sgView.armShotCornerGuard()
+        sgView.shotGuardUntil = CACurrentMediaTime() + 1.0
+        sgView.shotProbeUntil = CACurrentMediaTime() + 0.8
+        sgView.clearStaleShotGuardOnCanvasClick(shotKeysHeld: true)
+        let keptWhenHeld =
+            sgView.shotCornerActive && sgView.shotCornerTimer != nil && sgView.shotGuardUntil > 0
+            && sgView.shotProbeUntil > 0
+        sgView.clearStaleShotGuardOnCanvasClick(shotKeysHeld: false)
+        let clearedWhenUp =
+            !sgView.shotCornerActive && sgView.shotCornerTimer == nil && sgView.shotGuardUntil == 0
+            && sgView.shotProbeUntil == 0
+        sgWin.contentView = nil
+        sgWin.close()
+        ok(
+            "clearStaleShotGuardOnCanvasClick preserves guard while keys held and clears stale guard on click",
+            keptWhenHeld && clearedWhenUp)
+    }
+
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)

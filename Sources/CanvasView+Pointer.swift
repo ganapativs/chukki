@@ -946,12 +946,21 @@ extension CanvasView {
         shotCornerActive = false
     }
 
+    /// Clears lingering screenshot guard state once Chukki itself receives a real mouse press (proving no
+    /// interactive macOS screenshot crosshair is intercepting input), unless screenshot keys are actively held.
+    func clearStaleShotGuardOnCanvasClick(shotKeysHeld: Bool = shotKeysDown()) {
+        guard !shotKeysHeld else { return }
+        shotGuardUntil = 0
+        shotProbeUntil = 0
+        if shotCornerActive || shotCornerTimer != nil { stopShotCornerGuard() }
+    }
+
     /// Runs a lightweight 120 Hz corner clamp ONLY while an interactive macOS screenshot (`Cmd+Shift+3/4/5`) is
     /// starting or active (even when out of sight), self-cancelling to 0 idle wakeups as soon as capture ends.
     func armShotCornerGuard(probeOnly: Bool = false) {
         if !probeOnly { shotCornerActive = true }
-        shotCornerCheckAt = CACurrentMediaTime()
         guard shotCornerTimer == nil else { return }
+        shotCornerCheckAt = CACurrentMediaTime()
         var checking = false
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + .milliseconds(8), repeating: .milliseconds(8), leeway: .milliseconds(2))

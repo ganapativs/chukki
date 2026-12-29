@@ -4618,6 +4618,13 @@
                     capWin("LocalizedShot", w: 500, h: 500, layer: 500, pid: 4242), screenAreas: areas,
                     bundleIDForPID: { $0 == 4242 ? "com.apple.screencaptureui" : nil })
                 && !isInteractiveScreenCaptureWindow(capWin("Screenshot", w: 260, h: 160, layer: 0), screenAreas: areas)
+                && !isInteractiveScreenCaptureWindow(
+                    capWin("Screenshot", w: 260, h: 160, layer: 500), screenAreas: areas)
+                && !isInteractiveScreenCaptureWindow(
+                    capWin("screencaptureui", w: 260, h: 160, layer: 1000), screenAreas: areas)
+                && !isInteractiveScreenCaptureWindow(capWin("Screenshot", w: 1, h: 1, layer: 500), screenAreas: areas)
+                && !isInteractiveScreenCaptureWindow(
+                    capWin("Screenshot", w: 420, h: 60, layer: 500), screenAreas: areas)
                 && !isInteractiveScreenCaptureWindow(capWin("screencaptureui", w: 260, h: 160), screenAreas: areas)
                 && !isInteractiveScreenCaptureWindow(capWin("Finder", w: 1728, h: 1117), screenAreas: areas),
             "isInteractiveScreenCaptureWindow matches macOS Screenshot layer-500 overlays and ignores thumbnails")

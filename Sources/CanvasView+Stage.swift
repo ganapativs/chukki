@@ -1981,7 +1981,8 @@ extension CanvasView {
                         return then(ready && CACurrentMediaTime() - t0 < 3)
                     }
                     if n % 4 == 3, self.focus === f0, self.fly == nil, SettingsWindow.shownAt < t0, self.modal == nil,
-                        self.renaming == nil, !self.namingSoon, NSApp.isActive || self.familyFront,
+                        self.renaming == nil, !self.namingSoon,
+                        (NSApp.isActive || self.familyFront || self.mayFront(t)),
                         self.window?.isOnActiveSpace == true, let ax = t.ax, let app = t.app
                     {  // As give(): not after you went to another app or Space.
                         // Its app has the front but gave the keys to the window it had

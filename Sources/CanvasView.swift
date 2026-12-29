@@ -1027,6 +1027,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                         _ = s.syncVisibilityState()
                     } else {
                         s.clearSwipeFreeze()
+                        if s.shotCornerTimer != nil { s.shotCornerCheckAt = 0 }
                         s.schedulePipsHome()
                         let restored = s.syncVisibilityState()
                         if !restored, !s.outOfSight, !s.systemAsleep { s.updateLOD(force: true) }
@@ -1438,6 +1439,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                         }
                     } else {
                         s.clearSwipeFreeze()
+                        if s.shotCornerTimer != nil { s.shotCornerCheckAt = 0 }
                         s.schedulePipsHome()
                         let restored = s.syncVisibilityState()
                         s.consumePendingHandoff()

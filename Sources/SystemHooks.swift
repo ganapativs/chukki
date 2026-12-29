@@ -133,8 +133,10 @@ func isInteractiveScreenCaptureWindow(
         || bid == "com.apple.screencaptureui"
         || path?.contains("screencaptureui.app") == true
     guard isCaptureUI else { return false }
-    if let layer = w[kCGWindowLayer as String] as? Int, layer >= 500 { return true }
     guard let f = wsFrame(w), f.width > 0, f.height > 0 else { return false }
+    if let layer = w[kCGWindowLayer as String] as? Int, layer >= 500, f.width >= 400, f.height >= 400 {
+        return true
+    }
     let area = f.width * f.height
     return screenAreas.contains { $0 > 0 && area > $0 * 0.5 }
 }
