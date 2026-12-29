@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/tour.gif" width="960" alt="Chrome, Firefox, Brave, Edge and Safari windows on one canvas. Someone goes into one with a four-finger tap, moves, resizes and stacks a few, puts two side by side, hides one and opens the launcher">
+  <img src="assets/screenshots/tour.gif" width="960" alt="Chrome, Firefox, Brave, Edge and Safari windows on one canvas. Someone goes into one with a four-finger tap, moves, resizes and stacks a few, puts two side by side, hides one, finds a window by typing, takes a screenshot and opens the launcher">
 </p>
 
 Chukki is a free Mac app for people who keep a lot of browser windows open. It lays them out on one canvas that you can pan and zoom. Every window is the real one, so you can click, type and scroll in it right there.
@@ -131,6 +131,20 @@ There are 13 backgrounds, one of them your own desktop picture, and you can add 
 <p align="center">
   <img src="assets/screenshots/themes.webp" width="560" alt="The background picker in Settings, with 13 backgrounds and a place to add your own images">
 </p>
+
+### Smaller things
+
+- <kbd>Control</kbd> <kbd>Option</kbd> <kbd>Shift</kbd> <kbd>D</kbd> puts a window next to the one you used before it.
+- Hold <kbd>Option</kbd> over a window to peek at it without going in.
+- The Tab Drawer lists the tabs of one window. You can open one from there, or close the duplicates.
+- Filter Lenses (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>\</kbd>) dim everything but one browser, one profile or your private windows.
+- Switch Browser opens the same page in another browser, in the same place.
+- Always Live keeps a video or a dashboard running while you work somewhere else.
+- Window Size shows a page as it looks on a phone, a tablet or a laptop.
+- Smart Rules can stack windows by site for you. They are off until you turn them on.
+- Lock Layout (<kbd>Control</kbd> <kbd>Option</kbd> <kbd>L</kbd>) stops you from moving things by accident, and <kbd>Command</kbd> <kbd>Z</kbd> takes back what you did move.
+- Chukki asks before it closes a window with more than one tab.
+- The canvas and its menus work with a mouse, the keyboard and VoiceOver.
 
 ## How it works
 
