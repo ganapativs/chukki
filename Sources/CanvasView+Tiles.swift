@@ -663,7 +663,6 @@ extension CanvasView {
     func setReach(_ t: Tile, _ g: CGRect?) {
         t.reach = g
         reachAt = CACurrentMediaTime()
-        streamsCheckDue = true
         // Without this, going to a submenu and selecting it made the tile flicker: it showed its picture
         // from before the menu once the spill went (a still page sends no picture after the stream changes
         // back). Now the tile takes the window's part of every grown picture (show), so it is never older
@@ -677,7 +676,16 @@ extension CanvasView {
         }
         if let g {
             log("menu: the picture of window \(t.id) grows to \(g) to show Chrome's menus past the window's edge")
+            // Apply stage-rect expansion immediately when the stream is already live so overflowing menus skip the
+            // next display-link tick + stepStreams wait.
+            let target = t.wanted.fps > 0 && t.wanted.res > 0 ? t.wanted : t.lod
+            if !Tile.held, !t.rests, t.hasActiveStream, fly == nil, target.fps > 0, target.res > 0,
+                t.setLOD(target, priority: true)
+            {
+                return
+            }
         }
+        streamsCheckDue = true
         wake()
     }
     func hideSpill() {

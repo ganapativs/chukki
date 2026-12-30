@@ -1870,11 +1870,12 @@ extension CanvasView {
                 gather(follow: false)
             }
         }  // you went to a window outside the open stack (Stacks.swift)
+        let sameFocus = focus === t
         focus = t  // the ring and the key cap follow (TileChrome.swift)
         if !t.isWeb, let bid = app.bundleIdentifier {
             NewWindowPopoverView.rememberBrowser(bundleID: bid, profile: t.incognito ? nil : t.profile)
         }
-        choose([])  // you work in a window now
+        if !chosen.isEmpty { choose([]) }  // you work in a window now
         // The window that gets the keyboard (its title, the centre mark, a key, the map, a new window) is
         // yours: a move or a scroll over it goes in, no click. Before, clicking a title and then moving
         // made all the tiles scroll instead.
@@ -1887,7 +1888,8 @@ extension CanvasView {
         // landing does not take the front back from it. Asked again after each wait for Chrome: the app
         // that had the front when you asked may lose it, one you went to since may not.
         frontAt = t0
-        frontThen = (knownYours || yours) ? NSWorkspace.shared.frontmostApplication?.processIdentifier : nil
+        let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        frontThen = (knownYours || yours) ? frontPID : nil
         let still = { [weak self] in self?.mayFront(t) == true }
         let give = { [weak self] in
             guard let self else { return }
@@ -1903,7 +1905,10 @@ extension CanvasView {
                 bringFront(app, window: ax, if: still) { self.raising -= 1 }
                 if verifyFocus { self.whenFocused(t) { _ in } }
             }
-            if NSWorkspace.shared.frontmostApplication?.processIdentifier == t.pid {
+            let pidNow =
+                CACurrentMediaTime() - t0 < 0.02
+                ? frontPID : NSWorkspace.shared.frontmostApplication?.processIdentifier
+            if pidNow == t.pid {
                 focusQueue.async {
                     AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
                     DispatchQueue.main.async {
@@ -1934,11 +1939,15 @@ extension CanvasView {
         }
         t.region = r
         // T's window is raised over theirs at this place (keep Split Focus halves' side-by-side regions intact).
-        for u in tiles.values where u !== t && !inSplit(u) && samePlace(u, t) { u.region = nil }
-        raise(t)  // the tile you work in lies on top of the others
+        let shared = sharesPlace(t)
+        if shared {
+            for u in tiles.values where u !== t && !inSplit(u) && samePlace(u, t) { u.region = nil }
+        }
+        if !sameFocus || !isTopTile(t) { raise(t) }  // the tile you work in lies on top of the others
         inGoIn = false
         fadeBars()
-        pausedLooks()  // clear `.shared` on the newly raised tile BEFORE LOD evaluates stream work
+        // Clear `.shared` on the newly raised tile BEFORE LOD evaluates stream work.
+        if !sameFocus || t.paused != nil || shared { pausedLooks() }
         if !deferLOD {
             updateLOD(force: true)
             deferUnstagedLaunchStreams()
@@ -1954,6 +1963,12 @@ extension CanvasView {
             && frontAllowed(
                 own: NSApp.isActive || familyFront, now: NSWorkspace.shared.frontmostApplication?.processIdentifier,
                 then: frontThen)
+    }
+
+    static func shouldAbortWhenFocused(
+        sameFocus: Bool, onActiveSpace: Bool, settingsShownAfter: Bool, modalOpen: Bool, renaming: Bool
+    ) -> Bool {
+        !sameFocus || !onActiveSpace || settingsShownAfter || modalOpen || renaming
     }
 
     /// Runs `then` when the tile's window is Chrome's focused window and Chrome is active (asked every 10 ms,
@@ -1972,8 +1987,13 @@ extension CanvasView {
                 // thread
                 let focused = chromeFocused(pid) == id
                 DispatchQueue.main.async {
-                    guard let self, let t, !Tile.quitting, self.tiles[id] === t, t.paused != .concealed else {
-                        return then(false)  // hidden meanwhile: no click, no key and no raise for it any more
+                    guard let self, let t, !Tile.quitting, self.tiles[id] === t, t.paused != .concealed,
+                        !Self.shouldAbortWhenFocused(
+                            sameFocus: self.focus === f0, onActiveSpace: self.window?.isOnActiveSpace == true,
+                            settingsShownAfter: SettingsWindow.shownAt >= t0, modalOpen: self.modal != nil,
+                            renaming: self.renaming != nil)
+                    else {
+                        return then(false)  // hidden, left Space, or switched focus: stop polling immediately
                     }
                     let ready =
                         focused && (keys || self.raising == 0)
@@ -4329,6 +4349,11 @@ extension CanvasView {
             return .deferToRefresh(reason: reason)
         }
         if onHiddenStage, layer == 0, !isFullScreen, !isPipTitle(title) {
+            // Browser tab hover preview cards are tiny empty-title AXUnknown windows; leaving them on stage keeps
+            // the user inside the tile instead of kicking them out and moving the card onto the real desktop.
+            if excluded && emptyTitle && subrole == kAXUnknownSubrole as String && tinyFrame {
+                return .leaveOnScreen(reason: reason, excluded: true)
+            }
             return .rescueToScreen(reason: reason)
         }
         return .leaveOnScreen(reason: reason, excluded: excluded && layer == 0 && !isPipTitle(title))

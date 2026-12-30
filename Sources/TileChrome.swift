@@ -443,6 +443,16 @@ extension CanvasView {
         layoutLabel(t)
         if focus === t || picked === t { layoutRing(moving: drag != nil) }
     }
+    func isTopTile(_ t: Tile) -> Bool {
+        guard t.layer.superlayer === world, pile(t) == nil, split(of: t) == nil,
+            let subs = world.sublayers, let ti = subs.lastIndex(where: { $0 === t.layer })
+        else { return false }
+        let above = subs[(ti + 1)...]
+        if above.isEmpty { return true }
+        var aboveIDs = Set<ObjectIdentifier>()
+        for l in above { aboveIDs.insert(ObjectIdentifier(l)) }
+        return !tiles.values.contains { $0 !== t && aboveIDs.contains(ObjectIdentifier($0.layer)) }
+    }
     /// The tile, its shadow and its strip on top of the others, with its whole pile in pile order; the rings
     /// stay just above their tiles.
     func raise(_ t: Tile) {

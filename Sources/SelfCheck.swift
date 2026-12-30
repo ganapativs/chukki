@@ -4775,6 +4775,54 @@
                 && !emptyHM.holds(.zero),
             "HandMap.holds stays strictly inside stage.insetBy(-2) and rejects empty stage")
 
+        assert(
+            CanvasView.shouldUnlidForSlide(
+                slidingIn: true, hasLids: true, now: 10.5, leftSpaceAt: 10.4, cooldown: 0.35) == false
+                && CanvasView.shouldUnlidForSlide(
+                    slidingIn: true, hasLids: true, now: 10.74, leftSpaceAt: 10.4, cooldown: 0.35) == false
+                && CanvasView.shouldUnlidForSlide(
+                    slidingIn: true, hasLids: true, now: 10.76, leftSpaceAt: 10.4, cooldown: 0.35) == true
+                && CanvasView.shouldUnlidForSlide(
+                    slidingIn: true, hasLids: true, now: 10.5, leftSpaceAt: 0, cooldown: 0.35) == true
+                && CanvasView.shouldUnlidForSlide(
+                    slidingIn: false, hasLids: true, now: 12.0, leftSpaceAt: 10.4, cooldown: 0.35) == false
+                && CanvasView.shouldUnlidForSlide(
+                    slidingIn: true, hasLids: false, now: 12.0, leftSpaceAt: 10.4, cooldown: 0.35) == false,
+            "shouldUnlidForSlide blocks post-leave occlusion bounces and allows real Space-IN unlids"
+        )
+        assert(
+            AppDelegate.isBackSatisfied(appActive: true, onActiveSpace: false, insideTile: false, familyFront: false)
+                && AppDelegate.isBackSatisfied(
+                    appActive: false, onActiveSpace: true, insideTile: true, familyFront: false)
+                && AppDelegate.isBackSatisfied(
+                    appActive: false, onActiveSpace: true, insideTile: false, familyFront: true)
+                && !AppDelegate.isBackSatisfied(
+                    appActive: false, onActiveSpace: true, insideTile: false, familyFront: false)
+                && !AppDelegate.isBackSatisfied(
+                    appActive: false, onActiveSpace: false, insideTile: true, familyFront: true),
+            "AppDelegate.isBackSatisfied prevents LaunchServices focus reversals once user entered a tile"
+        )
+        assert(
+            CanvasView.shouldAbortWhenFocused(
+                sameFocus: true, onActiveSpace: true, settingsShownAfter: false, modalOpen: false, renaming: false)
+                == false
+                && CanvasView.shouldAbortWhenFocused(
+                    sameFocus: false, onActiveSpace: true, settingsShownAfter: false, modalOpen: false, renaming: false)
+                    == true
+                && CanvasView.shouldAbortWhenFocused(
+                    sameFocus: true, onActiveSpace: false, settingsShownAfter: false, modalOpen: false, renaming: false)
+                    == true
+                && CanvasView.shouldAbortWhenFocused(
+                    sameFocus: true, onActiveSpace: true, settingsShownAfter: true, modalOpen: false, renaming: false)
+                    == true
+                && CanvasView.shouldAbortWhenFocused(
+                    sameFocus: true, onActiveSpace: true, settingsShownAfter: false, modalOpen: true, renaming: false)
+                    == true
+                && CanvasView.shouldAbortWhenFocused(
+                    sameFocus: true, onActiveSpace: true, settingsShownAfter: false, modalOpen: false, renaming: true)
+                    == true,
+            "shouldAbortWhenFocused stops polling immediately when focus, Space, or modal state changes"
+        )
         // 4. Tile.shouldUseAloneFilter: foreign XPC overlays always disable browser-only capture even when reach != nil.
         assert(
             Tile.shouldUseAloneFilter(hasOwner: true, wide: false, foreign: false)
@@ -5402,18 +5450,30 @@
                         subrole: kAXStandardWindowSubrole as String, title: "") == .excludePopup,
                 "pipsHomeAction computes fresh stage spots and promoted layer-3 PiPs bypass excludedPopups")
 
-            // Pillar D: adaptive battery reading cadence (120 -> 60 fps after 2.5 s static on battery, 1.0x Retina),
-            // 8-frame active scroll/video Metal warmup, and 150 ms read-pause hold preserving typing safety.
+            // Pillar D: adaptive reading cadence (battery: 120 -> 60 @ 2.5 s -> 30 @ 8.0 s; AC: 120 -> 60 @ 10.0 s),
+            // keeping live video, recording, PageFull, and active Metal scanout smooth.
             assert(
                 CanvasView.adaptiveReadingFPS(
                     maxHz: 120, onBattery: true, staticFor: 2.5, hasLiveVideo: false, isRecording: false,
                     isPageFull: false) == 60
                     && CanvasView.adaptiveReadingFPS(
+                        maxHz: 120, onBattery: true, staticFor: 8.0, hasLiveVideo: false, isRecording: false,
+                        isPageFull: false) == 30
+                    && CanvasView.adaptiveReadingFPS(
+                        maxHz: 120, onBattery: true, staticFor: 8.0, hasLiveVideo: false, isRecording: false,
+                        isPageFull: false, directActive: true) == 60
+                    && CanvasView.adaptiveReadingFPS(
                         maxHz: 120, onBattery: true, staticFor: 2.49, hasLiveVideo: false, isRecording: false,
                         isPageFull: false) == 120
                     && CanvasView.adaptiveReadingFPS(
-                        maxHz: 120, onBattery: false, staticFor: 10.0, hasLiveVideo: false, isRecording: false,
+                        maxHz: 120, onBattery: false, staticFor: 9.9, hasLiveVideo: false, isRecording: false,
                         isPageFull: false) == 120
+                    && CanvasView.adaptiveReadingFPS(
+                        maxHz: 120, onBattery: false, staticFor: 10.0, hasLiveVideo: false, isRecording: false,
+                        isPageFull: false) == 60
+                    && CanvasView.adaptiveReadingFPS(
+                        maxHz: 120, onBattery: false, staticFor: 15.0, hasLiveVideo: false, isRecording: false,
+                        isPageFull: false, directActive: true) == 120
                     && CanvasView.adaptiveReadingFPS(
                         maxHz: 120, onBattery: true, staticFor: 10.0, hasLiveVideo: true, isRecording: false,
                         isPageFull: false) == 120
@@ -5425,8 +5485,11 @@
                         isPageFull: true) == 120
                     && CanvasView.adaptiveReadingFPS(
                         maxHz: 60, onBattery: true, staticFor: 5.0, hasLiveVideo: false, isRecording: false,
-                        isPageFull: false) == 60,
-                "CanvasView.adaptiveReadingFPS caps static battery reading to 60 fps after 2.5 s while keeping plugged-in, video, recording, and PageFull at maxHz"
+                        isPageFull: false) == 60
+                    && CanvasView.adaptiveReadingFPS(
+                        maxHz: 60, onBattery: true, staticFor: 8.0, hasLiveVideo: false, isRecording: false,
+                        isPageFull: false) == 30,
+                "CanvasView.adaptiveReadingFPS steps battery 120->60->30 and AC 120->60 while keeping video, direct scanout, recording, and PageFull smooth"
             )
             assert(
                 !CanvasView.runs(7, activeMotion: true) && CanvasView.runs(8, activeMotion: true)

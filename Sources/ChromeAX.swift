@@ -1028,9 +1028,10 @@ func bringFront(
             then()
             return
         }
-        app.activate()
         let pid = app.processIdentifier
         focusQueue.async {
+            // NSRunningApplication.activate() is cross-process IPC; running it on focusQueue keeps goIn off main.
+            app.activate()
             AXUIElementSetAttributeValue(
                 AXUIElementCreateApplication(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
             if let window {

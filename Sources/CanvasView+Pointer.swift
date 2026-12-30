@@ -2156,20 +2156,27 @@ extension CanvasView {
         return l
     }
     /// Something lies over the tile's window, or not any more (Tile.wide). foreign: another app's window does,
-    /// so the picture shows other apps' windows until nothing lies over it. The next tick changes the filter.
+    /// so the picture shows other apps' windows until nothing lies over it. Only wakes stream setup when the
+    /// resolved capture source (`part`) or browser-only filter (`alone`) actually changes.
     func setWide(_ t: Tile, _ w: Bool, _ why: [String] = [], foreign: Bool = false) {
+        let prevPart = t.part
+        let prevAlone = t.alone
+        let prevForeign = t.foreign
+        let prevWide = t.wide
         if !w {
             t.foreign = false
         } else if foreign, !t.foreign {
             t.foreign = true
-            streamsCheckDue = true  // without it a dictation popover lay over the page and its picture never showed it
-            wake()
         }
-        guard t.wide != w else { return }
         t.wide = w
+        // Ignore same-process popups when neither the resolved capture source nor the filter mode changed.
+        let foreignChanged = t.foreign != prevForeign && (w || prevWide)
+        guard t.part != prevPart || t.alone != prevAlone || foreignChanged else { return }
         streamsCheckDue = true
         wake()
-        log("capture: window \(t.id) \(w ? "part of the stage, over it: \(Set(why).sorted())" : "its own surface")")
+        if prevWide != w {
+            log("capture: window \(t.id) \(w ? "part of the stage, over it: \(Set(why).sorted())" : "its own surface")")
+        }
     }
     /// Another app's panel on the hidden display, where nobody sees it. Such an app opens on the active
     /// display, and Chrome with the keyboard makes that the hidden one; macOS lets no other app change it
@@ -2470,9 +2477,11 @@ extension CanvasView {
                 {
                     return nil
                 }
-                // Skips link bubbles, window buttons, and small hover tooltips (layer != 101, <= 40 pt tall) so
-                // hovering links or UI icons never flips the tile into stage-capture mode.
+                // Skips link bubbles, window buttons, small hover tooltips (layer != 101, <= 40 pt tall), and
+                // Chrome tab hover preview cards (<= 300x160 near the top edge, already inside stage capture) so
+                // hovering tabs/links never flips wideTill or forces 5 Hz lookTimer polling.
                 if o == pid, layer != 101, b.height <= 40 { return nil }
+                if o == pid, layer == 0, b.width <= 300, b.height <= 160, b.minY <= r.minY + 60 { return nil }
                 // Ignore huge browser-owned fullscreen/backdrop helper surfaces (e.g. layer 500 across the whole stage).
                 if o == pid, layer >= 500, b.width > r.width * 1.5 || b.height > r.height * 1.5 { return nil }
                 if isPageFull, Self.isPageFullHelperOverlay(sameOwner: o == pid, layer: layer, height: b.height) {

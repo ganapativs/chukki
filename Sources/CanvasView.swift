@@ -642,6 +642,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     private var activeInputMonitors: [Any] = []  // main thread: .keyDown/.scrollWheel monitors active only in sight
     var activeInputMonitorsInstalled: Bool { !activeInputMonitors.isEmpty }
     var awayAt = 0.0  // since when nobody sees the canvas; 0: you see it (updateLOD)
+    var leftSpaceAt = 0.0  // when the canvas last left the active Space; guards post-leave occlusion bounces
     var awaySuspendAt = 0.0  // main thread: awayAt stamp of pending OOS suspend wakeup (updateLOD)
     var energy: EnergyTracker {
         get { energyState.tracker }
@@ -999,17 +1000,20 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     if !s.slidingIn, !s.outOfSight {
                         s.steadyLight(now: s.window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1)
                     }
-                    // Unlid only viewport-visible tiles (plus focus/mini) and pre-activate visible glass bars during a
-                    // Space swipe IN so hidden offscreen background windows stay lidded instead of ping-ponging on land.
-                    if s.slidingIn {
-                        s.unlidVisibleForSlide()
-                        for v in [
-                            s.toolbar, s.map, s.playBar, s.zenPill, s.focusBar, s.pickBar, s.toast, s.launchPill,
-                            s.firstRunHint,
-                        ] as [NSView?] {
-                            if let v, !v.isHidden, v.alphaValue > 0.01 {
-                                setGlassActive(v, true, allowHideLayer: false)
-                            }
+                    // Debounce mid-swipe unlidding past transient 10-100 ms occlusion bounces on multi-Space swipes,
+                    // and leave glass blur sampling to syncVisibilityState() at Space landing so swipes stay lean.
+                    if Self.shouldUnlidForSlide(
+                        slidingIn: s.slidingIn, hasLids: !s.lids.isEmpty, now: CACurrentMediaTime(),
+                        leftSpaceAt: s.leftSpaceAt)
+                    {
+                        let gen = s.hideGen
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak s] in
+                            guard let s, s.hideGen == gen,
+                                Self.shouldUnlidForSlide(
+                                    slidingIn: s.slidingIn, hasLids: !s.lids.isEmpty, now: CACurrentMediaTime(),
+                                    leftSpaceAt: s.leftSpaceAt)
+                            else { return }
+                            s.unlidVisibleForSlide()
                         }
                     }
                     // Coming in on a swipe: the Space observer below does it when the swipe has ended.
@@ -1020,7 +1024,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                         String(
                             format: "light: %.2f times white as the canvas leaves",
                             s.window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1))
-                    s.awayAt = CACurrentMediaTime()  // from here again in a row of swipes
+                    let leaveNow = CACurrentMediaTime()
+                    s.awayAt = leaveNow  // from here again in a row of swipes
+                    s.leftSpaceAt = leaveNow
                     s.drainLandingCallbacks()
                     s.updateLOD(force: true)
                     _ = s.syncVisibilityState()
@@ -1447,6 +1453,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     s.closeNewWindowPopover(animated: false)
                     s.hideGen += 1
                     if s.window?.isOnActiveSpace == false {
+                        s.leftSpaceAt = CACurrentMediaTime()
                         if Self.shouldRearmOffSpaceSleep(
                             alreadySuspendedAway: s.suspendedAway, deepSleepDone: s.deepSleepDone)
                         {
@@ -1466,6 +1473,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                             }
                         }
                     } else {
+                        s.leftSpaceAt = 0
                         s.clearSwipeFreeze()
                         if s.shotCornerTimer != nil { s.shotCornerCheckAt = 0 }
                         s.schedulePipsHome()
