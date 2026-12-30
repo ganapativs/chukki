@@ -1899,16 +1899,24 @@ extension CanvasView {
             guard still() else { return }
             self.raising += 1
             self.focusSuppressor.mark(pid: t.pid, tileID: t.id, duration: 0.85)
-            focusQueue.async {
-                AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
-                DispatchQueue.main.async {
-                    guard still() else {
-                        self.raising -= 1
-                        return
+            let activateNow = {
+                bringFront(app, window: ax, if: still) { self.raising -= 1 }
+                if self.inside !== t { self.whenFocused(t) { _ in } }
+            }
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == t.pid {
+                focusQueue.async {
+                    AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
+                    DispatchQueue.main.async {
+                        guard still() else {
+                            self.raising -= 1
+                            return
+                        }
+                        activateNow()
                     }
-                    bringFront(app, window: ax, if: still) { self.raising -= 1 }
-                    if self.inside !== t { self.whenFocused(t) { _ in } }
                 }
+            } else {
+                // Skip redundant pre-raise when Chrome is not frontmost; bringFront activates and raises in one turn.
+                activateNow()
             }  // the tile's own app: Chrome, another browser or a web app
         }
         if fly != nil {
@@ -1980,18 +1988,20 @@ extension CanvasView {
                         // a click that waited longer is not what you want now
                         return then(ready && CACurrentMediaTime() - t0 < 3)
                     }
-                    if n % 4 == 3, self.focus === f0, self.fly == nil, SettingsWindow.shownAt < t0, self.modal == nil,
-                        self.renaming == nil, !self.namingSoon,
+                    if (n % 4 == 3 || n % 6 == 5), self.focus === f0, self.fly == nil, SettingsWindow.shownAt < t0,
+                        self.modal == nil, self.renaming == nil, !self.namingSoon,
                         (NSApp.isActive || self.familyFront || self.mayFront(t)),
                         self.window?.isOnActiveSpace == true, let ax = t.ax, let app = t.app
                     {  // As give(): not after you went to another app or Space.
                         // Its app has the front but gave the keys to the window it had
-                        // before: a raise is enough (3 of 13 clicks waited 190 ms for the
-                        // 12th look).
+                        // before: a raise is enough. Otherwise retry bringFront at n % 6 == 5 (~60 ms)
+                        // only when no earlier raise is already in flight.
                         if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
-                            focusQueue.async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) }
-                        } else if n % 12 == 11 {
-                            bringFront(app, window: ax)
+                            if n % 4 == 3 {
+                                focusQueue.async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) }
+                            }
+                        } else if n % 6 == 5, self.raising == 0 {
+                            bringFront(app, window: ax, if: { [weak self] in self?.mayFront(t) == true })
                         }
                     }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { look(n + 1) }

@@ -1585,7 +1585,7 @@ extension CanvasView {
         case .minimized:
             t.staged = false
             stageIt(t)
-        case .shared: jump(to: t)
+        case .shared: focusOn(t)
         case .concealed:
             toggleConcealed([t], at: window.map { convert($0.mouseLocationOutsideOfEventStream, from: nil) })
         }

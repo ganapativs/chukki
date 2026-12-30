@@ -891,6 +891,12 @@ extension CanvasView {
         return fanView() ?? viewHome ?? savedLookout ?? allWindows()
     }
 
+    func activateCanvasIfFamilyFront() {
+        if window?.isOnActiveSpace == true, !NSApp.isActive, familyFront {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
     /// Pure overview transition (separated from window visibility check so offscreen tests can exercise it).
     func performOverview() {
         // Exiting Split Focus returns straight to the pre-split camera (or locked `viewHome`) without overwriting
@@ -901,6 +907,7 @@ extension CanvasView {
             leaveTile(why: "overview")
             fullBefore = nil
             endSplitPair()
+            activateCanvasIfFamilyFront()
             return
         }
         guard fan != nil || viewHome != nil || allPlaces != nil else { return }
@@ -911,6 +918,7 @@ extension CanvasView {
             leaveTile(why: "overview")
             fullBefore = full?.id ?? fullBefore ?? p.id
             exitPageToOverview(pt)
+            activateCanvasIfFamilyFront()
             return
         }
         let now = fly?.to ?? cam
@@ -941,6 +949,7 @@ extension CanvasView {
         } else {
             fullBefore = was
             glide(to: all)
+            activateCanvasIfFamilyFront()
             if fly != nil { flightLog = (0, CACurrentMediaTime(), 0, "") }
         }
     }
@@ -1245,18 +1254,33 @@ extension CanvasView {
     /// shortcuts leave the hidden stage in < 1 ms instead of waiting for a 200 ms poll.
     @discardableResult
     func checkSystemAndShotKeysNow() -> (keysIn: Tile?, mods: Bool) {
+        let now = CACurrentMediaTime()
         let mods = !NSEvent.modifierFlags.intersection([.command, .control]).isEmpty
         let keysIn = inside ?? (mods ? keysTile : nil)
+        let snap = systemKeySnapshot()
+        let chordHit = systemKeyChord.shouldFire(
+            flags: snap.flags, tabDown: snap.tabDown, spaceDown: snap.spaceDown,
+            arrowDown: snap.arrowDown, now: now)
+        // Ctrl+Cmd+Space opens macOS Emoji & Symbols in the browser input: keep focus inside and trigger
+        // an immediate menu look so CharacterPalette flips `wide` + `foreign` without stealing keys.
+        if keysIn != nil, snap.flags.isSuperset(of: [.maskCommand, .maskControl]), snap.spaceDown {
+            lookSoon = max(lookSoon, now + 1.5)
+            wakeLookTimer(urgent: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                guard let self, self.inside != nil else { return }
+                self.lookMenus()
+            }
+        }
         // One action per press: activate is not immediate, so for a few ticks the keys still count through
         // focus. Cleared when the keys go up.
-        let keysHit = keysIn != nil && systemKeysDown()
+        let keysHit = keysIn != nil && chordHit
         if keysHit, !keysSent, let t = keysIn {
             log(
                 "keys: command-tab, command-space or control-arrow in window \(t.id), pointer \(inside == nil ? "on the canvas" : "in it"), menu bar on \(barOn(stageIDs))"
             )
             // control-arrow is a swipe by key: the canvas does not come back after it (AppDelegate, byHand)
             if NSEvent.modifierFlags.contains(.control) { fingersAt = CACurrentMediaTime() }
-            if spaceDown(), !spotlightHasSpace() {
+            if snap.spaceDown, !spotlightHasSpace() {
                 launcherHere()
             } else {
                 systemPanelHere("system key")

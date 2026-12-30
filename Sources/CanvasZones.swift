@@ -9,7 +9,7 @@ struct CanvasZone: Codable, Equatable, Identifiable {
     static let paletteNames = ["Blue", "Orange", "Green", "Purple", "Mint", "Pink"]
     static let sidePadding: CGFloat = 28
     static let bottomPadding: CGFloat = 28
-    static let topPadding: CGFloat = 52
+    static let topPadding: CGFloat = 76
     static let headerHeight: CGFloat = 32
     static let cornerRadius: CGFloat = 18
 
@@ -88,7 +88,7 @@ struct CanvasZone: Codable, Equatable, Identifiable {
         try c.encode(autoHideOnShare, forKey: .autoHideOnShare)
     }
 
-    /// Computes a zone frame enclosing all member tile frames with 28 pt sides/bottom and 52 pt top header room.
+    /// Computes a zone frame enclosing all member tile frames with 28 pt sides/bottom and 76 pt top header room.
     static func enclosingRect(for tileFrames: [CGRect]) -> CGRect {
         guard let first = tileFrames.first else {
             return CGRect(x: -300, y: -200, width: 600, height: 400)
@@ -99,6 +99,26 @@ struct CanvasZone: Codable, Equatable, Identifiable {
             y: union.minY - bottomPadding,
             width: union.width + sidePadding * 2,
             height: union.height + bottomPadding + topPadding)
+    }
+
+    /// Visual copy expanded upward only as needed at zoomed-out scales so the zone header keeps a 12 screen pt
+    /// gap above member tile header strips without mutating persisted `worldRect` or tile membership.
+    func visualZone(memberMaxY: CGFloat?, camScale: CGFloat) -> CanvasZone {
+        guard let maxMemberY = memberMaxY else { return self }
+        var rect = worldRect
+        let safeScale = max(camScale, 0.15)
+        let stripScale = max(camScale, Camera.minScale)
+        let invScale = min(max(1 / safeScale, 1.0), 3.0)
+        let stripWorldH = CanvasView.header / stripScale
+        let gapWorldH = 12 / stripScale
+        let headerBandWorldH = (CanvasZone.headerHeight + 4) * invScale
+        let requiredMaxY = maxMemberY + stripWorldH + gapWorldH + headerBandWorldH
+        if requiredMaxY > rect.maxY {
+            rect.size.height = requiredMaxY - rect.minY
+        }
+        var copy = self
+        copy.worldRect = rect
+        return copy
     }
 
     /// Resolves the palette accent colour from `Tokens.darkColours` / `Tokens.paperColours` (never hardcoded hex).
@@ -381,9 +401,11 @@ final class CanvasZoneLayer: CALayer {
     }
 
     func update(
-        zone: CanvasZone, memberCount: Int, camScale: CGFloat, light: Bool, ink: NSColor, backingScale: CGFloat
+        zone: CanvasZone, memberCount: Int, camScale: CGFloat, light: Bool, ink: NSColor, backingScale: CGFloat,
+        memberMaxY: CGFloat? = nil
     ) {
-        let rect = zone.worldRect
+        let displayZone = zone.visualZone(memberMaxY: memberMaxY, camScale: camScale)
+        let rect = displayZone.worldRect
         frame = rect
         fillLayer.frame = bounds
         borderLayer.frame = bounds
@@ -407,7 +429,7 @@ final class CanvasZoneLayer: CALayer {
             zone.concealed ? [NSNumber(value: Double(4 / safeScale)), NSNumber(value: Double(4 / safeScale))] : nil
 
         // Shared header geometry so rendering and hit testing match at every zoom level.
-        let geo = zoneHeaderGeometry(zone: zone, camScale: camScale)
+        let geo = zoneHeaderGeometry(zone: displayZone, camScale: camScale)
         let invScale = geo.invScale
         let headerW = geo.localWidth
         let headerH = geo.localHeight
@@ -819,6 +841,11 @@ extension CanvasView {
         layoutZones()
     }
 
+    private func displayZone(for zone: CanvasZone, members: [Tile]? = nil) -> CanvasZone {
+        let list = members ?? tilesInZone(zone.id)
+        return zone.visualZone(memberMaxY: list.map(\.layer.frame.maxY).max(), camScale: cam.scale)
+    }
+
     /// Synchronizes world-space `CanvasZoneLayer`s behind tiles (0 GPU blur, 0 NSVisualEffectView).
     /// Safe to call from `apply()`, `paintTheme()`, and tile layout updates.
     func layoutZones() {
@@ -861,7 +888,8 @@ extension CanvasView {
             }
             layer.update(
                 zone: zone, memberCount: members.count, camScale: cam.scale,
-                light: light, ink: inkColor, backingScale: backing)
+                light: light, ink: inkColor, backingScale: backing,
+                memberMaxY: members.map(\.layer.frame.maxY).max())
         }
         if clearedConcealed { rt.store.save() }
         CATransaction.commit()
@@ -872,13 +900,15 @@ extension CanvasView {
         guard splitPair == nil && full == nil && page == nil && fan == nil else { return false }
         let rt = zoneRuntime()
         guard !rt.store.zones.isEmpty else { return false }
+        guard underPointer(viewPoint).1 == nil, headerTile(at: viewPoint) == nil else { return false }
         let wp = cam.toWorld(viewPoint)
         for zone in rt.store.zones.reversed() {
-            if zone.hideButtonRect(camScale: cam.scale).contains(wp) {
+            let dz = displayZone(for: zone)
+            if dz.hideButtonRect(camScale: cam.scale).contains(wp) {
                 toggleZoneConceal(id: zone.id, at: viewPoint)
                 return true
             }
-            if zone.headerRect(camScale: cam.scale).contains(wp) {
+            if dz.headerRect(camScale: cam.scale).contains(wp) {
                 let members = tilesInZone(zone.id)
                 let starts = Dictionary(uniqueKeysWithValues: members.map { ($0.id, $0.layer.position) })
                 rt.dragging = (zone.id, wp, wp, zone.worldRect, starts)
@@ -940,17 +970,24 @@ extension CanvasView {
     func zoneAccessibilityElements() -> [NSAccessibilityElement] {
         guard !canvasZones.isEmpty else { return [] }
         return canvasZones.map { zone in
-            let vr = cam.toView(zone.worldRect)
+            let members = tilesInZone(zone.id)
+            let dz = displayZone(for: zone, members: members)
+            let vr = cam.toView(dz.worldRect)
             let screenRect = window?.convertToScreen(convert(vr, to: nil)) ?? vr
             return ZoneAccessibilityElement(
-                zone: zone, memberCount: tilesInZone(zone.id).count, screenFrame: screenRect, canvas: self)
+                zone: dz, memberCount: members.count, screenFrame: screenRect, canvas: self)
         }
     }
 
     /// Builds a right-click context menu when right-clicking a zone header, or nil if `viewPoint` is outside zone headers.
     func zoneContextMenu(at viewPoint: CGPoint) -> NSMenu? {
+        guard underPointer(viewPoint).1 == nil, headerTile(at: viewPoint) == nil else { return nil }
         let wp = cam.toWorld(viewPoint)
-        guard let zone = canvasZones.reversed().first(where: { $0.headerRect(camScale: cam.scale).contains(wp) }) else {
+        guard
+            let zone = canvasZones.reversed().first(where: { zone in
+                displayZone(for: zone).headerRect(camScale: cam.scale).contains(wp)
+            })
+        else {
             return nil
         }
         let menu = NSMenu(title: zone.name)

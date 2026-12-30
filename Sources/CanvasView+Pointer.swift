@@ -440,6 +440,7 @@ extension CanvasView {
         guard let t = inside else { return }
         let w = exitWord(why)
         pageDown = nil  // a press that ends outside is no click
+        forwardingPageScroll = false
         logBar(
             "out: window \(t.id) why=\(w)\(exitWhys.contains(w) ? "" : " (not in exitWhys)")\(to.map { " to \(Int($0.x)),\(Int($0.y))" } ?? "")",
             stageIDs)
@@ -598,6 +599,11 @@ extension CanvasView {
         inGoIn = false
         if !focusChangedHere || !focusCompleted { quitHeld() }
         if !focusCompleted { fadeBars() }
+        guard t.paused == nil else {
+            hold = holdStep(hold, .out)
+            syncPointerActive()
+            return
+        }
         let liveRect = place(t) ?? r
         let target = spot(t, u, v, in: liveRect)
         wake()
@@ -610,8 +616,17 @@ extension CanvasView {
         cursor.isHidden = false  // before the jump: no frame without a pointer
         resetTransparentCursorToArrow()
         warp(target, from: preWarpFrom)
-        if deferLOD, t.lod.fps == 0, !Tile.held, !t.rests {
-            t.setLOD(LOD(res: 1.0, fps: effectiveMaxHz), priority: true)
+        let targetHz = page?.id == t.id ? min(effectiveMaxHz, 60) : effectiveMaxHz
+        if deferLOD, !Tile.held, !t.rests,
+            t.lod.fps == 0 || t.lod.fps < targetHz || t.lod.res < 1.0 || t.offSpaceSlow
+        {
+            let wasSlow = t.offSpaceSlow
+            if wasSlow { t.offSpaceSlow = false }
+            let targetLOD = LOD(res: 1.0, fps: targetHz)
+            t.wanted = targetLOD
+            if !t.setLOD(targetLOD, priority: true), wasSlow, t.lod != targetLOD {
+                t.offSpaceSlow = true
+            }
         }
         hand?.aim(handMap(t, liveRect))
         inAt = CACurrentMediaTime()
@@ -678,8 +693,19 @@ extension CanvasView {
     /// After your press on the canvas, or a menu. A click brings this app to the front as you let go; a drag
     /// and a right-click do not, so this app thinks it is active while the Mac still says Chrome is. So the
     /// front is asked for. The small video gives it back at once: you were typing in a window and go on there.
+    /// True when `endPress()` may reactivate Chukki after a click or drag release. Never reactivates while the
+    /// pointer is already inside a tile or while a `bringFront()` raise is in flight for the clicked tile.
+    static func shouldEndPressReactivate(appActive: Bool, frontIsSelf: Bool, inside: Bool, raising: Int) -> Bool {
+        appActive && !frontIsSelf && !inside && raising == 0
+    }
     func endPress() {
-        guard NSApp.isActive, NSWorkspace.shared.frontmostApplication != .current else { return }
+        guard
+            Self.shouldEndPressReactivate(
+                appActive: NSApp.isActive,
+                frontIsSelf: NSWorkspace.shared.frontmostApplication == .current,
+                inside: inside != nil,
+                raising: raising)
+        else { return }
         NSApp.activate(ignoringOtherApps: true)
         guard mini?.letGoAt ?? 0 > CACurrentMediaTime() - 0.5, let t = focus, !isConcealed(t) else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {

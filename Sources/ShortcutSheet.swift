@@ -138,7 +138,23 @@ extension CanvasView {
         let cols = sheetW >= 720 ? 3 : 2
         let list = NSHostingView(
             rootView: VStack(alignment: .leading, spacing: 18) {
-                Text(Copy.Sheet.title).font(Font(Tokens.font(Tokens.sheetTitle))).tracking(Tokens.sheetTitle.tracking)
+                HStack(alignment: .center) {
+                    Text(Copy.Sheet.title).font(Font(Tokens.font(Tokens.sheetTitle))).tracking(
+                        Tokens.sheetTitle.tracking)
+                    Spacer()
+                    Button { [weak self] in
+                        self?.closeModal()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(quiet)
+                    .help("Close (Esc)")
+                    .accessibilityLabel("Close keyboard shortcuts")
+                }
                 ShortcutList(columns: cols)
                 QuickShortcutList(columns: cols)
             }.padding(28).frame(width: sheetW, alignment: .topLeading))

@@ -476,6 +476,7 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
     private var visibleEntries: [NewWindowEntry] = []
     private var glassPanel: NSView!
     private let searchField = NSTextField()
+    let closeBtn = Press()
     private let bodyContainer = NSView()
     private let opensDown: Bool
     private let anchorPoint: CGPoint
@@ -580,6 +581,23 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         searchField.setAccessibilityLabel("Filter browsers, profiles, and apps")
         content.addSubview(bodyContainer)
         content.addSubview(searchField)  // over the body, which fills the panel and would take its clicks
+
+        closeBtn.isBordered = false
+        closeBtn.imagePosition = .imageOnly
+        closeBtn.symbolConfiguration = .init(pointSize: 10.5, weight: .semibold)
+        closeBtn.dress("xmark", "Close new window launcher")
+        closeBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
+        closeBtn.hoverInk = ink
+        closeBtn.press = true
+        closeBtn.wantsLayer = true
+        closeBtn.layer!.cornerRadius = 6
+        closeBtn.layer!.cornerCurve = .continuous
+        closeBtn.toolTip = "Close (Esc)"
+        closeBtn.setAccessibilityLabel("Close new window launcher")
+        closeBtn.target = closeBtn
+        closeBtn.action = #selector(Press.fire)
+        closeBtn.act = { [weak self] in self?.onDismiss?() }
+        content.addSubview(closeBtn)
 
         lensIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 12.5, weight: .medium))
@@ -778,7 +796,8 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         // 1. Header: full-width search field (reused in place)
         let topY = totalH - headerH
         lensIcon.frame = NSRect(x: pad + 3, y: topY + (headerH - 16) / 2, width: 16, height: 16)
-        searchField.frame = NSRect(x: pad + 24, y: topY, width: W - pad * 2 - 28, height: headerH)
+        closeBtn.frame = NSRect(x: W - pad - 24, y: topY + (headerH - 24) / 2, width: 24, height: 24)
+        searchField.frame = NSRect(x: pad + 24, y: topY, width: W - pad * 2 - 56, height: headerH)
         topDivider.frame = NSRect(x: 0, y: topY, width: W, height: Tokens.hairline)
 
         var cursorY = topY

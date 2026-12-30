@@ -851,31 +851,30 @@ func chromeFocusedElement(_ pid: pid_t) -> AXUIElement? {  // the window Chrome 
 /// The app takes the front. `activate()` alone is dropped when another app is in front (macOS 14 cooperative
 /// activation), while the Accessibility front flag is not. window: raised once more after that. An app that comes
 /// to the front gives the keyboard to the window it had before, so a raise sent first was lost, and every click on
-/// a tile waited about 300 ms for the second one. Never calls `DispatchQueue.main.sync` from `focusQueue` so main
-/// and `focusQueue` can never deadlock.
+/// a tile waited about 300 ms for the second one. `still()` runs once on the main thread before dispatch so main
+/// and `focusQueue` never bounce or deadlock; `whenFocused` guards retries with `mayFront`.
 func bringFront(
     _ app: NSRunningApplication, window: AXUIElement? = nil, if still: @escaping () -> Bool = { true },
     then: @escaping () -> Void = {}
 ) {  // then: on the main thread, when all of it is done or was not allowed
-    if Thread.isMainThread, !still() {
-        then()
-        return
-    }
-    app.activate()
-    let pid = app.processIdentifier
-    focusQueue.async {
-        DispatchQueue.main.async {
-            guard still() else {
-                then()
-                return
-            }
-            focusQueue.async {
-                AXUIElementSetAttributeValue(
-                    AXUIElementCreateApplication(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-                if let window { AXUIElementPerformAction(window, kAXRaiseAction as CFString) }
-                DispatchQueue.main.async(execute: then)
-            }
+    let runOnMain = {
+        guard still() else {
+            then()
+            return
         }
+        app.activate()
+        let pid = app.processIdentifier
+        focusQueue.async {
+            AXUIElementSetAttributeValue(
+                AXUIElementCreateApplication(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            if let window { AXUIElementPerformAction(window, kAXRaiseAction as CFString) }
+            DispatchQueue.main.async(execute: then)
+        }
+    }
+    if Thread.isMainThread {
+        runOnMain()
+    } else {
+        DispatchQueue.main.async(execute: runOnMain)
     }
 }
 func chromeFocused(_ pid: pid_t) -> CGWindowID? { chromeFocusedElement(pid).flatMap(axWindowID) }
