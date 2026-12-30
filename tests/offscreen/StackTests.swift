@@ -2750,8 +2750,10 @@ func renderLayoutAndDisplayFixes() {
                 && z2.hideButtonRect(camScale: 0.20) == zGeo.hideButtonRect
             v.cam = Camera(scale: 0.20, offset: CGPoint(x: 600, y: 500))
             v.apply()
+            let zVisual = z2.visualZone(memberMaxY: zTile2.layer.frame.maxY, camScale: 0.20)
+            let zVisualGeo = zoneHeaderGeometry(zone: zVisual, camScale: 0.20)
             let headerViewPt = v.cam.toView(
-                CGRect(x: zGeo.headerRect.midX, y: zGeo.headerRect.midY, width: 1, height: 1)
+                CGRect(x: zVisualGeo.headerRect.midX, y: zVisualGeo.headerRect.midY, width: 1, height: 1)
             ).origin
             let hasRenameItem =
                 v.zoneContextMenu(at: headerViewPt)?.items.contains(where: { $0.title.contains("Rename Zone") }) == true

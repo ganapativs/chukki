@@ -153,6 +153,7 @@ extension CanvasView {
     /// corner or other desktop, so on its way over a window it stays on your screen, and from a window it comes
     /// out at the edge (pointer()).
     override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation {
+        clearStaleShotGuardOnCanvasClick()
         dropAt = nil
         return draggingUpdated(s)
     }
@@ -185,7 +186,7 @@ extension CanvasView {
             return []
         }
         let t = isHiddenCard(rawT) ? (pile(rawT)?.first ?? rawT) : rawT
-        guard t.staged, t.paused == nil else {
+        guard t.staged, t.paused == nil || (t.paused == .shared && t.ax != nil && t.app != nil) else {
             dropAt = nil
             return []
         }
@@ -197,6 +198,8 @@ extension CanvasView {
         dropAt = nil
         let r = cam.toView(t.layer.frame)
         guard r.width > 0, r.height > 0 else { return [] }
+        clearStaleShotGuardOnCanvasClick()
+        if t.paused == .shared { t.forced = false }
         log("drop: a drag from another app came onto window \(t.id), going in")
         goIn(t, u: (p.x - r.minX) / r.width, v: (r.maxY - p.y) / r.height, click: false, fly: false)
         dropping = inside === t
@@ -228,6 +231,33 @@ extension CanvasView {
         r.size.height += CanvasView.header
         return r.contains(p)
     }
+    /// Maps `NSEvent.Phase` to `CGEventField.scrollWheelEventScrollPhase` values.
+    static func scrollPhaseField(for phase: NSEvent.Phase, first: Bool) -> Int64 {
+        if first { return 1 }
+        if phase.contains(.began) { return 1 }
+        if phase.contains(.changed) { return 2 }
+        if phase.contains(.ended) { return 4 }
+        if phase.contains(.cancelled) { return 8 }
+        if phase.contains(.mayBegin) { return 128 }
+        return 0
+    }
+    /// Maps `NSEvent.Phase` to `CGEventField.scrollWheelEventMomentumPhase` values.
+    static func momentumPhaseField(for phase: NSEvent.Phase) -> Int64 {
+        if phase.contains(.began) { return 1 }
+        if phase.contains(.changed) { return 2 }
+        if phase.contains(.ended) || phase.contains(.cancelled) { return 3 }
+        return 0
+    }
+    /// True when a global `.magnify` event received while a browser holds focus should zoom the canvas instead.
+    static func shouldInterceptGlobalPinch(
+        outOfSight: Bool, onActiveSpace: Bool, appActive: Bool, familyFront: Bool,
+        inside: Bool, inFocusMode: Bool, inPageFull: Bool, inSplitFocus: Bool,
+        modalOpen: Bool, popoverOrRename: Bool, cursorOverCanvas: Bool, cursorOverAwayTile: Bool
+    ) -> Bool {
+        !outOfSight && onActiveSpace && !appActive && familyFront
+            && !inside && !inFocusMode && !inPageFull && !inSplitFocus
+            && !modalOpen && !popoverOrRename && cursorOverCanvas && !cursorOverAwayTile
+    }
     /// This scroll goes on in the page under the pointer: a new event, not a copy, which would still name this
     /// app's window as its target. Chrome needs the gesture's first phase; without it the page did not move.
     func pageScroll(_ e: NSEvent, first: Bool) {
@@ -238,14 +268,23 @@ extension CanvasView {
                 wheel1: Int32(e.scrollingDeltaY.rounded()),
                 wheel2: Int32(e.scrollingDeltaX.rounded()), wheel3: 0)
         else { return }
+        c.setIntegerValueField(.eventSourceUserData, value: CanvasView.pageScrollEventTag)
         if precise {
             c.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
-            if first { c.setIntegerValueField(.scrollWheelEventScrollPhase, value: 1) }
+            let scrollPhase = Self.scrollPhaseField(for: e.phase, first: first)
+            if scrollPhase != 0 {
+                c.setIntegerValueField(.scrollWheelEventScrollPhase, value: scrollPhase)
+            }
+            let momentumPhase = Self.momentumPhaseField(for: e.momentumPhase)
+            if momentumPhase != 0 {
+                c.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentumPhase)
+            }
         }
         c.flags = e.cgEvent?.flags ?? []
         c.post(tap: .cghidEventTap)
     }
     override func scrollWheel(with e: NSEvent) {
+        if e.cgEvent?.getIntegerValueField(.eventSourceUserData) == CanvasView.pageScrollEventTag { return }
         Tile.noteDirectInput(scroll: true)
         snapFocusReadingRateOnInput()
         clearSwipeFreeze()
@@ -253,16 +292,38 @@ extension CanvasView {
             held = false
             rawL = nil
         }
+        if inside == nil || e.modifierFlags.contains(.command)
+            || e.phase == .mayBegin || e.phase == .began
+        {
+            forwardingPageScroll = false
+        }
         guard modal == nil else { return }
         // The coast of an earlier fling must not end a jump's flight; the keys already went to
         // that tile
         if fly != nil, !e.momentumPhase.isEmpty { return }
-        // A scroll that starts over the window that is still yours (away) is the page's, never a pan: the
+        // Forward remaining .changed and momentum events locked to Chukki's window after a scroll entered a tile.
+        let hasPhases = !e.phase.isEmpty || !e.momentumPhase.isEmpty
+        let scrollEnded =
+            e.phase == .ended || e.phase == .cancelled || e.momentumPhase == .ended || e.momentumPhase == .cancelled
+        if !e.modifierFlags.contains(.command), hasPhases, let t = inside,
+            !t.closing, t.paused == nil, window?.isOnActiveSpace != false, NSApp.isActive || familyFront,
+            forwardingPageScroll || !canvasScroll
+        {
+            pageScroll(e, first: e.phase == .began)
+            if splitPair != nil, linkedScrollEnabled {
+                _ = forwardLinkedScroll(
+                    deltaY: e.scrollingDeltaY, from: t, precise: e.hasPreciseScrollingDeltas)
+            }
+            if scrollEnded { forwardingPageScroll = false }
+            return
+        }
+        if scrollEnded { forwardingPageScroll = false }
+        // A scroll that starts over the window that is still yours (away) or locked is the page's, never a pan: the
         // pointer goes back in and this event goes after it. If it cannot go in now (another app is in
         // front, a bar lies there), the scroll does nothing. A wheel with no phases asks at each notch. A
         // scroll that begins while the view still flies to that window waits for the landing, and its next
         // event goes in.
-        if fly != nil, let a = away, flightLog?.id == a.id, !e.modifierFlags.contains(.command) {
+        if fly != nil, let a = away ?? locked, flightLog?.id == a.id || fills(a), !e.modifierFlags.contains(.command) {
             canvasScroll = false
             scrollWaits = !e.phase.isEmpty
             return
@@ -280,38 +341,44 @@ extension CanvasView {
         }
         scrollWaits = false
         if !e.modifierFlags.contains(.command), starts || (e.phase.isEmpty && e.momentumPhase.isEmpty) {
-            if let sp = splitPair, scrollStartsPage, let p = liveCursorLocation() {
-                canvasScroll = false
+            func forwardOrWait(_ entered: Bool, target: Tile, linkSplit: Bool) {
+                if entered {
+                    forwardingPageScroll = !e.phase.isEmpty
+                    pageScroll(e, first: true)
+                    if linkSplit, linkedScrollEnabled {
+                        _ = forwardLinkedScroll(
+                            deltaY: e.scrollingDeltaY, from: target, precise: e.hasPreciseScrollingDeltas)
+                    }
+                } else {
+                    scrollWaits = !e.phase.isEmpty
+                }
+            }
+            func waitIfPendingStart() -> Bool {
+                guard scrollStartsPage else {
+                    if e.phase == .mayBegin || e.phase == .changed { scrollWaits = true }
+                    return true
+                }
+                return false
+            }
+            if let sp = splitPair, let p = liveCursorLocation() {
                 let hoveredHalf = [tiles[sp.left], tiles[sp.right]].compactMap { $0 }.first {
                     !$0.closing && $0.staged && $0.paused == nil && screenRect($0).contains(p)
                 }
                 if let target = hoveredHalf {
+                    canvasScroll = false
+                    if waitIfPendingStart() { return }
                     let at = viewPoint(p)
                     if underPointer(at).1 === target {
                         let f = screenRect(target)
                         if away === target {
-                            if backIn(target, p, edge: true) {
-                                pageScroll(e, first: starts)
-                                if linkedScrollEnabled {
-                                    _ = forwardLinkedScroll(
-                                        deltaY: e.scrollingDeltaY, from: target,
-                                        precise: e.hasPreciseScrollingDeltas)
-                                }
-                            }
+                            forwardOrWait(backIn(target, p, edge: true), target: target, linkSplit: true)
                         } else if f.width > 0, f.height > 0, window?.isOnActiveSpace != false,
                             NSApp.isActive || familyFront
                         {
                             goIn(
                                 target, u: (p.x - f.minX) / f.width, v: (p.y - f.minY) / f.height,
                                 click: false, fly: false)
-                            if inside === target {
-                                pageScroll(e, first: starts)
-                                if linkedScrollEnabled {
-                                    _ = forwardLinkedScroll(
-                                        deltaY: e.scrollingDeltaY, from: target,
-                                        precise: e.hasPreciseScrollingDeltas)
-                                }
-                            }
+                            forwardOrWait(inside === target, target: target, linkSplit: true)
                         }
                     }
                     return
@@ -322,31 +389,26 @@ extension CanvasView {
                 // over its title: the window's, so not a pan of the canvas; there is no page under the
                 // pointer to scroll
                 guard screenRect(a).contains(p) else { return }
-                guard scrollStartsPage else { return }
-                if backIn(a, p, edge: true) {
-                    pageScroll(e, first: starts)
-                    if splitPair != nil, linkedScrollEnabled {
-                        _ = forwardLinkedScroll(
-                            deltaY: e.scrollingDeltaY, from: a, precise: e.hasPreciseScrollingDeltas)
-                    }
-                } else {
+                if waitIfPendingStart() { return }
+                let ok = backIn(a, p, edge: true)
+                forwardOrWait(ok, target: a, linkSplit: splitPair != nil)
+                if !ok {
                     log("scroll: over window \(a.id), which is still yours, but the pointer cannot go in now: no pan")
                 }
                 return
             }
-            if away == nil, let l = locked, tiles[l.id] === l, scrollStartsPage,
+            if away == nil, let l = locked, tiles[l.id] === l,
                 let p = liveCursorLocation(), screenRect(l).contains(p)
             {
                 canvasScroll = false
+                if waitIfPendingStart() { return }
                 let at = viewPoint(p)
                 let f = screenRect(l)
                 if underPointer(at).1 === l, f.width > 0, f.height > 0, l.staged, l.paused == nil,
                     window?.isOnActiveSpace != false, NSApp.isActive || familyFront
                 {
                     goIn(l, u: (p.x - f.minX) / f.width, v: (p.y - f.minY) / f.height, click: false, fly: false)
-                    if inside === l {
-                        pageScroll(e, first: starts)
-                    }
+                    forwardOrWait(inside === l, target: l, linkSplit: false)
                 }
                 return
             }
@@ -379,6 +441,9 @@ extension CanvasView {
             held = true
             rawL = nil
             canvasScroll = true
+            if scrollStartsPage, inside == nil, full == nil, page == nil {
+                activateCanvasIfFamilyFront()
+            }
         }
         if splitPair != nil {  // Command-scroll leaves a split, from the view it had
             let wasHeld = held
@@ -409,36 +474,45 @@ extension CanvasView {
             if steering == nil { settleBand() }
         }  // else when the steering (or the coast after it) ends: tick
     }
-    override func magnify(with e: NSEvent) {
+    func handleMagnify(magnification: CGFloat, phase: NSEvent.Phase, timestamp: TimeInterval, at p: CGPoint) {
         Tile.noteDirectInput(scroll: false)
         clearSwipeFreeze()
-        if e.phase == .ended || e.phase == .cancelled {
+        if phase == .ended || phase == .cancelled {
             held = false
             rawL = nil
         }
         guard modal == nil else { return }
         if page != nil { return }
-        let p = convert(e.locationInWindow, from: nil)
         if let pop = newWindowPopover {
-            if !pop.frame.contains(p), e.phase == .began { closeNewWindowPopover(animated: true) }
+            if !pop.frame.contains(p), phase == .began { closeNewWindowPopover(animated: true) }
             return
         }
         if lock.contains(.zoom) {
-            if e.phase == .began { lockPinch = 0 }
+            if phase == .began { lockPinch = 0 }
             let was = lockPinch
-            lockPinch += abs(e.magnification)
+            lockPinch += abs(magnification)
             if was < 0.05, lockPinch >= 0.05 { lockedTry(.zoom) }
             return
         }
-        if e.phase == .began {
+        if phase == .began {
             if isTabDrawerOpen { closeTabDrawer() }
             held = true
             rawL = nil
         }
-        if e.magnification != 0, splitPair != nil { endSplitPair(stay: true) }
-        if e.magnification != 0 { steer(e.timestamp) { bandZoom(&$0, about: p, by: 1 + e.magnification) } }
+        if magnification != 0, splitPair != nil { endSplitPair(stay: true) }
+        if magnification != 0 { steer(timestamp) { bandZoom(&$0, about: p, by: 1 + magnification) } }
         // back from past a limit, or a fast pinch coasts on
-        if e.phase == .ended || e.phase == .cancelled { pinchEnded(p) }
+        if phase == .ended || phase == .cancelled { pinchEnded(p) }
+    }
+    override func magnify(with e: NSEvent) {
+        let p: CGPoint
+        if e.window === window {
+            p = convert(e.locationInWindow, from: nil)
+        } else {
+            let sp = CGPoint(x: NSEvent.mouseLocation.x, y: mainTop() - NSEvent.mouseLocation.y)
+            p = viewPoint(sp)
+        }
+        handleMagnify(magnification: e.magnification, phase: e.phase, timestamp: e.timestamp, at: p)
     }
     override func mouseDown(with e: NSEvent) {
         clearOverviewFocus()
@@ -864,6 +938,14 @@ extension CanvasView {
             if handleDimmedTileClick(t) { return }
             let r = cam.toView(t.layer.frame)
             if t.paused != nil {
+                if t.paused == .shared, r.contains(p), t.staged, place(t) != nil, t.ax != nil, t.app != nil,
+                    !shotCornerActive, CACurrentMediaTime() >= shotGuardUntil, !shotKeysDown()
+                {
+                    t.forced = false
+                    goIn(t, u: (p.x - r.minX) / r.width, v: (r.maxY - p.y) / r.height, click: false, fly: false)
+                    if inside !== t, t.paused == nil { _ = clickFocus(t) }
+                    return
+                }
                 wakeUp(t)
                 clickFocus(t)
                 return

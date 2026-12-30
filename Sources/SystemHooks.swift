@@ -95,6 +95,8 @@ func isInteractiveScreenCaptureWindow(
     bundleIDForPID: ((pid_t) -> String?)? = nil,
     pathForPID: ((pid_t) -> String?)? = nil
 ) -> Bool {
+    // Ignore hidden/transparent overlay windows left alive by macOS while floating preview thumbnails linger.
+    if let alpha = w[kCGWindowAlpha as String] as? Double, alpha <= 0.01 { return false }
     let owner = (w[kCGWindowOwnerName as String] as? String)?.lowercased() ?? ""
     if owner == "screencapture" { return true }
     let ownerMatchesUI = owner.contains("screencapture") || owner == "screenshot"
@@ -490,17 +492,53 @@ func logBar(_ s: String, _ stages: [CGDirectDisplayID]) { logQueue.async { log("
 /// Command-Tab, Command-Space or Control-arrow is down. Polled, no event tap. If key state needs Input Monitoring,
 /// this stays false and nothing changes. Command-Space: Spotlight, like the app switcher, shows on the display with
 /// the active menu bar, which is the stage while you work in a tile.
-func systemKeysDown() -> Bool {
+/// Tracks modifier+Space chord state so releasing Control/Option/Shift slightly before Space in
+/// `Ctrl+Cmd+Space` (macOS Emoji & Symbols) or `Opt+Cmd+Space` never misfires as plain `Cmd+Space`.
+struct SystemKeyChordState {
+    var spaceWithOtherMod = false
+    var otherModWithCmdAt: Double = -99
+
+    mutating func shouldFire(
+        flags: CGEventFlags, tabDown: Bool, spaceDown: Bool, arrowDown: Bool, now: Double
+    ) -> Bool {
+        let mods = flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
+        let hasOtherMod = !mods.intersection([.maskControl, .maskAlternate, .maskShift]).isEmpty
+        let hasCmd = mods.contains(.maskCommand)
+        if !spaceDown {
+            spaceWithOtherMod = false
+        } else if hasOtherMod {
+            spaceWithOtherMod = true
+        }
+        if hasOtherMod && (hasCmd || spaceDown) {
+            otherModWithCmdAt = now
+        }
+        if hasCmd && tabDown { return true }
+        if mods == .maskCommand && spaceDown {
+            if spaceWithOtherMod || now - otherModWithCmdAt < 0.35 { return false }
+            return true
+        }
+        if mods == .maskControl && arrowDown { return true }
+        return false
+    }
+}
+func systemKeySnapshot() -> (flags: CGEventFlags, tabDown: Bool, spaceDown: Bool, arrowDown: Bool) {
     let f = CGEventSource.flagsState(.combinedSessionState)
     let down = { (k: Int) in CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(k)) }
-    return (f.contains(.maskCommand) && down(kVK_Tab))
-        || (f.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]) == .maskCommand
-            // Control-Command-Space is the page's emoji picker.
-            && down(kVK_Space))
-        || (f.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
-            // Control alone: Control-Shift-arrow is a page's.
-            == .maskControl
-            && (down(kVK_LeftArrow) || down(kVK_RightArrow) || down(kVK_UpArrow) || down(kVK_DownArrow)))
+    return (
+        f,
+        down(kVK_Tab),
+        down(kVK_Space),
+        down(kVK_LeftArrow) || down(kVK_RightArrow) || down(kVK_UpArrow) || down(kVK_DownArrow)
+    )
+}
+func systemKeysDown() -> Bool {
+    let snap = systemKeySnapshot()
+    let mods = snap.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
+    return (snap.flags.contains(.maskCommand) && snap.tabDown)
+        // Control-Command-Space is the page's emoji picker.
+        || (mods == .maskCommand && snap.spaceDown)
+        // Control alone: Control-Shift-arrow is a page's.
+        || (mods == .maskControl && snap.arrowDown)
 }
 /// Command-Shift-3, 4 or 5 is down (interactive macOS screenshot / recording). Polled only while Command is held.
 func shotKeysDown() -> Bool {

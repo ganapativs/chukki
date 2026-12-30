@@ -554,6 +554,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
     let panel: NSView, content: NSView, field = NSTextField(), rows: SwitcherRows, empty: NSView, hintBar: NSTextField
     let parkBtn: Press
     let saveBtn: Press
+    let closeBtn: Press
     private let iconView: NSImageView
     private let iconTray: NSView
     private let topLine: NSBox
@@ -603,16 +604,19 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
 
         var parkAction: (() -> Void)?
         var saveAction: (() -> Void)?
+        var closeAction: (() -> Void)?
         parkBtn = Press(title: "Park\u{2026}") { parkAction?() }
         saveBtn = Press(title: "Save") { saveAction?() }
+        closeBtn = Press(title: "") { closeAction?() }
         iconView = NSImageView(frame: NSRect(x: 18, y: H - 42, width: 20, height: 20))
-        iconTray = NSView(frame: NSRect(x: 326, y: H - 46, width: 144, height: 28))
+        iconTray = NSView(frame: NSRect(x: 302, y: H - 46, width: 144, height: 28))
         topLine = NSBox(frame: NSRect(x: 0, y: H - 64, width: 640, height: 1))
         bottomLine = NSBox(frame: NSRect(x: 0, y: 28, width: 640, height: 1))
 
         super.init()
         parkAction = { [weak self] in self?.parkFromField() }
         saveAction = { [weak self] in self?.createFromField() }
+        closeAction = { [weak self] in self?.v.closeModal() }
         rows.onStep = { [weak self] d in self?.move(d) }
 
         iconView.image = Copy.icon("scenes")?
@@ -628,7 +632,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
             placeholderColor: ink.withAlphaComponent(Tokens.inkTertiary), tracking: Tokens.switcherField.tracking)
         field.delegate = self
         field.setAccessibilityLabel("Workspace name")
-        field.frame = NSRect(x: 44, y: H - 54, width: 274, height: 44)
+        field.frame = NSRect(x: 44, y: H - 54, width: 250, height: 44)
         content.addSubview(field)
 
         // Unified continuous capsule tray holding 5 circular SF Symbol icon choices with a sliding accent thumb.
@@ -669,7 +673,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         let accentBG = NSColor(cgColor: Tokens.accentFill(v)) ?? .selectedContentBackgroundColor
         let onAccent = NSColor(cgColor: Tokens.onAccent(v)) ?? .white
 
-        parkBtn.frame = NSRect(x: 478, y: H - 46, width: 70, height: 28)
+        parkBtn.frame = NSRect(x: 454, y: H - 46, width: 70, height: 28)
         parkBtn.isBordered = false
         parkBtn.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
         parkBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
@@ -687,7 +691,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         parkBtn.setAccessibilityLabel("Park workspace")
         content.addSubview(parkBtn)
 
-        saveBtn.frame = NSRect(x: 554, y: H - 46, width: 68, height: 28)
+        saveBtn.frame = NSRect(x: 530, y: H - 46, width: 68, height: 28)
         saveBtn.isBordered = false
         saveBtn.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
         saveBtn.contentTintColor = onAccent
@@ -700,6 +704,21 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         saveBtn.ground = accentBG
         saveBtn.setAccessibilityLabel("Save scene")
         content.addSubview(saveBtn)
+
+        closeBtn.frame = NSRect(x: 604, y: H - 44, width: 24, height: 24)
+        closeBtn.isBordered = false
+        closeBtn.imagePosition = .imageOnly
+        closeBtn.symbolConfiguration = .init(pointSize: 10.5, weight: .semibold)
+        closeBtn.dress("xmark", "Close scenes")
+        closeBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
+        closeBtn.hoverInk = ink
+        closeBtn.press = true
+        closeBtn.wantsLayer = true
+        closeBtn.layer!.cornerRadius = 6
+        closeBtn.layer!.cornerCurve = .continuous
+        closeBtn.toolTip = "Close (Esc)"
+        closeBtn.setAccessibilityLabel("Close scenes")
+        content.addSubview(closeBtn)
 
         topLine.boxType = .separator
         if highContrast {
@@ -741,6 +760,7 @@ final class ScenesPanel: NSObject, NSTextFieldDelegate {
         iconTray.frame.origin.y = H - 46
         parkBtn.frame.origin.y = H - 46
         saveBtn.frame.origin.y = H - 46
+        closeBtn.frame.origin.y = H - 44
         topLine.frame.origin.y = H - 64
         rows.frame = NSRect(x: 12, y: 34, width: 616, height: rowHeight * n)
         empty.frame = NSRect(x: 40, y: 34, width: 560, height: rowHeight * n)

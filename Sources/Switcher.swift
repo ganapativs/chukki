@@ -907,6 +907,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         commandTarget: NSTextField
     let empty: NSTextField, position: NSTextField, hintBar: NSTextField, previewCaption: NSTextField
     let scopePill: ScopePillView
+    let closeBtn = Press()
     // Pre-computed search indexes built once at open; AX tab rows merge asynchronously without clearing query.
     var windowItems: [SwitcherItem] = []
     var tabItems: [SwitcherItem] = []
@@ -1003,9 +1004,9 @@ final class Switcher: NSObject, NSTextFieldDelegate {
             down.borderWidth = 0
             down.fillColor = ink.withAlphaComponent(0.50)
         }
-        let slotH = max(140, H - 82)
+        let slotH = max(136, H - 96)
         let ph = min((288 * CanvasView.tileSize.height / CanvasView.tileSize.width).rounded(), min(210, slotH))
-        let py = 58 + ((H - 74 - ph) / 2).rounded()
+        let py = 54 + ((H - 88 - ph) / 2).rounded()
         previewWrap.frame = CGRect(x: 356, y: py, width: 288, height: ph)
         previewWrap.cornerRadius = Tokens.Radius.tile
         previewWrap.cornerCurve = .continuous
@@ -1031,7 +1032,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         content.layer!.addSublayer(previewWrap)
 
         let cardH = min(slotH, max(ph, 180))
-        let cardY = 48 + ((H - 64 - cardH) / 2).rounded()
+        let cardY = 54 + ((H - 88 - cardH) / 2).rounded()
         quickOpenCard.frame = CGRect(x: 356, y: cardY, width: 288, height: cardH)
         quickOpenCard.wantsLayer = true
         quickOpenCard.layer!.cornerRadius = Tokens.Radius.tile
@@ -1100,9 +1101,26 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         previewCaption.frame = NSRect(x: 352, y: 34, width: 296, height: 16)
         hintBar.frame = NSRect(x: 346, y: 12, width: 308, height: 16)
         empty.frame = NSRect(x: 20, y: H - 126, width: 300, height: 18)
+        closeBtn.frame = NSRect(x: 628, y: H - 32, width: 22, height: 22)
+        closeBtn.isBordered = false
+        closeBtn.imagePosition = .imageOnly
+        closeBtn.symbolConfiguration = .init(pointSize: 10.5, weight: .semibold)
+        closeBtn.dress("xmark", "Close command bar")
+        closeBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
+        closeBtn.hoverInk = ink
+        closeBtn.press = true
+        closeBtn.wantsLayer = true
+        closeBtn.layer!.cornerRadius = 6
+        closeBtn.layer!.cornerCurve = .continuous
+        closeBtn.toolTip = "Close (Esc)"
+        closeBtn.setAccessibilityLabel("Close command bar")
+        closeBtn.target = closeBtn
+        closeBtn.action = #selector(Press.fire)
+        closeBtn.act = { [weak self] in self?.v.closeModal() }
+
         for s in [
             searchIcon, field, scopePill, position, across, down, rows, empty, quickOpenCard, commandCard,
-            previewCaption, hintBar,
+            previewCaption, hintBar, closeBtn,
         ]
             as [NSView]
         {

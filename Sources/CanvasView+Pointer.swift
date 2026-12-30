@@ -440,6 +440,7 @@ extension CanvasView {
         guard let t = inside else { return }
         let w = exitWord(why)
         pageDown = nil  // a press that ends outside is no click
+        forwardingPageScroll = false
         logBar(
             "out: window \(t.id) why=\(w)\(exitWhys.contains(w) ? "" : " (not in exitWhys)")\(to.map { " to \(Int($0.x)),\(Int($0.y))" } ?? "")",
             stageIDs)
@@ -593,11 +594,16 @@ extension CanvasView {
         let deferLOD =
             Self.shouldDeferLODOnGoIn(hasActiveStream: t.hasActiveStream, paused: t.paused, lod: t.lod)
             || Self.shouldDeferSuspendedLODOnGoIn(paused: t.paused)
-        focusOn(t, deferLOD: deferLOD, knownYours: true)
+        focusOn(t, deferLOD: deferLOD, knownYours: true, verifyFocus: !click)
         let focusCompleted = !inGoIn
         inGoIn = false
         if !focusChangedHere || !focusCompleted { quitHeld() }
         if !focusCompleted { fadeBars() }
+        guard t.paused == nil else {
+            hold = holdStep(hold, .out)
+            syncPointerActive()
+            return
+        }
         let liveRect = place(t) ?? r
         let target = spot(t, u, v, in: liveRect)
         wake()
@@ -610,8 +616,17 @@ extension CanvasView {
         cursor.isHidden = false  // before the jump: no frame without a pointer
         resetTransparentCursorToArrow()
         warp(target, from: preWarpFrom)
-        if deferLOD, t.lod.fps == 0, !Tile.held, !t.rests {
-            t.setLOD(LOD(res: 1.0, fps: effectiveMaxHz), priority: true)
+        let targetHz = page?.id == t.id ? min(effectiveMaxHz, 60) : effectiveMaxHz
+        if deferLOD, !Tile.held, !t.rests,
+            t.lod.fps == 0 || t.lod.fps < targetHz || t.lod.res < 1.0 || t.offSpaceSlow
+        {
+            let wasSlow = t.offSpaceSlow
+            if wasSlow { t.offSpaceSlow = false }
+            let targetLOD = LOD(res: 1.0, fps: targetHz)
+            t.wanted = targetLOD
+            if !t.setLOD(targetLOD, priority: true), wasSlow, t.lod != targetLOD {
+                t.offSpaceSlow = true
+            }
         }
         hand?.aim(handMap(t, liveRect))
         inAt = CACurrentMediaTime()
@@ -663,9 +678,10 @@ extension CanvasView {
             // the click is its.
             let pid = t.shown != nil ? t.pid : nil
             let target = self.spot(t, u, v, in: r)  // asked now: the places may have changed since
+            let tileOwnerPID = t.pid
             // a window list, not Accessibility: never behind axQueue's looks (review)
             DispatchQueue.global(qos: .userInteractive).async {
-                let other = foreignOver(t.id, pid: pid, at: target)
+                let other = foreignOver(t.id, pid: pid, tileOwnerPID: tileOwnerPID, at: target)
                 DispatchQueue.main.async {
                     if let other {
                         return log("in: window \(t.id): \(other) lies over the click on the stage, no click sent")
@@ -678,8 +694,19 @@ extension CanvasView {
     /// After your press on the canvas, or a menu. A click brings this app to the front as you let go; a drag
     /// and a right-click do not, so this app thinks it is active while the Mac still says Chrome is. So the
     /// front is asked for. The small video gives it back at once: you were typing in a window and go on there.
+    /// True when `endPress()` may reactivate Chukki after a click or drag release. Never reactivates while the
+    /// pointer is already inside a tile or while a `bringFront()` raise is in flight for the clicked tile.
+    static func shouldEndPressReactivate(appActive: Bool, frontIsSelf: Bool, inside: Bool, raising: Int) -> Bool {
+        appActive && !frontIsSelf && !inside && raising == 0
+    }
     func endPress() {
-        guard NSApp.isActive, NSWorkspace.shared.frontmostApplication != .current else { return }
+        guard
+            Self.shouldEndPressReactivate(
+                appActive: NSApp.isActive,
+                frontIsSelf: NSWorkspace.shared.frontmostApplication == .current,
+                inside: inside != nil,
+                raising: raising)
+        else { return }
         NSApp.activate(ignoringOtherApps: true)
         guard mini?.letGoAt ?? 0 > CACurrentMediaTime() - 0.5, let t = focus, !isConcealed(t) else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
@@ -728,6 +755,15 @@ extension CanvasView {
     /// Header strip parts whose click acts on the focused tile without releasing focus.
     static func headerActionKeepsFocus(_ part: String) -> Bool {
         ["shot", "rec", "recBadge", "more", "state", "title"].contains(part)
+    }
+
+    /// True when a left-click lands in the narrow decorative gutter right outside a Near-Full tile (and not on
+    /// another tile), so brushing the edge and clicking does not drop focus and make the next scroll pan the canvas.
+    static func shouldKeepNearFullFocusOnMarginClick(
+        isNearFull: Bool, tileViewRect: CGRect, clickViewPoint: CGPoint, onOtherTile: Bool, margin: CGFloat = 28
+    ) -> Bool {
+        isNearFull && !onOtherTile && !tileViewRect.contains(clickViewPoint)
+            && tileViewRect.insetBy(dx: -margin, dy: -margin).contains(clickViewPoint)
     }
 
     private func isOnFocusedHeaderAction(at pt: CGPoint) -> Bool {
@@ -952,6 +988,7 @@ extension CanvasView {
         guard !shotKeysHeld else { return }
         shotGuardUntil = 0
         shotProbeUntil = 0
+        capWas = true
         if shotCornerActive || shotCornerTimer != nil { stopShotCornerGuard() }
     }
 
@@ -1366,7 +1403,8 @@ extension CanvasView {
         // where it is now, not where the event was: a move queued before a warp out of a tile still says
         // the stage. No stage (lid closed): no tile holds the pointer
         guard !stageBounds.isEmpty, var p = preReadStage ?? CGEvent(source: nil)?.location else {
-            endInside(why: "no stage")
+            let keepTile = inside.map { tiles[$0.id] === $0 && !$0.closing } ?? false
+            endInside(why: "no stage", yours: keepTile)
             return
         }
         let warpInFlight = Self.isWarpInFlight(
@@ -1497,7 +1535,8 @@ extension CanvasView {
         // "In a tile" means on the stage: a display change or a wake can move the stage away from under the
         // pointer.
         guard let t = inside, tiles[t.id] === t, let r = place(t), stageBounds.contains(p) else {
-            if inside != nil {
+            if let cur = inside {
+                let keepTile = tiles[cur.id] === cur && !cur.closing
                 if !stageBounds.contains(p), warpInFlight, stageBounds.contains(lastWarpTo) {
                     return
                 }
@@ -1505,19 +1544,19 @@ extension CanvasView {
                     let realRects = cachedRealScreenRects()
                     if Self.isDisplayCornerSlip(at: p, seenAt: seenAt, stageBounds: stageBounds, realRects: realRects) {
                         let keep = seenAt
-                        endInside(why: "edge", to: keep, yours: true)
+                        endInside(why: "edge", to: keep, yours: keepTile)
                         warp(keep)
                         seenAt = keep
                         return
                     }
                 } else if seenAt != .zero, !stageBounds.contains(seenAt) {
                     let keep = seenAt
-                    endInside(why: "off the stage", to: keep)
+                    endInside(why: "off the stage", to: keep, yours: keepTile)
                     warp(keep)
                     seenAt = keep
                     return
                 }
-                endInside(why: "off the stage")
+                endInside(why: "off the stage", yours: keepTile)
             }  // its didSet is not run on every move over the canvas
             if !stageBounds.contains(p) { seenAt = p }
             // a fast hand crossed the one point where the two displays meet, or a jump out of a tile
@@ -1558,9 +1597,15 @@ extension CanvasView {
                 if type == .rightMouseDown, let pop = tabDrawerPopover, !pop.frame.contains(pt) {
                     closeTabDrawer(animated: true, restoreFocus: false)
                 }
+                let nearFullMarginClick: Bool = {
+                    guard type == .leftMouseUp, let a = away, cam.near(tileView(a)) else { return false }
+                    return Self.shouldKeepNearFullFocusOnMarginClick(
+                        isNearFull: true, tileViewRect: cam.toView(a.layer.frame),
+                        clickViewPoint: pt, onOtherTile: underPointer(pt).1 != nil)
+                }()
                 // the end of a drag by the browser's header is no click outside, whoever saw it first (endLostPress)
                 if !onMap, !wasBar, type == .rightMouseDown || !pressOver, drag?.carried != true, !onBars(pt),
-                    mini?.takesPointer(at: pt) != true, !isOnFocusedHeaderAction(at: pt)
+                    mini?.takesPointer(at: pt) != true, !isOnFocusedHeaderAction(at: pt), !nearFullMarginClick
                 {
                     hold = holdStep(hold, .clickOutside)
                     // a click on the canvas outside the window: it is no longer yours, and no 2 s look
@@ -2174,7 +2219,8 @@ extension CanvasView {
                     ((w[kCGWindowAlpha as String] as? Double) ?? 1) > 0, let b = wsFrame(w),
                     // under 0: the desktop and wallpaper of every display
                     b.intersects(r.insetBy(dx: 1, dy: 1)), ((w[kCGWindowLayer as String] as? Int) ?? 0) >= 0,
-                    (w[kCGWindowOwnerName as String] as? String) != "Window Server"
+                    let ownerName = w[kCGWindowOwnerName as String] as? String,
+                    ownerName != "Window Server", ownerName != "WindowManager"
                 else { return nil }  // the menu bar, the recording dot
                 let layer = (w[kCGWindowLayer as String] as? Int) ?? 0
                 // Exclude macOS interactive screenshot overlays from tile stage-capture so Cmd+Shift+4 never flips wide.
@@ -2286,7 +2332,7 @@ extension CanvasView {
             let panels = list.compactMap { w -> CGRect? in
                 guard let o = w[kCGWindowOwnerPID as String] as? pid_t, o != me,
                     let owner = w[kCGWindowOwnerName as String] as? String,
-                    owner != "Window Server", owner != "Dock",
+                    owner != "Window Server", owner != "WindowManager", owner != "Dock",
                     (w[kCGWindowLayer as String] as? Int ?? 0) > 0,
                     (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.05, let b = wsFrame(w), b.intersects(here)
                 else { return nil }

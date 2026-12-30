@@ -142,6 +142,7 @@ private func cutoutHost(for canvas: CanvasView) -> PageCutoutHost {
 final class CutoutCropOverlay: NSView {
     let tileID: CGWindowID
     let targetRect: CGRect
+    let closeBtn = Press()
     var onCommit: ((CGRect) -> Void)?
     var onCancel: (() -> Void)?
     var onTooSmall: (() -> Void)?
@@ -199,6 +200,26 @@ final class CutoutCropOverlay: NSView {
         layer!.addSublayer(badgeLayer)
 
         restyle(Settings.shared.theme)
+        closeBtn.isBordered = false
+        closeBtn.imagePosition = .imageOnly
+        closeBtn.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
+        closeBtn.dress("xmark", "Cancel cutout")
+        closeBtn.contentTintColor = .white
+        closeBtn.hoverInk = .white
+        closeBtn.press = true
+        closeBtn.wantsLayer = true
+        closeBtn.layer!.cornerRadius = 13
+        closeBtn.layer!.cornerCurve = .continuous
+        closeBtn.layer!.backgroundColor = NSColor(white: 0.08, alpha: 0.72).cgColor
+        closeBtn.layer!.borderWidth = highContrast ? 1 : 0.5
+        closeBtn.layer!.borderColor = NSColor(white: 1, alpha: highContrast ? 0.55 : 0.24).cgColor
+        closeBtn.toolTip = "Cancel cutout (Esc)"
+        closeBtn.setAccessibilityLabel("Cancel cutout")
+        closeBtn.target = closeBtn
+        closeBtn.action = #selector(Press.fire)
+        closeBtn.act = { [weak self] in self?.onCancel?() }
+        addSubview(closeBtn)
+        positionCloseButton()
         updateShapes()
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -208,6 +229,17 @@ final class CutoutCropOverlay: NSView {
 
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
+
+    private func positionCloseButton() {
+        let vis = targetRect.intersection(bounds)
+        let box = vis.isNull || vis.width < 40 || vis.height < 40 ? bounds : vis
+        closeBtn.frame = NSRect(x: box.maxX - 38, y: box.maxY - 38, width: 26, height: 26)
+    }
+
+    override func layout() {
+        super.layout()
+        positionCloseButton()
+    }
 
     override func resetCursorRects() {
         addCursorRect(targetRect.intersection(bounds), cursor: .crosshair)

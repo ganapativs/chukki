@@ -683,7 +683,14 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var rawL: CGFloat?, held = false, bandAt = CGPoint.zero, canvasScroll = false,
         // canvasScroll: the scroll gesture now going began on the canvas. scrollWaits: it began while the
         // view flew to your window
-        scrollWaits = false
+        scrollWaits = false,
+        // forwardingPageScroll: the active trackpad scroll gesture entered a tile on .began and must forward
+        // subsequent .changed / momentum events locked to Chukki's window to the browser.
+        forwardingPageScroll = false,
+        // globalPinchActive: true from a global .magnify .began until .ended/.cancelled so activating Chukki
+        // mid-gesture never drops the rest of the pinch.
+        globalPinchActive = false
+    static let pageScrollEventTag: Int64 = 0x4348_5053
     #if HOOKS
         var filming = false  // film.request
     #endif
@@ -710,6 +717,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var cachedRealNSFrames: [NSRect]?
     var mapShapeAccum: CGFloat = 0
     var keysSent = false, watchMissed: Set<pid_t> = []
+    var systemKeyChord = SystemKeyChordState()
     var watchMissedBackoff: [pid_t: (tries: Int, nextAt: Double)] = [:]
     var topWindowCache: (number: Int, point: CGPoint, at: Double) = (0, .zero, -99)
     var topWindowFetching = false
@@ -1437,6 +1445,16 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                             s.updateLOD(force: true)
                             _ = s.syncVisibilityState()
                         }
+                        if !Tile.quitting, !s.systemAsleep, !s.sessionInactive, granted, !hooks,
+                            hasUnfoundOtherDesktopWindows()
+                        {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak s] in
+                                guard let s, !Tile.quitting, s.window?.isOnActiveSpace == false,
+                                    !s.systemAsleep, !screenLocked(), hasUnfoundOtherDesktopWindows()
+                                else { return }
+                                snapshotCurrentSpaceBrowserWindows(timeout: 0.4) { _ in }
+                            }
+                        }
                     } else {
                         s.clearSwipeFreeze()
                         if s.shotCornerTimer != nil { s.shotCornerCheckAt = 0 }
@@ -1733,13 +1751,69 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         Tile.lock.unlock()
     }
 
-    /// Installs lightweight `.keyDown` and `.scrollWheel` monitors only while the canvas is in sight so typing and
-    /// scrolling immediately stamp `Tile.noteDirectInput` and clear Space-swipe freezes with zero out-of-sight wakeups.
+    /// Installs lightweight `.keyDown`, `.scrollWheel`, and global `.magnify` monitors only while the canvas is in
+    /// sight so typing/scrolling stamp `Tile.noteDirectInput`, Space-swipe freezes clear immediately, and Overview
+    /// pinch-to-zoom works without a prior click.
     private func syncActiveInputMonitors(active: Bool) {
         if active {
             guard activeInputMonitors.isEmpty else { return }
-            let onInput: (NSEvent) -> Void = { [weak self] e in
+            let onInput: (NSEvent, Bool) -> Void = { [weak self] e, isGlobal in
                 let isScroll = e.type == .scrollWheel
+                let isMagnify = e.type == .magnify
+                if isScroll, e.cgEvent?.getIntegerValueField(.eventSourceUserData) == CanvasView.pageScrollEventTag {
+                    return
+                }
+                if isMagnify {
+                    guard let s = self else { return }
+                    let mouseLoc = NSEvent.mouseLocation
+                    let sp = CGPoint(x: mouseLoc.x, y: mainTop() - mouseLoc.y)
+                    let pt = s.viewPoint(sp)
+                    if s.globalPinchActive {
+                        if e.phase == .changed || e.phase == .ended || e.phase == .cancelled {
+                            Tile.noteDirectInput(scroll: false)
+                            s.clearSwipeFreeze()
+                            s.handleMagnify(
+                                magnification: e.magnification, phase: e.phase, timestamp: e.timestamp, at: pt)
+                            if e.phase == .ended || e.phase == .cancelled { s.globalPinchActive = false }
+                            return
+                        }
+                        s.globalPinchActive = false
+                    }
+                    let overWindow = s.window?.frame.contains(mouseLoc) == true && s.bounds.contains(pt)
+                    let hit = overWindow ? s.underPointer(pt) : (.empty, nil)
+                    let overAway = s.away != nil && hit.1 === s.away
+                    let topmost =
+                        overWindow
+                        && (s.cachedTopWindowIsCanvas(at: mouseLoc)
+                            ?? (s.window.map {
+                                NSWindow.windowNumber(at: mouseLoc, belowWindowWithWindowNumber: 0) == $0.windowNumber
+                            } ?? false))
+                    let cursorOverCanvas = overWindow && topmost && hit.0 != .own && hit.0 != .bar
+                    guard
+                        Self.shouldInterceptGlobalPinch(
+                            outOfSight: s.outOfSight,
+                            onActiveSpace: s.window?.isOnActiveSpace == true,
+                            appActive: NSApp.isActive,
+                            familyFront: s.familyFront,
+                            inside: s.inside != nil,
+                            inFocusMode: s.full != nil,
+                            inPageFull: s.page != nil,
+                            inSplitFocus: s.splitPair != nil,
+                            modalOpen: s.modal != nil,
+                            popoverOrRename: s.newWindowPopover != nil || s.renaming != nil,
+                            cursorOverCanvas: cursorOverCanvas,
+                            cursorOverAwayTile: overAway)
+                    else { return }
+                    Tile.noteDirectInput(scroll: false)
+                    s.clearSwipeFreeze()
+                    if e.phase == .began {
+                        s.globalPinchActive = true
+                        if !s.lock.contains(.zoom) { NSApp.activate(ignoringOtherApps: true) }
+                    }
+                    s.handleMagnify(
+                        magnification: e.magnification, phase: e.phase, timestamp: e.timestamp, at: pt)
+                    return
+                }
                 Tile.noteDirectInput(scroll: isScroll)
                 self?.clearSwipeFreeze()
                 guard let s = self else { return }
@@ -1755,25 +1829,29 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     hand?.wakeFromInput()
                     if isScroll {
                         s.noteVideoTileScrolled(t)
-                        if s.splitPair != nil, s.linkedScrollEnabled,
+                        if isGlobal, s.splitPair != nil, s.linkedScrollEnabled,
                             e.cgEvent?.getIntegerValueField(.eventSourceUserData) != CanvasView.linkedScrollEventTag
                         {
                             _ = s.forwardLinkedScroll(
                                 deltaY: e.scrollingDeltaY, from: t, precise: e.hasPreciseScrollingDeltas)
                         }
-                        s.refreshCursorShape()
+                        if s.link?.isPaused != false || CACurrentMediaTime() - s.lastTick > 0.05 {
+                            s.refreshCursorShape()
+                        }
                         s.wake()
                         s.wakeLookTimer()
                     }
                 }
             }
-            if let g = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .scrollWheel], handler: onInput) {
+            if let g = NSEvent.addGlobalMonitorForEvents(
+                matching: [.keyDown, .scrollWheel, .magnify], handler: { onInput($0, true) })
+            {
                 activeInputMonitors.append(g)
             }
             if let l = NSEvent.addLocalMonitorForEvents(
                 matching: [.keyDown, .scrollWheel],
                 handler: { e in
-                    onInput(e)
+                    onInput(e, false)
                     return e
                 })
             {
@@ -1977,6 +2055,14 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             outOfSight || NSApp.isHidden || systemAsleep || lidAway || sessionInactive || isLockedOrSaver)
     }
 
+    /// Defers heavy Space-return IPC (`refresh`, `lookMedia`, `screenSettle`) while the user is actively
+    /// scrolling, clicking, or animating, capped at `maxDefer` (2.0 s) so background reconciliation never starves.
+    static func shouldDeferSpaceReturnIPC(
+        recentScroll: Bool, recentDirectInput: Bool, inMotion: Bool, deferredSoFar: Double, maxDefer: Double = 2.0
+    ) -> Bool {
+        (recentScroll || recentDirectInput || inMotion) && deferredSoFar < maxDefer
+    }
+
     /// Suspends non-essential timers, display links, glass blur sampling, touch callbacks, and Debug Mode probes while
     /// the canvas is out of sight, and restores everything immediately upon return. Returns true when transitioning
     /// from suspended to visible so callers avoid running duplicate LOD passes.
@@ -1991,6 +2077,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         quitHeld()
         if away {
             mini?.cancelDrag()
+            globalPinchActive = false
             quietResumeGen &+= 1
             returnWork?.cancel()
             returnWork = nil
@@ -2095,27 +2182,50 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     }
                 }
             }
-            // Phase 2 (+250 ms): run media/window IPC and resume periodic timers past WindowServer's Space spring.
+            // Phase 2 (+250 ms): resume cheap timers/stage immediately; defer heavy IPC while actively scrolling.
             returnWork?.cancel()
+            let myGen = quietResumeGen
             let work = DispatchWorkItem { [weak self] in
-                guard let self, !self.outOfSight, !NSApp.isHidden, !self.systemAsleep, !Tile.quitting else { return }
+                guard let self, !self.outOfSight, !NSApp.isHidden, !self.systemAsleep, !Tile.quitting,
+                    self.quietResumeGen == myGen
+                else { return }
                 self.returnWork = nil
                 self.startPeriodicTimers()
-                NativeMusicBridge.shared.flushPendingArtwork()
-                self.lookMedia(force: true)
                 self.checkState()
                 self.ensureStagePlaces()
-                if self.lookDue || CACurrentMediaTime() - self.lookedAt > 2 { self.refresh() }
-                if self.screenSettleNeeded { self.scheduleScreenSettle(delay: 0.3) }
-                if self.deferredSetLive {
-                    self.deferredSetLive = false
-                    self.adaptToCurrentDisplay()
-                    self.setLive()
-                }
+                self.runHeavyReturnIPC(gen: myGen, deferredSoFar: 0)
             }
             returnWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
             return true
+        }
+    }
+
+    private func runHeavyReturnIPC(gen: UInt64, deferredSoFar: Double) {
+        guard !outOfSight, !NSApp.isHidden, !systemAsleep, !Tile.quitting, quietResumeGen == gen else { return }
+        let deferNow = Self.shouldDeferSpaceReturnIPC(
+            recentScroll: Tile.recentScroll(within: 0.5),
+            recentDirectInput: Tile.recentDirectInput(within: 0.35),
+            inMotion: fly != nil || steering != nil || drag != nil,
+            deferredSoFar: deferredSoFar)
+        if deferNow {
+            let retry = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.returnWork = nil
+                self.runHeavyReturnIPC(gen: gen, deferredSoFar: deferredSoFar + 0.45)
+            }
+            returnWork = retry
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: retry)
+            return
+        }
+        NativeMusicBridge.shared.flushPendingArtwork()
+        lookMedia(force: true)
+        if lookDue || CACurrentMediaTime() - lookedAt > 2 { refresh() }
+        if screenSettleNeeded { scheduleScreenSettle(delay: 0.3) }
+        if deferredSetLive {
+            deferredSetLive = false
+            adaptToCurrentDisplay()
+            setLive()
         }
     }
 

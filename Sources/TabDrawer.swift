@@ -288,7 +288,7 @@ final class TabDrawerPopover: NSView {
         case sleepIdle
     }
 
-    static let popoverWidth: CGFloat = 276
+    static let popoverWidth: CGFloat = 304
     static let headerHeight: CGFloat = 36
     static let rowHeight: CGFloat = 34
 
@@ -304,6 +304,7 @@ final class TabDrawerPopover: NSView {
     private let headerTitle: NSTextField
     let closeDupesBtn: Press
     let sleepIdleBtn: Press
+    let closeBtn: Press
     private let divider = CALayer()
     private let scrollView = NSScrollView()
     private let listDoc = NSView()
@@ -345,14 +346,17 @@ final class TabDrawerPopover: NSView {
         headerTitle = textLabel("Tabs", (12, .semibold, 0), ink.withAlphaComponent(Tokens.inkPrimary))
         var dupesAction: (() -> Void)?
         var sleepAction: (() -> Void)?
+        var closeAction: (() -> Void)?
         closeDupesBtn = Press(title: "Close Dupes") { dupesAction?() }
         sleepIdleBtn = Press(title: "Sleep Idle") { sleepAction?() }
+        closeBtn = Press(title: "") { closeAction?() }
         emptyLabel = textLabel(
             "Loading tabs\u{2026}", Tokens.caption, ink.withAlphaComponent(Tokens.inkSecondary), align: .center)
 
         super.init(frame: NSRect(origin: .zero, size: initialSize))
         dupesAction = { [weak self] in self?.triggerCloseDupes() }
         sleepAction = { [weak self] in self?.triggerSleepIdle() }
+        closeAction = { [weak self] in self?.onDismiss?() }
 
         wantsLayer = true
         addSubview(panelView)
@@ -391,6 +395,20 @@ final class TabDrawerPopover: NSView {
         sleepIdleBtn.toolTip = "Put inactive tabs to sleep"
         sleepIdleBtn.setAccessibilityLabel("Sleep idle tabs")
         contentView.addSubview(sleepIdleBtn)
+
+        closeBtn.isBordered = false
+        closeBtn.imagePosition = .imageOnly
+        closeBtn.symbolConfiguration = .init(pointSize: 10, weight: .semibold)
+        closeBtn.dress("xmark", "Close tabs drawer")
+        closeBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
+        closeBtn.hoverInk = ink
+        closeBtn.press = true
+        closeBtn.wantsLayer = true
+        closeBtn.layer!.cornerRadius = 6
+        closeBtn.layer!.cornerCurve = .continuous
+        closeBtn.toolTip = "Close (Esc)"
+        closeBtn.setAccessibilityLabel("Close tabs drawer")
+        contentView.addSubview(closeBtn)
 
         divider.backgroundColor = ink.withAlphaComponent(highContrast ? 0.50 : 0.10).cgColor
         contentView.layer!.addSublayer(divider)
@@ -441,12 +459,11 @@ final class TabDrawerPopover: NSView {
             }())
 
         headerTitle.stringValue = "Tabs (\(nextTabs.count))"
-        headerTitle.frame = NSRect(x: 10, y: totalH - 26, width: 78, height: 16)
 
         let sleepW: CGFloat = 76
         let dupesW: CGFloat = 78
-        sleepIdleBtn.frame = NSRect(x: Self.popoverWidth - sleepW - 8, y: totalH - 29, width: sleepW, height: 22)
-        closeDupesBtn.frame = NSRect(x: sleepIdleBtn.frame.minX - dupesW - 6, y: totalH - 29, width: dupesW, height: 22)
+        closeBtn.frame = NSRect(x: Self.popoverWidth - 28, y: totalH - 29, width: 22, height: 22)
+        sleepIdleBtn.frame = NSRect(x: closeBtn.frame.minX - sleepW - 6, y: totalH - 29, width: sleepW, height: 22)
         let hasDupes = !duplicateIDs.isEmpty
         closeDupesBtn.isEnabled = hasDupes
         closeDupesBtn.alphaValue = hasDupes ? 1.0 : 0.40
@@ -459,9 +476,9 @@ final class TabDrawerPopover: NSView {
         sleepIdleBtn.alphaValue = bridgeConnected ? 1.0 : 0.45
         sleepIdleBtn.toolTip =
             bridgeConnected ? "Put inactive tabs to sleep" : "Needs Chukki Chromium extension"
-        if sleepIdleBtn.isHidden {
-            closeDupesBtn.frame.origin.x = Self.popoverWidth - dupesW - 8
-        }
+        let dupesRightEdge = sleepIdleBtn.isHidden ? closeBtn.frame.minX : sleepIdleBtn.frame.minX
+        closeDupesBtn.frame = NSRect(x: dupesRightEdge - dupesW - 6, y: totalH - 29, width: dupesW, height: 22)
+        headerTitle.frame = NSRect(x: 10, y: totalH - 26, width: max(60, closeDupesBtn.frame.minX - 16), height: 16)
 
         divider.frame = CGRect(
             x: 0, y: totalH - Self.headerHeight, width: Self.popoverWidth, height: highContrast ? 1 : 0.5)
@@ -541,6 +558,8 @@ final class TabDrawerPopover: NSView {
         sleepIdleBtn.attributedTitle = NSAttributedString(
             string: "Sleep Idle",
             attributes: [.font: Tokens.font((10.5, .semibold, 0)), .foregroundColor: green])
+        closeBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
+        closeBtn.hoverInk = ink
         divider.backgroundColor = ink.withAlphaComponent(highContrast ? 0.50 : 0.10).cgColor
         divider.frame.size.height = highContrast ? 1 : 0.5
         rebuildRows()

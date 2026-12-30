@@ -4601,17 +4601,33 @@
 
         // 2. isInteractiveScreenCaptureWindow: interactive tool & full-screen overlay vs floating preview thumbnail.
         let areas: [CGFloat] = [1728 * 1117]
-        func capWin(_ owner: String, w: CGFloat, h: CGFloat, layer: Int = 0, pid: pid_t = 0) -> [String: Any] {
-            [
+        func capWin(
+            _ owner: String, w: CGFloat, h: CGFloat, layer: Int = 0, pid: pid_t = 0, alpha: Double? = nil
+        ) -> [String: Any] {
+            var d: [String: Any] = [
                 kCGWindowOwnerName as String: owner,
                 kCGWindowOwnerPID as String: pid,
                 kCGWindowLayer as String: layer,
                 kCGWindowBounds as String: CGRect(x: 0, y: 0, width: w, height: h).dictionaryRepresentation,
             ]
+            if let alpha { d[kCGWindowAlpha as String] = alpha }
+            return d
         }
         assert(
             isInteractiveScreenCaptureWindow(capWin("screencapture", w: 100, h: 100), screenAreas: areas)
+                && isInteractiveScreenCaptureWindow(
+                    capWin("screencapture", w: 100, h: 100, alpha: 1.0), screenAreas: areas)
+                && !isInteractiveScreenCaptureWindow(
+                    capWin("screencapture", w: 100, h: 100, alpha: 0.0), screenAreas: areas)
+                && !isInteractiveScreenCaptureWindow(
+                    capWin("screencapture", w: 100, h: 100, alpha: 0.01), screenAreas: areas)
                 && isInteractiveScreenCaptureWindow(capWin("screencaptureui", w: 1728, h: 1117), screenAreas: areas)
+                && isInteractiveScreenCaptureWindow(
+                    capWin("screencaptureui", w: 1728, h: 1117, layer: 500, alpha: 1.0), screenAreas: areas)
+                && !isInteractiveScreenCaptureWindow(
+                    capWin("screencaptureui", w: 1728, h: 1117, layer: 500, alpha: 0.0), screenAreas: areas)
+                && !isInteractiveScreenCaptureWindow(
+                    capWin("screencaptureui", w: 1728, h: 1117, layer: 500, alpha: 0.01), screenAreas: areas)
                 && isInteractiveScreenCaptureWindow(
                     capWin("Screenshot", w: 5344, h: 2252, layer: 500), screenAreas: areas)
                 && isInteractiveScreenCaptureWindow(
@@ -5323,6 +5339,134 @@
                     && Tile.secondsSinceDirectInput(now: tInput - 0.1) == 0,
                 "Tile.secondsSinceDirectInput reports non-negative elapsed time since direct input")
             Tile.resetDirectInputForTest()
+            assert(
+                CanvasView.shouldDeferSpaceReturnIPC(
+                    recentScroll: true, recentDirectInput: false, inMotion: false, deferredSoFar: 0.0)
+                    && CanvasView.shouldDeferSpaceReturnIPC(
+                        recentScroll: false, recentDirectInput: true, inMotion: false, deferredSoFar: 1.5)
+                    && CanvasView.shouldDeferSpaceReturnIPC(
+                        recentScroll: false, recentDirectInput: false, inMotion: true, deferredSoFar: 1.99)
+                    && !CanvasView.shouldDeferSpaceReturnIPC(
+                        recentScroll: true, recentDirectInput: true, inMotion: true, deferredSoFar: 2.0)
+                    && !CanvasView.shouldDeferSpaceReturnIPC(
+                        recentScroll: false, recentDirectInput: false, inMotion: false, deferredSoFar: 0.0),
+                "CanvasView.shouldDeferSpaceReturnIPC defers active input/motion up to 2.0 s and runs immediately when idle"
+            )
+            assert(
+                !CanvasView.shouldEndPressReactivate(appActive: true, frontIsSelf: false, inside: true, raising: 0)
+                    && !CanvasView.shouldEndPressReactivate(
+                        appActive: true, frontIsSelf: false, inside: false, raising: 1)
+                    && !CanvasView.shouldEndPressReactivate(
+                        appActive: true, frontIsSelf: true, inside: false, raising: 0)
+                    && !CanvasView.shouldEndPressReactivate(
+                        appActive: false, frontIsSelf: false, inside: false, raising: 0)
+                    && CanvasView.shouldEndPressReactivate(
+                        appActive: true, frontIsSelf: false, inside: false, raising: 0),
+                "CanvasView.shouldEndPressReactivate never steals focus back while inside a tile or raising"
+            )
+            assert(
+                CanvasView.scrollPhaseField(for: .began, first: false) == 1
+                    && CanvasView.scrollPhaseField(for: .changed, first: true) == 1
+                    && CanvasView.scrollPhaseField(for: .changed, first: false) == 2
+                    && CanvasView.scrollPhaseField(for: .ended, first: false) == 4
+                    && CanvasView.scrollPhaseField(for: .cancelled, first: false) == 8
+                    && CanvasView.scrollPhaseField(for: .mayBegin, first: false) == 128
+                    && CanvasView.scrollPhaseField(for: [], first: false) == 0
+                    && CanvasView.momentumPhaseField(for: .began) == 1
+                    && CanvasView.momentumPhaseField(for: .changed) == 2
+                    && CanvasView.momentumPhaseField(for: .ended) == 3
+                    && CanvasView.momentumPhaseField(for: .cancelled) == 3
+                    && CanvasView.momentumPhaseField(for: []) == 0,
+                "CanvasView scroll/momentum phase mappers match CGEvent constants"
+            )
+            assert(
+                CanvasView.shouldInterceptGlobalPinch(
+                    outOfSight: false, onActiveSpace: true, appActive: false, familyFront: true,
+                    inside: false, inFocusMode: false, inPageFull: false, inSplitFocus: false,
+                    modalOpen: false, popoverOrRename: false, cursorOverCanvas: true, cursorOverAwayTile: false)
+                    && !CanvasView.shouldInterceptGlobalPinch(
+                        outOfSight: false, onActiveSpace: true, appActive: false, familyFront: true,
+                        inside: false, inFocusMode: true, inPageFull: false, inSplitFocus: false,
+                        modalOpen: false, popoverOrRename: false, cursorOverCanvas: true, cursorOverAwayTile: false)
+                    && !CanvasView.shouldInterceptGlobalPinch(
+                        outOfSight: false, onActiveSpace: true, appActive: false, familyFront: true,
+                        inside: false, inFocusMode: false, inPageFull: true, inSplitFocus: false,
+                        modalOpen: false, popoverOrRename: false, cursorOverCanvas: true, cursorOverAwayTile: false)
+                    && !CanvasView.shouldInterceptGlobalPinch(
+                        outOfSight: false, onActiveSpace: true, appActive: false, familyFront: true,
+                        inside: false, inFocusMode: false, inPageFull: false, inSplitFocus: true,
+                        modalOpen: false, popoverOrRename: false, cursorOverCanvas: true, cursorOverAwayTile: false)
+                    && !CanvasView.shouldInterceptGlobalPinch(
+                        outOfSight: false, onActiveSpace: true, appActive: false, familyFront: true,
+                        inside: true, inFocusMode: false, inPageFull: false, inSplitFocus: false,
+                        modalOpen: false, popoverOrRename: false, cursorOverCanvas: true, cursorOverAwayTile: false)
+                    && !CanvasView.shouldInterceptGlobalPinch(
+                        outOfSight: false, onActiveSpace: true, appActive: false, familyFront: true,
+                        inside: false, inFocusMode: false, inPageFull: false, inSplitFocus: false,
+                        modalOpen: false, popoverOrRename: false, cursorOverCanvas: true, cursorOverAwayTile: true)
+                    && !CanvasView.shouldInterceptGlobalPinch(
+                        outOfSight: false, onActiveSpace: true, appActive: false, familyFront: true,
+                        inside: false, inFocusMode: false, inPageFull: false, inSplitFocus: false,
+                        modalOpen: false, popoverOrRename: false, cursorOverCanvas: false, cursorOverAwayTile: false)
+                    && !CanvasView.shouldInterceptGlobalPinch(
+                        outOfSight: false, onActiveSpace: true, appActive: false, familyFront: true,
+                        inside: false, inFocusMode: false, inPageFull: false, inSplitFocus: false,
+                        modalOpen: false, popoverOrRename: true, cursorOverCanvas: true, cursorOverAwayTile: false)
+                    && !CanvasView.shouldInterceptGlobalPinch(
+                        outOfSight: false, onActiveSpace: true, appActive: true, familyFront: true,
+                        inside: false, inFocusMode: false, inPageFull: false, inSplitFocus: false,
+                        modalOpen: false, popoverOrRename: false, cursorOverCanvas: true, cursorOverAwayTile: false)
+                    && !CanvasView.shouldInterceptGlobalPinch(
+                        outOfSight: false, onActiveSpace: true, appActive: false, familyFront: true,
+                        inside: false, inFocusMode: false, inPageFull: false, inSplitFocus: false,
+                        modalOpen: true, popoverOrRename: false, cursorOverCanvas: true, cursorOverAwayTile: false),
+                "CanvasView.shouldInterceptGlobalPinch intercepts Overview/canvas pinch only outside Focus/PageFull/Split/popovers/away tile"
+            )
+            // Legacy 52 pt top-padded zone keeps >= 12 screen pt clearance above member tile strip at every zoom.
+            do {
+                let memberFrame = CGRect(x: 100, y: 100, width: 800, height: 600)
+                let legacyZone = CanvasZone(
+                    name: "Legacy",
+                    worldRect: CGRect(
+                        x: memberFrame.minX - CanvasZone.sidePadding,
+                        y: memberFrame.minY - CanvasZone.bottomPadding,
+                        width: memberFrame.width + CanvasZone.sidePadding * 2,
+                        height: memberFrame.height + CanvasZone.bottomPadding + 52))
+                for s in [CGFloat(1.0), 0.5, 0.33, 0.20, 0.06] {
+                    let dz = legacyZone.visualZone(memberMaxY: memberFrame.maxY, camScale: s)
+                    let headerMinY = dz.headerRect(camScale: s).minY
+                    let stripMaxY = memberFrame.maxY + CanvasView.header / s
+                    let gapScreenPt = (headerMinY - stripMaxY) * s
+                    assert(
+                        gapScreenPt >= 11.9,
+                        "CanvasZone.visualZone gap at scale \(s) was \(gapScreenPt) pt (< 12 pt)")
+                }
+            }
+            // Emoji Picker (Ctrl+Cmd+Space) chord guard: releasing Control before Space never misfires Cmd+Space.
+            do {
+                var chord = SystemKeyChordState()
+                let emojiHeld = !chord.shouldFire(
+                    flags: [.maskCommand, .maskControl], tabDown: false, spaceDown: true, arrowDown: false, now: 10.0)
+                let ctrlEarlyShort = !chord.shouldFire(
+                    flags: [.maskCommand], tabDown: false, spaceDown: true, arrowDown: false, now: 10.02)
+                let ctrlEarlyLong = !chord.shouldFire(
+                    flags: [.maskCommand], tabDown: false, spaceDown: true, arrowDown: false, now: 12.0)
+                _ = chord.shouldFire(
+                    flags: [.maskCommand, .maskControl], tabDown: false, spaceDown: false, arrowDown: false, now: 12.02)
+                let cmdSpaceTooSoon = !chord.shouldFire(
+                    flags: [.maskCommand], tabDown: false, spaceDown: true, arrowDown: false, now: 12.10)
+                let cmdSpaceLater = chord.shouldFire(
+                    flags: [.maskCommand], tabDown: false, spaceDown: true, arrowDown: false, now: 12.45)
+                let cmdTabNow = chord.shouldFire(
+                    flags: [.maskCommand], tabDown: true, spaceDown: false, arrowDown: false, now: 12.46)
+                let ctrlArrowNow = chord.shouldFire(
+                    flags: [.maskControl], tabDown: false, spaceDown: false, arrowDown: true, now: 12.47)
+                assert(
+                    emojiHeld && ctrlEarlyShort && ctrlEarlyLong && cmdSpaceTooSoon
+                        && cmdSpaceLater && cmdTabNow && ctrlArrowNow,
+                    "SystemKeyChordState suppresses Ctrl+Cmd+Space early-release misfires without delaying Cmd+Space, Cmd+Tab, or Ctrl+Arrow"
+                )
+            }
 
             // CompanionAppStore eligibility classifier and Settings.canvasApps validation.
             let stdSub = kAXStandardWindowSubrole as String

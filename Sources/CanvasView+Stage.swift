@@ -1827,7 +1827,7 @@ extension CanvasView {
     }
     // The tile gets the keyboard: its window becomes Chrome's front window and Chrome the active app. The
     // canvas stays on screen (measured).
-    func focusOn(_ t: Tile, deferLOD: Bool = false, knownYours: Bool = false) {
+    func focusOn(_ t: Tile, deferLOD: Bool = false, knownYours: Bool = false, verifyFocus: Bool = true) {
         let t0 = CACurrentMediaTime()
         defer { slow("focus", t0) }
         // a tile that refresh removed is still staged: the switcher's rows and late hops can hold one (row
@@ -1899,16 +1899,24 @@ extension CanvasView {
             guard still() else { return }
             self.raising += 1
             self.focusSuppressor.mark(pid: t.pid, tileID: t.id, duration: 0.85)
-            focusQueue.async {
-                AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
-                DispatchQueue.main.async {
-                    guard still() else {
-                        self.raising -= 1
-                        return
+            let activateNow = {
+                bringFront(app, window: ax, if: still) { self.raising -= 1 }
+                if verifyFocus { self.whenFocused(t) { _ in } }
+            }
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == t.pid {
+                focusQueue.async {
+                    AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
+                    DispatchQueue.main.async {
+                        guard still() else {
+                            self.raising -= 1
+                            return
+                        }
+                        activateNow()
                     }
-                    bringFront(app, window: ax, if: still) { self.raising -= 1 }
-                    if self.inside !== t { self.whenFocused(t) { _ in } }
                 }
+            } else {
+                // Skip redundant pre-raise when Chrome is not frontmost; bringFront activates and raises in one turn.
+                activateNow()
             }  // the tile's own app: Chrome, another browser or a web app
         }
         if fly != nil {
@@ -1980,18 +1988,23 @@ extension CanvasView {
                         // a click that waited longer is not what you want now
                         return then(ready && CACurrentMediaTime() - t0 < 3)
                     }
-                    if n % 4 == 3, self.focus === f0, self.fly == nil, SettingsWindow.shownAt < t0, self.modal == nil,
-                        self.renaming == nil, !self.namingSoon,
+                    if (n % 4 == 3 || n % 6 == 5), self.focus === f0, self.fly == nil, SettingsWindow.shownAt < t0,
+                        self.modal == nil, self.renaming == nil, !self.namingSoon,
                         (NSApp.isActive || self.familyFront || self.mayFront(t)),
                         self.window?.isOnActiveSpace == true, let ax = t.ax, let app = t.app
                     {  // As give(): not after you went to another app or Space.
                         // Its app has the front but gave the keys to the window it had
-                        // before: a raise is enough (3 of 13 clicks waited 190 ms for the
-                        // 12th look).
+                        // before: a raise is enough. Otherwise retry bringFront at n % 6 == 5 (~60 ms)
+                        // only when no earlier raise is already in flight.
                         if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
-                            focusQueue.async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) }
-                        } else if n % 12 == 11 {
-                            bringFront(app, window: ax)
+                            if n % 4 == 3 {
+                                focusQueue.async {
+                                    AXUIElementSetAttributeValue(ax, kAXMainAttribute as CFString, kCFBooleanTrue)
+                                    AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
+                                }
+                            }
+                        } else if n % 6 == 5, self.raising == 0 {
+                            bringFront(app, window: ax, if: { [weak self] in self?.mayFront(t) == true })
                         }
                     }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { look(n + 1) }
@@ -2157,6 +2170,8 @@ extension CanvasView {
                     let behind = { (w: SCWindow) in
                         seen && !stageNow.isEmpty && small(w) && !w.isOnScreen && !onStageMid(w)
                     }  // a page's small window on your desktop, behind the canvas (Pip.swift)
+                    let aliveNow = Set((content?.windows ?? []).map(\.windowID))
+                    pruneOtherDesktopWindows(keeping: aliveNow)
                     let away = (content?.windows ?? []).filter {
                         ($0.owningApplication?.processID).map(pids.contains) == true
                             && ($0.windowLayer == 0 && $0.frame.height > 300
@@ -2164,8 +2179,18 @@ extension CanvasView {
                                 && !closing.contains($0.windowID) || behind($0))
                             && ax[$0.windowID] == nil && !stagedAX.contains($0.windowID)
                     }
+                    let awayIDs = Set(away.map(\.windowID))
+                    let preSeeded = cachedOtherDesktopWindows(for: awayIDs)
+                    if !preSeeded.isEmpty {
+                        for w in away where ax[w.windowID] == nil {
+                            if let e = preSeeded[w.windowID] {
+                                ax[w.windowID] = e
+                                owner[w.windowID] = w.owningApplication?.processID
+                            }
+                        }
+                    }
                     var elsewhere: [pid_t: Set<CGWindowID>] = [:]
-                    for w in away {
+                    for w in away where ax[w.windowID] == nil {
                         guard let pid = w.owningApplication?.processID else { continue }
                         elsewhere[pid, default: []].insert(w.windowID)
                     }

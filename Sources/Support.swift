@@ -538,6 +538,7 @@ func necessary(_ s: String) -> Bool {
         "start:", "quit:", "lid:", "stage:", "Stage Manager:", "update:", "state:", "capture", "wake:", "full screen:",
         "diagnostics:", "debug:",
     ].contains { s.hasPrefix($0) } || s.contains("fail") || s.contains("error") || s.contains("refused")
+        || s.contains("not found:")
 }
 func log(_ s: String) {
     let all = logsAll || Perf.on

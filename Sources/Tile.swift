@@ -83,10 +83,8 @@ final class Tile: NSObject, SCStreamOutput {
         }
     }
     private lazy var fastCaptureQueue = DispatchQueue(label: "chukki.capture.fast.\(id)", qos: .userInteractive)
-    private lazy var bgCaptureQueue = DispatchQueue(label: "chukki.capture.bg.\(id)", qos: .userInitiated)
     private let setupQueue: DispatchQueue
     private let captureStateLock = NSLock()
-    private var captureOnFastQueue = false  // under Tile.lock: true when current stream delivers on fastCaptureQueue
     private var streamIsPart = false  // under Tile.lock: true when current stream captures a stage display part
     private var retiringIsPart = false  // under Tile.lock: pairs with retiring stream across transitions
     private var captureResetGen: UInt64 = 0  // under Tile.lock: bumped by rest() so main never locks captureStateLock
@@ -1127,20 +1125,20 @@ final class Tile: NSObject, SCStreamOutput {
         let grown = part != nil && reach != nil && window?.owningApplication != nil
         let activeMiniCrop = part != nil && !grown ? miniCrop : nil
         let bypassCap = priority || isPriority || l.fps >= Tile.activeMaxHz
-        let wantFastQueue = l.fps >= 60
+        // All live streams stay on fastCaptureQueue so promoting 1/10/30 fps -> 120 fps is an in-place
+        // < 2 ms updateConfiguration instead of tearing down and hitting the 500 ms Space gate.
         Tile.lock.lock()
         let curHasStream = stream != nil
         let curStreamIsPart = streamIsPart
         let curActiveStreams = Tile.activeStreams
         let lastSpace = Tile._lastSpaceChangeAt
         let wasOffSpaceDesired = offSpaceDesired
-        let needsFastQueuePromotion = wantFastQueue && curHasStream && !captureOnFastQueue
         let overCap = !bypassCap && !curHasStream && curActiveStreams >= Tile.maxLiveStreams
         Tile.lock.unlock()
         let wantOffSpaceDesired = offSpaceSlow && l.fps == 1
         let pxScale = max(1, min(CGFloat(currentStageScale), Tile.captureScale))
         guard
-            fresh || needsFastQueuePromotion || l != lod || part != shown || size != streamSize
+            fresh || l != lod || part != shown || size != streamSize
                 || (streamScale > 0 && pxScale != streamScale) || filterDue
                 || activeMiniCrop != shownMiniCrop || wasOffSpaceDesired != wantOffSpaceDesired
         else { return false }
@@ -1151,9 +1149,7 @@ final class Tile: NSObject, SCStreamOutput {
             log("stream: window \(id) deferred, \(Tile.maxLiveStreams) live streams active")
             return false
         }
-        let same =
-            !fresh && !needsFastQueuePromotion
-            && (curHasStream ? curStreamIsPart == (part != nil) : (shown == nil) == (part == nil))
+        let same = !fresh && (curHasStream ? curStreamIsPart == (part != nil) : (shown == nil) == (part == nil))
         let willStartNewStream = !curHasStream || !same
         var shouldGate = window != nil
         #if HOOKS
@@ -1445,6 +1441,9 @@ final class Tile: NSObject, SCStreamOutput {
             }
             // the filter first (same size), then the size: no picture of a part cut to the wrong place
             if let cur, canReuse {
+                if (wasOffSpaceDesired && !wantOffSpaceDesired) || l.fps > prevStreamFps {
+                    self.resetCaptureIdleState()
+                }
                 self.lastCfg = cfg
                 let size = { (then: @escaping () -> Void) in
                     cur.updateConfiguration(cfg) { err in
@@ -1491,7 +1490,7 @@ final class Tile: NSObject, SCStreamOutput {
                 part != nil
                 ? (stage.map(onStage) ?? SCContentFilter(desktopIndependentWindow: window))
                 : SCContentFilter(desktopIndependentWindow: window)
-            let sampleQueue = wantFastQueue ? self.fastCaptureQueue : self.bgCaptureQueue
+            let sampleQueue = self.fastCaptureQueue
             var startedStream: SCStream?
             var staleToEnd: SCStream?
             Tile.startQueue.sync {
@@ -1527,12 +1526,10 @@ final class Tile: NSObject, SCStreamOutput {
                 self.retiring = self.stream
                 self.retiringEdges = self.edges
                 self.retiringIsPart = self.streamIsPart
-                let prevFastQueue = self.captureOnFastQueue
                 let prevStreamIsPart = self.streamIsPart
                 if !reservedSlot && self.stream == nil { Tile.activeStreams += 1 }
                 self.stream = s
                 self.edges = newEdges
-                self.captureOnFastQueue = wantFastQueue
                 self.streamIsPart = part != nil
                 self.heard = nil  // review: an id of a freed stream could be reused by the next one
                 Tile.lock.unlock()
@@ -1572,7 +1569,6 @@ final class Tile: NSObject, SCStreamOutput {
                                 self.retiring = nil
                                 self.retiringEdges = nil
                                 self.retiringIsPart = false
-                                self.captureOnFastQueue = prevFastQueue
                                 self.streamIsPart = prevStreamIsPart
                                 self.refused += 1
                                 tries = self.refused
@@ -1581,7 +1577,6 @@ final class Tile: NSObject, SCStreamOutput {
                                 self.stream = nil
                                 self.edges = nil
                                 self.retiringIsPart = false
-                                self.captureOnFastQueue = false
                                 self.streamIsPart = false
                                 self.fast = false
                                 self.streamFps = 0
@@ -2265,11 +2260,22 @@ final class Tile: NSObject, SCStreamOutput {
                 self.captureStateLock.lock()
                 self.unsure = nil
                 self.captureStateLock.unlock()
+            } else {
+                self.resetCaptureIdleState()
             }
             cur.updateConfiguration(updated) { err in
                 if let err { log("off-space throttle error \(self.id): \(err.localizedDescription)") }
             }
         }
+    }
+
+    private func resetCaptureIdleState() {
+        captureStateLock.lock()
+        quiet = 0
+        sparseIdle = 0
+        staticSkip = 0
+        unsure = nil
+        captureStateLock.unlock()
     }
 
     static func copyStreamCfg(
@@ -3116,7 +3122,6 @@ final class Tile: NSObject, SCStreamOutput {
             self.retiring = nil
             self.retiringEdges = nil
             self.retiringIsPart = false
-            self.captureOnFastQueue = false
             self.streamIsPart = false
             if had {
                 Tile.activeStreams = max(0, Tile.activeStreams - 1)
@@ -3181,7 +3186,6 @@ extension Tile: SCStreamDelegate {
             stopGen = activeLodGen
             stream = nil
             edges = nil
-            captureOnFastQueue = false
             streamIsPart = false
             offSpaceDesired = false
             strayRetiring = retiring

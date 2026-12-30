@@ -5213,15 +5213,400 @@ func renderNextGen() {
         let keptWhenHeld =
             sgView.shotCornerActive && sgView.shotCornerTimer != nil && sgView.shotGuardUntil > 0
             && sgView.shotProbeUntil > 0
+        sgView.capWas = false
         sgView.clearStaleShotGuardOnCanvasClick(shotKeysHeld: false)
         let clearedWhenUp =
             !sgView.shotCornerActive && sgView.shotCornerTimer == nil && sgView.shotGuardUntil == 0
-            && sgView.shotProbeUntil == 0
+            && sgView.shotProbeUntil == 0 && sgView.capWas && !shotStarts(false, false, true, sgView.capWas)
         sgWin.contentView = nil
         sgWin.close()
         ok(
             "clearStaleShotGuardOnCanvasClick preserves guard while keys held and clears stale guard on click",
             keptWhenHeld && clearedWhenUp)
+    }
+
+    // goIn() promotes an offSpaceSlow 1 fps tile immediately on frame 0 without waiting for deferred updateLOD.
+    do {
+        let (giWin, giView, giTiles) = makeCanvas(theme: "Graphite")
+        let t = giTiles[0]
+        t.staged = true
+        t.paused = nil
+        t.offSpaceSlow = true
+        t.lod = LOD(res: 1.0, fps: 1)
+        t.wanted = t.lod
+        t.testForceActiveStream = true
+        giView.stageBounds = Area(each: giView.places)
+        giView.cam = giView.tileView(t)
+        giView.apply()
+        let savedWarp = warpHook
+        warpHook = { _ in }
+        giView.goIn(t, u: 0.5, v: 0.5, click: false, fly: false)
+        warpHook = savedWarp
+        let promotedNow = !t.offSpaceSlow && t.wanted == LOD(res: 1.0, fps: giView.effectiveMaxHz) && t.lod == t.wanted
+        let promoCheck = CanvasView.shouldDeferLODOnGoIn(
+            hasActiveStream: true, paused: nil, lod: LOD(res: 1.0, fps: 10))
+        giView.endInside(why: "overview")
+        giWin.contentView = nil
+        giWin.close()
+        ok(
+            "goIn promotes offSpaceSlow 1 fps tile to full rate on frame 0 without waiting for deferred updateLOD",
+            promotedNow && promoCheck)
+    }
+
+    // .shared wakeUp does not move/zoom the camera.
+    do {
+        let (shWin, shView, shTiles) = makeCanvas(theme: "Graphite")
+        let t = shTiles[0]
+        t.staged = true
+        shView.setPaused(t, .shared)
+        shView.cam = Camera(scale: 0.45, offset: CGPoint(x: 120, y: 80))
+        shView.apply()
+        let before = shView.cam
+        shView.wakeUp(t)
+        let stayedPut = shView.fly == nil && shView.cam == before
+        shWin.contentView = nil
+        shWin.close()
+        ok("wakeUp(.shared) wakes tile in place without shifting or zooming camera", stayedPut)
+    }
+
+    // Zone hit-testing yields to member tile bodies and header strips while keeping the raised zone header clickable.
+    do {
+        let zSuite = "app.chukki.test.zonehit.\(UUID().uuidString)"
+        let zDefaults = UserDefaults(suiteName: zSuite)!
+        defer { UserDefaults.standard.removePersistentDomain(forName: zSuite) }
+        let (zhWin, zhView, zhTiles) = makeCanvas(theme: "Graphite")
+        zhView.setZoneStore(CanvasZoneStore(defaults: zDefaults))
+        let zt = zhTiles[0]
+        zt.layer.frame = CGRect(x: 400, y: 300, width: 900, height: 600)
+        zt.strip.isHidden = false
+        zt.strip.opacity = 1
+        let z = zhView.createZone(named: "Work", colorIndex: 0, around: [zt])
+        zhView.cam = Camera(scale: 0.5, offset: CGPoint(x: 100, y: 100))
+        zhView.apply()
+        let memberMaxY = zt.layer.frame.maxY
+        let stripWorldPt = CGPoint(x: zt.layer.frame.minX + 120, y: memberMaxY + 10)
+        let stripViewPt = zhView.cam.toView(CGRect(origin: stripWorldPt, size: .zero)).origin
+        let bodyWorldPt = CGPoint(x: zt.layer.frame.midX, y: zt.layer.frame.midY)
+        let bodyViewPt = zhView.cam.toView(CGRect(origin: bodyWorldPt, size: .zero)).origin
+        let dz = z.visualZone(memberMaxY: memberMaxY, camScale: zhView.cam.scale)
+        let zhHeader = dz.headerRect(camScale: zhView.cam.scale)
+        let headerWorldPt = CGPoint(x: zhHeader.minX + 40, y: zhHeader.midY)
+        let headerViewPt = zhView.cam.toView(CGRect(origin: headerWorldPt, size: .zero)).origin
+        let stripNotStolen =
+            !zhView.handleZoneMouseDown(at: stripViewPt) && zhView.zoneContextMenu(at: stripViewPt) == nil
+        let bodyNotStolen = !zhView.handleZoneMouseDown(at: bodyViewPt) && zhView.zoneContextMenu(at: bodyViewPt) == nil
+        let headerMenuOK = zhView.zoneContextMenu(at: headerViewPt) != nil
+        let headerDragOK = zhView.handleZoneMouseDown(at: headerViewPt)
+        _ = zhView.handleZoneMouseUp(at: headerViewPt)
+        zhWin.contentView = nil
+        zhWin.close()
+        ok(
+            "CanvasZone hit-testing yields to tile body and strip while keeping raised header interactive at 0.5x",
+            stripNotStolen && bodyNotStolen && headerMenuOK && headerDragOK)
+    }
+
+    // Trackpad scroll forwarding & global pinch zoom without click.
+    do {
+        let (spWin, spView, spTiles) = makeCanvas(theme: "Graphite")
+        let t = spTiles[0]
+        t.staged = true
+        t.paused = nil
+        spView.stageBounds = Area(each: spView.places)
+        spView.cam = Camera(scale: 0.45, offset: CGPoint(x: 100, y: 100))
+        spView.apply()
+        let beforeScale = spView.cam.scale
+        spView.handleMagnify(
+            magnification: 0.25, phase: .began, timestamp: CACurrentMediaTime(), at: CGPoint(x: 400, y: 300))
+        spView.handleMagnify(
+            magnification: 0.1, phase: .changed, timestamp: CACurrentMediaTime() + 0.01, at: CGPoint(x: 400, y: 300))
+        spView.handleMagnify(
+            magnification: 0, phase: .ended, timestamp: CACurrentMediaTime() + 0.02, at: CGPoint(x: 400, y: 300))
+        let zoomedScale = spView.fly?.to.scale ?? spView.steering?.to.scale ?? spView.cam.scale
+        let pinchZoomedOK = zoomedScale > beforeScale
+
+        // Verify .mayBegin over locked tile arms scrollWaits so subsequent .changed enters and forwards.
+        spView.steering = nil
+        spView.fly = nil
+        spView.focus = t
+        spView.full = (t.id, t.size)
+        spView.cam = spView.tileView(t)
+        spView.apply()
+        spView.hold = .free
+        spView.scrollWaits = false
+        let fRect = spView.screenRect(t)
+        let savedCursor = cursorHook
+        let savedWarp = warpHook
+        cursorHook = { CGPoint(x: fRect.midX, y: fRect.midY) }
+        warpHook = { _ in }
+        var mayBeginArmed = false
+        var zeroChangedStayedArmed = false
+        if let cgMay = CGEvent(
+            scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 0, wheel2: 0, wheel3: 0)
+        {
+            cgMay.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+            cgMay.setIntegerValueField(.scrollWheelEventScrollPhase, value: 128)
+            if let evMay = NSEvent(cgEvent: cgMay) {
+                spView.scrollWheel(with: evMay)
+                mayBeginArmed = spView.locked === t && spView.scrollWaits && !spView.canvasScroll
+            }
+        }
+        if let cgZero = CGEvent(
+            scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 0, wheel2: 0, wheel3: 0)
+        {
+            cgZero.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+            cgZero.setIntegerValueField(.scrollWheelEventScrollPhase, value: 2)
+            if let evZero = NSEvent(cgEvent: cgZero) {
+                spView.scrollWheel(with: evZero)
+                zeroChangedStayedArmed = spView.scrollWaits && !spView.canvasScroll
+            }
+        }
+        var endedClearedForwarding = false
+        spView.hold = .inside(t)
+        spView.forwardingPageScroll = true
+        spView.canvasScroll = false
+        if let cgEnd = CGEvent(
+            scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 0, wheel2: 0, wheel3: 0)
+        {
+            cgEnd.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+            cgEnd.setIntegerValueField(.scrollWheelEventScrollPhase, value: 4)
+            if let evEnd = NSEvent(cgEvent: cgEnd) {
+                spView.scrollWheel(with: evEnd)
+                endedClearedForwarding = !spView.forwardingPageScroll
+            }
+        }
+        cursorHook = savedCursor
+        warpHook = savedWarp
+        spView.full = nil
+
+        spView.forwardingPageScroll = true
+        spView.hold = .inside(t)
+        spView.endInside(why: "overview")
+        let clearedOnExit = !spView.forwardingPageScroll
+        spWin.contentView = nil
+        spWin.close()
+        ok(
+            "handleMagnify zooms Overview canvas about pointer, .mayBegin/zero-delta .changed arm scrollWaits, .ended clears forwardingPageScroll, and endInside resets it",
+            pinchZoomedOK && mayBeginArmed && zeroChangedStayedArmed && endedClearedForwarding && clearedOnExit)
+    }
+
+    // Consistent close (×) buttons across popovers, panels, and crop overlay.
+    do {
+        let (cbWin, cbView, cbTiles) = makeCanvas(theme: "Graphite")
+        let t = cbTiles[0]
+        t.staged = true
+        t.paused = nil
+
+        // TabDrawerPopover
+        let prevTD = CanvasView.testTabDrawerProvider
+        CanvasView.testTabDrawerProvider = { _ in
+            [
+                BrowserTab(
+                    id: "cb:1", windowID: t.id, index: 0, title: "Docs", url: "https://example.com",
+                    active: true, audible: false)
+            ]
+        }
+        cbView.openTabDrawer(for: t)
+        let td = cbView.tabDrawerPopover
+        let tdLayoutOK =
+            td.map {
+                $0.bounds.contains($0.closeBtn.frame)
+                    && !$0.closeBtn.frame.intersects($0.closeDupesBtn.frame)
+                    && ($0.sleepIdleBtn.isHidden || !$0.closeBtn.frame.intersects($0.sleepIdleBtn.frame))
+            } ?? false
+        td?.closeBtn.performClick(nil)
+        let tdClosedOK = !cbView.isTabDrawerOpen
+        CanvasView.testTabDrawerProvider = prevTD
+
+        // NewWindowPopoverView
+        cbView.askNewWindow(at: CGPoint(x: 400, y: 400))
+        let nw = cbView.newWindowPopover
+        let nwBoundsOK = nw.map { $0.bounds.contains($0.closeBtn.frame) } ?? false
+        nw?.closeBtn.performClick(nil)
+        let nwClosedOK = cbView.newWindowPopover == nil
+
+        // ScenesPanel
+        let scURL = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "scenes-cb-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: scURL) }
+        let scStore = SceneStore(url: scURL)
+        cbView.openScenes(scStore)
+        let sp = cbView.scenesPanel
+        let spLayoutOK =
+            sp.map {
+                $0.content.bounds.contains($0.closeBtn.frame)
+                    && !$0.closeBtn.frame.intersects($0.saveBtn.frame)
+                    && !$0.closeBtn.frame.intersects($0.parkBtn.frame)
+            } ?? false
+        sp?.closeBtn.performClick(nil)
+        let spClosedOK = cbView.modal == nil
+
+        // Switcher
+        cbView.openSwitcher()
+        let sw = cbView.switcher
+        let swLayoutOK =
+            sw.map {
+                $0.panel.bounds.contains($0.closeBtn.frame)
+                    && !$0.closeBtn.frame.intersects($0.previewWrap.frame)
+            } ?? false
+        sw?.closeBtn.performClick(nil)
+        let swClosedOK = cbView.modal == nil
+
+        // CutoutCropOverlay
+        let crop = CutoutCropOverlay(
+            frame: NSRect(x: 0, y: 0, width: 1200, height: 800),
+            tileID: t.id,
+            targetRect: NSRect(x: 100, y: 100, width: 600, height: 400))
+        var cropCancelled = false
+        crop.onCancel = { cropCancelled = true }
+        let cropBoundsOK = crop.bounds.contains(crop.closeBtn.frame)
+        crop.closeBtn.performClick(nil)
+
+        cbWin.contentView = nil
+        cbWin.close()
+        ok(
+            "TabDrawer, NewWindowPopover, ScenesPanel, Switcher, and CutoutCropOverlay expose non-overlapping close buttons that dismiss cleanly",
+            tdLayoutOK && tdClosedOK && nwBoundsOK && nwClosedOK && spLayoutOK && spClosedOK
+                && swLayoutOK && swClosedOK && cropBoundsOK && cropCancelled)
+    }
+
+    // Involuntary "off the stage" and "no stage" exits keep away === t while alive, and clear to .free when closing.
+    do {
+        let (flWin, flView, flTiles) = makeCanvas(theme: "Graphite")
+        let t = flTiles[0]
+        t.staged = true
+        t.paused = nil
+        let savedWarp = warpHook
+        warpHook = { _ in }
+        lastWarp = 0
+        flView.stageBounds = Area(each: flView.places)
+
+        // "off the stage" with alive tile -> away === t
+        flView.hold = .inside(t)
+        seenAt = CGPoint(x: 200, y: 200)
+        flView.testPointerEvent(type: .mouseMoved, preReadStage: CGPoint(x: 200, y: 200))
+        let offStageKept = flView.inside == nil && flView.away === t
+
+        // "no stage" with alive tile -> away === t
+        flView.hold = .inside(t)
+        flView.stageBounds = Area(each: [])
+        flView.testPointerEvent(type: .mouseMoved, preReadStage: CGPoint(x: 200, y: 200))
+        let noStageKept = flView.inside == nil && flView.away === t
+
+        // "no stage" with closing tile -> free
+        t.closing = true
+        flView.hold = .inside(t)
+        flView.testPointerEvent(type: .mouseMoved, preReadStage: CGPoint(x: 200, y: 200))
+        let closingCleared = flView.hold == .free
+
+        warpHook = savedWarp
+        flWin.contentView = nil
+        flWin.close()
+        ok(
+            "involuntary off-the-stage and no-stage exits preserve away === t for live tiles and clear closing tiles to free",
+            offStageKept && noStageKept && closingCleared)
+    }
+
+    // Progressive off-Space scan ranges advance past 5,000 up to 150,000 and seeded AX handles survive pruning
+    // for alive IDs while closed IDs are dropped cleanly.
+    do {
+        let s0 = nextOtherDesktopScanRange(cursor: 0)
+        let s1 = nextOtherDesktopScanRange(cursor: s0.nextCursor)
+        let s2 = nextOtherDesktopScanRange(cursor: s1.nextCursor)
+        let s3 = nextOtherDesktopScanRange(cursor: s2.nextCursor)
+        let s4 = nextOtherDesktopScanRange(cursor: s3.nextCursor)
+        let s5 = nextOtherDesktopScanRange(cursor: s4.nextCursor)
+        let sEnd = nextOtherDesktopScanRange(cursor: s5.nextCursor)
+        let rangesOK =
+            s0.range == 0..<5_000 && !s0.exhausted
+            && s1.range == 5_000..<15_000 && !s1.exhausted
+            && s2.range == 15_000..<35_000 && !s2.exhausted
+            && s3.range == 35_000..<65_000 && !s3.exhausted
+            && s4.range == 65_000..<105_000 && !s4.exhausted
+            && s5.range == 105_000..<150_000 && s5.exhausted
+            && sEnd.range.isEmpty && sEnd.exhausted
+
+        let fakeAppEl = AXUIElementCreateApplication(getpid())
+        let fakeID1: CGWindowID = 999_901
+        let fakeID2: CGWindowID = 999_902
+        seedOtherDesktopWindows([fakeID1: fakeAppEl, fakeID2: fakeAppEl])
+        let hitBefore = cachedOtherDesktopWindows(for: [fakeID1, fakeID2])
+        pruneOtherDesktopWindows(keeping: [fakeID1])
+        let hitAfter = cachedOtherDesktopWindows(for: [fakeID1, fakeID2])
+        pruneOtherDesktopWindows(keeping: [])
+        let hitCleared = cachedOtherDesktopWindows(for: [fakeID1, fakeID2])
+        ok(
+            "progressive off-Space AX scan advances past 5,000 to 150,000 and preserves seeded handles until closed",
+            rangesOK && hitBefore.count == 2 && hitAfter.count == 1 && hitAfter[fakeID1] != nil
+                && hitAfter[fakeID2] == nil && hitCleared.isEmpty)
+    }
+
+    // isForeignClickBlocker ignores WindowManager, Window Server, Dock, and tiny same-owner helpers while still
+    // blocking real foreign windows, larger same-owner bubbles when allowedPID is nil, and layer-101 menus.
+    do {
+        let pt = CGPoint(x: 200, y: 200)
+        let box = CGRect(x: 100, y: 100, width: 400, height: 300)
+        let smallBox = CGRect(x: 180, y: 180, width: 80, height: 24)
+        let bubbleBox = CGRect(x: 120, y: 120, width: 280, height: 120)
+        let ignoresWM = !isForeignClickBlocker(
+            ownerName: "WindowManager", ownerPID: 500, selfPID: 10, allowedPID: 20, tileOwnerPID: 20,
+            layer: 19, alpha: 1, frame: box, at: pt, cursorLayer: 2000)
+        let ignoresWS = !isForeignClickBlocker(
+            ownerName: "Window Server", ownerPID: 501, selfPID: 10, allowedPID: 20, tileOwnerPID: 20,
+            layer: 14, alpha: 1, frame: box, at: pt, cursorLayer: 2000)
+        let ignoresDock = !isForeignClickBlocker(
+            ownerName: "Dock", ownerPID: 502, selfPID: 10, allowedPID: 20, tileOwnerPID: 20,
+            layer: 20, alpha: 1, frame: box, at: pt, cursorLayer: 2000)
+        let ignoresTinyHelper = !isForeignClickBlocker(
+            ownerName: "Google Chrome", ownerPID: 20, selfPID: 10, allowedPID: nil, tileOwnerPID: 20,
+            layer: 0, alpha: 1, frame: smallBox, at: pt, cursorLayer: 2000)
+        let blocksForeign = isForeignClickBlocker(
+            ownerName: "Other App", ownerPID: 600, selfPID: 10, allowedPID: 20, tileOwnerPID: 20,
+            layer: 0, alpha: 1, frame: box, at: pt, cursorLayer: 2000)
+        let blocksBubbleWhenUnallowed = isForeignClickBlocker(
+            ownerName: "Google Chrome", ownerPID: 20, selfPID: 10, allowedPID: nil, tileOwnerPID: 20,
+            layer: 0, alpha: 1, frame: bubbleBox, at: pt, cursorLayer: 2000)
+        let blocksMenuWhenUnallowed = isForeignClickBlocker(
+            ownerName: "Google Chrome", ownerPID: 20, selfPID: 10, allowedPID: nil, tileOwnerPID: 20,
+            layer: 101, alpha: 1, frame: smallBox, at: pt, cursorLayer: 2000)
+        ok(
+            "isForeignClickBlocker ignores shell overlays and tiny same-owner helpers while blocking real overlays",
+            ignoresWM && ignoresWS && ignoresDock && ignoresTinyHelper
+                && blocksForeign && blocksBubbleWhenUnallowed && blocksMenuWhenUnallowed)
+    }
+
+    // Near-Full decorative margin click guard keeps focus on accidental 2-12 pt gutter clicks while releasing
+    // outside the margin, in Overview, on the tile itself, or when clicking another tile.
+    do {
+        let tileViewRect = CGRect(x: 12, y: 12, width: 1704, height: 1041)
+        let leftGutter = CGPoint(x: 2, y: 500)
+        let rightGutter = CGPoint(x: 1726, y: 500)
+        let farOutside = CGPoint(x: -50, y: 500)
+        let insideTile = CGPoint(x: 500, y: 500)
+        let marginOK =
+            CanvasView.shouldKeepNearFullFocusOnMarginClick(
+                isNearFull: true, tileViewRect: tileViewRect, clickViewPoint: leftGutter, onOtherTile: false)
+            && CanvasView.shouldKeepNearFullFocusOnMarginClick(
+                isNearFull: true, tileViewRect: tileViewRect, clickViewPoint: rightGutter, onOtherTile: false)
+            && !CanvasView.shouldKeepNearFullFocusOnMarginClick(
+                isNearFull: true, tileViewRect: tileViewRect, clickViewPoint: farOutside, onOtherTile: false)
+            && !CanvasView.shouldKeepNearFullFocusOnMarginClick(
+                isNearFull: false, tileViewRect: tileViewRect, clickViewPoint: leftGutter, onOtherTile: false)
+            && !CanvasView.shouldKeepNearFullFocusOnMarginClick(
+                isNearFull: true, tileViewRect: tileViewRect, clickViewPoint: insideTile, onOtherTile: false)
+            && !CanvasView.shouldKeepNearFullFocusOnMarginClick(
+                isNearFull: true, tileViewRect: tileViewRect, clickViewPoint: leftGutter, onOtherTile: true)
+
+        let lidConfirmOK =
+            !shouldConfirmHighAngleLidFall(seen: 103, nowAngle: 103)
+            && !shouldConfirmHighAngleLidFall(seen: 91, nowAngle: 91)
+            && !shouldConfirmHighAngleLidFall(seen: 85, nowAngle: 86)
+            && shouldConfirmHighAngleLidFall(seen: 107, nowAngle: 95)
+            && shouldConfirmHighAngleLidFall(seen: 91, nowAngle: 89)
+            && shouldConfirmHighAngleLidFall(seen: 85, nowAngle: 84)
+            && shouldConfirmHighAngleLidFall(seen: 70, nowAngle: 70)
+        ok(
+            "Near-Full margin click keeps focus and high-angle lid-fall confirmation rejects stopped screen tilts",
+            marginOK && lidConfirmOK)
     }
 
     Backgrounds.clearCache()

@@ -928,9 +928,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         reviveResumePending = false
         guard fillsAtStart, !window.styleMask.contains(.fullScreen) else { return scheduleDeferredLaunchStage() }
         Self.deferStageForFullScreenLaunch = true
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.launchStageGen == gen else { return }
-            self.fill()
+        if granted && !hooks && !CommandLine.arguments.contains("--selfcheck")
+            && ProcessInfo.processInfo.environment["STACK_OUT"] == nil
+        {
+            snapshotCurrentSpaceBrowserWindows(timeout: 0.25) { [weak self] _ in
+                guard let self, self.launchStageGen == gen else { return }
+                self.fill()
+            }
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.launchStageGen == gen else { return }
+                self.fill()
+            }
         }
         scheduleLaunchStageFallback(gen: gen)
     }
