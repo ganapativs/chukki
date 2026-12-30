@@ -1445,6 +1445,16 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                             s.updateLOD(force: true)
                             _ = s.syncVisibilityState()
                         }
+                        if !Tile.quitting, !s.systemAsleep, !s.sessionInactive, granted, !hooks,
+                            hasUnfoundOtherDesktopWindows()
+                        {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak s] in
+                                guard let s, !Tile.quitting, s.window?.isOnActiveSpace == false,
+                                    !s.systemAsleep, !screenLocked(), hasUnfoundOtherDesktopWindows()
+                                else { return }
+                                snapshotCurrentSpaceBrowserWindows(timeout: 0.4) { _ in }
+                            }
+                        }
                     } else {
                         s.clearSwipeFreeze()
                         if s.shotCornerTimer != nil { s.shotCornerCheckAt = 0 }

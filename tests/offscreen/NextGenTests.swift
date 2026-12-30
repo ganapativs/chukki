@@ -5506,6 +5506,109 @@ func renderNextGen() {
             offStageKept && noStageKept && closingCleared)
     }
 
+    // Progressive off-Space scan ranges advance past 5,000 up to 150,000 and seeded AX handles survive pruning
+    // for alive IDs while closed IDs are dropped cleanly.
+    do {
+        let s0 = nextOtherDesktopScanRange(cursor: 0)
+        let s1 = nextOtherDesktopScanRange(cursor: s0.nextCursor)
+        let s2 = nextOtherDesktopScanRange(cursor: s1.nextCursor)
+        let s3 = nextOtherDesktopScanRange(cursor: s2.nextCursor)
+        let s4 = nextOtherDesktopScanRange(cursor: s3.nextCursor)
+        let s5 = nextOtherDesktopScanRange(cursor: s4.nextCursor)
+        let sEnd = nextOtherDesktopScanRange(cursor: s5.nextCursor)
+        let rangesOK =
+            s0.range == 0..<5_000 && !s0.exhausted
+            && s1.range == 5_000..<15_000 && !s1.exhausted
+            && s2.range == 15_000..<35_000 && !s2.exhausted
+            && s3.range == 35_000..<65_000 && !s3.exhausted
+            && s4.range == 65_000..<105_000 && !s4.exhausted
+            && s5.range == 105_000..<150_000 && s5.exhausted
+            && sEnd.range.isEmpty && sEnd.exhausted
+
+        let fakeAppEl = AXUIElementCreateApplication(getpid())
+        let fakeID1: CGWindowID = 999_901
+        let fakeID2: CGWindowID = 999_902
+        seedOtherDesktopWindows([fakeID1: fakeAppEl, fakeID2: fakeAppEl])
+        let hitBefore = cachedOtherDesktopWindows(for: [fakeID1, fakeID2])
+        pruneOtherDesktopWindows(keeping: [fakeID1])
+        let hitAfter = cachedOtherDesktopWindows(for: [fakeID1, fakeID2])
+        pruneOtherDesktopWindows(keeping: [])
+        let hitCleared = cachedOtherDesktopWindows(for: [fakeID1, fakeID2])
+        ok(
+            "progressive off-Space AX scan advances past 5,000 to 150,000 and preserves seeded handles until closed",
+            rangesOK && hitBefore.count == 2 && hitAfter.count == 1 && hitAfter[fakeID1] != nil
+                && hitAfter[fakeID2] == nil && hitCleared.isEmpty)
+    }
+
+    // isForeignClickBlocker ignores WindowManager, Window Server, Dock, and tiny same-owner helpers while still
+    // blocking real foreign windows, larger same-owner bubbles when allowedPID is nil, and layer-101 menus.
+    do {
+        let pt = CGPoint(x: 200, y: 200)
+        let box = CGRect(x: 100, y: 100, width: 400, height: 300)
+        let smallBox = CGRect(x: 180, y: 180, width: 80, height: 24)
+        let bubbleBox = CGRect(x: 120, y: 120, width: 280, height: 120)
+        let ignoresWM = !isForeignClickBlocker(
+            ownerName: "WindowManager", ownerPID: 500, selfPID: 10, allowedPID: 20, tileOwnerPID: 20,
+            layer: 19, alpha: 1, frame: box, at: pt, cursorLayer: 2000)
+        let ignoresWS = !isForeignClickBlocker(
+            ownerName: "Window Server", ownerPID: 501, selfPID: 10, allowedPID: 20, tileOwnerPID: 20,
+            layer: 14, alpha: 1, frame: box, at: pt, cursorLayer: 2000)
+        let ignoresDock = !isForeignClickBlocker(
+            ownerName: "Dock", ownerPID: 502, selfPID: 10, allowedPID: 20, tileOwnerPID: 20,
+            layer: 20, alpha: 1, frame: box, at: pt, cursorLayer: 2000)
+        let ignoresTinyHelper = !isForeignClickBlocker(
+            ownerName: "Google Chrome", ownerPID: 20, selfPID: 10, allowedPID: nil, tileOwnerPID: 20,
+            layer: 0, alpha: 1, frame: smallBox, at: pt, cursorLayer: 2000)
+        let blocksForeign = isForeignClickBlocker(
+            ownerName: "Other App", ownerPID: 600, selfPID: 10, allowedPID: 20, tileOwnerPID: 20,
+            layer: 0, alpha: 1, frame: box, at: pt, cursorLayer: 2000)
+        let blocksBubbleWhenUnallowed = isForeignClickBlocker(
+            ownerName: "Google Chrome", ownerPID: 20, selfPID: 10, allowedPID: nil, tileOwnerPID: 20,
+            layer: 0, alpha: 1, frame: bubbleBox, at: pt, cursorLayer: 2000)
+        let blocksMenuWhenUnallowed = isForeignClickBlocker(
+            ownerName: "Google Chrome", ownerPID: 20, selfPID: 10, allowedPID: nil, tileOwnerPID: 20,
+            layer: 101, alpha: 1, frame: smallBox, at: pt, cursorLayer: 2000)
+        ok(
+            "isForeignClickBlocker ignores shell overlays and tiny same-owner helpers while blocking real overlays",
+            ignoresWM && ignoresWS && ignoresDock && ignoresTinyHelper
+                && blocksForeign && blocksBubbleWhenUnallowed && blocksMenuWhenUnallowed)
+    }
+
+    // Near-Full decorative margin click guard keeps focus on accidental 2-12 pt gutter clicks while releasing
+    // outside the margin, in Overview, on the tile itself, or when clicking another tile.
+    do {
+        let tileViewRect = CGRect(x: 12, y: 12, width: 1704, height: 1041)
+        let leftGutter = CGPoint(x: 2, y: 500)
+        let rightGutter = CGPoint(x: 1726, y: 500)
+        let farOutside = CGPoint(x: -50, y: 500)
+        let insideTile = CGPoint(x: 500, y: 500)
+        let marginOK =
+            CanvasView.shouldKeepNearFullFocusOnMarginClick(
+                isNearFull: true, tileViewRect: tileViewRect, clickViewPoint: leftGutter, onOtherTile: false)
+            && CanvasView.shouldKeepNearFullFocusOnMarginClick(
+                isNearFull: true, tileViewRect: tileViewRect, clickViewPoint: rightGutter, onOtherTile: false)
+            && !CanvasView.shouldKeepNearFullFocusOnMarginClick(
+                isNearFull: true, tileViewRect: tileViewRect, clickViewPoint: farOutside, onOtherTile: false)
+            && !CanvasView.shouldKeepNearFullFocusOnMarginClick(
+                isNearFull: false, tileViewRect: tileViewRect, clickViewPoint: leftGutter, onOtherTile: false)
+            && !CanvasView.shouldKeepNearFullFocusOnMarginClick(
+                isNearFull: true, tileViewRect: tileViewRect, clickViewPoint: insideTile, onOtherTile: false)
+            && !CanvasView.shouldKeepNearFullFocusOnMarginClick(
+                isNearFull: true, tileViewRect: tileViewRect, clickViewPoint: leftGutter, onOtherTile: true)
+
+        let lidConfirmOK =
+            !shouldConfirmHighAngleLidFall(seen: 103, nowAngle: 103)
+            && !shouldConfirmHighAngleLidFall(seen: 91, nowAngle: 91)
+            && !shouldConfirmHighAngleLidFall(seen: 85, nowAngle: 86)
+            && shouldConfirmHighAngleLidFall(seen: 107, nowAngle: 95)
+            && shouldConfirmHighAngleLidFall(seen: 91, nowAngle: 89)
+            && shouldConfirmHighAngleLidFall(seen: 85, nowAngle: 84)
+            && shouldConfirmHighAngleLidFall(seen: 70, nowAngle: 70)
+        ok(
+            "Near-Full margin click keeps focus and high-angle lid-fall confirmation rejects stopped screen tilts",
+            marginOK && lidConfirmOK)
+    }
+
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)

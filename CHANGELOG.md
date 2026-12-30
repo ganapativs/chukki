@@ -18,6 +18,10 @@
 - Keep Zone headers clear above member tile header strips at every zoom level (including legacy `52 pt` zones), yield Zone hit-testing to tile bodies and header strips, and align left-click and right-click with the rendered header
 - Wake `.shared` tiles in place without shifting or zooming the camera
 - Preserve tile focus (`away`) across involuntary `no stage`, `off the stage`, and PiP `own window` exits while the tile is still alive and non-closing
+- Capture browser window handles before entering full screen on launch, harvest missing handles when visiting other Spaces, and advance remote-token scans progressively up to `150,000` so windows from long-running browser processes stay in their canvas Zones on reopen
+- Verify and retry browser window focus on pointer-in entries (`goIn(..., click: false)`), assert `kAXMainAttribute` alongside `kAXRaiseAction` when raising windows, and exclude `WindowManager` and `Dock` shell overlays from click-blocking and menu checks so returning tiles respond on the first click
+- Keep Near-Full tile focus when accidentally clicking the narrow decorative gutter right outside the tile edges after brushing an edge
+- Confirm high-angle (`>= 85°`) lid-fall triggers with a fresh sensor read after 60 ms so gentle screen angle adjustments never tear down the hidden display or drop focus
 
 ## 1.13.1
 

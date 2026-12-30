@@ -21,24 +21,45 @@ func isOffscreenTestBundle(_ bundleID: String?) -> Bool {
     guard let bid = bundleID else { return false }
     return bid.hasPrefix("app.chukki.offscreen")
 }
+/// True when a window above the target tile genuinely blocks a synthetic click sent into the tile.
+/// Excludes system compositing/shell overlays (`Window Server`, `WindowManager`, `Dock`) and tiny same-owner
+/// non-menu browser helpers (`layer != 101`, `height <= 40`).
+func isForeignClickBlocker(
+    ownerName: String?, ownerPID: pid_t?, selfPID: pid_t, allowedPID: pid_t?,
+    tileOwnerPID: pid_t?, layer: Int, alpha: Double, frame: CGRect, at p: CGPoint,
+    cursorLayer: Int, isOffscreenTest: Bool = false
+) -> Bool {
+    guard ownerPID != allowedPID, ownerPID != selfPID, !isOffscreenTest else { return false }
+    guard (0..<cursorLayer).contains(layer), alpha > 0, frame.contains(p) else { return false }
+    if ownerName == "Window Server" || ownerName == "WindowManager" || ownerName == "Dock" { return false }
+    if let tileOwnerPID, ownerPID == tileOwnerPID, layer != 101, frame.height <= 40 { return false }
+    return true
+}
+
 /// Another app's window over point p of window id (screen points), from the windows above it: its owner's name, or
 /// nil. The window's own app (its menus), this app, and the system's own layers (the cursor, the menu bar) do not
 /// count.
-func foreignOver(_ id: CGWindowID, pid: pid_t?, at p: CGPoint) -> String? {
+func foreignOver(_ id: CGWindowID, pid: pid_t?, tileOwnerPID: pid_t? = nil, at p: CGPoint) -> String? {
     guard let list = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], id) as? [[String: Any]] else {
         return "an unknown window (no window list)"
     }  // no list is not "nothing over it": no click is sent
+    let selfPID = getpid()
+    let cursorLayer = Int(CGWindowLevelForKey(.cursorWindow))
     for w in list {
         let o = w[kCGWindowOwnerPID as String] as? pid_t
         let l = w[kCGWindowLayer as String] as? Int ?? 0
-        guard o != pid, o != getpid(), (0..<Int(CGWindowLevelForKey(.cursorWindow))).contains(l),
-            ((w[kCGWindowAlpha as String] as? Double) ?? 1) > 0,
-            (w[kCGWindowOwnerName as String] as? String) != "Window Server",
-            let b = wsFrame(w), b.contains(p)
+        let alpha = (w[kCGWindowAlpha as String] as? Double) ?? 1
+        let ownerName = w[kCGWindowOwnerName as String] as? String
+        guard let b = wsFrame(w) else { continue }
+        let isTest =
+            o.map { isOffscreenTestBundle(NSRunningApplication(processIdentifier: $0)?.bundleIdentifier) } ?? false
+        guard
+            isForeignClickBlocker(
+                ownerName: ownerName, ownerPID: o, selfPID: selfPID, allowedPID: pid,
+                tileOwnerPID: tileOwnerPID, layer: l, alpha: alpha, frame: b, at: p,
+                cursorLayer: cursorLayer, isOffscreenTest: isTest)
         else { continue }
-        if let o, isOffscreenTestBundle(NSRunningApplication(processIdentifier: o)?.bundleIdentifier) { continue }
-        return
-            "\(w[kCGWindowOwnerName as String] as? String ?? "another app")'s window \(w[kCGWindowNumber as String] as? Int ?? 0)"
+        return "\(ownerName ?? "another app")'s window \(w[kCGWindowNumber as String] as? Int ?? 0)"
     }
     return nil
 }
@@ -475,6 +496,7 @@ func isBrowserWindow(_ title: String?, bundleID: String? = chromeID) -> Bool {
 // for again for 60 s (a busy Chrome can miss a window that is there). Each miss in a row doubles the wait: 60 s, 2
 // min, ... 32 min. Without it, 3 windows missed by every scan cost 83 to 103 ms each.
 private var otherDesktops: [CGWindowID: AXUIElement] = [:]
+private var otherScanCursor: [pid_t: UInt64] = [:]
 private var otherScanAt = 0.0
 private var otherMissed: [CGWindowID: (at: Double, n: Int)] = [:]
 private var otherFailed: Set<CGWindowID> = []
@@ -485,6 +507,109 @@ private var otherLastWant: Set<CGWindowID> = []
 private var otherScanning = false
 private let otherLock = NSLock()
 private let otherDesktopQueue = DispatchQueue(label: "chukki.other.desktops", qos: .utility)
+private let otherDesktopMaxToken: UInt64 = 150_000
+
+/// Progressive remote-token ranges so long-running browser processes (whose AX element IDs exceed 5,000) are
+/// discovered without blocking a single pass: 0..<5k, 5k..<15k, 15k..<35k, 35k..<65k, 65k..<105k, 105k..<150k.
+func nextOtherDesktopScanRange(
+    cursor: UInt64, maxToken: UInt64 = otherDesktopMaxToken
+) -> (range: Range<UInt64>, nextCursor: UInt64, exhausted: Bool) {
+    let steps: [UInt64] = [5_000, 15_000, 35_000, 65_000, 105_000, maxToken]
+    let start = min(cursor, maxToken)
+    if start >= maxToken {
+        return (start..<start, maxToken, true)
+    }
+    let end = steps.first { $0 > start && $0 <= maxToken } ?? maxToken
+    return (start..<end, end, end >= maxToken)
+}
+
+/// Seeds verified AX window elements into the shared off-Space cache and clears any prior misses/failures for them.
+func seedOtherDesktopWindows(_ map: [CGWindowID: AXUIElement]) {
+    guard !map.isEmpty else { return }
+    otherLock.lock()
+    for (id, e) in map {
+        otherDesktops[id] = e
+        otherMissed[id] = nil
+        otherFailed.remove(id)
+        pipBackoff[id] = nil
+    }
+    otherLock.unlock()
+}
+
+/// Returns cached off-Space AX elements matching `ids` without mutating cache state or triggering scans.
+func cachedOtherDesktopWindows(for ids: Set<CGWindowID>) -> [CGWindowID: AXUIElement] {
+    guard !ids.isEmpty else { return [:] }
+    otherLock.lock()
+    var out: [CGWindowID: AXUIElement] = [:]
+    for id in ids {
+        if let e = otherDesktops[id] { out[id] = e }
+    }
+    otherLock.unlock()
+    return out
+}
+
+/// Prunes closed window IDs from off-Space AX caches and clears exited PIDs from progressive scan cursors.
+func pruneOtherDesktopWindows(keeping alive: Set<CGWindowID>) {
+    let now = CACurrentMediaTime()
+    let livePIDs = alive.isEmpty ? Set<pid_t>() : Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
+    otherLock.lock()
+    otherDesktops = otherDesktops.filter { alive.contains($0.key) }
+    otherFailed.formIntersection(alive)
+    pipBackoff = pipBackoff.filter { alive.contains($0.key) }
+    otherMissed = otherMissed.filter { alive.contains($0.key) && now - $0.value.at < 60 }
+    if alive.isEmpty {
+        otherScanCursor.removeAll()
+    } else {
+        otherScanCursor = otherScanCursor.filter { livePIDs.contains($0.key) }
+    }
+    otherLock.unlock()
+}
+
+/// True when at least one off-Space window is still waiting to be discovered.
+func hasUnfoundOtherDesktopWindows() -> Bool {
+    otherLock.lock()
+    defer { otherLock.unlock() }
+    return !otherMissed.isEmpty || !otherFailed.isEmpty || !otherScanCursor.isEmpty
+}
+
+/// Snapshots `axMap(pid)` concurrently across running Chromium/browser apps on the currently active Space,
+/// seeding `otherDesktops` immediately as each PID finishes. Calls `then` once on the main thread when complete
+/// or when `timeout` expires (whichever comes first).
+func snapshotCurrentSpaceBrowserWindows(
+    timeout: Double = 0.25, then: @escaping ([CGWindowID: AXUIElement]) -> Void
+) {
+    let lock = NSLock()
+    var collected: [CGWindowID: AXUIElement] = [:]
+    var finished = false
+    let finish = {
+        lock.lock()
+        guard !finished else {
+            lock.unlock()
+            return
+        }
+        finished = true
+        let snap = collected
+        lock.unlock()
+        DispatchQueue.main.async { then(snap) }
+    }
+    DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + timeout) {
+        finish()
+    }
+    DispatchQueue.global(qos: .userInteractive).async {
+        let pids = NSWorkspace.shared.runningApplications.filter(isChromiumApp).map(\.processIdentifier)
+        guard !pids.isEmpty else { return finish() }
+        DispatchQueue.concurrentPerform(iterations: pids.count) { idx in
+            let m = axMap(pids[idx])
+            if !m.isEmpty {
+                seedOtherDesktopWindows(m)
+                lock.lock()
+                for (id, e) in m { collected[id] = e }
+                lock.unlock()
+            }
+        }
+        finish()
+    }
+}
 
 private let canvasAwayLock = NSLock()
 private var canvasAwayFlag = false
@@ -526,7 +651,6 @@ func otherDesktopWindowsAsync(
     Tile.lock.unlock()
 
     otherLock.lock()
-    otherDesktops = otherDesktops.filter { want.contains($0.key) }
     otherMissed = otherMissed.filter { want.contains($0.key) || now - $0.value.at < 60 }
     pipBackoff = pipBackoff.filter { want.contains($0.key) }
     if want != otherLastWant {
@@ -536,7 +660,7 @@ func otherDesktopWindowsAsync(
         otherFailed.formIntersection(want)
     }
     let snapshot = otherDesktops
-    // Never run the 5,000-token AX brute-force scan while Chukki is out of sight or behind the lock screen.
+    // Never run the remote-token AX scan while Chukki is out of sight or behind the lock screen.
     if shouldSkipOtherDesktopScan(away: isCanvasMediaAway(), locked: screenLocked()) {
         otherLock.unlock()
         return snapshot
@@ -585,6 +709,10 @@ func otherDesktopWindowsAsync(
         }
     }
     let scanDue = due
+    var startCursors: [pid_t: UInt64] = [:]
+    for (pid, ids) in wanted where !scanDue.intersection(ids).isEmpty {
+        startCursors[pid] = otherScanCursor[pid] ?? 0
+    }
     otherScanAt = now
     otherScanning = true
     otherLock.unlock()
@@ -594,21 +722,35 @@ func otherDesktopWindowsAsync(
         var tried = 0
         var found: [CGWindowID: AXUIElement] = [:]
         var notFound: [CGWindowID] = []
+        var exhaustedNotFound: [CGWindowID] = []
+        var updatedCursors: [pid_t: UInt64] = [:]
         var abortedAway = false
         for (pid, ids) in wanted {
             var missing = scanDue.intersection(ids)
             guard !missing.isEmpty else { continue }
+            let curCursor = startCursors[pid] ?? 0
+            let step = nextOtherDesktopScanRange(cursor: curCursor, maxToken: otherDesktopMaxToken)
+            var lastToken = step.range.lowerBound
+            var timedOut = false
+            let passStart = CACurrentMediaTime()
             var token = Data(count: 20)
             token.replaceSubrange(0..<4, with: withUnsafeBytes(of: pid) { Data($0) })
             token.replaceSubrange(8..<12, with: withUnsafeBytes(of: Int32(0x636f_636f)) { Data($0) })
             let isDiaLike =
                 NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map(DiaAdapter.ownsBundle) == true
-            for n in UInt64(0)..<5000 where !missing.isEmpty {
-                if n & 63 == 0, shouldSkipOtherDesktopScan(away: isCanvasMediaAway(), locked: screenLocked()) {
-                    abortedAway = true
-                    break
+            for n in step.range where !missing.isEmpty {
+                if n & 63 == 0 {
+                    if shouldSkipOtherDesktopScan(away: isCanvasMediaAway(), locked: screenLocked()) {
+                        abortedAway = true
+                        break
+                    }
+                    if CACurrentMediaTime() - passStart >= 0.25 {
+                        timedOut = true
+                        break
+                    }
                 }
                 tried += 1
+                lastToken = n + 1
                 token.replaceSubrange(12..<20, with: withUnsafeBytes(of: n) { Data($0) })
                 guard let e = _AXUIElementCreateWithRemoteToken(token as CFData)?.takeRetainedValue(),
                     axString(e, kAXRoleAttribute) == kAXWindowRole as String,
@@ -619,11 +761,30 @@ func otherDesktopWindowsAsync(
                 missing.remove(id)
             }
             if abortedAway { break }
-            notFound += missing
+            if missing.isEmpty {
+                updatedCursors[pid] = 0
+            } else if timedOut {
+                updatedCursors[pid] = lastToken
+                notFound += missing
+            } else if step.exhausted {
+                updatedCursors[pid] = 0
+                notFound += missing
+                exhaustedNotFound += missing
+            } else {
+                updatedCursors[pid] = step.nextCursor
+                notFound += missing
+            }
         }
         let finishedAt = CACurrentMediaTime()
         var failCandidates: [CGWindowID] = []
         otherLock.lock()
+        for (pid, next) in updatedCursors {
+            if next == 0 {
+                otherScanCursor.removeValue(forKey: pid)
+            } else {
+                otherScanCursor[pid] = next
+            }
+        }
         for (id, e) in found {
             otherDesktops[id] = e
             otherMissed[id] = nil
@@ -631,7 +792,9 @@ func otherDesktopWindowsAsync(
             pipBackoff[id] = nil
         }
         if !abortedAway {
-            for id in notFound {
+            // Only advance miss/fail backoff after sweeping up to `otherDesktopMaxToken`, so progressive ranges
+            // continue immediately on the next pass instead of sleeping 60 s after 0..<5,000.
+            for id in exhaustedNotFound {
                 let misses = (otherMissed[id]?.n ?? 0) + 1
                 otherMissed[id] = (finishedAt, misses)
                 if misses >= 3 { failCandidates.append(id) }
@@ -679,6 +842,9 @@ func clearOtherDesktopFailures() {
     otherFailed.removeAll()
     otherMissed.removeAll()
     otherScanAt = 0
+    for (pid, cursor) in otherScanCursor where cursor >= otherDesktopMaxToken {
+        otherScanCursor.removeValue(forKey: pid)
+    }
     otherLock.unlock()
 }
 #if HOOKS
@@ -867,7 +1033,10 @@ func bringFront(
         focusQueue.async {
             AXUIElementSetAttributeValue(
                 AXUIElementCreateApplication(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-            if let window { AXUIElementPerformAction(window, kAXRaiseAction as CFString) }
+            if let window {
+                AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+                AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+            }
             DispatchQueue.main.async(execute: then)
         }
     }

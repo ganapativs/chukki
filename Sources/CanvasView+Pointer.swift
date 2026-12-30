@@ -594,7 +594,7 @@ extension CanvasView {
         let deferLOD =
             Self.shouldDeferLODOnGoIn(hasActiveStream: t.hasActiveStream, paused: t.paused, lod: t.lod)
             || Self.shouldDeferSuspendedLODOnGoIn(paused: t.paused)
-        focusOn(t, deferLOD: deferLOD, knownYours: true)
+        focusOn(t, deferLOD: deferLOD, knownYours: true, verifyFocus: !click)
         let focusCompleted = !inGoIn
         inGoIn = false
         if !focusChangedHere || !focusCompleted { quitHeld() }
@@ -678,9 +678,10 @@ extension CanvasView {
             // the click is its.
             let pid = t.shown != nil ? t.pid : nil
             let target = self.spot(t, u, v, in: r)  // asked now: the places may have changed since
+            let tileOwnerPID = t.pid
             // a window list, not Accessibility: never behind axQueue's looks (review)
             DispatchQueue.global(qos: .userInteractive).async {
-                let other = foreignOver(t.id, pid: pid, at: target)
+                let other = foreignOver(t.id, pid: pid, tileOwnerPID: tileOwnerPID, at: target)
                 DispatchQueue.main.async {
                     if let other {
                         return log("in: window \(t.id): \(other) lies over the click on the stage, no click sent")
@@ -754,6 +755,15 @@ extension CanvasView {
     /// Header strip parts whose click acts on the focused tile without releasing focus.
     static func headerActionKeepsFocus(_ part: String) -> Bool {
         ["shot", "rec", "recBadge", "more", "state", "title"].contains(part)
+    }
+
+    /// True when a left-click lands in the narrow decorative gutter right outside a Near-Full tile (and not on
+    /// another tile), so brushing the edge and clicking does not drop focus and make the next scroll pan the canvas.
+    static func shouldKeepNearFullFocusOnMarginClick(
+        isNearFull: Bool, tileViewRect: CGRect, clickViewPoint: CGPoint, onOtherTile: Bool, margin: CGFloat = 28
+    ) -> Bool {
+        isNearFull && !onOtherTile && !tileViewRect.contains(clickViewPoint)
+            && tileViewRect.insetBy(dx: -margin, dy: -margin).contains(clickViewPoint)
     }
 
     private func isOnFocusedHeaderAction(at pt: CGPoint) -> Bool {
@@ -1587,9 +1597,15 @@ extension CanvasView {
                 if type == .rightMouseDown, let pop = tabDrawerPopover, !pop.frame.contains(pt) {
                     closeTabDrawer(animated: true, restoreFocus: false)
                 }
+                let nearFullMarginClick: Bool = {
+                    guard type == .leftMouseUp, let a = away, cam.near(tileView(a)) else { return false }
+                    return Self.shouldKeepNearFullFocusOnMarginClick(
+                        isNearFull: true, tileViewRect: cam.toView(a.layer.frame),
+                        clickViewPoint: pt, onOtherTile: underPointer(pt).1 != nil)
+                }()
                 // the end of a drag by the browser's header is no click outside, whoever saw it first (endLostPress)
                 if !onMap, !wasBar, type == .rightMouseDown || !pressOver, drag?.carried != true, !onBars(pt),
-                    mini?.takesPointer(at: pt) != true, !isOnFocusedHeaderAction(at: pt)
+                    mini?.takesPointer(at: pt) != true, !isOnFocusedHeaderAction(at: pt), !nearFullMarginClick
                 {
                     hold = holdStep(hold, .clickOutside)
                     // a click on the canvas outside the window: it is no longer yours, and no 2 s look
@@ -2203,7 +2219,8 @@ extension CanvasView {
                     ((w[kCGWindowAlpha as String] as? Double) ?? 1) > 0, let b = wsFrame(w),
                     // under 0: the desktop and wallpaper of every display
                     b.intersects(r.insetBy(dx: 1, dy: 1)), ((w[kCGWindowLayer as String] as? Int) ?? 0) >= 0,
-                    (w[kCGWindowOwnerName as String] as? String) != "Window Server"
+                    let ownerName = w[kCGWindowOwnerName as String] as? String,
+                    ownerName != "Window Server", ownerName != "WindowManager"
                 else { return nil }  // the menu bar, the recording dot
                 let layer = (w[kCGWindowLayer as String] as? Int) ?? 0
                 // Exclude macOS interactive screenshot overlays from tile stage-capture so Cmd+Shift+4 never flips wide.
@@ -2315,7 +2332,7 @@ extension CanvasView {
             let panels = list.compactMap { w -> CGRect? in
                 guard let o = w[kCGWindowOwnerPID as String] as? pid_t, o != me,
                     let owner = w[kCGWindowOwnerName as String] as? String,
-                    owner != "Window Server", owner != "Dock",
+                    owner != "Window Server", owner != "WindowManager", owner != "Dock",
                     (w[kCGWindowLayer as String] as? Int ?? 0) > 0,
                     (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.05, let b = wsFrame(w), b.intersects(here)
                 else { return nil }

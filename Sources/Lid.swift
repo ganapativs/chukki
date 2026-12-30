@@ -74,6 +74,14 @@ final class LidWatch {
         }
         return cached
     }
+    /// Reads a fresh angle directly from IOKit (updating `last`), falling back to the cached angle on failure.
+    func freshAngle() -> Int {
+        guard let fresh = read() else { return angle }
+        lock.lock()
+        last = fresh
+        lock.unlock()
+        return fresh
+    }
     /// Stops asking while no hidden display needs it (watchLid).
     func setPaused(_ pause: Bool) {
         lock.lock()
@@ -168,6 +176,14 @@ func mayComeBack(angle: Int, shut: Bool, sinceFall: Double) -> Bool {
     !shut && angle >= 50 && sinceFall > 2
 }
 
+/// Confirms a high-angle (`>= 85°`) lid-fall trigger after a brief pause: returns true if the lid started below
+/// 85°, continued falling, or dropped below 85°. Returns false when the user only tilted the screen and stopped.
+func shouldConfirmHighAngleLidFall(seen: Int, nowAngle: Int) -> Bool {
+    seen < 85 || nowAngle < seen || nowAngle < 85
+}
+
+private var lidConfirmGenByCanvas: [ObjectIdentifier: Int] = [:]
+
 extension CanvasView {
     /// macOS makes a hidden display that is left alone behind a shut lid the main one, moves every window to it and
     /// builds its menu bars, all inside one display change. In 3 of 22 lid closes the window server waited for itself
@@ -175,6 +191,40 @@ extension CanvasView {
     /// hidden display, a lid makes no display change at all (6 of 6). So it goes as the lid falls: that takes the window
     /// server 0.16 s, and even a lid shut in a hurry leaves 0.4 s.
     func lidFalls(seen: Int, at seenAt: Double) {
+        fellAt = CACurrentMediaTime()
+        guard !lidAway, !stages.isEmpty, let lid = lidWatch else { return }
+        guard seen >= 85 else {
+            return performLidFall(seen: seen, at: seenAt)
+        }
+        let key = ObjectIdentifier(self)
+        if lidConfirmGenByCanvas[key] != nil { return }
+        let gen = (lidConfirmGenByCanvas[key] ?? 0) &+ 1
+        lidConfirmGenByCanvas[key] = gen
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self, weak lid] in
+            guard let self, lidConfirmGenByCanvas[key] == gen else { return }
+            DispatchQueue.global(qos: .userInteractive).async { [weak self, weak lid] in
+                guard let lid else {
+                    DispatchQueue.main.async {
+                        if lidConfirmGenByCanvas[key] == gen { lidConfirmGenByCanvas.removeValue(forKey: key) }
+                    }
+                    return
+                }
+                let confirmed = lid.freshAngle()
+                DispatchQueue.main.async {
+                    guard let self, lidConfirmGenByCanvas[key] == gen else { return }
+                    lidConfirmGenByCanvas.removeValue(forKey: key)
+                    guard !self.lidAway, !self.stages.isEmpty else { return }
+                    guard shouldConfirmHighAngleLidFall(seen: seen, nowAngle: confirmed) else {
+                        log("lid: adjusted to \(confirmed) degrees (stopped from \(seen)), hidden display stays")
+                        return
+                    }
+                    self.performLidFall(seen: confirmed, at: seenAt)
+                }
+            }
+        }
+    }
+
+    private func performLidFall(seen: Int, at seenAt: Double) {
         fellAt = CACurrentMediaTime()
         guard !lidAway, let display = stages.first, let lid = lidWatch else { return }
         var why = ""
