@@ -146,12 +146,39 @@ extension CanvasView {
             return along > 0 && across <= along * 1.5 ? (t, hypot(v.x, v.y)) : nil
         }.min { $0.1 < $1.1 }?.0
     }
+    /// Pasteboard types accepted by `CanvasView` for external file, screenshot thumbnail, image promise, and link drags.
+    static var externalDraggedTypes: [NSPasteboard.PasteboardType] {
+        var types: [NSPasteboard.PasteboardType] = [
+            .fileURL, .URL, .string, .png, .tiff, .pdf, .html, .rtf,
+            NSPasteboard.PasteboardType("public.image"),
+            NSPasteboard.PasteboardType("public.jpeg"),
+            NSPasteboard.PasteboardType("public.heic"),
+            NSPasteboard.PasteboardType("public.data"),
+        ]
+        types.append(contentsOf: NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) })
+        return types
+    }
+
+    /// Pure timing rule for entering a tile during an external file, screenshot, or link drag:
+    /// - Primary tile (Focus Mode, focused tile, Near-Full, or Split Focus half) inside its 24 pt interior:
+    ///   enter after 0.06 s even while moving smoothly toward a drop target.
+    /// - Overview / non-primary tile (or outer border): enter after 0.10 s stillness (< 16 pt) or 0.22 s hover.
+    static func shouldEnterTileForDrag(
+        now: Double, enteredAt: Double, stillSince: Double, distanceMoved: CGFloat,
+        isPrimaryTile: Bool, inInterior: Bool
+    ) -> Bool {
+        let dwell = now - enteredAt
+        if isPrimaryTile && inInterior {
+            return dwell >= 0.06
+        }
+        let still = distanceMoved < 16 && (now - stillSince) >= 0.10
+        return still || dwell >= 0.22
+    }
+
     /// A file, link or picture dragged from another app onto a tile goes in to the tile at that point, with no
     /// click and no flight. The real pointer, still dragging, is then over the window on the stage, and Chrome
-    /// takes the drop (an upload field, a link that opens). A drag that started here is not one. Only where the
-    /// drag rests for 0.15 s, as before every drop. The real pointer on the hidden display reaches no Dock, hot
-    /// corner or other desktop, so on its way over a window it stays on your screen, and from a window it comes
-    /// out at the edge (pointer()).
+    /// takes the drop (an upload field, a link that opens). A drag that started here is not one. A 10 pt margin
+    /// around the screen edge keeps drags aimed at the Dock, hot corners, or other Spaces on the real screen.
     override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation {
         clearStaleShotGuardOnCanvasClick()
         dropAt = nil
@@ -164,7 +191,12 @@ extension CanvasView {
     override func draggingEnded(_ s: NSDraggingInfo) {
         dropAt = nil
         clearContextDropRing()
-        if NSEvent.pressedMouseButtons == 0 { dropping = false }
+        if NSEvent.pressedMouseButtons == 0, dropping {
+            dropping = false
+            wideTill = min(wideTill, CACurrentMediaTime() + 0.25)
+            lookSoon = max(lookSoon, CACurrentMediaTime() + 0.35)
+            wakeLookTimer(urgent: true)
+        }
     }
     override func draggingUpdated(_ s: NSDraggingInfo) -> NSDragOperation {
         let p = convert(s.draggingLocation, from: nil)
@@ -176,33 +208,59 @@ extension CanvasView {
             clearContextDropRing()
             return []
         }
-        clearContextDropRing()
         let now = CACurrentMediaTime()
         guard s.draggingSource == nil, inside == nil, modal == nil, newWindowPopover == nil,
-            bounds.insetBy(dx: 8, dy: 8).contains(p),
+            bounds.insetBy(dx: 10, dy: 10).contains(p),
             let rawT = underPointer(p).1
         else {
             dropAt = nil
+            clearContextDropRing()
             return []
         }
         let t = isHiddenCard(rawT) ? (pile(rawT)?.first ?? rawT) : rawT
         guard t.staged, t.paused == nil || (t.paused == .shared && t.ax != nil && t.app != nil) else {
             dropAt = nil
+            clearContextDropRing()
             return []
         }
-        guard let d = dropAt, hypot(p.x - d.p.x, p.y - d.p.y) < 12 else {
-            dropAt = (p, now)
-            return []
-        }
-        guard now - d.since >= 0.15 else { return [] }
-        dropAt = nil
         let r = cam.toView(t.layer.frame)
-        guard r.width > 0, r.height > 0 else { return [] }
+        guard r.width > 0, r.height > 0 else {
+            dropAt = nil
+            clearContextDropRing()
+            return []
+        }
+        var d: (tileID: CGWindowID, enteredAt: Double, stillAt: CGPoint, stillSince: Double)
+        if var cur = dropAt, cur.tileID == t.id {
+            if hypot(p.x - cur.stillAt.x, p.y - cur.stillAt.y) >= 16 {
+                cur.stillAt = p
+                cur.stillSince = now
+            }
+            d = cur
+        } else {
+            d = (tileID: t.id, enteredAt: now, stillAt: p, stillSince: now)
+        }
+        dropAt = d
+        showContextDropRing(on: t)
+        let isPrimary = fills(t) || t === focus || cam.near(tileView(t)) || (splitPair != nil && inSplit(t))
+        let interior = r.width > 48 && r.height > 48 ? r.insetBy(dx: 24, dy: 24) : r
+        let dist = hypot(p.x - d.stillAt.x, p.y - d.stillAt.y)
+        guard
+            Self.shouldEnterTileForDrag(
+                now: now, enteredAt: d.enteredAt, stillSince: d.stillSince, distanceMoved: dist,
+                isPrimaryTile: isPrimary, inInterior: interior.contains(p))
+        else { return [] }
+        dropAt = nil
+        clearContextDropRing()
         clearStaleShotGuardOnCanvasClick()
         if t.paused == .shared { t.forced = false }
         log("drop: a drag from another app came onto window \(t.id), going in")
         goIn(t, u: (p.x - r.minX) / r.width, v: (r.maxY - p.y) / r.height, click: false, fly: false)
-        dropping = inside === t
+        if inside === t {
+            dropping = true
+            // Switch to stage-excluding capture immediately so the macOS drag preview renders live over the browser.
+            wideTill = max(wideTill, now + 1.0)
+            setWide(t, true, ["drag"], foreign: true)
+        }
         return []
     }
     override func performDragOperation(_ s: NSDraggingInfo) -> Bool {
@@ -1101,6 +1159,9 @@ extension CanvasView {
         Tile.noteDirectInput(scroll: false)
         snapFocusReadingRateOnInput()
         clearSwipeFreeze()
+        if inside == nil, Int(e.keyCode) == kVK_Escape, clearShotGuardOnEscape() {
+            return
+        }
         if newWindowPopover != nil {
             if Int(e.keyCode) == kVK_Escape { closeNewWindowPopover(animated: true) }
             return

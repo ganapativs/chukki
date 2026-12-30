@@ -472,6 +472,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             // or Brave with no tile: their keys are theirs (BREAK-IT 2)
             // The app of a window you moved out has them too: one of them brings it back.
             let ours = self.isOurFrontApp(app)
+            if let app, app.bundleIdentifier != "com.apple.loginwindow",
+                let v = self.canvas, !v.isLockedOrSaver, !v.systemAsleep
+            {
+                v.lastNonLoginFrontWasOurs = ours && self.window.isOnActiveSpace
+            }
             self.syncHotKeys(front: app, deferOnSwipe: true)
             let now = CACurrentMediaTime()
             if !ours {
@@ -515,6 +520,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                             || LastHand.told().changedApp(now, clickWindow: 1.8, keyWindow: 2.0)
                             || v.focusSuppressor.isOAuthPopupJustClosed(now: now)
                     else {
+                        if CanvasView.shouldReturnAfterLidUnlock(
+                            lidFront: v.lidFront,
+                            onActiveSpace: self.window.isOnActiveSpace,
+                            lockedOrAsleep: v.isLockedOrSaver || v.systemAsleep || screenLocked(),
+                            fingersAt: fingersAt,
+                            lastClickAt: v.lastHand.click,
+                            unlockAt: v.unlockAt,
+                            now: CACurrentMediaTime(),
+                            maxAge: 10.0,
+                            handsOffSinceUnlock: v.unlockAt > 0 && handsOff(since: v.unlockAt),
+                            isModalOpen: v.modal != nil)
+                        {
+                            log("front: browser restored at unlock after lid close, returning to canvas")
+                            self.back()
+                            return
+                        }
                         return log("front: a browser came to the front, not by your hand: the canvas stays away")
                     }
                     self.browserFront(pid, sure: true)
@@ -1534,10 +1555,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         canvas?.retryAccess()
         canvas?.consumePendingHandoff()
         canvas?.resumeTile()
+        restoreCanvasFocusAnchorIfFree()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             guard let self, !self.gone, !self.leaving else { return }
             self.canvas?.lookWindows()
         }
+    }
+    func windowDidBecomeKey(_ n: Notification) {
+        guard n.object as? NSWindow === window else { return }
+        restoreCanvasFocusAnchorIfFree()
+    }
+    func windowDidResignKey(_ n: Notification) {
+        guard n.object as? NSWindow === window else { return }
+        canvas?.systemPanelAt = 0
+    }
+    /// Restores the `away` anchor when returning from Spotlight, Raycast, or Mission Control via Escape so
+    /// scrolling over a focused or Near-Full tile stays inside the page instead of panning the canvas.
+    private func restoreCanvasFocusAnchorIfFree() {
+        guard let v = canvas,
+            CanvasView.shouldRestoreFocusAnchorOnActivate(
+                holdIsFree: v.hold == .free,
+                onActiveSpace: window.isOnActiveSpace,
+                modalOpen: v.modal != nil,
+                lockedOrSaver: v.isLockedOrSaver,
+                shotCornerActive: v.shotCornerActive,
+                now: CACurrentMediaTime(),
+                shotGuardUntil: v.shotGuardUntil,
+                systemPanelAt: v.systemPanelAt,
+                systemKeysHeld: systemKeysDown(),
+                shotKeysHeld: shotKeysDown())
+        else { return }
+        v.restoreFocusAnchorIfNeeded(reactivate: false)
     }
     /// The system can close the canvas window (a lock or a display change), and the app used to quit after its
     /// last window. Only your own close quits now; any other close leaves the app running and a Dock click

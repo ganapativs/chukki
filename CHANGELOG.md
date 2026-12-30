@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.13.3
+
+### Fixed
+
+- Ignore macOS persistent low-layer `Screenshot` and `Notification Centre` backdrop overlays, keep the top toolbar hidden during `Command-Shift-3/4/5` captures, keep the `Command-Shift-5` toolbar on the real display, clear stale screenshot guards on Escape, and always pair synthetic `leftMouseUp` events after `leftMouseDown`
+- Accept file promises and image/document drags onto tiles with live drag previews (`wide` + `foreign`), smoother entry across Near-Full, Split Focus, and Overview, clean crossing over 2-place stage seams, exact screen-edge release, and sustained Dock/Menu Bar edge protection
+- Harden detached browser tab and new window settlement with a 400 ms retry window, WindowServer title fallback, non-colliding stage slot selection, and rescue of declined popups off the hidden display
+- Preserve pre-lock front state across `loginwindow` so Lock -> Lid Close -> Unlock returns cleanly to the canvas Space and restores focus, exit active tiles on lock or sleep, and restore tile scroll focus after dismissing Spotlight, Raycast, or Mission Control with Escape
+- Stop off-screen lidded tiles from churning uncovered/covered during resting camera settles and skip false blurry-stream rebuilds on covered tiles
+
 ## 1.13.2
 
 ### Better
