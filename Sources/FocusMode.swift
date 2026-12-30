@@ -327,8 +327,11 @@ extension CanvasView {
     /// too. The browser follows at the end of a drag of the canvas's edge.
     func refill(_ t: Tile) {
         if !inLiveResize, fills(t), page?.id != t.id { sizeLanded(t, focusSize, immediate: true) }
-        cam = tileView(t)
-        apply()
+        let nextCam = tileView(t)
+        if !nextCam.near(cam) {
+            cam = nextCam
+            apply()
+        }
         layoutHeadBar()
         refilled = (t.id, cam)
     }

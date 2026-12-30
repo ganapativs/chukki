@@ -185,6 +185,55 @@ func shouldConfirmHighAngleLidFall(seen: Int, nowAngle: Int) -> Bool {
 private var lidConfirmGenByCanvas: [ObjectIdentifier: Int] = [:]
 
 extension CanvasView {
+    /// Captures whether Chukki or one of its tiled browsers owned the active Space when locking or sleeping.
+    /// If `loginwindow` already took frontmost before the distributed lock notification arrived, falls back to
+    /// the last non-`loginwindow` frontmost app recorded while unlocked and awake.
+    static func shouldCaptureFrontBeforeLock(
+        onActiveSpace: Bool, appActive: Bool, familyFront: Bool,
+        frontIsLoginWindow: Bool, lastNonLoginFrontWasOurs: Bool
+    ) -> Bool {
+        guard onActiveSpace else { return false }
+        if appActive || familyFront { return true }
+        return frontIsLoginWindow && lastNonLoginFrontWasOurs
+    }
+
+    /// Resolves whether the canvas should reclaim focus after a lid cycle. While locked or asleep, `loginwindow`
+    /// owns frontmost app status, so fall back to `wasFrontBeforeLock` captured before lock or sleep began.
+    static func resolveLidFront(
+        onActiveSpace: Bool, appActive: Bool, familyFront: Bool,
+        wasFrontBeforeLock: Bool, isLockedOrAsleep: Bool
+    ) -> Bool {
+        if isLockedOrAsleep { return wasFrontBeforeLock }
+        return onActiveSpace && (appActive || familyFront)
+    }
+
+    /// True when macOS pushed Chukki off-Space at unlock after a lid close where Chukki was frontmost and the user
+    /// has not swiped, clicked, or typed since unlocking.
+    static func shouldReturnAfterLidUnlock(
+        lidFront: Bool, onActiveSpace: Bool, lockedOrAsleep: Bool,
+        fingersAt: Double, lastClickAt: Double, unlockAt: Double,
+        now: Double = 0, maxAge: Double? = nil,
+        handsOffSinceUnlock: Bool, isModalOpen: Bool
+    ) -> Bool {
+        guard lidFront, !onActiveSpace, !lockedOrAsleep, !isModalOpen, unlockAt > 0 else { return false }
+        if let maxAge, now > 0, now - unlockAt > maxAge { return false }
+        return fingersAt < unlockAt && lastClickAt < unlockAt && handsOffSinceUnlock
+    }
+
+    /// Snapshots `wasFrontBeforeLock` and `lockedAt` on the first lock, screensaver, or sleep notification only,
+    /// so a follow-up notification (such as `screensDidSleep` after `screenIsLocked`) cannot clobber `true` with `false`.
+    func captureFrontBeforeLock(now: Double = CACurrentMediaTime()) {
+        guard !isLockedOrSaver, !systemAsleep else { return }
+        let frontIsLogin = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.loginwindow"
+        wasFrontBeforeLock = Self.shouldCaptureFrontBeforeLock(
+            onActiveSpace: window?.isOnActiveSpace == true,
+            appActive: NSApp.isActive,
+            familyFront: familyFront,
+            frontIsLoginWindow: frontIsLogin,
+            lastNonLoginFrontWasOurs: lastNonLoginFrontWasOurs)
+        lockedAt = now
+    }
+
     /// macOS makes a hidden display that is left alone behind a shut lid the main one, moves every window to it and
     /// builds its menu bars, all inside one display change. In 3 of 22 lid closes the window server waited for itself
     /// in there for ever, and the Mac was gone (`Fence::resolve_batches` under `reconfigure_displays`). Shut with no
@@ -251,7 +300,12 @@ extension CanvasView {
         log("lid: it falls, the hidden display goes (\(why))")
         lidPage = page != nil
         tuckedOnce = false
-        lidFront = window?.isOnActiveSpace == true && (NSApp.isActive || familyFront)
+        lidFront = Self.resolveLidFront(
+            onActiveSpace: window?.isOnActiveSpace == true,
+            appActive: NSApp.isActive,
+            familyFront: familyFront,
+            wasFrontBeforeLock: wasFrontBeforeLock,
+            isLockedOrAsleep: isLockedOrSaver || systemAsleep || screenLocked())
         let ts = Array(tiles.values) + (pip.map { [$0] } ?? [])
         if !Tile.quitting {
             stopWindowRecording()
@@ -304,6 +358,7 @@ extension CanvasView {
                 self.syncPerfOutOfSight()
                 self.lidPage = false
                 self.lidPageWas = nil
+                self.lidFront = false
                 self.whereStages()
                 self.tiles.values.forEach { if $0.staged { $0.hold(0) } }
                 self.picturesKept = false
@@ -418,6 +473,8 @@ extension CanvasView {
         } else if shut, outside, !locked {
             lidRests = true
             lidFront = false  // hours can pass: the canvas does not come to the front for what was before
+            wasFrontBeforeLock = false
+            lockedAt = 0
             let pids = tucked
             tucked = []
             pids.forEach { NSRunningApplication(processIdentifier: $0)?.unhide() }
@@ -457,7 +514,13 @@ extension CanvasView {
         if !places.isEmpty {
             for t in tiles.values where !t.staged && t.window != nil && t.paused != .minimized { stageIt(t) }
         }
-        if picturesKept { untuckLater() }
+        if picturesKept {
+            untuckLater()
+        } else if tucked.isEmpty {
+            wasFrontBeforeLock = false
+            lockedAt = 0
+            lidFront = false
+        }
     }
     /// All windows of the hidden browsers are at their places (reached), or it took too long, or the app quits.
     func untuck() {
@@ -465,19 +528,74 @@ extension CanvasView {
         // Release any lingering hold on staged/non-full-screen tiles so nothing stays frozen after lid-open timeout.
         for t in tiles.values where t.staged && page?.id != t.id { t.hold(0) }
         restoreFocusAnchorIfNeeded(reactivate: false)
-        guard !tucked.isEmpty else { return }
-        let pids = tucked
-        tucked = []
-        pids.forEach { NSRunningApplication(processIdentifier: $0)?.unhide() }
-        log("lid: the browsers show again")
-        // the window you worked in has the keyboard again, once its browser is back
-        guard lidFront else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            guard let self, !Tile.quitting, NSApp.isActive, self.window?.isOnActiveSpace == true, self.modal == nil,
-                let t = self.focus
-            else { return }
-            self.focusOn(t)
-            self.restoreFocusAnchorIfNeeded(reactivate: false)
+        let restoreFront = lidFront
+        let hadTucked = !tucked.isEmpty
+        if hadTucked {
+            let pids = tucked
+            tucked = []
+            pids.forEach { NSRunningApplication(processIdentifier: $0)?.unhide() }
+            log("lid: the browsers show again")
+        }
+        guard restoreFront else {
+            wasFrontBeforeLock = false
+            lockedAt = 0
+            return
+        }
+        wasFrontBeforeLock = false
+        lockedAt = 0
+        guard !Tile.quitting else {
+            lidFront = false
+            return
+        }
+        let now = CACurrentMediaTime()
+        let onSpace = window?.isOnActiveSpace == true
+        let returning = Self.shouldReturnAfterLidUnlock(
+            lidFront: restoreFront,
+            onActiveSpace: onSpace,
+            lockedOrAsleep: isLockedOrSaver || systemAsleep || screenLocked(),
+            fingersAt: fingersAt,
+            lastClickAt: lastHand.click,
+            unlockAt: unlockAt,
+            now: now,
+            handsOffSinceUnlock: unlockAt > 0 && handsOff(since: unlockAt),
+            isModalOpen: modal != nil)
+        if returning {
+            log("lid: returning to canvas after unlock pushed it off-Space")
+            (NSApp.delegate as? AppDelegate)?.back()
+        } else {
+            // Clear lidFront immediately when no Space return is pending so later events never act on stale state.
+            lidFront = false
+        }
+        guard hadTucked || returning else { return }
+        let untuckAt = now
+        let delays: [Double] = returning ? [0.3, 0.7, 1.2] : [0.3]
+        var finished = false
+        for (idx, delay) in delays.enumerated() {
+            let isLast = idx == delays.count - 1
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, !finished else { return }
+                let cancelled =
+                    Tile.quitting || self.isLockedOrSaver || screenLocked() || self.modal != nil
+                    || (returning
+                        && (fingersAt >= untuckAt || self.lastHand.click >= untuckAt || !handsOff(since: untuckAt)))
+                if cancelled {
+                    finished = true
+                    self.lidFront = false
+                    return
+                }
+                guard (NSApp.isActive || self.familyFront), self.window?.isOnActiveSpace == true else {
+                    if isLast {
+                        finished = true
+                        self.lidFront = false
+                    }
+                    return
+                }
+                finished = true
+                self.lidFront = false
+                guard let t = self.focus else { return }
+                self.focusOn(t)
+                self.restoreFocusAnchorIfNeeded(reactivate: false)
+            }
         }
     }
     /// No stream starts while the Mac sleeps, nor for a hidden display that goes.

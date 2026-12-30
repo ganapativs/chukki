@@ -5609,6 +5609,511 @@ func renderNextGen() {
             marginOK && lidConfirmOK)
     }
 
+    // Screenshot backdrop, clickOutside hold.didSet preservation, Escape guard reset, paired madeClick, and external drop.
+    do {
+        let (sdWin, sdView, sdTiles) = makeCanvas(theme: "Graphite")
+        let t = sdTiles[0]
+        t.staged = true
+        t.paused = nil
+        sdView.stageBounds = Area(each: sdView.places)
+
+        // 1. hold.didSet must NOT clobber capWas/capBaselinePending when already outside a tile (.away -> .free).
+        sdView.hold = .away(t, nil)
+        sdView.clearStaleShotGuardOnCanvasClick(shotKeysHeld: false)
+        sdView.hold = holdStep(sdView.hold, .clickOutside)
+        let keptAcrossOutsideClick = sdView.capWas && sdView.capBaselinePending
+
+        // Actual exit from inside DOES clear capWas, capSeenIDs, capBaselinePending, and dropping.
+        sdView.hold = holdStep(sdView.hold, .enter(t))
+        sdView.capSeenIDs = [777]
+        sdView.capBaselinePending = true
+        sdView.dropping = true
+        sdView.hold = holdStep(sdView.hold, .end)
+        let clearedOnRealExit =
+            !sdView.capWas && sdView.capSeenIDs.isEmpty && !sdView.capBaselinePending && !sdView.dropping
+
+        // 2. clearShotGuardOnEscape clears active guard when keys are up and leaves it alone while keys are held.
+        sdView.armShotCornerGuard()
+        sdView.shotGuardUntil = CACurrentMediaTime() + 1.0
+        let escHeldIgnored = !sdView.clearShotGuardOnEscape(shotKeysHeld: true) && sdView.shotCornerActive
+        let escUpCleared =
+            sdView.clearShotGuardOnEscape(shotKeysHeld: false)
+            && !sdView.shotCornerActive && sdView.shotCornerTimer == nil && sdView.shotGuardUntil == 0
+        let escSecondFalse = !sdView.clearShotGuardOnEscape(shotKeysHeld: false)
+
+        // 3. madeClick always delivers paired .leftMouseUp even when `still()` turns false after .leftMouseDown,
+        //    and skips .leftMouseUp when .leftMouseDown was never posted.
+        var postedPaired: [CGEventType] = []
+        var stillPaired = true
+        sdView.madeClick(
+            at: CGPoint(x: 2500, y: 2400),
+            delays: [0, 0.01, 0.03],
+            post: { type, _ in
+                postedPaired.append(type)
+                if type == .leftMouseDown { stillPaired = false }
+            }
+        ) { stillPaired }
+        var postedAborted: [CGEventType] = []
+        var stillAborted = true
+        sdView.madeClick(
+            at: CGPoint(x: 2500, y: 2400),
+            delays: [0, 0.01, 0.03],
+            post: { type, _ in
+                postedAborted.append(type)
+                if type == .mouseMoved { stillAborted = false }
+            }
+        ) { stillAborted }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        let madeClickPairedOK =
+            postedPaired == [.mouseMoved, .leftMouseDown, .leftMouseUp] && postedAborted == [.mouseMoved]
+
+        // 4. fadeBars keeps toolbar hidden during screenshot guard and restores when guard clears.
+        let bar = sdView.toolbar
+        sdView.armShotCornerGuard()
+        sdView.shotGuardUntil = CACurrentMediaTime() + 1.0
+        sdView.fadeBars()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        let barHiddenDuringShot = bar != nil && (bar?.alphaValue ?? 1) < 0.05
+        sdView.clearStaleShotGuardOnCanvasClick(shotKeysHeld: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        let barRestoredAfterShot = bar != nil && (bar?.alphaValue ?? 0) > 0.95
+
+        // 5. externalDraggedTypes covers file promises, pdf, html, rtf, and public.image/data for macOS drags.
+        sdView.registerForDraggedTypes(CanvasView.externalDraggedTypes)
+        let registered = Set(sdView.registeredDraggedTypes)
+        let dragTypesOK =
+            registered.contains(.fileURL) && registered.contains(.pdf) && registered.contains(.html)
+            && registered.contains(.rtf) && registered.contains(NSPasteboard.PasteboardType("public.image"))
+            && registered.contains(NSPasteboard.PasteboardType("public.jpeg"))
+            && registered.contains(NSPasteboard.PasteboardType("public.heic"))
+            && registered.contains(NSPasteboard.PasteboardType("public.data"))
+            && NSFilePromiseReceiver.readableDraggedTypes.allSatisfy {
+                registered.contains(NSPasteboard.PasteboardType($0))
+            }
+
+        // 6. External drop enables wide+foreign immediately and settles cleanly on leftMouseUp without header grab.
+        let savedWarp = warpHook
+        warpHook = { _ in }
+        sdView.cam = sdView.tileView(t)
+        sdView.apply()
+        sdView.goIn(t, u: 0.5, v: 0.5, click: false, fly: false)
+        sdView.dropping = true
+        sdView.wideTill = CACurrentMediaTime() + 1.0
+        sdView.setWide(t, true, ["drag"], foreign: true)
+        let dropWideActive =
+            sdView.inside === t && sdView.dropping && t.wide && t.foreign
+            && !Tile.shouldUseAloneFilter(hasOwner: true, wide: t.wide, foreign: t.foreign)
+        let stageCenter = sdView.place(t).map { CGPoint(x: $0.midX, y: $0.midY) } ?? CGPoint(x: 2400, y: 2400)
+        sdView.testPointerEvent(type: .leftMouseUp, mine: true, preReadStage: stageCenter)
+        let dropEndedCleanly =
+            !sdView.dropping && sdView.wideTill <= CACurrentMediaTime() + 0.26 && sdView.grab == nil
+        sdView.endInside(why: "overview")
+
+        // 7. Edge-pin clears immediately once pointer moves > 6 pt inward away from the released physical edge.
+        sdView.edgeReleaseAt = CACurrentMediaTime()
+        sdView.edgeReleaseX = nil
+        sdView.edgeReleaseY = 1116
+        sdView.testPointerEvent(type: .mouseMoved, mine: true, preReadStage: CGPoint(x: 420, y: 1115))
+        let edgePinKeptNear = sdView.edgeReleaseY == 1116
+        sdView.testPointerEvent(type: .mouseMoved, mine: true, preReadStage: CGPoint(x: 420, y: 1090))
+        let edgePinClearedInward = sdView.edgeReleaseY == nil && sdView.edgeReleaseAt == 0
+        warpHook = savedWarp
+
+        sdWin.contentView = nil
+        sdWin.close()
+        ok(
+            "hold.didSet preserves clickOutside capWas/capBaselinePending and clears on real tile exit",
+            keptAcrossOutsideClick && clearedOnRealExit)
+        ok(
+            "clearShotGuardOnEscape clears active guard on Escape when keys are up and ignores held keys",
+            escHeldIgnored && escUpCleared && escSecondFalse)
+        ok(
+            "madeClick always pairs leftMouseUp after leftMouseDown even when still turns false and skips orphan up",
+            madeClickPairedOK)
+        ok(
+            "fadeBars suppresses toolbar reveal during screenshot guard and restores once cleared",
+            barHiddenDuringShot && barRestoredAfterShot)
+        ok(
+            "registeredDraggedTypes covers file promises, documents, and image/data UTIs for external drops",
+            dragTypesOK)
+        ok(
+            "external drop enables wide+foreign live preview and settles cleanly on leftMouseUp without header grab",
+            dropWideActive && dropEndedCleanly)
+        ok(
+            "edge-pin stays active within 3 pt of released edge and clears immediately once moved inward",
+            edgePinKeptNear && edgePinClearedInward)
+    }
+
+    // Tear-off settlement classification, pendingTearOff pruning grace window, and non-colliding slot selection.
+    do {
+        let stdFrame = CGRect(x: 4100, y: 100, width: 1200, height: 800)
+        let tinyFrame = CGRect(x: 4100, y: 100, width: 220, height: 140)
+        let popupFrame = CGRect(x: 4100, y: 100, width: 500, height: 650)
+        let screenPopupFrame = CGRect(x: 200, y: 200, width: 500, height: 650)
+
+        let merged = CanvasView.classifyTearOffSettlement(
+            windowAlive: false, role: nil, subrole: nil, isModal: false, isFullScreen: false, layer: 0,
+            frame: .zero, axTitle: nil, cgTitle: nil, documentURL: nil, bundleID: chromeID, isWebApp: false,
+            onHiddenStage: false, attempt: 0)
+        let retryEmptyAt4 = CanvasView.classifyTearOffSettlement(
+            windowAlive: true, role: kAXWindowRole as String, subrole: kAXStandardWindowSubrole as String,
+            isModal: false, isFullScreen: false, layer: 0, frame: stdFrame, axTitle: "", cgTitle: nil,
+            documentURL: nil, bundleID: chromeID, isWebApp: false, onHiddenStage: true, attempt: 4)
+        let retryEmptyAt15 = CanvasView.classifyTearOffSettlement(
+            windowAlive: true, role: kAXWindowRole as String, subrole: kAXStandardWindowSubrole as String,
+            isModal: false, isFullScreen: false, layer: 0, frame: stdFrame, axTitle: "", cgTitle: "",
+            documentURL: nil, bundleID: chromeID, isWebApp: false, onHiddenStage: true, attempt: 15)
+        let retryTinyFrame = CanvasView.classifyTearOffSettlement(
+            windowAlive: true, role: kAXWindowRole as String, subrole: kAXStandardWindowSubrole as String,
+            isModal: false, isFullScreen: false, layer: 0, frame: tinyFrame, axTitle: "Example - Google Chrome",
+            cgTitle: nil, documentURL: nil, bundleID: chromeID, isWebApp: false, onHiddenStage: true, attempt: 3)
+        let retryNilSubrole = CanvasView.classifyTearOffSettlement(
+            windowAlive: true, role: kAXWindowRole as String, subrole: nil,
+            isModal: false, isFullScreen: false, layer: 0, frame: stdFrame, axTitle: "Example - Google Chrome",
+            cgTitle: nil, documentURL: nil, bundleID: chromeID, isWebApp: false, onHiddenStage: true, attempt: 2)
+        let retryUnknownSubrole = CanvasView.classifyTearOffSettlement(
+            windowAlive: true, role: kAXWindowRole as String, subrole: "AXUnknown",
+            isModal: false, isFullScreen: false, layer: 0, frame: stdFrame, axTitle: "Example - Google Chrome",
+            cgTitle: nil, documentURL: nil, bundleID: chromeID, isWebApp: false, onHiddenStage: true, attempt: 2)
+        let rescueUnknownSubroleExhausted = CanvasView.classifyTearOffSettlement(
+            windowAlive: true, role: kAXWindowRole as String, subrole: "AXUnknown",
+            isModal: false, isFullScreen: false, layer: 0, frame: stdFrame, axTitle: "Example - Google Chrome",
+            cgTitle: nil, documentURL: nil, bundleID: chromeID, isWebApp: false, onHiddenStage: true,
+            attempt: CanvasView.tearOffMaxAttempts)
+        let adoptFromCGName = CanvasView.classifyTearOffSettlement(
+            windowAlive: true, role: kAXWindowRole as String, subrole: kAXStandardWindowSubrole as String,
+            isModal: false, isFullScreen: false, layer: 0, frame: stdFrame, axTitle: "",
+            cgTitle: "Example - Google Chrome", documentURL: nil, bundleID: chromeID, isWebApp: false,
+            onHiddenStage: true, attempt: 0)
+        let adoptCGOverUnsuffixedAX = CanvasView.classifyTearOffSettlement(
+            windowAlive: true, role: kAXWindowRole as String, subrole: kAXStandardWindowSubrole as String,
+            isModal: false, isFullScreen: false, layer: 0, frame: stdFrame, axTitle: "Example",
+            cgTitle: "Example - Google Chrome", documentURL: nil, bundleID: chromeID, isWebApp: false,
+            onHiddenStage: true, attempt: 0)
+        let deferAfterRetries = CanvasView.classifyTearOffSettlement(
+            windowAlive: true, role: kAXWindowRole as String, subrole: kAXStandardWindowSubrole as String,
+            isModal: false, isFullScreen: false, layer: 0, frame: stdFrame, axTitle: "", cgTitle: nil,
+            documentURL: nil, bundleID: chromeID, isWebApp: false, onHiddenStage: true,
+            attempt: CanvasView.tearOffMaxAttempts)
+        let rescuePopupOnStage = CanvasView.classifyTearOffSettlement(
+            windowAlive: true, role: kAXWindowRole as String, subrole: kAXStandardWindowSubrole as String,
+            isModal: false, isFullScreen: false, layer: 0, frame: popupFrame,
+            axTitle: "Sign in - Google Accounts", cgTitle: nil, documentURL: "https://accounts.google.com/o/oauth2",
+            bundleID: chromeID, isWebApp: false, onHiddenStage: true, attempt: 0)
+        let leavePopupOnScreen = CanvasView.classifyTearOffSettlement(
+            windowAlive: true, role: kAXWindowRole as String, subrole: kAXStandardWindowSubrole as String,
+            isModal: false, isFullScreen: false, layer: 0, frame: screenPopupFrame,
+            axTitle: "Sign in - Google Accounts", cgTitle: nil, documentURL: "https://accounts.google.com/o/oauth2",
+            bundleID: chromeID, isWebApp: false, onHiddenStage: false, attempt: 0)
+        let rescueTinyExhausted = CanvasView.classifyTearOffSettlement(
+            windowAlive: true, role: kAXWindowRole as String, subrole: kAXStandardWindowSubrole as String,
+            isModal: false, isFullScreen: false, layer: 0, frame: tinyFrame, axTitle: "Bubble", cgTitle: nil,
+            documentURL: nil, bundleID: chromeID, isWebApp: false, onHiddenStage: true,
+            attempt: CanvasView.tearOffMaxAttempts)
+        let leavePip = CanvasView.classifyTearOffSettlement(
+            windowAlive: true, role: kAXWindowRole as String, subrole: kAXStandardWindowSubrole as String,
+            isModal: false, isFullScreen: false, layer: 3, frame: popupFrame, axTitle: "Picture in Picture",
+            cgTitle: nil, documentURL: nil, bundleID: chromeID, isWebApp: false, onHiddenStage: false, attempt: 0)
+
+        let deferReasonOK: Bool = {
+            if case .deferToRefresh(let reason) = deferAfterRetries {
+                return reason.contains("role=AXWindow") && reason.contains("subrole=AXStandardWindow")
+                    && reason.contains("layer=0") && reason.contains("size=1200x800")
+                    && reason.contains("emptyTitle=true") && reason.contains("excluded=false")
+            }
+            return false
+        }()
+        let rescuePopupOK: Bool = {
+            if case .rescueToScreen(let reason) = rescuePopupOnStage {
+                return reason.contains("excluded=true") && reason.contains("size=500x650")
+            }
+            return false
+        }()
+        let leavePopupOK: Bool = {
+            if case .leaveOnScreen(let reason, let excluded) = leavePopupOnScreen {
+                return excluded && reason.contains("excluded=true")
+            }
+            return false
+        }()
+        let rescueTinyOK: Bool = {
+            if case .rescueToScreen = rescueTinyExhausted { return true }
+            return false
+        }()
+        let leavePipOK: Bool = {
+            if case .leaveOnScreen(_, let excluded) = leavePip { return !excluded }
+            return false
+        }()
+        let rescueUnknownSubroleOK: Bool = {
+            if case .rescueToScreen(let reason) = rescueUnknownSubroleExhausted {
+                return reason.contains("subrole=AXUnknown")
+            }
+            return false
+        }()
+        let settleOK =
+            merged == .mergedBack && retryEmptyAt4 == .retry && retryEmptyAt15 == .retry
+            && retryTinyFrame == .retry && retryNilSubrole == .retry && retryUnknownSubrole == .retry
+            && rescueUnknownSubroleOK && adoptFromCGName == .adopt(title: "Example - Google Chrome")
+            && adoptCGOverUnsuffixedAX == .adopt(title: "Example - Google Chrome")
+            && deferReasonOK && rescuePopupOK && leavePopupOK && rescueTinyOK && leavePipOK
+
+        let pruneOK =
+            CanvasView.shouldKeepPendingTearOff(
+                inWindowList: true, settling: false, startedAt: 10, refreshStart: 15, now: 16)
+            && CanvasView.shouldKeepPendingTearOff(
+                inWindowList: false, settling: true, startedAt: 10, refreshStart: 15, now: 16)
+            && CanvasView.shouldKeepPendingTearOff(
+                inWindowList: false, settling: false, startedAt: 14.5, refreshStart: 15, now: 16)
+            && CanvasView.shouldKeepPendingTearOff(
+                inWindowList: false, settling: false, startedAt: 15.2, refreshStart: 15, now: 18)
+            && !CanvasView.shouldKeepPendingTearOff(
+                inWindowList: false, settling: false, startedAt: 10, refreshStart: 15, now: 16)
+
+        let pickAvoidsFocus =
+            CanvasView.pickSlot(placeCount: 4, occupiedSlots: [0, 1, 2, 3], preferredAvoid: [0]) == 1
+        let pickAvoidsSourceEvenWhenLighter =
+            CanvasView.pickSlot(placeCount: 4, occupiedSlots: [0, 1, 1, 2, 2, 3, 3], preferredAvoid: [0]) == 1
+        let pickRespectsReservedAndAvoid =
+            CanvasView.pickSlot(
+                placeCount: 4, occupiedSlots: [0, 1, 2], reservedSlots: [1], preferredAvoid: [0]) == 3
+        let pickPrimaryFallback =
+            CanvasView.pickSlot(placeCount: 2, occupiedSlots: [0, 1], preferredAvoid: [0, 1]) == 1
+        let pickSinglePlace =
+            CanvasView.pickSlot(placeCount: 1, occupiedSlots: [0], preferredAvoid: [0]) == 0
+
+        let (tsWin, tsView, tsTiles) = makeCanvas(theme: "Graphite")
+        tsView.places = (0..<4).map { CGRect(x: 4000 + $0 * 1400, y: 0, width: 1400, height: 900) }
+        for (idx, tile) in tsTiles.prefix(4).enumerated() { tile.slot = idx }
+        tsView.focus = tsTiles[0]
+        let viewSlotAvoidOK =
+            tsView.freeSlot() == 0
+            && tsView.freeSlot(avoiding: [tsTiles[0], tsView.focus].compactMap { $0 }) == 1
+        tsWin.contentView = nil
+        tsWin.close()
+
+        ok(
+            "tear-off settlement classifies retries/CG title fallback/defer/rescue, keeps pending entries across refresh misses, and avoids source slot",
+            settleOK && pruneOK && pickAvoidsFocus && pickAvoidsSourceEvenWhenLighter
+                && pickRespectsReservedAndAvoid && pickPrimaryFallback && pickSinglePlace && viewSlotAvoidOK)
+    }
+
+    // Lock -> Lid-Close -> Unlock recovery preserves lidFront across loginwindow and follow-up sleep notices,
+    // gates Space return on user stillness since unlock, and clears pre-lock state on clamshell/unlock/untuck.
+    do {
+        let captureOK =
+            CanvasView.shouldCaptureFrontBeforeLock(
+                onActiveSpace: true, appActive: true, familyFront: false,
+                frontIsLoginWindow: false, lastNonLoginFrontWasOurs: false)
+            && CanvasView.shouldCaptureFrontBeforeLock(
+                onActiveSpace: true, appActive: false, familyFront: true,
+                frontIsLoginWindow: false, lastNonLoginFrontWasOurs: false)
+            && CanvasView.shouldCaptureFrontBeforeLock(
+                onActiveSpace: true, appActive: false, familyFront: false,
+                frontIsLoginWindow: true, lastNonLoginFrontWasOurs: true)
+            && !CanvasView.shouldCaptureFrontBeforeLock(
+                onActiveSpace: true, appActive: false, familyFront: false,
+                frontIsLoginWindow: true, lastNonLoginFrontWasOurs: false)
+            && !CanvasView.shouldCaptureFrontBeforeLock(
+                onActiveSpace: true, appActive: false, familyFront: false,
+                frontIsLoginWindow: false, lastNonLoginFrontWasOurs: true)
+            && !CanvasView.shouldCaptureFrontBeforeLock(
+                onActiveSpace: false, appActive: true, familyFront: true,
+                frontIsLoginWindow: true, lastNonLoginFrontWasOurs: true)
+
+        let resolveOK =
+            CanvasView.resolveLidFront(
+                onActiveSpace: true, appActive: false, familyFront: false,
+                wasFrontBeforeLock: true, isLockedOrAsleep: true)
+            && !CanvasView.resolveLidFront(
+                onActiveSpace: true, appActive: true, familyFront: true,
+                wasFrontBeforeLock: false, isLockedOrAsleep: true)
+            && !CanvasView.resolveLidFront(
+                onActiveSpace: true, appActive: false, familyFront: false,
+                wasFrontBeforeLock: true, isLockedOrAsleep: false)
+            && CanvasView.resolveLidFront(
+                onActiveSpace: true, appActive: false, familyFront: true,
+                wasFrontBeforeLock: false, isLockedOrAsleep: false)
+            && !CanvasView.resolveLidFront(
+                onActiveSpace: false, appActive: true, familyFront: true,
+                wasFrontBeforeLock: true, isLockedOrAsleep: false)
+
+        let returnOK =
+            CanvasView.shouldReturnAfterLidUnlock(
+                lidFront: true, onActiveSpace: false, lockedOrAsleep: false,
+                fingersAt: 95, lastClickAt: 96, unlockAt: 100,
+                now: 102, maxAge: 10, handsOffSinceUnlock: true, isModalOpen: false)
+            && !CanvasView.shouldReturnAfterLidUnlock(
+                lidFront: false, onActiveSpace: false, lockedOrAsleep: false,
+                fingersAt: 95, lastClickAt: 96, unlockAt: 100,
+                handsOffSinceUnlock: true, isModalOpen: false)
+            && !CanvasView.shouldReturnAfterLidUnlock(
+                lidFront: true, onActiveSpace: true, lockedOrAsleep: false,
+                fingersAt: 95, lastClickAt: 96, unlockAt: 100,
+                handsOffSinceUnlock: true, isModalOpen: false)
+            && !CanvasView.shouldReturnAfterLidUnlock(
+                lidFront: true, onActiveSpace: false, lockedOrAsleep: true,
+                fingersAt: 95, lastClickAt: 96, unlockAt: 100,
+                handsOffSinceUnlock: true, isModalOpen: false)
+            && !CanvasView.shouldReturnAfterLidUnlock(
+                lidFront: true, onActiveSpace: false, lockedOrAsleep: false,
+                fingersAt: 100.5, lastClickAt: 96, unlockAt: 100,
+                handsOffSinceUnlock: true, isModalOpen: false)
+            && !CanvasView.shouldReturnAfterLidUnlock(
+                lidFront: true, onActiveSpace: false, lockedOrAsleep: false,
+                fingersAt: 95, lastClickAt: 100.5, unlockAt: 100,
+                handsOffSinceUnlock: true, isModalOpen: false)
+            && !CanvasView.shouldReturnAfterLidUnlock(
+                lidFront: true, onActiveSpace: false, lockedOrAsleep: false,
+                fingersAt: 95, lastClickAt: 96, unlockAt: 100,
+                handsOffSinceUnlock: false, isModalOpen: false)
+            && !CanvasView.shouldReturnAfterLidUnlock(
+                lidFront: true, onActiveSpace: false, lockedOrAsleep: false,
+                fingersAt: 95, lastClickAt: 96, unlockAt: 100,
+                now: 112, maxAge: 10, handsOffSinceUnlock: true, isModalOpen: false)
+            && !CanvasView.shouldReturnAfterLidUnlock(
+                lidFront: true, onActiveSpace: false, lockedOrAsleep: false,
+                fingersAt: 95, lastClickAt: 96, unlockAt: 100,
+                handsOffSinceUnlock: true, isModalOpen: true)
+            && !CanvasView.shouldReturnAfterLidUnlock(
+                lidFront: true, onActiveSpace: false, lockedOrAsleep: false,
+                fingersAt: 0, lastClickAt: 0, unlockAt: 0,
+                handsOffSinceUnlock: true, isModalOpen: false)
+
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+        v.wasFrontBeforeLock = true
+        v.lockedAt = 100
+        v.isScreenLocked = true
+        v.captureFrontBeforeLock(now: 105)
+        let lockedPreserved = v.wasFrontBeforeLock && v.lockedAt == 100
+        v.isScreenLocked = false
+        v.systemAsleep = true
+        v.captureFrontBeforeLock(now: 106)
+        let sleepPreserved = v.wasFrontBeforeLock && v.lockedAt == 100
+        v.systemAsleep = false
+        v.lidFront = true
+        v.lidRests = false
+        v.tucked = []
+        v.lidRest(shut: true, outside: true, locked: false)
+        let clamshellCleared = !v.wasFrontBeforeLock && v.lockedAt == 0 && !v.lidFront
+        v.lidRests = false
+        v.wasFrontBeforeLock = true
+        v.lockedAt = 200
+        v.lidFront = true
+        v.picturesKept = false
+        v.tucked = []
+        v.lidAway = false
+        v.unlocked()
+        let unlockCleared = !v.wasFrontBeforeLock && v.lockedAt == 0 && !v.lidFront
+        v.wasFrontBeforeLock = true
+        v.lockedAt = 300
+        v.lidFront = true
+        v.tucked = []
+        v.untuck()
+        let untuckCleared = !v.wasFrontBeforeLock && v.lockedAt == 0 && !v.lidFront
+        ok(
+            "lock-lid-unlock preserves pre-lock front state, gates Space return, and clears stale flags",
+            captureOK && resolveOK && returnOK && lockedPreserved && sleepPreserved
+                && clamshellCleared && unlockCleared && untuckCleared)
+    }
+
+    // Resting apply() and refill() avoid 1 ms lids 0 -> N churn while flights keep the -bounds/2 pre-wake halo;
+    // systemPanelHere / screenshot activations never restore the away focus anchor prematurely.
+    do {
+        let (lcWin, lcView, lcTiles) = makeCanvas(theme: "Graphite")
+        let focused = lcTiles[0]
+        let haloTile = lcTiles[1]
+        let farTile = lcTiles[2]
+        focused.layer.position = CGPoint(x: 0, y: 0)
+        // Place haloTile outside bounds (1440 pt wide) but inside the -bounds/2 halo (2160 pt),
+        // and farTile well outside the halo.
+        haloTile.layer.position = CGPoint(x: focused.layer.frame.maxX + 180 + haloTile.layer.frame.width / 2, y: 0)
+        farTile.layer.position = CGPoint(x: focused.layer.frame.maxX + 3500, y: 0)
+        lcView.focus = focused
+        lcView.cam = lcView.tileView(focused)
+        lcView.apply()
+
+        let haloRect = lcView.cam.toView(haloTile.layer.frame)
+        let farRect = lcView.cam.toView(farTile.layer.frame)
+        let haloExpanded = lcView.bounds.insetBy(dx: -lcView.bounds.width / 2, dy: -lcView.bounds.height / 2)
+        let geometryOK =
+            !haloRect.intersects(lcView.bounds) && haloRect.intersects(haloExpanded)
+            && !farRect.intersects(haloExpanded)
+
+        let haloLid = SolidStageWindow(level: .normal, color: .black)
+        haloLid.setFrame(NSRect(x: 12000, y: 0, width: 1000, height: 700), display: false)
+        let farLid = SolidStageWindow(level: .normal, color: .black)
+        farLid.setFrame(NSRect(x: 14000, y: 0, width: 1000, height: 700), display: false)
+        lcView.lids[haloTile.id] = haloLid
+        lcView.lids[farTile.id] = farLid
+
+        // 1. Resting apply(flying: false) keeps both off-screen lids covered (no bounds/2 churn).
+        lcView.apply()
+        let restingKeepsHaloLid = lcView.lids[haloTile.id] != nil && lcView.lids[farTile.id] != nil
+
+        // 2. refill(focused) when cam is already near tileView(focused) skips apply() completely.
+        lcView.lastMove = 0
+        lcView.cam.offset.x += 0.25
+        lcView.refill(focused)
+        let refillSkipsNoOpApply =
+            lcView.lastMove == 0 && lcView.lids[haloTile.id] != nil && lcView.lids[farTile.id] != nil
+
+        // 3. Pure keep rule + flight pre-wake (expandHalo: true) uncovers haloTile while keeping farTile lidded.
+        let keepRuleOK =
+            !CanvasView.shouldKeepLid(
+                tileFrame: focused.layer.frame, cam: lcView.cam, target: lcView.cam, bounds: lcView.bounds,
+                expandHalo: false)
+            && CanvasView.shouldKeepLid(
+                tileFrame: haloTile.layer.frame, cam: lcView.cam, target: lcView.cam, bounds: lcView.bounds,
+                expandHalo: false)
+            && !CanvasView.shouldKeepLid(
+                tileFrame: haloTile.layer.frame, cam: lcView.cam, target: lcView.cam, bounds: lcView.bounds,
+                expandHalo: true)
+            && CanvasView.shouldKeepLid(
+                tileFrame: farTile.layer.frame, cam: lcView.cam, target: lcView.cam, bounds: lcView.bounds,
+                expandHalo: true)
+        lcView.uncoverForCamera(lcView.cam, expandHalo: true)
+        let flightPreWakesHalo = keepRuleOK && lcView.lids[haloTile.id] == nil
+
+        lcView.lids.removeAll()
+        haloLid.close()
+        farLid.close()
+        lcWin.contentView = nil
+        lcWin.close()
+
+        let restoreAnchorOK =
+            CanvasView.shouldRestoreFocusAnchorOnActivate(
+                holdIsFree: true, onActiveSpace: true, modalOpen: false, lockedOrSaver: false,
+                shotCornerActive: false, now: 100, shotGuardUntil: 99, systemPanelAt: 0,
+                systemKeysHeld: false, shotKeysHeld: false)
+            && !CanvasView.shouldRestoreFocusAnchorOnActivate(
+                holdIsFree: true, onActiveSpace: true, modalOpen: false, lockedOrSaver: false,
+                shotCornerActive: false, now: 100.1, shotGuardUntil: 0, systemPanelAt: 100.0,
+                systemKeysHeld: false, shotKeysHeld: false)
+            && CanvasView.shouldRestoreFocusAnchorOnActivate(
+                holdIsFree: true, onActiveSpace: true, modalOpen: false, lockedOrSaver: false,
+                shotCornerActive: false, now: 100.4, shotGuardUntil: 0, systemPanelAt: 100.0,
+                systemKeysHeld: false, shotKeysHeld: false)
+            && !CanvasView.shouldRestoreFocusAnchorOnActivate(
+                holdIsFree: true, onActiveSpace: true, modalOpen: false, lockedOrSaver: false,
+                shotCornerActive: true, now: 100, shotGuardUntil: 0, systemPanelAt: 0,
+                systemKeysHeld: false, shotKeysHeld: false)
+            && !CanvasView.shouldRestoreFocusAnchorOnActivate(
+                holdIsFree: true, onActiveSpace: true, modalOpen: false, lockedOrSaver: false,
+                shotCornerActive: false, now: 100, shotGuardUntil: 100.5, systemPanelAt: 0,
+                systemKeysHeld: false, shotKeysHeld: false)
+            && !CanvasView.shouldRestoreFocusAnchorOnActivate(
+                holdIsFree: true, onActiveSpace: true, modalOpen: false, lockedOrSaver: false,
+                shotCornerActive: false, now: 100, shotGuardUntil: 0, systemPanelAt: 0,
+                systemKeysHeld: true, shotKeysHeld: false)
+            && !CanvasView.shouldRestoreFocusAnchorOnActivate(
+                holdIsFree: true, onActiveSpace: true, modalOpen: false, lockedOrSaver: false,
+                shotCornerActive: false, now: 100, shotGuardUntil: 0, systemPanelAt: 0,
+                systemKeysHeld: false, shotKeysHeld: true)
+
+        ok(
+            "resting apply/refill avoid off-screen lid churn, flights pre-wake halo, and systemPanelHere blocks premature focus restore",
+            geometryOK && restingKeepsHaloLid && refillSkipsNoOpApply && flightPreWakesHalo && restoreAnchorOK)
+    }
+
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)

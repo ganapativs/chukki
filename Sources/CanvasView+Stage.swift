@@ -2539,13 +2539,15 @@ extension CanvasView {
                         self.pipLook(pips)
                         pipKeep(there)
                         Self.autoStagingIDs = Self.autoStagingIDs.filter {
-                            there.contains($0.key) || $0.value.at >= refreshStart
+                            there.contains($0.key) || $0.value.at >= refreshStart || (t0 - $0.value.at) < 2.0
                         }
                         Self.tearOffSpots = Self.tearOffSpots.filter {
-                            there.contains($0.key) || $0.value.at >= refreshStart
+                            there.contains($0.key) || $0.value.at >= refreshStart || (t0 - $0.value.at) < 2.0
                         }
                         Self.pendingTearOffs = Self.pendingTearOffs.filter {
-                            there.contains($0.key) || $0.value.startedAt >= refreshStart
+                            Self.shouldKeepPendingTearOff(
+                                inWindowList: there.contains($0.key), settling: $0.value.settling,
+                                startedAt: $0.value.startedAt, refreshStart: refreshStart, now: t0)
                         }
                         Self.excludedPopups = Self.excludedPopups.filter {
                             there.contains($0.key) || $0.value >= refreshStart
@@ -2982,6 +2984,9 @@ extension CanvasView {
                                 self.launchClickTarget = nil
                             } else if let pre = preStaged, !self.places.isEmpty, pre.slot < self.places.count {
                                 t.slot = pre.slot
+                            } else if tearSpot != nil {
+                                t.slot = self.freeSlot(
+                                    avoiding: [self.inside, self.focus].compactMap { $0 }, not: t)
                             } else {
                                 t.slot = self.freeSlot(not: t)
                             }
@@ -4254,6 +4259,133 @@ extension CanvasView {
         settleTearOffWindow(id: id, pending: pending, dropSpot: dropSpot, stageNow: stageNow, attempt: 0)
     }
 
+    static let tearOffMaxAttempts = 16
+
+    enum TearOffSettlement: Equatable {
+        case mergedBack
+        case retry
+        case adopt(title: String)
+        case deferToRefresh(reason: String)
+        case rescueToScreen(reason: String)
+        case leaveOnScreen(reason: String, excluded: Bool)
+    }
+
+    /// Keeps a pending tear-off alive across `refresh()` while settling or within a 2 s grace window so a
+    /// brief `SCShareableContent` omission mid-drag cannot wipe tracking and trigger duplicate tracking or races.
+    static func shouldKeepPendingTearOff(
+        inWindowList: Bool, settling: Bool, startedAt: Double, refreshStart: Double, now: Double
+    ) -> Bool {
+        inWindowList || settling || startedAt >= refreshStart || (now - startedAt) < 2.0
+    }
+
+    /// Resolves the best available window title during tear-off settlement, falling back to WindowServer's
+    /// `kCGWindowName` when `kAXTitleAttribute` is empty or lacks the browser title suffix.
+    static func resolvedTearOffTitle(axTitle: String?, cgTitle: String?, bundleID: String?) -> String {
+        let ax = (axTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cg = (cgTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !ax.isEmpty {
+            if isBrowserWindow(ax, bundleID: bundleID) || cg.isEmpty { return ax }
+            if isBrowserWindow(cg, bundleID: bundleID) { return cg }
+            return ax
+        }
+        return cg
+    }
+
+    /// Pure settlement classifier for a detached browser tab window after mouse-up.
+    /// Ensures every detached window is either merged back, retried while settling, adopted to the stage,
+    /// deferred to `refresh()` when its title is still pending, or rescued off the hidden display to the real screen.
+    static func classifyTearOffSettlement(
+        windowAlive: Bool, role: String?, subrole: String?, isModal: Bool, isFullScreen: Bool,
+        layer: Int, frame: CGRect, axTitle: String?, cgTitle: String?, documentURL: String?,
+        bundleID: String?, isWebApp: Bool, onHiddenStage: Bool, attempt: Int,
+        maxAttempts: Int = tearOffMaxAttempts
+    ) -> TearOffSettlement {
+        guard windowAlive else { return .mergedBack }
+        let title = resolvedTearOffTitle(axTitle: axTitle, cgTitle: cgTitle, bundleID: bundleID)
+        let emptyTitle = title.isEmpty
+        let evalTitle: String? = emptyTitle ? nil : title
+        let excluded = isExcludedPopupWindow(
+            title: evalTitle, documentURL: documentURL, size: frame.size, isWebApp: isWebApp)
+        let tinyFrame = frame.size.width < 300 || frame.size.height < 200
+        let nonStandardSubrole =
+            subrole != kAXStandardWindowSubrole as String && (subrole?.isEmpty != false || !excluded)
+        let maybeWindow =
+            !isModal && !isFullScreen && layer == 0 && (role == nil || role == kAXWindowRole as String)
+        if maybeWindow, attempt < maxAttempts, emptyTitle || tinyFrame || nonStandardSubrole {
+            return .retry
+        }
+        if shouldAutoAdoptNewBrowserWindow(
+            role: role, subrole: subrole, isModal: isModal, isFullScreen: isFullScreen, layer: layer,
+            size: frame.size, title: evalTitle, documentURL: documentURL, bundleID: bundleID, isWebApp: isWebApp)
+        {
+            return .adopt(title: title)
+        }
+        let reason =
+            "role=\(role ?? "nil") subrole=\(subrole ?? "nil") layer=\(layer) size=\(Int(frame.width))x\(Int(frame.height)) emptyTitle=\(emptyTitle) excluded=\(excluded)"
+        let isStandardCandidate =
+            role == kAXWindowRole as String && subrole == kAXStandardWindowSubrole as String
+            && !isModal && !isFullScreen && layer == 0 && !isPipTitle(title)
+        if isStandardCandidate, !excluded {
+            return .deferToRefresh(reason: reason)
+        }
+        if onHiddenStage, layer == 0, !isFullScreen, !isPipTitle(title) {
+            return .rescueToScreen(reason: reason)
+        }
+        return .leaveOnScreen(reason: reason, excluded: excluded && layer == 0 && !isPipTitle(title))
+    }
+
+    /// Pure slot picker for newly detached or created windows: chooses the least crowded non-reserved slot while
+    /// avoiding `preferredAvoid` (such as the source or active tile) whenever another unreserved slot exists.
+    static func pickSlot(
+        placeCount: Int, occupiedSlots: [Int], reservedSlots: Set<Int> = [], preferredAvoid: [Int] = []
+    ) -> Int {
+        guard placeCount > 0 else { return 0 }
+        var counts = Array(repeating: 0, count: placeCount)
+        for s in occupiedSlots {
+            counts[((s % placeCount) + placeCount) % placeCount] += 1
+        }
+        let normReserved = Set(reservedSlots.map { (($0 % placeCount) + placeCount) % placeCount })
+        let baseCandidates: [Int] =
+            (!normReserved.isEmpty && normReserved.count < placeCount)
+            ? (0..<placeCount).filter { !normReserved.contains($0) }
+            : Array(0..<placeCount)
+        let normAvoid = preferredAvoid.map { (($0 % placeCount) + placeCount) % placeCount }
+        let avoidAll = Set(normAvoid)
+        let withoutAll = baseCandidates.filter { !avoidAll.contains($0) }
+        if let best = withoutAll.min(by: { counts[$0] < counts[$1] }) {
+            return best
+        }
+        if let primary = normAvoid.first {
+            let withoutPrimary = baseCandidates.filter { $0 != primary }
+            if let best = withoutPrimary.min(by: { counts[$0] < counts[$1] }) {
+                return best
+            }
+        }
+        return baseCandidates.min(by: { counts[$0] < counts[$1] }) ?? 0
+    }
+
+    /// Chooses a staging slot that avoids covering `avoidTiles` (in priority order) and accounts for in-flight
+    /// `autoStagingIDs` so torn-off or newly created windows do not collide on `place 0`.
+    func freeSlot(avoiding avoidTiles: [Tile], not t: Tile? = nil) -> Int {
+        guard !places.isEmpty else { return 0 }
+        let count = places.count
+        let reserved: Set<Int> =
+            t.map { isPinnedLive($0) } == true
+            ? []
+            : Set(
+                pinnedLive.compactMap { id -> Int? in
+                    guard let pt = tiles[id], pt !== t else { return nil }
+                    return pt.slot % count
+                })
+        var occupied = tiles.values.filter { $0 !== t }.map(\.slot)
+        for (id, entry) in Self.autoStagingIDs where tiles[id] == nil && id != t?.id {
+            occupied.append(entry.slot)
+        }
+        let avoidSlots = avoidTiles.filter { $0 !== t }.map(\.slot)
+        return Self.pickSlot(
+            placeCount: count, occupiedSlots: occupied, reservedSlots: reserved, preferredAvoid: avoidSlots)
+    }
+
     private func settleTearOffWindow(
         id: CGWindowID, pending: PendingTearOff, dropSpot: CGPoint, stageNow: Area, attempt: Int
     ) {
@@ -4262,80 +4394,147 @@ extension CanvasView {
             let releasePending = {
                 DispatchQueue.main.async { Self.pendingTearOffs.removeValue(forKey: id) }
             }
-            // If the user merged the tab back into a tab strip, the temporary detached window is already gone.
-            guard let liveID = axWindowID(pending.ax), liveID == id,
-                let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first
-            else {
+            let liveInfo: [String: Any]? = {
+                guard let liveID = axWindowID(pending.ax), liveID == id else { return nil }
+                return (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first
+            }()
+            let layer: Int
+            let role: String?
+            let subrole: String?
+            let full: Bool
+            let modal: Bool
+            let axTitle: String?
+            let cgTitle: String?
+            let docURL: String?
+            let frame: CGRect
+            if let info = liveInfo {
+                layer = (info[kCGWindowLayer as String] as? Int) ?? 0
+                cgTitle = info[kCGWindowName as String] as? String
+                let vals = axValues(
+                    pending.ax,
+                    [
+                        kAXRoleAttribute, kAXSubroleAttribute, "AXFullScreen", "AXModal", kAXTitleAttribute,
+                        kAXDocumentAttribute, kAXPositionAttribute, kAXSizeAttribute,
+                    ])
+                role = vals[0] as? String
+                subrole = vals[1] as? String
+                full = (vals[2] as? Bool) == true
+                modal = (vals[3] as? Bool) == true
+                axTitle = vals[4] as? String
+                docURL = vals[5] as? String
+                let axF = axRect(vals[6], vals[7])
+                let wsF = wsFrame(info)
+                frame = (axF.map { $0.width > 0 && $0.height > 0 } == true ? axF : nil) ?? wsF ?? axF ?? .zero
+            } else {
+                layer = 0
+                role = nil
+                subrole = nil
+                full = false
+                modal = false
+                axTitle = nil
+                cgTitle = nil
+                docURL = nil
+                frame = .zero
+            }
+            let center = CGPoint(x: frame.midX, y: frame.midY)
+            let onHiddenStage = stageNow.contains(center)
+            let decision = Self.classifyTearOffSettlement(
+                windowAlive: liveInfo != nil, role: role, subrole: subrole, isModal: modal, isFullScreen: full,
+                layer: layer, frame: frame, axTitle: axTitle, cgTitle: cgTitle, documentURL: docURL,
+                bundleID: pending.bundleID, isWebApp: pending.isWebApp, onHiddenStage: onHiddenStage,
+                attempt: attempt)
+            switch decision {
+            case .mergedBack:
                 log("tear-off: detached window \(id) merged back into tab strip")
                 releasePending()
-                return
-            }
-            let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
-            let vals = axValues(
-                pending.ax,
-                [
-                    kAXRoleAttribute, kAXSubroleAttribute, "AXFullScreen", "AXModal", kAXTitleAttribute,
-                    kAXDocumentAttribute, kAXPositionAttribute, kAXSizeAttribute,
-                ])
-            let role = vals[0] as? String
-            let subrole = vals[1] as? String
-            let full = (vals[2] as? Bool) == true
-            let modal = (vals[3] as? Bool) == true
-            let title = vals[4] as? String
-            let docURL = vals[5] as? String
-            let frame = axRect(vals[6], vals[7]) ?? wsFrame(info) ?? .zero
-            if (title ?? "").isEmpty, attempt < 4 {
+            case .retry:
                 guard let self else {
                     releasePending()
                     return
                 }
                 self.settleTearOffWindow(
                     id: id, pending: pending, dropSpot: dropSpot, stageNow: stageNow, attempt: attempt + 1)
-                return
-            }
-            guard
-                shouldAutoAdoptNewBrowserWindow(
-                    role: role, subrole: subrole, isModal: modal, isFullScreen: full, layer: layer, size: frame.size,
-                    title: title, documentURL: docURL, bundleID: pending.bundleID, isWebApp: pending.isWebApp)
-            else {
-                releasePending()
-                return
-            }
-            let cleanTitle = BrowserRegistry.shared.cleanTitle(title ?? "", bundleID: pending.bundleID)
-            recordDesktopHome(id: id, pid: pending.pid, frame: frame, minimized: false, stageBounds: stageNow)
-            DispatchQueue.main.async {
-                Self.pendingTearOffs.removeValue(forKey: id)
-                guard let self, !Tile.quitting, !self.places.isEmpty, self.tiles[id] == nil,
-                    self.movedOut[id] == nil
-                else { return }
-                if self.window?.isOnActiveSpace == false {
-                    self.dragLeft = 0
-                    (NSApp.delegate as? AppDelegate)?.back()
-                }
-                let now = CACurrentMediaTime()
-                let settledSpot = freeSpot(near: dropSpot, among: self.occupied(), size: self.spotSize)
-                Self.tearOffSpots[id] = (settledSpot, now)
-                let slot = self.freeSlot()
-                let dest = CGRect(origin: self.places[slot].origin, size: CanvasView.workSize)
-                Self.autoStagingIDs[id] = (slot: slot, dest: dest, at: now)
-                // Spawn an instant lightweight placeholder on mouse-up while `move()` + `refresh()` complete so
-                // there is zero 400–800 ms visual dead gap after dropping the tab.
-                if !self.loaders.contains(where: { $0.expect == id }) {
-                    let label = cleanTitle.isEmpty ? Copy.Strip.newWindow(nil) : cleanTitle
-                    let ph = self.placeholder(at: settledSpot, label, title: label)
-                    ph.expect = id
-                    self.whileWaiting(4, ph) { [weak self, weak ph] in
-                        guard let self, let ph else { return }
-                        self.loaders.removeAll { $0 === ph }
-                        self.vanish(ph) { [weak self] in self?.dropLayers(ph) }
+            case .adopt(let resolvedTitle):
+                let cleanTitle = BrowserRegistry.shared.cleanTitle(resolvedTitle, bundleID: pending.bundleID)
+                recordDesktopHome(id: id, pid: pending.pid, frame: frame, minimized: false, stageBounds: stageNow)
+                DispatchQueue.main.async {
+                    guard Self.pendingTearOffs.removeValue(forKey: id) != nil else { return }
+                    guard let self, !Tile.quitting, !self.places.isEmpty, self.tiles[id] == nil,
+                        self.movedOut[id] == nil
+                    else { return }
+                    if self.window?.isOnActiveSpace == false {
+                        self.dragLeft = 0
+                        (NSApp.delegate as? AppDelegate)?.back()
+                    }
+                    let now = CACurrentMediaTime()
+                    let settledSpot = freeSpot(near: dropSpot, among: self.occupied(), size: self.spotSize)
+                    Self.tearOffSpots[id] = (settledSpot, now)
+                    let avoidTiles = [
+                        pending.sourceTileID.flatMap { self.tiles[$0] }, self.inside, self.focus,
+                    ].compactMap { $0 }
+                    let slot = self.freeSlot(avoiding: avoidTiles)
+                    let dest = CGRect(origin: self.places[slot].origin, size: CanvasView.workSize)
+                    Self.autoStagingIDs[id] = (slot: slot, dest: dest, at: now)
+                    // Spawn an instant lightweight placeholder on mouse-up while `move()` + `refresh()` complete so
+                    // there is zero 400-800 ms visual dead gap after dropping the tab.
+                    if !self.loaders.contains(where: { $0.expect == id }) {
+                        let label = cleanTitle.isEmpty ? Copy.Strip.newWindow(nil) : cleanTitle
+                        let ph = self.placeholder(at: settledSpot, label, title: label)
+                        ph.expect = id
+                        self.whileWaiting(4, ph) { [weak self, weak ph] in
+                            guard let self, let ph else { return }
+                            self.loaders.removeAll { $0 === ph }
+                            self.vanish(ph) { [weak self] in self?.dropLayers(ph) }
+                        }
+                    }
+                    self.landing(at: dest.origin)
+                    self.pollFast = max(self.pollFast, now + 2)
+                    self.move(pending.ax, to: dest) { [weak self] in
+                        guard let self, !Tile.quitting else { return }
+                        log("tear-off: staged detached tab window \(id) directly to place \(slot)")
+                        self.lookDue = true
+                        self.refresh()
                     }
                 }
-                self.landing(at: dest.origin)
-                self.pollFast = max(self.pollFast, now + 2)
-                self.move(pending.ax, to: dest) { [weak self] in
+            case .deferToRefresh(let reason):
+                log("tear-off: declined direct adoption for window \(id) (\(reason)), deferring to refresh")
+                DispatchQueue.main.async {
+                    guard Self.pendingTearOffs.removeValue(forKey: id) != nil else { return }
                     guard let self, !Tile.quitting else { return }
-                    log("tear-off: staged detached tab window \(id) directly to place \(slot)")
+                    let now = CACurrentMediaTime()
+                    if !self.places.isEmpty, self.tiles[id] == nil, self.movedOut[id] == nil {
+                        let settledSpot = freeSpot(near: dropSpot, among: self.occupied(), size: self.spotSize)
+                        Self.tearOffSpots[id] = (settledSpot, now)
+                    }
+                    self.lookDue = true
+                    self.pollFast = max(self.pollFast, now + 4)
                     self.refresh()
+                }
+            case .rescueToScreen(let reason):
+                log("tear-off: declined window \(id) (\(reason)), rescuing from hidden display")
+                DispatchQueue.main.async {
+                    guard Self.pendingTearOffs.removeValue(forKey: id) != nil else { return }
+                    Self.excludedPopups[id] = CACurrentMediaTime()
+                    guard let self, !Tile.quitting, self.tiles[id] == nil, self.pip?.id != id,
+                        self.pendingTaken != id, Self.autoStagingIDs[id] == nil
+                    else { return }
+                    let fromStage = stageNow.at(center) ?? self.stageBounds.at(center) ?? frame
+                    let home = self.realScreenFrame(visible: true)
+                    let dest = homeFrame(frame, from: fromStage, to: home)
+                    self.leaveTile(why: "other window", yours: true)
+                    let sizeMatches =
+                        abs(dest.width - frame.width) <= 2 && abs(dest.height - frame.height) <= 2
+                    self.move(pending.ax, to: dest, sizeMatches: sizeMatches) {
+                        log(
+                            "tear-off: rescued declined window \(id) (\(Int(frame.width))x\(Int(frame.height))) from hidden display to \(Int(dest.minX)),\(Int(dest.minY))"
+                        )
+                    }
+                }
+            case .leaveOnScreen(let reason, let excluded):
+                log("tear-off: declined window \(id) (\(reason)), left on screen")
+                DispatchQueue.main.async {
+                    guard Self.pendingTearOffs.removeValue(forKey: id) != nil else { return }
+                    if excluded { Self.excludedPopups[id] = CACurrentMediaTime() }
                 }
             }
         }
@@ -4436,7 +4635,21 @@ extension CanvasView {
                 }
                 let isExcludedPopup = isExcludedPopupWindow(
                     title: evalTitle, documentURL: docURL, size: curFrame.size, isWebApp: isWeb)
+                let isPendingStandardTitle =
+                    !isExcludedPopup && liveTitle.isEmpty && role == kAXWindowRole as String
+                    && subrole == kAXStandardWindowSubrole as String && !isModal && !isFull && curLayer == 0
                 DispatchQueue.main.async {
+                    if isPendingStandardTitle {
+                        guard let self, !Tile.quitting else { return }
+                        let now = CACurrentMediaTime()
+                        log(
+                            "new: window \(id) (\(Int(curFrame.width))x\(Int(curFrame.height))) title still empty after retries, deferring to refresh"
+                        )
+                        self.lookDue = true
+                        self.pollFast = max(self.pollFast, now + 4)
+                        self.refresh()
+                        return
+                    }
                     Self.excludedPopups[id] = CACurrentMediaTime()
                     guard let self, !Tile.quitting else { return }
                     if isExcludedPopup, stageNow.contains(CGPoint(x: curFrame.midX, y: curFrame.midY)),
@@ -4468,13 +4681,14 @@ extension CanvasView {
                     self.movedOut[id] == nil, self.pendingTaken != id,
                     Self.pendingTearOffs[id] == nil, Self.autoStagingIDs[id] == nil
                 else { return }
-                let slot = self.freeSlot()
+                let slot = self.freeSlot(avoiding: [self.inside, self.focus].compactMap { $0 })
                 let dest = CGRect(origin: self.places[slot].origin, size: CanvasView.workSize)
                 Self.autoStagingIDs[id] = (slot: slot, dest: dest, at: CACurrentMediaTime())
                 self.landing(at: dest.origin)
                 self.move(e, to: dest) { [weak self] in
                     guard let self, !Tile.quitting else { return }
                     log("new: intercepted window \(id) directly to hidden display place \(slot)")
+                    self.lookDue = true
                     self.refresh()
                 }
             }
@@ -4532,7 +4746,7 @@ extension CanvasView {
             }
             self.pendingTaken = id
             let asked = self.pollFast - 20
-            let slot = self.freeSlot()
+            let slot = self.freeSlot(avoiding: [self.inside, self.focus].compactMap { $0 })
             let dest = CGRect(origin: self.places[slot].origin, size: CanvasView.workSize)
             Self.autoStagingIDs[id] = (slot: slot, dest: dest, at: CACurrentMediaTime())
             self.landing(at: dest.origin)
@@ -4541,6 +4755,7 @@ extension CanvasView {
                 log(
                     "new: window \(id) sent to the hidden display \(String(format: "%.0f", (CACurrentMediaTime() - asked) * 1000)) ms after the ask"
                 )
+                self.lookDue = true
                 self.refresh()
             }
         }
@@ -4661,7 +4876,7 @@ extension CanvasView {
                     let rem = (Self.pendingTearOffInspecting[pid] ?? 1) - 1
                     Self.pendingTearOffInspecting[pid] = rem > 0 ? rem : nil
                     guard let self, !Tile.quitting, self.tiles[id] == nil, self.movedOut[id] == nil,
-                        Self.pendingTearOffs[id] == nil
+                        Self.pendingTearOffs[id] == nil, Self.autoStagingIDs[id] == nil
                     else { return }
                     Self.pendingTearOffs[id] = PendingTearOff(
                         sourceTileID: sourceTileID, pid: pid, ax: e, startedAt: CACurrentMediaTime(),

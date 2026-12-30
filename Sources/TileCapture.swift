@@ -978,10 +978,13 @@ extension CanvasView {
     /// Captures only the current real hardware display (never Chukki's virtual stage display) via macOS
     /// `screencapture` with the native draggable floating thumbnail (`-u`).
     func captureScreenScreenshot() {
+        // Instant non-interactive `-m -u` capture: use a short 0.35 s probe guard instead of latching
+        // `shotCornerActive = true` for 1 s so dragging the floating thumbnail or clicking a tile works right away.
+        shotGuardUntil = max(shotGuardUntil, CACurrentMediaTime() + 0.35)
+        armShotCornerGuard(probeOnly: true)
         if inside != nil { leaveTile(why: "screenshot", yours: true) }
         if pipInside { leavePip() }
-        shotGuardUntil = max(shotGuardUntil, CACurrentMediaTime() + 1.0)
-        armShotCornerGuard()
+        capBaselinePending = true
         let screen = (window?.screen.flatMap { isChukkiStage($0.displayID) ? nil : $0 }) ?? canvasScreen()
         let mainID = CGMainDisplayID()
         let targetID = screen?.displayID ?? mainID

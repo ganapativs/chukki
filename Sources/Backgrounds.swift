@@ -2930,8 +2930,11 @@ extension CanvasView {
         } else if let r = refilled, r.view == cam, fly == nil, let t = focus, t.id == r.id {
             refill(t)
         } else if full == nil, fan == nil, fly == nil, steering == nil, !tiles.isEmpty, cam.scale > nearReach {
-            cam = adaptCamera(cam)
-            apply()
+            let nextCam = adaptCamera(cam)
+            if !nextCam.near(cam) {
+                cam = nextCam
+                apply()
+            }
         }
         gridPictures = [:]
         lastGridScale = 0
