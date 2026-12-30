@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.13.2
+
+### Better
+
+- Speed up Space-return clicks and initial scrolling by keeping live streams on `fastCaptureQueue` for in-place rate promotion, promoting clicked tiles on frame 0, collapsing redundant focus bounces, and deferring heavy Space-return IPC during active scrolling or motion
+- Add consistent, accessible close buttons (`×`) to the Tabs drawer (widened to `304 pt`), New Window launcher, Scenes panel, Command Bar, Keyboard Shortcuts sheet, and Live Cutout crop overlay
+- Throttle redundant cursor-shape lookups during active scrolling while the display link is already running
+
+### Fixed
+
+- Stop the macOS floating screenshot preview thumbnail from blocking tile clicks and screenshot drops for ~5 seconds by ignoring transparent `screencaptureui` overlay windows, latching `capWas = true` on real canvas clicks and drags, and clearing stale screenshot guards before entering a tile on drag-and-drop (including `.shared` tiles)
+- Stop `endPress()` from reactivating Chukki and stealing focus back right after clicking a tile, and keep trackpad scroll gestures forwarding `.changed` and momentum phases smoothly into the focused tile (with echo filtering and unconditional end cleanup)
+- Remove duplicate linked-scroll forwarding on local Split Focus scroll events
+- Let two-finger pinch zoom the Overview or open canvas immediately without clicking first, while keeping Focus Mode, PageFull, Split Focus, popovers, and cursor-over-`away` tile pinches routed natively
+- Keep `Control-Command-Space` (macOS Emoji and Symbols) inside browser inputs by tracking modifier+Space chord timing so releasing `Control` slightly before `Space` never misfires as `Command-Space`
+- Keep Zone headers clear above member tile header strips at every zoom level (including legacy `52 pt` zones), yield Zone hit-testing to tile bodies and header strips, and align left-click and right-click with the rendered header
+- Wake `.shared` tiles in place without shifting or zooming the camera
+- Preserve tile focus (`away`) across involuntary `no stage`, `off the stage`, and PiP `own window` exits while the tile is still alive and non-closing
+
 ## 1.13.1
 
 ### Added

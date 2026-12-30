@@ -976,10 +976,9 @@ extension CanvasView {
     /// interactive macOS screenshot crosshair is intercepting input), unless screenshot keys are actively held.
     func clearStaleShotGuardOnCanvasClick(shotKeysHeld: Bool = shotKeysDown()) {
         guard !shotKeysHeld else { return }
-        let hadGuard = shotCornerActive || shotCornerTimer != nil || shotGuardUntil > 0 || shotProbeUntil > 0
         shotGuardUntil = 0
         shotProbeUntil = 0
-        if hadGuard { capWas = true }
+        capWas = true
         if shotCornerActive || shotCornerTimer != nil { stopShotCornerGuard() }
     }
 
