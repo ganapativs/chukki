@@ -352,6 +352,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var lidWatch: LidWatch?, lidWatchStarting = false, lidWatchReady = false, pendingMakeStageRetry: Bool? = nil,
         lidAway = false, fellAt = -99.0, lidPage = false,
         lidFront = false, picturesKept = false,
+        wasFrontBeforeLock = false, lockedAt = 0.0, unlockAt = 0.0, lastNonLoginFrontWasOurs = false,
         tuckedOnce = false, untuckGen = 0, lidRests = false, lidStaySaid = -99.0,
         tucked: Set<pid_t> = [],
         lidPageWas: (id: CGWindowID, size: CGSize)?,
@@ -438,10 +439,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         // (fadeBars): fade only
         didSet {
             let old = oldValue.inside
-            if inside == nil {
+            if old != nil, inside == nil {
                 dropping = false
                 keysWas = false
                 capWas = false
+                capSeenIDs.removeAll(keepingCapacity: true)
+                capBaselinePending = false
                 edgeDwellStart = 0
                 panels = []
             }
@@ -569,13 +572,14 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var barsNear = false, headUp = false, barsAt = 0.0, dwellAt = 0.0,
         // your press in a window, and where the window was then
         pageDown: (at: CGPoint, frame: CGRect)?,
+        pageDownDragCount: Int?,
         // your press inside a floating PiP window, and its parked stage frame
         pipDragDown: (at: CGPoint, frame: CGRect)?,
         pipDragCheckAt = 0.0,
         // FocusMode.swift. focusBar: also while it goes back into the edge
         edgePast: CGFloat = 0, edgeWaits = false, focusBar: NSView?
     // CanvasView+Input.swift: where another app's drag rests; it is in a window
-    var dropAt: (p: CGPoint, since: Double)?, dropping = false
+    var dropAt: (tileID: CGWindowID, enteredAt: Double, stillAt: CGPoint, stillSince: Double)?, dropping = false
     // CanvasView+Pointer.swift: other apps' panels over the canvas, and those on the hidden display last moved
     var panels: [CGRect] = [], strayAt: [CGWindowID: Double] = [:]
     // the window that fills the screen and the size it had; the one that did when you went to the overview
@@ -672,7 +676,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // followFrame's next move back; a screenshot tool's window, and Command-Shift-3/4/5 down, at the last look
     // (lookMenus). shotGuardUntil / shotCornerTimer seal the Cmd+Shift+3/4/5 race and corner clamp.
     var homeAt = 0.0, capWas = false, keysWas = false
-    var shotGuardUntil = 0.0, shotProbeUntil = 0.0, shotKeysSent = false
+    var capSeenIDs = Set<CGWindowID>(), capBaselinePending = false
+    var shotGuardUntil = 0.0, shotProbeUntil = 0.0, shotKeysSent = false, systemPanelAt = 0.0
     var shotCornerTimer: DispatchSourceTimer?
     var shotCornerCheckAt = 0.0, shotCornerActive = false
     var edgeReleaseAt = 0.0, edgeReleaseX: CGFloat?, edgeReleaseY: CGFloat?, edgeDwellStart = 0.0
@@ -1129,6 +1134,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         // Shared suspension helper for sleep, Fast User Switch, and lock screen.
         let suspendStreams = { [weak self] in
             guard let self else { return }
+            if self.inside != nil { self.leaveTile(why: "other app", yours: true) }
+            if self.pipInside { self.leavePip() }
             self.endDirect(keep: true)
             self.stopHandWatch()
             self.stopShotCornerGuard()
@@ -1149,6 +1156,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) {
                     [weak self] n in
                     guard let self else { return }
+                    self.captureFrontBeforeLock()
                     self.systemAsleep = true
                     self.stopWindowRecording()
                     DisplayGate.markChanged()
@@ -1174,6 +1182,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main
             ) { [weak self] _ in
                 guard let self else { return }
+                self.captureFrontBeforeLock()
                 self.isScreenLocked = true
                 self.stopWindowRecording()
                 suspendStreams()
@@ -1184,6 +1193,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 forName: .init("com.apple.screensaver.didstart"), object: nil, queue: .main
             ) { [weak self] _ in
                 guard let self else { return }
+                self.captureFrontBeforeLock()
                 self.isScreenSaverActive = true
                 suspendStreams()
                 log("lock: screensaver started, rested \(self.tiles.count) stream(s)")
@@ -1596,7 +1606,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 }
             })
         // a drop from another app onto a tile (draggingEntered)
-        registerForDraggedTypes([.fileURL, .URL, .string, .png, .tiff])
+        registerForDraggedTypes(Self.externalDraggedTypes)
         refresh()
         offerRate()
     }
@@ -1894,8 +1904,11 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             } else if self.full == nil, self.fan == nil, self.fly == nil, self.steering == nil,
                 !self.tiles.isEmpty, self.cam.scale > self.nearReach
             {
-                self.cam = self.adaptCamera(self.cam)
-                self.apply()
+                let nextCam = self.adaptCamera(self.cam)
+                if !nextCam.near(self.cam) {
+                    self.cam = nextCam
+                    self.apply()
+                }
             }
             if self.fan != nil {
                 self.refan()
@@ -1940,6 +1953,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             watchLid()
         }
         if n.name.rawValue == "com.apple.screenIsUnlocked" {
+            unlockAt = CACurrentMediaTime()
             isScreenLocked = false
             isScreenSaverActive = false
         } else if n.name.rawValue == "com.apple.screensaver.didstop" {
@@ -1958,7 +1972,20 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             lookDue = true
         }
         _ = syncVisibilityState()
-        if isLockedOrSaver || screenLocked() { return }
+        if isLockedOrSaver || screenLocked() {
+            if n.name.rawValue == "com.apple.screenIsUnlocked", !isLockedOrSaver {
+                // CGSession can lag briefly behind screenIsUnlocked; retry unlocked() once it clears.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                    guard let self, !Tile.quitting, !self.isLockedOrSaver, !screenLocked() else { return }
+                    if self.lidAway {
+                        self.nudgeLidBack()
+                    } else if self.picturesKept || !self.tucked.isEmpty {
+                        self.unlocked()
+                    }
+                }
+            }
+            return
+        }
         if lidAway {
             nudgeLidBack()
         } else {
@@ -1967,8 +1994,13 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             }
             ensureStagePlaces()
         }
+        if n.name.rawValue == "com.apple.screenIsUnlocked" {
+            unlocked()
+        } else if !lidAway, !picturesKept, tucked.isEmpty {
+            wasFrontBeforeLock = false
+            lockedAt = 0
+        }
         guard !wakePending else { return }  // an unlock sends up to 4 of these: one pass
-        if n.name.rawValue == "com.apple.screenIsUnlocked" { unlocked() }  // Lid.swift
         wakePending = true
         let initialDelay: Double = isPlainUnlock ? 0.08 : 1.0
         let wakeStartedAt = CACurrentMediaTime()

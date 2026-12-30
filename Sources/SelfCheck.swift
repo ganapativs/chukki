@@ -4652,6 +4652,113 @@
                     at: CGPoint(x: 500, y: 500), now: 10, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 0,
                     edgeReleaseAt: 0, edgeX: nil, edgeY: nil, shotCornerActive: false),
             "mayAttemptBackIn blocks tile re-entry while shotCornerActive is true")
+        func backdropWin(
+            _ owner: String, w: CGFloat, h: CGFloat, layer: Int, mem: Int? = nil, alpha: Double = 1.0
+        ) -> [String: Any] {
+            var d = capWin(owner, w: w, h: h, layer: layer, alpha: alpha)
+            if let mem { d[kCGWindowMemoryUsage as String] = mem }
+            return d
+        }
+        let ghostShot = backdropWin("Screenshot", w: 1728, h: 1117, layer: 24, mem: 2448)
+        let ghostShotNoMem = backdropWin("Screenshot", w: 1728, h: 1117, layer: 24)
+        let ghostNC = backdropWin("Notification Centre", w: 1728, h: 1117, layer: 23, mem: 2448)
+        let realBanner = backdropWin("Notification Centre", w: 344, h: 72, layer: 23, mem: 2448)
+        let realShotOverlay = backdropWin("Screenshot", w: 1728, h: 1117, layer: 500, mem: 2448)
+        let realAppOverlay = backdropWin("Spotlight", w: 1728, h: 1117, layer: 24, mem: 1_048_576)
+        assert(
+            isEmptySystemBackdrop(ghostShot, screenAreas: areas)
+                && isEmptySystemBackdrop(ghostShotNoMem, screenAreas: areas)
+                && isEmptySystemBackdrop(ghostNC, screenAreas: areas)
+                && !isEmptySystemBackdrop(realBanner, screenAreas: areas)
+                && !isEmptySystemBackdrop(realShotOverlay, screenAreas: areas)
+                && !isEmptySystemBackdrop(realAppOverlay, screenAreas: areas)
+                && !isInteractiveScreenCaptureWindow(ghostShot, screenAreas: areas)
+                && !isInteractiveScreenCaptureWindow(ghostShotNoMem, screenAreas: areas)
+                && !isInteractiveScreenCaptureWindow(ghostNC, screenAreas: areas)
+                && isInteractiveScreenCaptureWindow(realShotOverlay, screenAreas: areas),
+            "isEmptySystemBackdrop filters permanent layer-23/24 ghost backdrops while keeping layer-500 capture overlays"
+        )
+        assert(
+            classifyShotKeyKind(flags: [.maskCommand, .maskShift], key3: true, key4: false, key5: false) == .instant
+                && classifyShotKeyKind(flags: [.maskCommand, .maskShift], key3: false, key4: true, key5: false)
+                    == .interactive
+                && classifyShotKeyKind(flags: [.maskCommand, .maskShift], key3: false, key4: false, key5: true)
+                    == .toolbar
+                && classifyShotKeyKind(flags: [.maskCommand], key3: true, key4: true, key5: true) == .none
+                && classifyShotKeyKind(flags: [.maskCommand, .maskShift], key3: false, key4: false, key5: false)
+                    == .none,
+            "classifyShotKeyKind distinguishes Cmd+Shift+3 instant, Cmd+Shift+4 interactive, and Cmd+Shift+5 toolbar")
+        var seenCapIDs = Set<CGWindowID>()
+        var pendingBase = true
+        let baseSeeds = !CanvasView.evaluateCaptureStart(
+            keys: false, keysWas: false, capIDs: [900], seenIDs: &seenCapIDs, baselinePending: &pendingBase,
+            capWas: false)
+        let sameStaysQuiet = !CanvasView.evaluateCaptureStart(
+            keys: false, keysWas: false, capIDs: [900], seenIDs: &seenCapIDs, baselinePending: &pendingBase,
+            capWas: true)
+        let newIDTriggers = CanvasView.evaluateCaptureStart(
+            keys: false, keysWas: false, capIDs: [900, 901], seenIDs: &seenCapIDs, baselinePending: &pendingBase,
+            capWas: true)
+        let newIDStaysQuiet = !CanvasView.evaluateCaptureStart(
+            keys: false, keysWas: false, capIDs: [900, 901], seenIDs: &seenCapIDs, baselinePending: &pendingBase,
+            capWas: true)
+        var pendingKeysBase = true
+        let keyOverridesBase = CanvasView.evaluateCaptureStart(
+            keys: true, keysWas: false, capIDs: [900], seenIDs: &seenCapIDs, baselinePending: &pendingKeysBase,
+            capWas: false)
+        assert(
+            baseSeeds && !pendingBase && sameStaysQuiet && newIDTriggers && newIDStaysQuiet && keyOverridesBase,
+            "evaluateCaptureStart seeds pre-existing capture IDs and fires only on genuinely new IDs or new keys")
+        assert(
+            CanvasView.shouldPostMadeClickStep(type: .mouseMoved, still: true, downPosted: false)
+                && !CanvasView.shouldPostMadeClickStep(type: .mouseMoved, still: false, downPosted: false)
+                && CanvasView.shouldPostMadeClickStep(type: .leftMouseDown, still: true, downPosted: false)
+                && !CanvasView.shouldPostMadeClickStep(type: .leftMouseDown, still: false, downPosted: false)
+                && CanvasView.shouldPostMadeClickStep(type: .leftMouseUp, still: false, downPosted: true)
+                && CanvasView.shouldPostMadeClickStep(type: .leftMouseUp, still: true, downPosted: true)
+                && !CanvasView.shouldPostMadeClickStep(type: .leftMouseUp, still: true, downPosted: false),
+            "shouldPostMadeClickStep always pairs leftMouseUp once leftMouseDown was posted even if still turns false")
+        assert(
+            !CanvasView.shouldEnterTileForDrag(
+                now: 10.04, enteredAt: 10.0, stillSince: 10.04, distanceMoved: 40, isPrimaryTile: true,
+                inInterior: true)
+                && CanvasView.shouldEnterTileForDrag(
+                    now: 10.061, enteredAt: 10.0, stillSince: 10.061, distanceMoved: 40, isPrimaryTile: true,
+                    inInterior: true)
+                && !CanvasView.shouldEnterTileForDrag(
+                    now: 10.08, enteredAt: 10.0, stillSince: 10.0, distanceMoved: 10, isPrimaryTile: false,
+                    inInterior: true)
+                && CanvasView.shouldEnterTileForDrag(
+                    now: 10.101, enteredAt: 10.0, stillSince: 10.0, distanceMoved: 12, isPrimaryTile: false,
+                    inInterior: true)
+                && !CanvasView.shouldEnterTileForDrag(
+                    now: 10.15, enteredAt: 10.0, stillSince: 10.15, distanceMoved: 30, isPrimaryTile: false,
+                    inInterior: true)
+                && CanvasView.shouldEnterTileForDrag(
+                    now: 10.221, enteredAt: 10.0, stillSince: 10.221, distanceMoved: 30, isPrimaryTile: false,
+                    inInterior: true),
+            "shouldEnterTileForDrag supports smooth primary-tile entry (0.06 s) and overview stillness/hover entry")
+        assert(
+            CanvasView.isPinnedToReleasedEdge(
+                at: CGPoint(x: 420, y: 1116), now: 50.8, releasedAt: 50.0, edgeX: nil, edgeY: 1116)
+                && !CanvasView.isPinnedToReleasedEdge(
+                    at: CGPoint(x: 420, y: 1110), now: 50.8, releasedAt: 50.0, edgeX: nil, edgeY: 1116)
+                && !CanvasView.isPinnedToReleasedEdge(
+                    at: CGPoint(x: 420, y: 1116), now: 55.1, releasedAt: 50.0, edgeX: nil, edgeY: 1116)
+                && !CanvasView.mayAttemptBackIn(
+                    at: CGPoint(x: 420, y: 1116), now: 50.8, shotGuardUntil: 0, shotKeysHeld: false,
+                    pressedButtons: 0, edgeReleaseAt: 50.0, edgeX: nil, edgeY: 1116),
+            "isPinnedToReleasedEdge keeps Dock/Menu Bar edge release protected past 0.4 s while pinned within 3 pt")
+        assert(
+            !CanvasView.isBrowserDragActive(
+                pressedButtons: 1, dropping: false, pageDownDragCount: 10, currentDragCount: 10)
+                && CanvasView.isBrowserDragActive(
+                    pressedButtons: 1, dropping: false, pageDownDragCount: 10, currentDragCount: 11)
+                && !CanvasView.isBrowserDragActive(
+                    pressedButtons: 0, dropping: false, pageDownDragCount: 10, currentDragCount: 11)
+                && CanvasView.isBrowserDragActive(
+                    pressedButtons: 1, dropping: true, pageDownDragCount: nil, currentDragCount: 10),
+            "isBrowserDragActive detects CoreDrag pasteboard delta while keeping text selection inside tile")
 
         // 3. HandMap.holds: rejects points off-stage under up:true staggered displays and empty stages.
         let stageR = CGRect(x: 1728, y: 1117, width: 1808, height: 1135)

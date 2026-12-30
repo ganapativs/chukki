@@ -440,6 +440,7 @@ extension CanvasView {
         guard let t = inside else { return }
         let w = exitWord(why)
         pageDown = nil  // a press that ends outside is no click
+        pageDownDragCount = nil
         forwardingPageScroll = false
         logBar(
             "out: window \(t.id) why=\(w)\(exitWhys.contains(w) ? "" : " (not in exitWhys)")\(to.map { " to \(Int($0.x)),\(Int($0.y))" } ?? "")",
@@ -560,6 +561,7 @@ extension CanvasView {
             }
         }
         goInSoon = nil
+        clearContextDropRing()
         clearOverviewFocus()
         coachStep("coachClicked")  // Toast.swift
         // At any zoom a click is a click in the page, and the view stays. The title, a key, the map and the
@@ -586,6 +588,10 @@ extension CanvasView {
         let preWarpFrom: CGPoint? = (seenAt != .zero && !stageBounds.contains(seenAt)) ? seenAt : nil
         // Coalesce quitHeld + fadeBars once across hold and focus transitions inside goIn.
         inGoIn = true
+        pageDown = nil
+        pageDownDragCount = nil
+        grab = nil
+        capBaselinePending = true
         // before focusOn: its pass gives this tile its full rate, at once at rest, at 95% of a flight
         // (tick)
         hold = holdStep(hold, .enter(t))
@@ -715,19 +721,104 @@ extension CanvasView {
             }
         }
     }
+    /// Pure step-gating rule for synthetic clicks: `.mouseMoved` and `.leftMouseDown` require `still()`, while
+    /// `.leftMouseUp` MUST always fire once `.leftMouseDown` was posted so leaving a tile mid-click never leaves
+    /// the browser with a stuck left button.
+    static func shouldPostMadeClickStep(type: CGEventType, still: Bool, downPosted: Bool) -> Bool {
+        switch type {
+        case .leftMouseUp:
+            return downPosted
+        default:
+            return still
+        }
+    }
+
+    private final class MadeClickState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _downPosted = false
+        private var _upPosted = false
+        var downPosted: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return _downPosted
+        }
+        func markDown() {
+            lock.lock()
+            _downPosted = true
+            lock.unlock()
+        }
+        /// Atomically claims the single paired `.leftMouseUp` delivery once `.leftMouseDown` has been posted.
+        func claimUp() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard _downPosted, !_upPosted else { return false }
+            _upPosted = true
+            return true
+        }
+    }
+
     /// A click made by this app at p (screen points): move, down 10 ms later, up 40 ms after that (down and up
-    /// at the same instant were lost, measured). `still` is asked before each. The pointer you see stays in
-    /// your hand (`Hand.putAsync`, off the main thread). No part waits on an earlier one: a mouse-up that was dropped left
-    /// Chrome with the button down.
-    func madeClick(at p: CGPoint, while still: @escaping () -> Bool) {
+    /// at the same instant were lost, measured). `still` is asked before move and down; once `.leftMouseDown` is
+    /// posted, `.leftMouseUp` is always paired so the target browser is never left holding a stuck drag.
+    func madeClick(
+        at p: CGPoint,
+        delays: [Double] = [0, 0.01, 0.05],
+        post: ((CGEventType, CGPoint) -> Void)? = nil,
+        while still: @escaping () -> Bool
+    ) {
+        let state = MadeClickState()
+        let postFallbackUp: () -> Void = { [weak self] in
+            guard state.claimUp() else { return }
+            if let post {
+                post(.leftMouseUp, p)
+                return
+            }
+            guard
+                let e = CGEvent(
+                    mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: p, mouseButton: .left)
+            else { return }
+            e.post(tap: .cghidEventTap)
+            if let self, self.inside == nil, !self.stageBounds.isEmpty, seenAt != .zero,
+                !self.stageBounds.contains(seenAt)
+            {
+                warp(seenAt)
+            }
+        }
         for (i, type) in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp].enumerated() {
-            DispatchQueue.main.asyncAfter(deadline: .now() + [0, 0.01, 0.05][i]) {
-                guard still(),
+            let delay = i < delays.count ? delays[i] : 0
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                let stillNow = still()
+                guard Self.shouldPostMadeClickStep(type: type, still: stillNow, downPosted: state.downPosted) else {
+                    return
+                }
+                if let post {
+                    if type == .leftMouseDown { state.markDown() }
+                    if type == .leftMouseUp, !state.claimUp() { return }
+                    post(type, p)
+                    return
+                }
+                if type == .leftMouseUp, !stillNow {
+                    postFallbackUp()
+                    return
+                }
+                guard
                     let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)
                 else { return }
                 if let hand {
-                    hand.putAsync(p) { e.post(tap: .cghidEventTap) }
+                    hand.putAsync(p) {
+                        if type == .leftMouseDown { state.markDown() }
+                        if type == .leftMouseUp, !state.claimUp() { return }
+                        e.post(tap: .cghidEventTap)
+                    }
+                    // If `hand.aim(nil)` cancelled `putAsync` mid-flight during a tile exit, pair the mouse-up directly.
+                    if type == .leftMouseUp {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) {
+                            postFallbackUp()
+                        }
+                    }
                 } else {
+                    if type == .leftMouseDown { state.markDown() }
+                    if type == .leftMouseUp, !state.claimUp() { return }
                     e.post(tap: .cghidEventTap)
                 }
             }
@@ -771,6 +862,19 @@ extension CanvasView {
         return Self.headerActionKeepsFocus(headerPart(t, pt))
     }
 
+    /// Extended edge-pin guard after `goOutAtExactEdge`: while the cursor stays pinned within `<= 3 pt` of the
+    /// released physical display edge (waiting for macOS auto-hidden Dock, Menu Bar, or Hot Corner, which can take
+    /// 0.5-0.7 s), keep `backIn` suppressed up to `maxHold` (5 s). Cleared immediately once the pointer moves inward.
+    static func isPinnedToReleasedEdge(
+        at p: CGPoint, now: Double, releasedAt: Double, edgeX: CGFloat?, edgeY: CGFloat?,
+        maxHold: Double = 5.0, pinMargin: CGFloat = 3
+    ) -> Bool {
+        guard releasedAt > 0, now - releasedAt < maxHold else { return false }
+        if let x = edgeX, abs(p.x - x) <= pinMargin { return true }
+        if let y = edgeY, abs(p.y - y) <= pinMargin { return true }
+        return false
+    }
+
     /// Pure pre-entry screenshot/button/edge gate shared by `backIn` and tests.
     /// Foreign floating overlays are rejected via live `NSWindow.windowNumber(at:) == me` rather than stale `panels`.
     static func mayAttemptBackIn(
@@ -779,6 +883,7 @@ extension CanvasView {
     ) -> Bool {
         !shotCornerActive && now >= shotGuardUntil && !shotKeysHeld && pressedButtons == 0
             && !isInEdgeReleaseGrace(at: p, now: now, releasedAt: edgeReleaseAt, edgeX: edgeX, edgeY: edgeY)
+            && !isPinnedToReleasedEdge(at: p, now: now, releasedAt: edgeReleaseAt, edgeX: edgeX, edgeY: edgeY)
     }
 
     @discardableResult func backIn(
@@ -977,28 +1082,57 @@ extension CanvasView {
     }
 
     func stopShotCornerGuard() {
+        let wasActive = shotCornerActive || shotCornerTimer != nil
         shotCornerTimer?.cancel()
         shotCornerTimer = nil
         shotCornerActive = false
+        if wasActive { fadeBars() }
     }
 
     /// Clears lingering screenshot guard state once Chukki itself receives a real mouse press (proving no
     /// interactive macOS screenshot crosshair is intercepting input), unless screenshot keys are actively held.
     func clearStaleShotGuardOnCanvasClick(shotKeysHeld: Bool = shotKeysDown()) {
         guard !shotKeysHeld else { return }
+        let now = CACurrentMediaTime()
+        let wasGuarded =
+            shotCornerActive || shotCornerTimer != nil || now < shotGuardUntil || now < shotProbeUntil
         shotGuardUntil = 0
         shotProbeUntil = 0
         capWas = true
-        if shotCornerActive || shotCornerTimer != nil { stopShotCornerGuard() }
+        capBaselinePending = true
+        if shotCornerActive || shotCornerTimer != nil {
+            stopShotCornerGuard()
+        } else if wasGuarded {
+            fadeBars()
+        }
+    }
+
+    /// Clears screenshot guard state when Escape is pressed outside a tile (cancelling `Cmd+Shift+4/5`).
+    @discardableResult
+    func clearShotGuardOnEscape(shotKeysHeld: Bool = shotKeysDown()) -> Bool {
+        guard !shotKeysHeld else { return false }
+        let now = CACurrentMediaTime()
+        let wasActive = shotCornerActive || shotCornerTimer != nil || now < shotGuardUntil || now < shotProbeUntil
+        guard wasActive else { return false }
+        shotGuardUntil = 0
+        shotProbeUntil = 0
+        if shotCornerActive || shotCornerTimer != nil {
+            stopShotCornerGuard()
+        } else {
+            fadeBars()
+        }
+        return true
     }
 
     /// Runs a lightweight 120 Hz corner clamp ONLY while an interactive macOS screenshot (`Cmd+Shift+3/4/5`) is
     /// starting or active (even when out of sight), self-cancelling to 0 idle wakeups as soon as capture ends.
     func armShotCornerGuard(probeOnly: Bool = false) {
         if !probeOnly { shotCornerActive = true }
+        if inside == nil { fadeBars() }
         guard shotCornerTimer == nil else { return }
         shotCornerCheckAt = CACurrentMediaTime()
         var checking = false
+        var sawActiveCapture = false
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + .milliseconds(8), repeating: .milliseconds(8), leeway: .milliseconds(2))
         timer.setEventHandler { [weak self] in
@@ -1009,10 +1143,24 @@ extension CanvasView {
                 return
             }
             let now = CACurrentMediaTime()
+            let cmdShiftHeld = NSEvent.modifierFlags.isSuperset(of: [.command, .shift])
+            let liveKind = cmdShiftHeld ? shotKeyKind() : .none
+            if liveKind == .interactive || liveKind == .toolbar {
+                self.shotCornerActive = true
+                self.shotGuardUntil = max(self.shotGuardUntil, now + 1.0)
+            } else if liveKind == .instant {
+                self.shotGuardUntil = max(self.shotGuardUntil, now + 0.35)
+            }
             if self.inside != nil || self.pipInside {
-                if now >= self.shotGuardUntil, now >= self.shotProbeUntil, !shotKeysDown() {
+                if now >= self.shotGuardUntil, now >= self.shotProbeUntil, liveKind == .none, !cmdShiftHeld {
                     self.stopShotCornerGuard()
                 }
+                return
+            }
+            if liveKind == .none, escapeKeyDown() {
+                self.shotGuardUntil = 0
+                self.shotProbeUntil = 0
+                self.stopShotCornerGuard()
                 return
             }
             if let p = CGEvent(source: nil)?.location, self.stageBounds.contains(p) {
@@ -1036,15 +1184,23 @@ extension CanvasView {
                     DispatchQueue.main.async {
                         checking = false
                         guard let self else { return }
+                        if active { sawActiveCapture = true }
                         self.shotCornerActive = active
-                        if !active, CACurrentMediaTime() >= self.shotGuardUntil,
+                        let stillHoldingMods = NSEvent.modifierFlags.isSuperset(of: [.command, .shift])
+                        if !active, sawActiveCapture, !stillHoldingMods {
+                            self.shotGuardUntil = 0
+                            self.shotProbeUntil = 0
+                            self.stopShotCornerGuard()
+                        } else if !active, !stillHoldingMods, CACurrentMediaTime() >= self.shotGuardUntil,
                             CACurrentMediaTime() >= self.shotProbeUntil, !shotKeysDown()
                         {
                             self.stopShotCornerGuard()
                         }
                     }
                 }
-            } else if !self.shotCornerActive, now >= self.shotGuardUntil, now >= self.shotProbeUntil, !shotKeysDown() {
+            } else if !self.shotCornerActive, !cmdShiftHeld, now >= self.shotGuardUntil, now >= self.shotProbeUntil,
+                liveKind == .none
+            {
                 self.stopShotCornerGuard()
             }
         }
@@ -1194,6 +1350,9 @@ extension CanvasView {
         // judged by the landing: the bars go as the flight starts
         let tile = inside.map { c.toView(spillOf === $0 ? $0.layer.frame.union(spill.frame) : $0.layer.frame) }
         let full = immersed || splitPair != nil
+        // Keep floating chrome hidden while an interactive macOS screenshot is starting or active so exiting a tile
+        // for Cmd+Shift+3/4/5 never pops Chukki's top bar into the capture.
+        let hideForShot = shotCornerActive || CACurrentMediaTime() < shotGuardUntil || shotKeysDown()
         if !full {
             hideHead()
             solid(false)
@@ -1206,7 +1365,7 @@ extension CanvasView {
             if let pill = zenPill {
                 pill.isHidden = false
                 backBar(pill, over: full || pages.contains { barHidden($0, bar: pill.frame) })
-                let to: CGFloat = (full ? true : barHidden(tile, bar: pill.frame) && !barsNear) ? 0 : 1
+                let to: CGFloat = (full || hideForShot ? true : barHidden(tile, bar: pill.frame) && !barsNear) ? 0 : 1
                 if to == 0 { pill.stopPulse() }  // each update starts it again
                 if pill.alphaValue != to {
                     if to == 1 { setGlassActive(pill, !outOfSight, allowHideLayer: false) }
@@ -1255,7 +1414,7 @@ extension CanvasView {
             backBar(v, over: full || pages.contains { barHidden($0, bar: v.frame) })
             let deferred = v === toolbar && toolbarDeferred
             let to: CGFloat =
-                deferred ? 0 : (full ? true : barHidden(tile, bar: v.frame) && !barsNear) ? 0 : 1
+                (deferred || hideForShot) ? 0 : (full ? true : barHidden(tile, bar: v.frame) && !barsNear) ? 0 : 1
             guard v.alphaValue != to else {
                 setGlassActive(v, to > 0.01 && !outOfSight, allowHideLayer: to <= 0.01)
                 continue
@@ -1359,6 +1518,28 @@ extension CanvasView {
         return (.empty, nil)
     }
 
+    /// True when the active left-button hold inside a browser tile started a native CoreDrag (e.g. dragging an
+    /// image, link, or file out of Chrome), identified by `NSPasteboard(name: .drag).changeCount` advancing since
+    /// `.leftMouseDown` so normal text selections and scrollbar drags stay inside the tile.
+    static func isBrowserDragActive(
+        pressedButtons: Int, dropping: Bool, pageDownDragCount: Int?, currentDragCount: Int
+    ) -> Bool {
+        guard pressedButtons != 0 else { return false }
+        if dropping { return true }
+        guard let start = pageDownDragCount else { return false }
+        return currentDragCount != start
+    }
+
+    private func isActiveTileDrag() -> Bool {
+        let buttons = NSEvent.pressedMouseButtons
+        guard buttons != 0 else { return false }
+        if dropping { return true }
+        guard let start = pageDownDragCount else { return false }
+        return Self.isBrowserDragActive(
+            pressedButtons: buttons, dropping: false, pageDownDragCount: start,
+            currentDragCount: NSPasteboard(name: .drag).changeCount)
+    }
+
     /// mine: the event is for a window of this app (the local monitor); else it went to another app (the global one).
     func pointer(_ e: NSEvent, mine: Bool = false, delta: CGPoint? = nil) {
         pointerEvent(
@@ -1386,9 +1567,13 @@ extension CanvasView {
         if !mine, type == .flagsChanged, modifiers.isSuperset(of: [.command, .shift]),
             !stages.isEmpty, !systemAsleep, !sessionInactive, !isLockedOrSaver
         {
-            if shotKeysDown() {
-                shotGuardUntil = max(shotGuardUntil, CACurrentMediaTime() + 1.0)
-                armShotCornerGuard()
+            let shotKind = shotKeyKind()
+            if shotKind != .none {
+                shotGuardUntil = max(shotGuardUntil, CACurrentMediaTime() + (shotKind == .instant ? 0.35 : 1.0))
+                armShotCornerGuard(probeOnly: shotKind == .instant)
+                if shotKind == .toolbar, !outOfSight, window?.isOnActiveSpace == true {
+                    NSApp.activate(ignoringOtherApps: true)
+                }
             } else if outOfSight {
                 shotProbeUntil = max(shotProbeUntil, CACurrentMediaTime() + 0.8)
                 armShotCornerGuard(probeOnly: true)
@@ -1434,10 +1619,13 @@ extension CanvasView {
         if let i = inside, let d = room, !d.contains(p), stageBounds.contains(p) {
             // a drag from another app sends no move that ends the jump
             if warpInFlight, type != .leftMouseDragged || t0 - inAt < 0.3 { return }
-            // On a 2-place stage, let a fast rightward/leftward flick past the tile's visible edge exit cleanly
-            // instead of clamping and warping backwards to the inter-place seam.
+            // On a 2-place stage, let a fast rightward/leftward flick (or external/browser file drag) past the tile's
+            // visible edge exit cleanly instead of clamping and warping backwards to the inter-place seam.
             let allowFlickExit: Bool = {
-                guard !onMenu, NSEvent.pressedMouseButtons == 0, !held(i), let pr = place(i) else { return false }
+                guard !onMenu, NSEvent.pressedMouseButtons == 0 || isActiveTileDrag(), !held(i), let pr = place(i)
+                else {
+                    return false
+                }
                 let drawnAt = drawn(p, i, pr)
                 return pastEdge(i, p, pr, drawnAt) && onView(drawnAt)
             }()
@@ -1558,7 +1746,20 @@ extension CanvasView {
                 }
                 endInside(why: "off the stage", yours: keepTile)
             }  // its didSet is not run on every move over the canvas
-            if !stageBounds.contains(p) { seenAt = p }
+            if !stageBounds.contains(p) {
+                seenAt = p
+                // Once the pointer moves > 6 pt inward away from the released physical edge, clear edge-pin state
+                // immediately so later visits to the tile edge are not held by a stale 5 s Dock/Menu Bar pin.
+                if edgeReleaseX != nil || edgeReleaseY != nil {
+                    let nearX = edgeReleaseX.map { abs(p.x - $0) <= 6 } ?? false
+                    let nearY = edgeReleaseY.map { abs(p.y - $0) <= 6 } ?? false
+                    if !nearX, !nearY {
+                        edgeReleaseX = nil
+                        edgeReleaseY = nil
+                        edgeReleaseAt = 0
+                    }
+                }
+            }
             // a fast hand crossed the one point where the two displays meet, or a jump out of a tile
             // has not landed yet: clamp back to the nearest real display corner (or warp-in-flight spot).
             if stageBounds.contains(p) {
@@ -1661,7 +1862,16 @@ extension CanvasView {
         }
         // the canvas draws this pointer per tick: the link runs while it moves, and sleeps when it rests
         wake()
-        if dropping, NSEvent.pressedMouseButtons == 0 || type == .leftMouseUp { dropping = false }  // dropped here
+        let endedDrop = dropping && (NSEvent.pressedMouseButtons == 0 || type == .leftMouseUp)
+        if endedDrop {
+            dropping = false
+            pageDown = nil
+            pageDownDragCount = nil
+            grab = nil
+            wideTill = min(wideTill, t0 + 0.25)
+            lookSoon = max(lookSoon, t0 + 0.35)
+            wakeLookTimer(urgent: true)
+        }
         if let q = onCanvas(t, p, atStage: p) { seenAt = q }
         // Taken from p, not a second read of the pointer: between the two reads it moved, and one move was
         // both past the edge and still inside, so it went out and in again.
@@ -1682,8 +1892,8 @@ extension CanvasView {
             // held: in full screen the window covers the hidden display and the pointer may be anywhere
             // on it.
             let past = max(bounds.minX - at.x, at.x - bounds.maxX, bounds.minY - at.y, at.y - bounds.maxY, 0.01)
-            // another app's drag, at the edge of your screen: the Dock, a hot corner, another desktop
-            if dropping, NSEvent.pressedMouseButtons != 0 { return goOut(t, p, why: "drag") }
+            // External drag or browser-initiated drag out to the screen edge: release right to the physical edge.
+            if isActiveTileDrag() { return goOutAtExactEdge(t, p, at: at, why: "drag") }
             if type == .mouseMoved, NSEvent.pressedMouseButtons == 0 {
                 let elapsed = edgeDwellStart > 0 ? t0 - edgeDwellStart : nil
                 switch Self.edgeReleaseDecision(
@@ -1780,10 +1990,13 @@ extension CanvasView {
             if type != .leftMouseUp { pressedPage() }
             if type == .leftMouseDown {
                 pageDown = (p, t.region ?? r)
+                pageDownDragCount = NSPasteboard(name: .drag).changeCount
                 grab = nil
             }
         }
+        if endedDrop, type == .leftMouseUp { return }
         let down = type == .leftMouseUp ? pageDown : nil
+        if type == .leftMouseUp { pageDownDragCount = nil }
         if type == .leftMouseUp, let d = down {
             pageDown = nil
             if hypot(p.x - d.at.x, p.y - d.at.y) < 6 { clickFocus(t) }
@@ -1837,12 +2050,16 @@ extension CanvasView {
             )
         }
         // held: the window is in full screen for a moment and larger than its place
-        guard pastEdge(t, q, r, at), NSEvent.pressedMouseButtons == 0 || dropping, !held(t) else { return }
+        let dragOut = isActiveTileDrag()
+        guard pastEdge(t, q, r, at), NSEvent.pressedMouseButtons == 0 || dragOut, !held(t) else { return }
         // Chrome's own menus and lists are small windows that can reach past the window's edge, so the
         // pointer may go there. An open Chrome menu of this tile (layer 101) holds the pointer in the tile
         // until it closes, else your first click on the canvas only closes it. Use the 0.2 s look's list
         // first, a list of its own only when it has nothing.
         guard !holdsPointer(popups, p, place: r) else { return }
+        // An active external or browser-initiated drag exits immediately past the tile's edge without waiting
+        // for `lookSoon` so dragging an image/link or screenshot across Split Focus or Overview never stalls.
+        if dragOut { return goOut(t, p, why: "drag") }
         // The way out waited for a fresh window list off the main thread. For those 1 to 3 moves the real
         // pointer ran on over the hidden display, stopped at that display's edge, and came out wherever it
         // had got to (clamped to your screen's bottom edge). With no menu of this window at the last look
@@ -2009,7 +2226,8 @@ extension CanvasView {
                     self?.launching = false
                 }
             }
-            DispatchQueue.main.sync {
+            // `leaveTile` already ran synchronously on main before dispatching; avoid `main.sync` deadlock on teardown.
+            DispatchQueue.main.async {
                 self?.leaveTile(why: "system key")
             }
             var closed = false
@@ -2039,7 +2257,7 @@ extension CanvasView {
     func followFrame(_ t: Tile, _ f: CGRect?, _ r: CGRect, menus: Bool) {
         // A full-screen page owns the whole display (and may be center-cropped while wide); never drag or lookAway.
         guard page?.id != t.id else { return }
-        if let f, let d = pageDown, t.staged, !held(t), NSEvent.pressedMouseButtons & 1 == 1,
+        if !dropping, let f, let d = pageDown, t.staged, !held(t), NSEvent.pressedMouseButtons & 1 == 1,
             let p = CGEvent(source: nil)?.location, handTakes(f, hand: p)
         {
             return grabHeader(t, r, pressed: d.at, hand: p)
@@ -2158,6 +2376,23 @@ extension CanvasView {
         sameOwner && (layer == 999 || (layer == 0 && height <= 120))
     }
 
+    /// Pure screenshot-trigger rule using per-window-ID baselines so capture windows that already existed before
+    /// entering a tile never cause a `why=screenshot` kick-out loop while genuinely new capture overlays or new
+    /// `Cmd+Shift+3/4/5` chords still trigger immediately.
+    static func evaluateCaptureStart(
+        keys: Bool, keysWas: Bool, capIDs: Set<CGWindowID>,
+        seenIDs: inout Set<CGWindowID>, baselinePending: inout Bool, capWas: Bool
+    ) -> Bool {
+        if baselinePending {
+            baselinePending = false
+            seenIDs = capIDs
+            return keys && !keysWas
+        }
+        let hasNewCap = !capIDs.subtracting(seenIDs).isEmpty
+        seenIDs = capIDs
+        return shotStarts(keys, keysWas, hasNewCap, capWas && !hasNewCap)
+    }
+
     /// One look at a time, off the main thread.
     func lookMenus() {
         if looking {
@@ -2186,8 +2421,14 @@ extension CanvasView {
             let list =
                 (CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .optionIncludingWindow], tid)
                     as? [[String: Any]]) ?? []
-            let keys = shotKeysDown()
-            let cap = list.contains { isInteractiveScreenCaptureWindow($0, screenAreas: screenAreas) }
+            let shotKind = shotKeyKind()
+            let keys = shotKind != .none
+            let capIDs = Set(
+                list.compactMap { w -> CGWindowID? in
+                    guard isInteractiveScreenCaptureWindow(w, screenAreas: screenAreas) else { return nil }
+                    return (w[kCGWindowNumber as String] as? CGWindowID) ?? 0
+                })
+            let cap = !capIDs.isEmpty
             // menuReach drops what is no menu (full screen's strips across the whole stage).
             let browserPopups = popupsOf(pid, not: ids, in: list)
             // Chrome's full-screen notice ("Press Esc to exit full screen", 449x50 pt) would grow the
@@ -2223,8 +2464,12 @@ extension CanvasView {
                     ownerName != "Window Server", ownerName != "WindowManager"
                 else { return nil }  // the menu bar, the recording dot
                 let layer = (w[kCGWindowLayer as String] as? Int) ?? 0
-                // Exclude macOS interactive screenshot overlays from tile stage-capture so Cmd+Shift+4 never flips wide.
-                if isInteractiveScreenCaptureWindow(w, screenAreas: screenAreas) { return nil }
+                // Exclude macOS interactive screenshot overlays and empty system backdrops from tile stage-capture.
+                if isInteractiveScreenCaptureWindow(w, screenAreas: screenAreas)
+                    || isEmptySystemBackdrop(w, screenAreas: screenAreas)
+                {
+                    return nil
+                }
                 // Skips link bubbles, window buttons, and small hover tooltips (layer != 101, <= 40 pt tall) so
                 // hovering links or UI icons never flips the tile into stage-capture mode.
                 if o == pid, layer != 101, b.height <= 40 { return nil }
@@ -2322,9 +2567,11 @@ extension CanvasView {
                 list.compactMap { w -> CGWindowID? in
                     guard let id = w[kCGWindowNumber as String] as? CGWindowID,
                         let owner = (w[kCGWindowOwnerName as String] as? String)?.lowercased(),
-                        owner == "notification center" || owner == "notificationcenter",
+                        owner == "notification center" || owner == "notification centre"
+                            || owner == "notificationcenter" || owner == "notificationcentre",
                         (w[kCGWindowLayer as String] as? Int ?? 0) > 0,
                         (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.05,
+                        !isEmptySystemBackdrop(w, screenAreas: screenAreas),
                         let b = wsFrame(w), hidden.contains(CGPoint(x: b.midX, y: b.midY))
                     else { return nil }
                     return id
@@ -2334,7 +2581,9 @@ extension CanvasView {
                     let owner = w[kCGWindowOwnerName as String] as? String,
                     owner != "Window Server", owner != "WindowManager", owner != "Dock",
                     (w[kCGWindowLayer as String] as? Int ?? 0) > 0,
-                    (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.05, let b = wsFrame(w), b.intersects(here)
+                    (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.05,
+                    !isEmptySystemBackdrop(w, screenAreas: screenAreas),
+                    let b = wsFrame(w), b.intersects(here)
                 else { return nil }
                 return b
             }
@@ -2386,7 +2635,9 @@ extension CanvasView {
                 // since the last look starts a screenshot, and only a new press of the keys: held,
                 // Command-Shift-4 pushed the pointer out 4 times in 1 s, each look after the way
                 // back in seeing the keys still down.
-                let shot = shotStarts(keys, self.keysWas, cap, self.capWas)
+                let shot = Self.evaluateCaptureStart(
+                    keys: keys, keysWas: self.keysWas, capIDs: capIDs,
+                    seenIDs: &self.capSeenIDs, baselinePending: &self.capBaselinePending, capWas: self.capWas)
                 self.capWas = cap
                 self.keysWas = keys
                 self.strayAt = self.strayAt.filter { $0.value > CACurrentMediaTime() }
@@ -2414,10 +2665,15 @@ extension CanvasView {
                 if gone { self.pollFast = max(self.pollFast, CACurrentMediaTime() + 1) }
 
                 if shot, let p = CGEvent(source: nil)?.location {
-                    self.shotGuardUntil = max(self.shotGuardUntil, CACurrentMediaTime() + 0.6)
-                    self.armShotCornerGuard()
+                    let guardDur = shotKind == .instant ? 0.35 : 0.6
+                    self.shotGuardUntil = max(self.shotGuardUntil, CACurrentMediaTime() + guardDur)
+                    self.armShotCornerGuard(probeOnly: shotKind == .instant)
                     log("screenshot: the system's screenshot started, pointer back on the canvas")
-                    return self.leaveForAWhile(t, p) { self.goOut(t, p, why: "screenshot") }
+                    self.leaveForAWhile(t, p) { self.goOut(t, p, why: "screenshot") }
+                    if shotKind == .toolbar, !self.outOfSight, self.window?.isOnActiveSpace == true {
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
+                    return
                 }
                 if newNCBanner {
                     log("panel: Notification Center appeared on the hidden display, pointer back on the canvas")
@@ -2435,16 +2691,24 @@ extension CanvasView {
                         return self.goOut(t, q, why: "edge")
                     }
                 }
+                let lookNow = CACurrentMediaTime()
+                let activeDrop = self.dropping && NSEvent.pressedMouseButtons != 0
+                if activeDrop {
+                    self.wideTill = max(self.wideTill, lookNow + 0.6)
+                }
                 if !over.isEmpty {
-                    self.wideTill = max(self.wideTill, CACurrentMediaTime() + 0.5)
+                    self.wideTill = max(self.wideTill, lookNow + 0.5)
                 }  // half a second of give: a submenu closes and the next one opens
-                else if g == nil, t.reach != nil {
-                    self.wideTill = min(self.wideTill, CACurrentMediaTime() + 0.15)
+                else if !activeDrop, g == nil, t.reach != nil {
+                    self.wideTill = min(self.wideTill, lookNow + 0.15)
                     // When the grown menus have all closed and nothing is over the page, one
                     // stream change goes back to the window alone 150 ms later (a bubble the
                     // pick opens still comes in that time). No shrink now and swap 0.5 s later.
                 }
-                self.setWide(t, CACurrentMediaTime() < self.wideTill, over, foreign: foreign)
+                let wantWide = activeDrop || lookNow < self.wideTill
+                let wantForeign = activeDrop || foreign || (wantWide && t.foreign && over.isEmpty)
+                let wideWhy = activeDrop && over.isEmpty ? ["drag"] : over
+                self.setWide(t, wantWide, wideWhy, foreign: wantForeign)
                 // A submenu 18 pt over the window got its own ahead box and grew the grown picture
                 // again (a stream change). A grown picture that holds every menu stays.
                 let k = g.flatMap { n in

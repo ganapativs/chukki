@@ -556,11 +556,21 @@ extension CanvasView {
         endFull()
         if let t = focus ?? ordered.max(by: { $0.used < $1.used }) { glide(to: tileView(t)) }
     }
-    /// Unlids any covered tile intersecting the expanded viewport at `target` (and current `cam`) once before a
-    /// flight begins, eliminating `NSWindow` lid mutations during 120 Hz flight frames.
-    private func uncoverForCamera(_ target: Camera) {
+    /// Pure visibility check for `uncoverForCamera`: keeps a tile lidded unless it intersects `bounds` (or the
+    /// `-bounds/2` pre-wake halo during a flight) at either the current or target camera.
+    static func shouldKeepLid(
+        tileFrame: CGRect, cam: Camera, target: Camera, bounds: CGRect, expandHalo: Bool
+    ) -> Bool {
+        let near = expandHalo ? bounds.insetBy(dx: -bounds.width / 2, dy: -bounds.height / 2) : bounds
+        return !cam.toView(tileFrame).intersects(near) && !target.toView(tileFrame).intersects(near)
+    }
+
+    /// Unlids any covered tile intersecting the viewport (expanded by half the viewport when `expandHalo` is true
+    /// for flight pre-wake) at `target` and current `cam`. Flights call this once before frame 1 so
+    /// `apply(flying: true)` never mutates `NSWindow` lids mid-flight; resting `apply(flying: false)` uses exact
+    /// `bounds` to match `updateLOD` and avoid 1 ms `lids: 0 -> N` churn.
+    func uncoverForCamera(_ target: Camera, expandHalo: Bool = true) {
         guard !lids.isEmpty else { return }
-        let near = bounds.insetBy(dx: -bounds.width / 2, dy: -bounds.height / 2)
         let real = Self.realScreenFrames()
         let realFrames = real.isEmpty ? [window?.screen?.frame ?? NSScreen.main?.frame ?? .zero] : real
         var anyUncover = false
@@ -573,8 +583,9 @@ extension CanvasView {
                 anyUncover = true
                 break
             }
-            let f = t.layer.frame
-            if cam.toView(f).intersects(near) || target.toView(f).intersects(near) {
+            if !Self.shouldKeepLid(
+                tileFrame: t.layer.frame, cam: cam, target: target, bounds: bounds, expandHalo: expandHalo)
+            {
                 anyUncover = true
                 break
             }
@@ -583,8 +594,9 @@ extension CanvasView {
         var keep = Set<CGWindowID>(minimumCapacity: lids.count)
         for id in lids.keys {
             guard let t = tiles[id] else { continue }
-            let f = t.layer.frame
-            if !cam.toView(f).intersects(near) && !target.toView(f).intersects(near) {
+            if Self.shouldKeepLid(
+                tileFrame: t.layer.frame, cam: cam, target: target, bounds: bounds, expandHalo: expandHalo)
+            {
                 keep.insert(id)
             }
         }
@@ -593,9 +605,9 @@ extension CanvasView {
 
     func apply(flying: Bool = false) {
         // Never mutate NSWindow lids or read `w.frame` during active flight frames; `glide(to:)` handles destination
-        // unlidding once before frame 1.
+        // unlidding once before frame 1. Resting applies match `updateLOD`'s exact `bounds` visibility test.
         if !flying, !lids.isEmpty {
-            uncoverForCamera(fly?.to ?? cam)
+            uncoverForCamera(fly?.to ?? cam, expandHalo: false)
         }
         // its rings are fixed to the window and the mesh is not. One compare a frame
         if rippleHost != nil, cam != rippleCam { endRipple() }
@@ -840,6 +852,7 @@ extension CanvasView {
         log("go: to window \(t.id), under the pointer")
         let wantFull = fullBefore != nil || HotSettings.shared.clickFocus
         leaveTile(why: "overview")
+        if pipInside { leavePip() }
         if wantFull { focusWindow(t) } else { jump(to: t) }
     }
     /// All your windows at once. Again: back to the window you worked in.
@@ -899,6 +912,7 @@ extension CanvasView {
 
     /// Pure overview transition (separated from window visibility check so offscreen tests can exercise it).
     func performOverview() {
+        if pipInside { leavePip() }
         // Exiting Split Focus returns straight to the pre-split camera (or locked `viewHome`) without overwriting
         // the flight with `allWindows()`; a second tap once back in Overview then fits all windows.
         if splitPair != nil {
@@ -1243,7 +1257,22 @@ extension CanvasView {
     /// the stage the active display (log: "menu bar on stage") and the panel opens there, unseen. Leaving the tile
     /// and activating this app puts the panel on your screen; leave hold free so mouse movement cannot dismiss the
     /// opening system panel by jumping back into Chrome.
+    /// Pure guard for restoring the `away` anchor when Chukki regains active/key status (e.g. after dismissing
+    /// Spotlight, Raycast, or Mission Control with Escape), while skipping Chukki's own `systemPanelHere` /
+    /// `Cmd+Shift+5` activations so opening system panels stay free of `backIn`.
+    static func shouldRestoreFocusAnchorOnActivate(
+        holdIsFree: Bool, onActiveSpace: Bool, modalOpen: Bool, lockedOrSaver: Bool,
+        shotCornerActive: Bool, now: Double, shotGuardUntil: Double, systemPanelAt: Double,
+        systemKeysHeld: Bool, shotKeysHeld: Bool
+    ) -> Bool {
+        guard holdIsFree, onActiveSpace, !modalOpen, !lockedOrSaver else { return false }
+        guard !shotCornerActive, now >= shotGuardUntil, !systemKeysHeld, !shotKeysHeld else { return false }
+        if systemPanelAt > 0, now - systemPanelAt < 0.35 { return false }
+        return true
+    }
+
     func systemPanelHere(_ why: String) {
+        systemPanelAt = CACurrentMediaTime()
         leaveTile(why: why)
         if pipInside { leavePip() }
         NSApp.activate(ignoringOtherApps: true)
@@ -1292,16 +1321,29 @@ extension CanvasView {
             }
         }
         keysSent = keysHit
-        let shotHit = mods && shotKeysDown()
+        let shotKind = mods ? shotKeyKind() : .none
+        let shotHit = shotKind != .none
         if shotHit, !shotKeysSent {
             let now = CACurrentMediaTime()
-            shotGuardUntil = max(shotGuardUntil, now + 1.0)
             keysWas = true
-            armShotCornerGuard()
+            switch shotKind {
+            case .instant:
+                shotGuardUntil = max(shotGuardUntil, now + 0.35)
+                armShotCornerGuard(probeOnly: true)
+            case .interactive, .toolbar:
+                shotGuardUntil = max(shotGuardUntil, now + 1.0)
+                armShotCornerGuard(probeOnly: false)
+            case .none:
+                break
+            }
             if pipInside { leavePip() }
             if let t = inside, let p = CGEvent(source: nil)?.location {
                 log("screenshot: command-shift-3/4/5 in window \(t.id), pointer back on the canvas")
                 leaveForAWhile(t, p) { goOut(t, p, why: "screenshot") }
+            }
+            // Cmd+Shift+5 opens its HUD on the frontmost app's display; activating Chukki keeps it on the real screen.
+            if shotKind == .toolbar, !outOfSight, window?.isOnActiveSpace == true {
+                NSApp.activate(ignoringOtherApps: true)
             }
         }
         shotKeysSent = shotHit
@@ -1701,7 +1743,7 @@ extension CanvasView {
             // screen to a 2x Retina or 4K reach > 1 display heals any stale 1x stream immediately.
             let captureScale = tileCaptureScale
             Tile.captureScale = captureScale
-            for (t, got) in widths where still && t.window != nil && got > 0 && t.lod == t.wanted {
+            for (t, got) in widths where still && t.window != nil && got > 0 && t.lod == t.wanted && lids[t.id] == nil {
                 let want = max(64, Int(t.size.width * captureScale * t.lod.res))
                 guard got + 2 < want, t0 - t.lodAt > 1, t.healed != want else {
                     if got + 2 >= want { t.healed = 0 }

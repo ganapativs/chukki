@@ -86,9 +86,23 @@ func shotStarts(_ keys: Bool, _ keysWas: Bool, _ cap: Bool, _ capWas: Bool) -> B
 private let captureAppCacheLock = NSLock()
 private var captureAppCache: [pid_t: (bundleID: String?, path: String?)] = [:]
 
+/// True when `w` is one of macOS's persistent full-screen empty backdrop windows (e.g., `Screenshot` at layer 24
+/// or `Notification Centre` at layer 23 with ~2.4 KB backing memory) that sit invisibly across the display.
+func isEmptySystemBackdrop(_ w: [String: Any], screenAreas: [CGFloat]) -> Bool {
+    guard let layer = w[kCGWindowLayer as String] as? Int, layer > 0, layer < 500 else { return false }
+    guard let f = wsFrame(w), f.width > 0, f.height > 0 else { return false }
+    let area = f.width * f.height
+    guard screenAreas.contains(where: { $0 > 0 && area > $0 * 0.5 }) else { return false }
+    if let mem = (w[kCGWindowMemoryUsage as String] as? NSNumber)?.intValue, mem <= 8192 {
+        return true
+    }
+    let owner = (w[kCGWindowOwnerName as String] as? String)?.lowercased() ?? ""
+    return owner == "screenshot" || owner.contains("screencapture")
+}
+
 /// True when `w` belongs to an active interactive macOS screenshot session (`/usr/sbin/screencapture` or a
 /// full-screen/high-layer `screencaptureui` overlay, which macOS 26/27 reports as owner `"Screenshot"` at layer 500),
-/// ignoring the 5 s floating preview thumbnail and small recording indicator pill.
+/// ignoring the 5 s floating preview thumbnail, small recording indicator pill, and persistent empty system backdrops.
 func isInteractiveScreenCaptureWindow(
     _ w: [String: Any],
     screenAreas: [CGFloat],
@@ -97,6 +111,8 @@ func isInteractiveScreenCaptureWindow(
 ) -> Bool {
     // Ignore hidden/transparent overlay windows left alive by macOS while floating preview thumbnails linger.
     if let alpha = w[kCGWindowAlpha as String] as? Double, alpha <= 0.01 { return false }
+    // Ignore macOS's persistent full-screen low-layer empty backdrops (Screenshot layer 24, Notification Centre layer 23).
+    if isEmptySystemBackdrop(w, screenAreas: screenAreas) { return false }
     let owner = (w[kCGWindowOwnerName as String] as? String)?.lowercased() ?? ""
     if owner == "screencapture" { return true }
     let ownerMatchesUI = owner.contains("screencapture") || owner == "screenshot"
@@ -136,9 +152,12 @@ func isInteractiveScreenCaptureWindow(
         || path?.contains("screencaptureui.app") == true
     guard isCaptureUI else { return false }
     guard let f = wsFrame(w), f.width > 0, f.height > 0 else { return false }
-    if let layer = w[kCGWindowLayer as String] as? Int, layer >= 500, f.width >= 400, f.height >= 400 {
+    let layer = (w[kCGWindowLayer as String] as? Int) ?? 0
+    if layer >= 500, f.width >= 400, f.height >= 400 {
         return true
     }
+    // Reject low-layer (1..<500) persistent backdrops owned by Screenshot/screencaptureui regardless of owner name.
+    if layer > 0, layer < 500 { return false }
     let area = f.width * f.height
     return screenAreas.contains { $0 > 0 && area > $0 * 0.5 }
 }
@@ -540,14 +559,34 @@ func systemKeysDown() -> Bool {
         // Control alone: Control-Shift-arrow is a page's.
         || (mods == .maskControl && snap.arrowDown)
 }
-/// Command-Shift-3, 4 or 5 is down (interactive macOS screenshot / recording). Polled only while Command is held.
-func shotKeysDown() -> Bool {
-    let f = CGEventSource.flagsState(.combinedSessionState)
-    guard f.isSuperset(of: [.maskCommand, .maskShift]) else { return false }
-    return [kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5].contains {
-        CGEventSource.keyState(.combinedSessionState, key: CGKeyCode($0))
-    }
+/// Which macOS screenshot shortcut chord is currently held (`Cmd+Shift+3/4/5`).
+enum ShotKeyKind: Equatable {
+    case none
+    case instant
+    case interactive
+    case toolbar
 }
+
+/// Pure classifier for `Cmd+Shift+3` (instant), `Cmd+Shift+4` (interactive crosshair), and `Cmd+Shift+5` (toolbar).
+func classifyShotKeyKind(flags: CGEventFlags, key3: Bool, key4: Bool, key5: Bool) -> ShotKeyKind {
+    guard flags.isSuperset(of: [.maskCommand, .maskShift]) else { return .none }
+    if key5 { return .toolbar }
+    if key4 { return .interactive }
+    if key3 { return .instant }
+    return .none
+}
+
+/// Command-Shift-3, 4 or 5 currently held. Polled only while Command is held.
+func shotKeyKind() -> ShotKeyKind {
+    let f = CGEventSource.flagsState(.combinedSessionState)
+    guard f.isSuperset(of: [.maskCommand, .maskShift]) else { return .none }
+    let down = { (k: Int) in CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(k)) }
+    return classifyShotKeyKind(
+        flags: f, key3: down(kVK_ANSI_3), key4: down(kVK_ANSI_4), key5: down(kVK_ANSI_5))
+}
+
+/// Command-Shift-3, 4 or 5 is down (interactive macOS screenshot / recording). Polled only while Command is held.
+func shotKeysDown() -> Bool { shotKeyKind() != .none }
 func isReturnKeyCode(_ code: UInt16) -> Bool {
     code == UInt16(kVK_Return) || code == UInt16(kVK_ANSI_KeypadEnter)
 }
@@ -556,6 +595,7 @@ func isReturnKeyDown() -> Bool {
         || CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_ANSI_KeypadEnter))
 }
 func spaceDown() -> Bool { CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_Space)) }
+func escapeKeyDown() -> Bool { CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_Escape)) }
 /// Is Command-Space macOS's Spotlight? No: you gave the key to another launcher and turned Spotlight's off (Keyboard
 /// settings, number 64 of the system's shortcuts).
 func spotlightHasSpace(_ keys: [String: Any]?) -> Bool {
