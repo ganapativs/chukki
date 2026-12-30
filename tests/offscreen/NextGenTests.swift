@@ -5213,10 +5213,11 @@ func renderNextGen() {
         let keptWhenHeld =
             sgView.shotCornerActive && sgView.shotCornerTimer != nil && sgView.shotGuardUntil > 0
             && sgView.shotProbeUntil > 0
+        sgView.capWas = false
         sgView.clearStaleShotGuardOnCanvasClick(shotKeysHeld: false)
         let clearedWhenUp =
             !sgView.shotCornerActive && sgView.shotCornerTimer == nil && sgView.shotGuardUntil == 0
-            && sgView.shotProbeUntil == 0
+            && sgView.shotProbeUntil == 0 && sgView.capWas && !shotStarts(false, false, true, sgView.capWas)
         sgWin.contentView = nil
         sgWin.close()
         ok(
@@ -5466,6 +5467,43 @@ func renderNextGen() {
             "TabDrawer, NewWindowPopover, ScenesPanel, Switcher, and CutoutCropOverlay expose non-overlapping close buttons that dismiss cleanly",
             tdLayoutOK && tdClosedOK && nwBoundsOK && nwClosedOK && spLayoutOK && spClosedOK
                 && swLayoutOK && swClosedOK && cropBoundsOK && cropCancelled)
+    }
+
+    // Involuntary "off the stage" and "no stage" exits keep away === t while alive, and clear to .free when closing.
+    do {
+        let (flWin, flView, flTiles) = makeCanvas(theme: "Graphite")
+        let t = flTiles[0]
+        t.staged = true
+        t.paused = nil
+        let savedWarp = warpHook
+        warpHook = { _ in }
+        lastWarp = 0
+        flView.stageBounds = Area(each: flView.places)
+
+        // "off the stage" with alive tile -> away === t
+        flView.hold = .inside(t)
+        seenAt = CGPoint(x: 200, y: 200)
+        flView.testPointerEvent(type: .mouseMoved, preReadStage: CGPoint(x: 200, y: 200))
+        let offStageKept = flView.inside == nil && flView.away === t
+
+        // "no stage" with alive tile -> away === t
+        flView.hold = .inside(t)
+        flView.stageBounds = Area(each: [])
+        flView.testPointerEvent(type: .mouseMoved, preReadStage: CGPoint(x: 200, y: 200))
+        let noStageKept = flView.inside == nil && flView.away === t
+
+        // "no stage" with closing tile -> free
+        t.closing = true
+        flView.hold = .inside(t)
+        flView.testPointerEvent(type: .mouseMoved, preReadStage: CGPoint(x: 200, y: 200))
+        let closingCleared = flView.hold == .free
+
+        warpHook = savedWarp
+        flWin.contentView = nil
+        flWin.close()
+        ok(
+            "involuntary off-the-stage and no-stage exits preserve away === t for live tiles and clear closing tiles to free",
+            offStageKept && noStageKept && closingCleared)
     }
 
     Backgrounds.clearCache()

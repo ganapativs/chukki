@@ -153,6 +153,7 @@ extension CanvasView {
     /// corner or other desktop, so on its way over a window it stays on your screen, and from a window it comes
     /// out at the edge (pointer()).
     override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation {
+        clearStaleShotGuardOnCanvasClick()
         dropAt = nil
         return draggingUpdated(s)
     }
@@ -185,7 +186,7 @@ extension CanvasView {
             return []
         }
         let t = isHiddenCard(rawT) ? (pile(rawT)?.first ?? rawT) : rawT
-        guard t.staged, t.paused == nil else {
+        guard t.staged, t.paused == nil || (t.paused == .shared && t.ax != nil && t.app != nil) else {
             dropAt = nil
             return []
         }
@@ -197,6 +198,8 @@ extension CanvasView {
         dropAt = nil
         let r = cam.toView(t.layer.frame)
         guard r.width > 0, r.height > 0 else { return [] }
+        clearStaleShotGuardOnCanvasClick()
+        if t.paused == .shared { t.forced = false }
         log("drop: a drag from another app came onto window \(t.id), going in")
         goIn(t, u: (p.x - r.minX) / r.width, v: (r.maxY - p.y) / r.height, click: false, fly: false)
         dropping = inside === t

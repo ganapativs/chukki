@@ -976,8 +976,10 @@ extension CanvasView {
     /// interactive macOS screenshot crosshair is intercepting input), unless screenshot keys are actively held.
     func clearStaleShotGuardOnCanvasClick(shotKeysHeld: Bool = shotKeysDown()) {
         guard !shotKeysHeld else { return }
+        let hadGuard = shotCornerActive || shotCornerTimer != nil || shotGuardUntil > 0 || shotProbeUntil > 0
         shotGuardUntil = 0
         shotProbeUntil = 0
+        if hadGuard { capWas = true }
         if shotCornerActive || shotCornerTimer != nil { stopShotCornerGuard() }
     }
 
@@ -1392,7 +1394,8 @@ extension CanvasView {
         // where it is now, not where the event was: a move queued before a warp out of a tile still says
         // the stage. No stage (lid closed): no tile holds the pointer
         guard !stageBounds.isEmpty, var p = preReadStage ?? CGEvent(source: nil)?.location else {
-            endInside(why: "no stage")
+            let keepTile = inside.map { tiles[$0.id] === $0 && !$0.closing } ?? false
+            endInside(why: "no stage", yours: keepTile)
             return
         }
         let warpInFlight = Self.isWarpInFlight(
@@ -1523,7 +1526,8 @@ extension CanvasView {
         // "In a tile" means on the stage: a display change or a wake can move the stage away from under the
         // pointer.
         guard let t = inside, tiles[t.id] === t, let r = place(t), stageBounds.contains(p) else {
-            if inside != nil {
+            if let cur = inside {
+                let keepTile = tiles[cur.id] === cur && !cur.closing
                 if !stageBounds.contains(p), warpInFlight, stageBounds.contains(lastWarpTo) {
                     return
                 }
@@ -1531,19 +1535,19 @@ extension CanvasView {
                     let realRects = cachedRealScreenRects()
                     if Self.isDisplayCornerSlip(at: p, seenAt: seenAt, stageBounds: stageBounds, realRects: realRects) {
                         let keep = seenAt
-                        endInside(why: "edge", to: keep, yours: true)
+                        endInside(why: "edge", to: keep, yours: keepTile)
                         warp(keep)
                         seenAt = keep
                         return
                     }
                 } else if seenAt != .zero, !stageBounds.contains(seenAt) {
                     let keep = seenAt
-                    endInside(why: "off the stage", to: keep)
+                    endInside(why: "off the stage", to: keep, yours: keepTile)
                     warp(keep)
                     seenAt = keep
                     return
                 }
-                endInside(why: "off the stage")
+                endInside(why: "off the stage", yours: keepTile)
             }  // its didSet is not run on every move over the canvas
             if !stageBounds.contains(p) { seenAt = p }
             // a fast hand crossed the one point where the two displays meet, or a jump out of a tile

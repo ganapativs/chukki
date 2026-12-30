@@ -679,7 +679,7 @@ extension CanvasView {
         if abs(pf.width - t.size.width) > 1 || abs(pf.height - t.size.height) > 1 {
             t.size = pf.size
         }
-        if inside != nil { leaveTile(why: "own window") }
+        if inside != nil { leaveTile(why: "own window", yours: true) }
         let vf = m.pipPictureFrame(in: self)
         guard vf.width > 10, vf.height > 10 else { return }
         let u = min(max((viewPoint.x - vf.minX) / vf.width, 0.01), 0.99)

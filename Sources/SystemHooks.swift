@@ -95,6 +95,8 @@ func isInteractiveScreenCaptureWindow(
     bundleIDForPID: ((pid_t) -> String?)? = nil,
     pathForPID: ((pid_t) -> String?)? = nil
 ) -> Bool {
+    // Ignore hidden/transparent overlay windows left alive by macOS while floating preview thumbnails linger.
+    if let alpha = w[kCGWindowAlpha as String] as? Double, alpha <= 0.01 { return false }
     let owner = (w[kCGWindowOwnerName as String] as? String)?.lowercased() ?? ""
     if owner == "screencapture" { return true }
     let ownerMatchesUI = owner.contains("screencapture") || owner == "screenshot"

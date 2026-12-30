@@ -4601,17 +4601,33 @@
 
         // 2. isInteractiveScreenCaptureWindow: interactive tool & full-screen overlay vs floating preview thumbnail.
         let areas: [CGFloat] = [1728 * 1117]
-        func capWin(_ owner: String, w: CGFloat, h: CGFloat, layer: Int = 0, pid: pid_t = 0) -> [String: Any] {
-            [
+        func capWin(
+            _ owner: String, w: CGFloat, h: CGFloat, layer: Int = 0, pid: pid_t = 0, alpha: Double? = nil
+        ) -> [String: Any] {
+            var d: [String: Any] = [
                 kCGWindowOwnerName as String: owner,
                 kCGWindowOwnerPID as String: pid,
                 kCGWindowLayer as String: layer,
                 kCGWindowBounds as String: CGRect(x: 0, y: 0, width: w, height: h).dictionaryRepresentation,
             ]
+            if let alpha { d[kCGWindowAlpha as String] = alpha }
+            return d
         }
         assert(
             isInteractiveScreenCaptureWindow(capWin("screencapture", w: 100, h: 100), screenAreas: areas)
+                && isInteractiveScreenCaptureWindow(
+                    capWin("screencapture", w: 100, h: 100, alpha: 1.0), screenAreas: areas)
+                && !isInteractiveScreenCaptureWindow(
+                    capWin("screencapture", w: 100, h: 100, alpha: 0.0), screenAreas: areas)
+                && !isInteractiveScreenCaptureWindow(
+                    capWin("screencapture", w: 100, h: 100, alpha: 0.01), screenAreas: areas)
                 && isInteractiveScreenCaptureWindow(capWin("screencaptureui", w: 1728, h: 1117), screenAreas: areas)
+                && isInteractiveScreenCaptureWindow(
+                    capWin("screencaptureui", w: 1728, h: 1117, layer: 500, alpha: 1.0), screenAreas: areas)
+                && !isInteractiveScreenCaptureWindow(
+                    capWin("screencaptureui", w: 1728, h: 1117, layer: 500, alpha: 0.0), screenAreas: areas)
+                && !isInteractiveScreenCaptureWindow(
+                    capWin("screencaptureui", w: 1728, h: 1117, layer: 500, alpha: 0.01), screenAreas: areas)
                 && isInteractiveScreenCaptureWindow(
                     capWin("Screenshot", w: 5344, h: 2252, layer: 500), screenAreas: areas)
                 && isInteractiveScreenCaptureWindow(
