@@ -100,7 +100,7 @@ extension CanvasView {
 
     /// Per-PID serial AX queue so multi-browser launch staging and window moves run concurrently across browsers
     /// while preserving strict per-browser operation ordering.
-    private static func pidAXQueue(for pid: pid_t) -> DispatchQueue {
+    static func pidAXQueue(for pid: pid_t) -> DispatchQueue {
         guard pid > 0 else { return axQueue }
         pidQueueLock.lock()
         defer { pidQueueLock.unlock() }
@@ -1840,7 +1840,9 @@ extension CanvasView {
     }
     // The tile gets the keyboard: its window becomes Chrome's front window and Chrome the active app. The
     // canvas stays on screen (measured).
-    func focusOn(_ t: Tile, deferLOD: Bool = false, knownYours: Bool = false, verifyFocus: Bool = true) {
+    func focusOn(
+        _ t: Tile, deferLOD: Bool = false, knownYours: Bool = false, verifyFocus: Bool = true, deferBars: Bool = false
+    ) {
         let t0 = CACurrentMediaTime()
         defer { slow("focus", t0) }
         // a tile that refresh removed is still staged: the switcher's rows and late hops can hold one (row
@@ -1958,7 +1960,7 @@ extension CanvasView {
         }
         if !sameFocus || !isTopTile(t) { raise(t) }  // the tile you work in lies on top of the others
         inGoIn = false
-        fadeBars()
+        if !deferBars { fadeBars() }
         // Clear `.shared` on the newly raised tile BEFORE LOD evaluates stream work.
         if !sameFocus || t.paused != nil || shared { pausedLooks() }
         if !deferLOD {
@@ -2050,7 +2052,10 @@ extension CanvasView {
                             bringFront(app, window: ax, if: { [weak self] in self?.mayFront(t) == true })
                         }
                     }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { look(n + 1) }
+                    // Poll at 4 ms for the first 100 ms so tile-entry clicks land as soon as the browser activates,
+                    // then fall back to 10 ms to stay light if the browser is slow.
+                    let nextPoll = CACurrentMediaTime() - t0 < 0.1 ? 0.004 : 0.01
+                    DispatchQueue.main.asyncAfter(deadline: .now() + nextPoll) { look(n + 1) }
                 }
             }
         }
@@ -4199,9 +4204,17 @@ extension CanvasView {
     }
 
     @discardableResult
-    private static func applyMoveSync(_ e: AXUIElement, to r: CGRect, sizeMatches: Bool) -> Bool {
+    static func applyMoveSync(
+        _ e: AXUIElement, to r: CGRect, sizeMatches: Bool, sizeFirst: Bool = false
+    ) -> Bool {
         // Re-check before each ~65 ms AX call so a quit mid-move cannot race takeHome().
         guard !isQuittingAX() else { return false }
+        if sizeFirst && !sizeMatches {
+            _ = axSet(e, size: r.size)
+            guard !isQuittingAX() else { return false }
+            _ = axSet(e, at: r.origin)
+            return !isQuittingAX()
+        }
         _ = axSet(e, at: r.origin)
         if !sizeMatches {
             guard !isQuittingAX() else { return false }
@@ -4215,11 +4228,14 @@ extension CanvasView {
 
     /// Puts a real window at `r`. Chrome does the move on its own main thread and the order waits for it, so
     /// the order is given off this app's main thread on the target browser's per-PID serial queue.
-    func move(_ e: AXUIElement, to r: CGRect, sizeMatches: Bool = false, then: @escaping () -> Void) {
+    func move(
+        _ e: AXUIElement, to r: CGRect, sizeMatches: Bool = false, sizeFirst: Bool = false,
+        then: @escaping () -> Void
+    ) {
         var pid: pid_t = 0
         AXUIElementGetPid(e, &pid)
         Self.pidAXQueue(for: pid).async {
-            guard Self.applyMoveSync(e, to: r, sizeMatches: sizeMatches) else { return }
+            guard Self.applyMoveSync(e, to: r, sizeMatches: sizeMatches, sizeFirst: sizeFirst) else { return }
             DispatchQueue.main.async(execute: then)
         }
     }

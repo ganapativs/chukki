@@ -5622,7 +5622,7 @@
 
             // 13g. 20 Hz handWatch, throttled lookTimer with no popup, and goIn live-stream LOD deferral.
             assert(
-                CanvasView.handWatchIntervalMs == 50 && CanvasView.handWatchLeewayMs == 10
+                CanvasView.handWatchIntervalMs == 16 && CanvasView.handWatchLeewayMs == 4
                     && CanvasView.lookTimerInterval(
                         inside: false, fastMenu: false, lookSoon: false, hasPopups: false, inputIdle: 0, hasHand: true)
                         == 2.0
@@ -6102,7 +6102,7 @@
                             text: "", inside: false, modalOpen: false, popoverOpen: false, renaming: false,
                             tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false,
                             hasTargetTile: true)
-                        && !CanvasView.canForwardSystemTextToTile(
+                        && CanvasView.canForwardSystemTextToTile(
                             text: "😀", inside: true, modalOpen: false, popoverOpen: false, renaming: false,
                             tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false,
                             hasTargetTile: true)

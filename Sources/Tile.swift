@@ -2484,13 +2484,15 @@ final class Tile: NSObject, SCStreamOutput {
     private var videoDigestBanUntil = 0.0
     private var videoDigestBanProbe = 0
     private var recentDiffs: UInt32 = 0
-    // Lock-free direct input & scroll timestamps stamped < 1 ms from Hand's passive tap, trackpad touches, and
-    // NSEvent monitors so deepIdle, fastVideo, and Presenter bypass macOS 27's 0.5 s CGEventSource lag.
-    private static let directInputState = OSAllocatedUnfairLock(initialState: (inputAt: -99.0, scrollAt: -99.0))
-    static func noteDirectInput(scroll: Bool, at now: Double = CACurrentMediaTime()) {
+    // Lock-free direct input, scroll, and key timestamps stamped < 1 ms from Hand's passive tap, trackpad touches,
+    // and NSEvent monitors so deepIdle, fastVideo, and Presenter bypass macOS 27's 0.5 s CGEventSource lag.
+    private static let directInputState = OSAllocatedUnfairLock(
+        initialState: (inputAt: -99.0, scrollAt: -99.0, keyAt: -99.0))
+    static func noteDirectInput(scroll: Bool, key: Bool = false, at now: Double = CACurrentMediaTime()) {
         directInputState.withLock { state in
             if now > state.inputAt { state.inputAt = now }
             if scroll, now > state.scrollAt { state.scrollAt = now }
+            if key, now > state.keyAt { state.keyAt = now }
         }
     }
     static func recentDirectInput(within seconds: Double, now: Double = CACurrentMediaTime()) -> Bool {
@@ -2501,6 +2503,10 @@ final class Tile: NSObject, SCStreamOutput {
         let last = directInputState.withLock { $0.inputAt }
         return max(0, now - last)
     }
+    static func secondsSinceDirectKeyInput(now: Double = CACurrentMediaTime()) -> Double {
+        let last = directInputState.withLock { $0.keyAt }
+        return max(0, now - last)
+    }
     static func recentScroll(within seconds: Double, now: Double = CACurrentMediaTime()) -> Bool {
         let last = directInputState.withLock { $0.scrollAt }
         return now - last < seconds
@@ -2508,7 +2514,7 @@ final class Tile: NSObject, SCStreamOutput {
     #if HOOKS
         private var lastLookUsedFullDigest = false
         static func resetDirectInputForTest() {
-            directInputState.withLock { $0 = (-99.0, -99.0) }
+            directInputState.withLock { $0 = (-99.0, -99.0, -99.0) }
         }
         var testVideoDigestBanned: Bool {
             captureStateLock.lock()

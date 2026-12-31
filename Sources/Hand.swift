@@ -113,8 +113,8 @@ final class Hand: NSObject {
         if seconds < 8.0 { return 0.10 }
         return 0.25
     }
-    /// Runtime idle-poll cap (80 ms) so external mice never suffer a 300+ ms frozen cursor on first move after idle.
-    static let maxActiveRestInterval: Double = 0.08
+    /// Runtime idle-poll cap (25 ms) so external mice wake within ~2 frames after resting inside a tile.
+    static let maxActiveRestInterval: Double = 0.025
     static func activeRestInterval(idleFor seconds: Double) -> Double {
         min(restInterval(idleFor: seconds), maxActiveRestInterval)
     }

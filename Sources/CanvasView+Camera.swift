@@ -265,12 +265,12 @@ extension CanvasView {
         handWatchStill = 0
     }
 
-    static let handWatchIntervalMs = 50
-    static let handWatchLeewayMs = 10
-    static let handWatchStillLimit = 5
+    static let handWatchIntervalMs = 16
+    static let handWatchLeewayMs = 4
+    static let handWatchStillLimit = 16
 
-    /// Runs lightweight 20 Hz edge/bar/cursor-shape checks without main-thread `CATransaction`s while `Hand` draws
-    /// the 120 Hz cursor off-main and `CADisplayLink` is paused; cancels itself after ~250 ms of cursor stillness.
+    /// Runs lightweight edge/bar/cursor-shape checks (~60 Hz, 16 ms) without main-thread `CATransaction`s while
+    /// `Hand` draws the 120 Hz cursor off-main and `CADisplayLink` is paused; cancels itself after ~256 ms idle.
     func armHandWatch() {
         handWatchStill = 0
         guard handWatchTimer == nil else { return }
@@ -1312,27 +1312,34 @@ extension CanvasView {
             || (flags.contains(.maskSecondaryFn) && eDown)
     }
 
-    /// Checks system shortcuts (Cmd+Tab, Cmd+Space, Ctrl+Arrow) and screenshot chords (Cmd+Shift+3/4/5) sub-frame.
-    /// Callable from display-link ticks as well as `.flagsChanged`/`.keyDown` monitors so screenshot and launcher
-    /// shortcuts leave the hidden stage in < 1 ms instead of waiting for a 200 ms poll.
+    /// Checks system shortcuts (Cmd+Tab, Cmd+Space, Ctrl+Arrow), Emoji Picker (Ctrl+Cmd+Space, Fn+E), and
+    /// screenshot chords (Cmd+Shift+3/4/5) sub-frame. Callable from display-link ticks and input monitors.
     @discardableResult
     func checkSystemAndShotKeysNow() -> (keysIn: Tile?, mods: Bool) {
         let now = CACurrentMediaTime()
-        let mods = !NSEvent.modifierFlags.intersection([.command, .control]).isEmpty
+        let evFlags = NSEvent.modifierFlags
+        let cmdCtrl = !evFlags.intersection([.command, .control]).isEmpty
+        let mods = cmdCtrl || evFlags.contains(.function)
         let keysIn = inside ?? (mods ? keysTile : nil)
+        let isSyntheticSpace =
+            NSApp.currentEvent?.cgEvent?.getIntegerValueField(.eventSourceUserData) == syntheticCommandSpaceTag
         let snap = systemKeySnapshot()
-        let chordHit = systemKeyChord.shouldFire(
-            flags: snap.flags, tabDown: snap.tabDown, spaceDown: snap.spaceDown,
-            arrowDown: snap.arrowDown, now: now)
-        // Ctrl+Cmd+Space or Fn+E opens macOS Emoji & Symbols in the browser input: keep focus inside and trigger
-        // immediate menu looks so CharacterPalette flips `wide` + `foreign` without stealing keys.
+        let chordHit =
+            !isSyntheticSpace
+            && systemKeyChord.shouldFire(
+                flags: snap.flags, tabDown: snap.tabDown, spaceDown: snap.spaceDown,
+                arrowDown: snap.arrowDown, now: now)
+        // Ctrl+Cmd+Space or Fn+E opens the Emoji & Symbols picker for the active browser input: flip stage capture
+        // wide+foreign immediately at t=0 so the SCStream switch overlaps macOS opening the palette.
         let eDown =
             snap.flags.contains(.maskSecondaryFn)
             && CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_ANSI_E))
-        if keysIn != nil, Self.isEmojiPickerChord(flags: snap.flags, spaceDown: snap.spaceDown, eDown: eDown) {
+        if let t = keysIn, Self.isEmojiPickerChord(flags: snap.flags, spaceDown: snap.spaceDown, eDown: eDown) {
+            wideTill = max(wideTill, now + 2.5)
+            setWide(t, true, ["emoji"], foreign: true)
             lookSoon = max(lookSoon, now + 1.8)
             wakeLookTimer(urgent: true)
-            for delay in [0.08, 0.22] {
+            for delay in [0.03, 0.12] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                     guard let self, self.inside != nil else { return }
                     self.lookMenus()
@@ -1343,24 +1350,24 @@ extension CanvasView {
         // focus. Cleared when the keys go up.
         let keysHit = keysIn != nil && chordHit
         if keysHit, !keysSent, let t = keysIn {
-            log(
-                "keys: command-tab, command-space or control-arrow in window \(t.id), pointer \(inside == nil ? "on the canvas" : "in it"), menu bar on \(barOn(stageIDs))"
-            )
+            logBar(
+                "keys: command-tab, command-space or control-arrow in window \(t.id), pointer \(inside == nil ? "on the canvas" : "in it"),",
+                stageIDs)
             // control-arrow is a swipe by key: the canvas does not come back after it (AppDelegate, byHand)
-            if NSEvent.modifierFlags.contains(.control) { fingersAt = CACurrentMediaTime() }
+            if evFlags.contains(.control) { fingersAt = CACurrentMediaTime() }
             if snap.spaceDown, !spotlightHasSpace() {
                 launcherHere()
             } else {
                 systemPanelHere("system key")
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                    log(
-                        "keys: 150 ms later, menu bar on \(barOn(self.stageIDs)), active app \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")"
-                    )
+                    logBar(
+                        "keys: 150 ms later, active app \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"),",
+                        self.stageIDs)
                 }
             }
         }
         keysSent = keysHit
-        let shotKind = mods ? shotKeyKind() : .none
+        let shotKind = cmdCtrl ? shotKeyKind() : .none
         let shotHit = shotKind != .none
         if shotHit, !shotKeysSent {
             keysWas = true
@@ -1368,7 +1375,7 @@ extension CanvasView {
             exitTileForScreenshot(at: CGEvent(source: nil)?.location, kind: shotKind)
         }
         shotKeysSent = shotHit
-        return (keysIn, mods)
+        return (keysIn, cmdCtrl)
     }
 
     private func stepPointerOverlay(stageCursor: CGPoint?) -> (keysIn: Tile?, mods: Bool) {

@@ -6689,7 +6689,7 @@ func renderNextGen() {
             CanvasView.canForwardSystemTextToTile(
                 text: "👍", inside: false, modalOpen: false, popoverOpen: false, renaming: false,
                 tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false, hasTargetTile: true)
-            && !CanvasView.canForwardSystemTextToTile(
+            && CanvasView.canForwardSystemTextToTile(
                 text: "👍", inside: true, modalOpen: false, popoverOpen: false, renaming: false,
                 tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false, hasTargetTile: true)
             && !CanvasView.canForwardSystemTextToTile(
