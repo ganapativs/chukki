@@ -14,9 +14,27 @@ func handStep(_ dx: CGFloat, _ dy: CGFloat, jumped: Bool) -> CGPoint {
 extension CanvasView {
     private static var snapInFlight = Set<UInt64>()
 
-    /// In Focus Mode the bottom edge belongs exclusively to the macOS Dock and Chrome pages; only the top edge
-    /// reveals the unified Focus Bar after 0.20 s.
-    static let topEdgeDwell: CFTimeInterval = 0.20
+    /// In Focus Mode the bottom edge belongs exclusively to the macOS Dock and Chrome pages; only resting
+    /// stationary at the top edge for 0.50 s reveals the unified Focus Bar.
+    static let topEdgeDwell: CFTimeInterval = 0.50
+
+    enum TopEdgeDwellAction: Equatable { case none, cancel, arm(anchorX: CGFloat), keep }
+
+    /// Pure top-edge Focus Bar dwell decision: requires stationary rest within `stillTolerance` pt at the top
+    /// 2 pt edge so sweeping horizontally across Chrome's top tab bar never pops the Focus Bar or macOS Menu Bar.
+    static func topEdgeDwellStep(
+        at: CGPoint, bounds: CGRect, immersed: Bool, headUp: Bool, dwellAt: Double, anchorX: CGFloat,
+        stillTolerance: CGFloat = 12
+    ) -> TopEdgeDwellAction {
+        guard immersed, at.y >= bounds.maxY - 2, at.x >= bounds.minX - 60, at.x <= bounds.maxX + 60 else {
+            return dwellAt != 0 ? .cancel : .none
+        }
+        if dwellAt < 0 || headUp { return .none }
+        if dwellAt == 0 || abs(at.x - anchorX) > stillTolerance {
+            return .arm(anchorX: at.x)
+        }
+        return .keep
+    }
 
     /// The window in focus; the rest of the canvas is not seen.
     func fills(_ t: Tile) -> Bool { full?.id == t.id }
@@ -349,6 +367,7 @@ extension CanvasView {
         guard let f = full else { return }
         full = nil
         dwellAt = 0
+        dwellAnchorX = 0
         log("focus: over for window \(f.id)")
         hideHead()
         if page?.id != f.id {
@@ -416,30 +435,41 @@ extension CanvasView {
         return true
     }
 
-    /// Top edge only: after 0.20 s at the top edge the unified Focus Bar (Exit focus, window menu, compact
-    /// Now Playing when audio plays, `⋯` overflow, Close) slides down. The bottom edge belongs to the macOS Dock
-    /// and Chrome pages so Chukki never pops bottom chrome over your work in Focus Mode.
+    /// Top edge only: after resting stationary for 0.50 s at the top 2 pt edge the unified Focus Bar (Exit focus,
+    /// window menu, compact Now Playing when audio plays, `⋯` overflow, Close) slides down. The bottom edge belongs
+    /// to the macOS Dock and Chrome pages so Chukki never pops bottom chrome over your work in Focus Mode.
     func dwell(_ at: CGPoint) {
-        if let h = headZone, at.y < h.minY - 60 { hideHead() }
-        guard immersed, at.y >= bounds.maxY - 3, at.x >= bounds.minX - 60, at.x <= bounds.maxX + 60 else {
-            if dwellAt != 0 { dwellAt = 0 }
+        if let h = headZone, at.y < h.minY - 28 || (!h.contains(at) && at.y < bounds.maxY - 4) { hideHead() }
+        switch Self.topEdgeDwellStep(
+            at: at, bounds: bounds, immersed: immersed, headUp: headUp, dwellAt: dwellAt, anchorX: dwellAnchorX)
+        {
+        case .none, .keep:
             return
-        }
-        guard dwellAt == 0 else { return }
-        let now = CACurrentMediaTime()
-        dwellAt = now
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.topEdgeDwell) { [weak self] in
-            guard let s = self, s.dwellAt == now, s.immersed, s.modal == nil, NSEvent.pressedMouseButtons == 0,
-                s.window?.isOnActiveSpace == true, NSApp.isActive || s.familyFront, let t = s.focus
-            else { return }
-            UserDefaults.standard.set(2, forKey: "focusHints")
-            s.showHead(t)
+        case .cancel:
+            dwellAt = 0
+            dwellAnchorX = 0
+            return
+        case .arm(let anchorX):
+            dwellAnchorX = anchorX
+            let now = CACurrentMediaTime()
+            dwellAt = now
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.topEdgeDwell) { [weak self] in
+                guard let s = self, s.dwellAt == now, s.immersed, !s.headUp, s.modal == nil,
+                    NSEvent.pressedMouseButtons == 0, s.window?.isOnActiveSpace == true,
+                    NSApp.isActive || s.familyFront, let t = s.focus
+                else { return }
+                UserDefaults.standard.set(2, forKey: "focusHints")
+                s.showHead(t)
+            }
         }
     }
     /// A press in the page: the bars go, and do not come for this visit to the edge.
     func pressedPage() {
         hideHead()
-        if dwellAt != 0 { dwellAt = -1 }
+        if dwellAt != 0 {
+            dwellAt = -1
+            dwellAnchorX = 0
+        }
     }
     /// A press in the last points at the top with the title out, beside it: it is the page's (a tab of Chrome's
     /// lies there).
@@ -555,7 +585,7 @@ extension CanvasView {
     func linger() {
         let now = CACurrentMediaTime()
         barsAt = now
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
             guard let s = self, s.barsAt == now, s.inside != nil, s.immersed || s.headUp, let w = s.window
             else { return }
             let y = mainTop() - w.frame.minY - seenAt.y

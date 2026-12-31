@@ -5663,7 +5663,12 @@ func renderNextGen() {
                 if type == .mouseMoved { stillAborted = false }
             }
         ) { stillAborted }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        let waitEnd = Date().addingTimeInterval(0.5)
+        while postedPaired.count < 3 && Date() < waitEnd {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        // Give any regressed orphan mouse-up on `postedAborted` time to fire before checking.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         let madeClickPairedOK =
             postedPaired == [.mouseMoved, .leftMouseDown, .leftMouseUp] && postedAborted == [.mouseMoved]
 
@@ -5810,6 +5815,18 @@ func renderNextGen() {
             isModal: false, isFullScreen: false, layer: 0, frame: tinyFrame, axTitle: "Bubble", cgTitle: nil,
             documentURL: nil, bundleID: chromeID, isWebApp: false, onHiddenStage: true,
             attempt: CanvasView.tearOffMaxAttempts)
+        let leaveHoverCardOnStage = CanvasView.classifyTearOffSettlement(
+            windowAlive: true, role: kAXWindowRole as String, subrole: "AXUnknown",
+            isModal: false, isFullScreen: false, layer: 0,
+            frame: CGRect(x: 4100, y: 100, width: 270, height: 100), axTitle: "", cgTitle: nil,
+            documentURL: nil, bundleID: chromeID, isWebApp: false, onHiddenStage: true,
+            attempt: CanvasView.tearOffMaxAttempts)
+        let leaveTitledBubbleOnStage = CanvasView.classifyTearOffSettlement(
+            windowAlive: true, role: kAXWindowRole as String, subrole: "AXUnknown",
+            isModal: false, isFullScreen: false, layer: 0,
+            frame: CGRect(x: 4100, y: 100, width: 448, height: 144), axTitle: "Site Info", cgTitle: nil,
+            documentURL: nil, bundleID: chromeID, isWebApp: false, onHiddenStage: true,
+            attempt: CanvasView.tearOffMaxAttempts)
         let leavePip = CanvasView.classifyTearOffSettlement(
             windowAlive: true, role: kAXWindowRole as String, subrole: kAXStandardWindowSubrole as String,
             isModal: false, isFullScreen: false, layer: 3, frame: popupFrame, axTitle: "Picture in Picture",
@@ -5839,10 +5856,15 @@ func renderNextGen() {
             if case .rescueToScreen = rescueTinyExhausted { return true }
             return false
         }()
-        let leavePipOK: Bool = {
-            if case .leaveOnScreen(_, let excluded) = leavePip { return !excluded }
+        let leaveHoverCardOK: Bool = {
+            if case .leaveOnScreen(_, let excluded) = leaveHoverCardOnStage { return excluded }
             return false
         }()
+        let leaveTitledBubbleOK: Bool = {
+            if case .leaveOnScreen(_, let excluded) = leaveTitledBubbleOnStage { return excluded }
+            return false
+        }()
+        let leavePipOK = leavePip == .adoptFloatingPip
         let rescueUnknownSubroleOK: Bool = {
             if case .rescueToScreen(let reason) = rescueUnknownSubroleExhausted {
                 return reason.contains("subrole=AXUnknown")
@@ -5854,7 +5876,8 @@ func renderNextGen() {
             && retryTinyFrame == .retry && retryNilSubrole == .retry && retryUnknownSubrole == .retry
             && rescueUnknownSubroleOK && adoptFromCGName == .adopt(title: "Example - Google Chrome")
             && adoptCGOverUnsuffixedAX == .adopt(title: "Example - Google Chrome")
-            && deferReasonOK && rescuePopupOK && leavePopupOK && rescueTinyOK && leavePipOK
+            && deferReasonOK && rescuePopupOK && leavePopupOK && rescueTinyOK && leaveHoverCardOK
+            && leaveTitledBubbleOK && leavePipOK
 
         let pruneOK =
             CanvasView.shouldKeepPendingTearOff(

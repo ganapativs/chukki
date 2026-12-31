@@ -455,7 +455,9 @@ extension CanvasView {
         now: CGFloat, lowPower: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled,
         onBattery unplugged: Bool = onBattery()
     ) {
-        if slidingIn, !lids.isEmpty {
+        if Self.shouldUnlidForSlide(
+            slidingIn: slidingIn, hasLids: !lids.isEmpty, now: CACurrentMediaTime(), leftSpaceAt: leftSpaceAt)
+        {
             unlidVisibleForSlide()
             settled = false
         }

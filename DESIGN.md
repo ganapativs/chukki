@@ -308,7 +308,7 @@ Two views of one window, always the same two. The size of Chrome's window change
 | --- | --- | --- |
 | In | click on the title or its Near Full mark, a four-finger tap on the window, Command-0, Option-Tab, Control-Option-number, a pinch in | the mark with two arrows on the title, Control-Option-Return, the window's menu |
 | Space | 100% (on a larger screen that is not Retina: as large as fits), the title above it, 12 points of canvas around; soft blurred backdrop when a neighbor peeks in (`focusBackdrop`) | edge to edge, no title, black behind it |
-| Title | on its strip | 0.2 s at the top edge: unified bar with Exit focus, title menu, compact Now Playing toggle (when music plays), overflow `⋯`, and close. Goes back 60 pt below, on a press in the page, or after 1.4 s |
+| Title | on its strip | 0.5 s stationary at the top edge: unified bar with Exit focus, title menu, compact Now Playing toggle (when music plays), overflow `⋯`, and close. Goes back 28 pt below, sideways off the bar below the top 4 pt rim, on a press in the page, or after 0.9 s |
 | Toolbar and map | on the canvas around it | no bottom-edge reveal (`bottomEdgeDwell = 0`); bottom edge belongs 100% to the macOS Dock |
 | Out | scroll on the canvas, Option-Tab, a pinch out, four-finger tap | "Exit focus" on the title or Control-Option-Return (back to near full), a drag of a corner, and every way out of near full |
 | Window size | its own | the screen's shape, no larger than your fastest screen; its own comes back on every way out |

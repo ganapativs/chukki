@@ -174,6 +174,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     }
     // Bottom-left vertical-tabs overshoot grace so bumping Chrome's `+` never flashes Chukki's toolbar over it.
     var toolbarDelay: DispatchWorkItem?, toolbarDeferred = false
+    var toolbarDeferAnchorX: CGFloat = 0
     var ticks = 0, worstTick = 0.0, worstNow = 0.0, lastTick = 0.0, cursorSeen = Int32(0), cursorLost = false,
         cursorReading = false, cursorHasArtwork = false, lastCursorTransparent = false
     // per second: ms from the stage frame (its displayTime) to the screen frame that shows it
@@ -468,14 +469,17 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             // link left a frozen arrow on the tile after a 3-finger swipe, a launcher key or a
             // screenshot.
             if old !== inside {
-                if let t = inside {
+                if inside != nil {
                     cancelToolbarDefer()
-                    _ = t
-                } else if let o = old, let bar = toolbar, Settings.shared.string(.toolbarPlace) == "Left",
-                    (fly?.to ?? cam).toView(o.layer.frame).intersects(bar.frame)
-                {
+                } else if let o = old, let bar = toolbar {
+                    let isTop = Settings.shared.string(.toolbarPlace) != "Left"
                     let pt = viewPoint(seenAt)
-                    if pt.x < 96, pt.y < 72 { deferToolbarReveal() }
+                    if Self.shouldDeferToolbarOnTileExit(
+                        isTopBar: isTop, tileViewRect: (fly?.to ?? cam).toView(o.layer.frame),
+                        barFrame: bar.frame, exitPoint: pt)
+                    {
+                        deferToolbarReveal(delay: isTop ? 0.45 : 0.26, anchorX: pt.x)
+                    }
                 }
                 barsNear = inside != nil && (old == nil || barsNear) && nearBars(viewPoint(seenAt))
                 settled = false
@@ -569,7 +573,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         set { if newValue { pressMode = .aborted } else if pressMode.isAborted { pressMode = .idle } }
     }
     var realClicks = 0
-    var barsNear = false, headUp = false, barsAt = 0.0, dwellAt = 0.0,
+    var barsNear = false, headUp = false, barsAt = 0.0, dwellAt = 0.0, dwellAnchorX: CGFloat = 0,
         // your press in a window, and where the window was then
         pageDown: (at: CGPoint, frame: CGRect)?,
         pageDownDragCount: Int?,
@@ -642,6 +646,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     private var activeInputMonitors: [Any] = []  // main thread: .keyDown/.scrollWheel monitors active only in sight
     var activeInputMonitorsInstalled: Bool { !activeInputMonitors.isEmpty }
     var awayAt = 0.0  // since when nobody sees the canvas; 0: you see it (updateLOD)
+    var leftSpaceAt = 0.0  // when the canvas last left the active Space; guards post-leave occlusion bounces
     var awaySuspendAt = 0.0  // main thread: awayAt stamp of pending OOS suspend wakeup (updateLOD)
     var energy: EnergyTracker {
         get { energyState.tracker }
@@ -680,6 +685,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var shotGuardUntil = 0.0, shotProbeUntil = 0.0, shotKeysSent = false, systemPanelAt = 0.0
     var shotCornerTimer: DispatchSourceTimer?
     var shotCornerCheckAt = 0.0, shotCornerActive = false
+    var shotThumbnailRects: [CGRect] = []
+    var shotThumbnailGraceUntil = 0.0, shotThumbnailWatchUntil = 0.0
+    var shotThumbnailTimer: DispatchSourceTimer?
     var edgeReleaseAt = 0.0, edgeReleaseX: CGFloat?, edgeReleaseY: CGFloat?, edgeDwellStart = 0.0
     var systemSheetOver = Set<CGWindowID>()
     var clampedQuickLookAt: [CGWindowID: (firstSeen: Double, lastClamped: Double)] = [:]
@@ -999,17 +1007,20 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     if !s.slidingIn, !s.outOfSight {
                         s.steadyLight(now: s.window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1)
                     }
-                    // Unlid only viewport-visible tiles (plus focus/mini) and pre-activate visible glass bars during a
-                    // Space swipe IN so hidden offscreen background windows stay lidded instead of ping-ponging on land.
-                    if s.slidingIn {
-                        s.unlidVisibleForSlide()
-                        for v in [
-                            s.toolbar, s.map, s.playBar, s.zenPill, s.focusBar, s.pickBar, s.toast, s.launchPill,
-                            s.firstRunHint,
-                        ] as [NSView?] {
-                            if let v, !v.isHidden, v.alphaValue > 0.01 {
-                                setGlassActive(v, true, allowHideLayer: false)
-                            }
+                    // Debounce mid-swipe unlidding past transient 10-100 ms occlusion bounces on multi-Space swipes,
+                    // and leave glass blur sampling to syncVisibilityState() at Space landing so swipes stay lean.
+                    if Self.shouldUnlidForSlide(
+                        slidingIn: s.slidingIn, hasLids: !s.lids.isEmpty, now: CACurrentMediaTime(),
+                        leftSpaceAt: s.leftSpaceAt)
+                    {
+                        let gen = s.hideGen
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak s] in
+                            guard let s, s.hideGen == gen,
+                                Self.shouldUnlidForSlide(
+                                    slidingIn: s.slidingIn, hasLids: !s.lids.isEmpty, now: CACurrentMediaTime(),
+                                    leftSpaceAt: s.leftSpaceAt)
+                            else { return }
+                            s.unlidVisibleForSlide()
                         }
                     }
                     // Coming in on a swipe: the Space observer below does it when the swipe has ended.
@@ -1020,7 +1031,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                         String(
                             format: "light: %.2f times white as the canvas leaves",
                             s.window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1))
-                    s.awayAt = CACurrentMediaTime()  // from here again in a row of swipes
+                    let leaveNow = CACurrentMediaTime()
+                    s.awayAt = leaveNow  // from here again in a row of swipes
+                    s.leftSpaceAt = leaveNow
                     s.drainLandingCallbacks()
                     s.updateLOD(force: true)
                     _ = s.syncVisibilityState()
@@ -1447,6 +1460,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     s.closeNewWindowPopover(animated: false)
                     s.hideGen += 1
                     if s.window?.isOnActiveSpace == false {
+                        s.leftSpaceAt = CACurrentMediaTime()
                         if Self.shouldRearmOffSpaceSleep(
                             alreadySuspendedAway: s.suspendedAway, deepSleepDone: s.deepSleepDone)
                         {
@@ -1466,6 +1480,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                             }
                         }
                     } else {
+                        s.leftSpaceAt = 0
                         s.clearSwipeFreeze()
                         if s.shotCornerTimer != nil { s.shotCornerCheckAt = 0 }
                         s.schedulePipsHome()
@@ -1617,6 +1632,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         handWatchTimer = nil
         shotCornerTimer?.cancel()
         shotCornerTimer = nil
+        shotThumbnailTimer?.cancel()
+        shotThumbnailTimer = nil
         ownedTimers.forEach { $0.invalidate() }
         stopPeriodicTimers()
         restTimer?.invalidate()

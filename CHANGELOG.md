@@ -2,8 +2,22 @@
 
 ## 1.13.3
 
+### Better
+
+- Smooth Space and app switching by debouncing mid-swipe unlidding past transient post-leave occlusion bounces (350 ms cooldown, 150 ms settle), deferring glass blur reactivation until Space landing, moving `NSRunningApplication.activate()` off the main thread in `bringFront`, skipping redundant `choose([])` / `raise()` / `pausedLooks()` work when refocusing the top tile, and expanding stage capture immediately for overflowing browser menus
+- Reduce idle and reading CPU, GPU, and battery draw by stepping static focused tiles to 60 fps at 2.5 s and 30 fps at 8 s on battery (and 60 fps at 10 s on AC) while waking to full rate on frame 0 of input and keeping video, direct Metal scanout, recording, and PageFull smooth
+- Ignore same-process popups and Chrome tab hover preview cards when they do not change the capture source or filter mode, cutting unnecessary stream wakes and 5 Hz popup polling
+
 ### Fixed
 
+- Stop promoted floating Document PiP windows (such as Google Meet) from being adopted or resized as full-size tiles when a tab tear-off race or stale window-list snapshot reports `layer 0`, routing them to PiP instead and verifying live `layer == 0` before adopting or staging new tiles
+- Keep macOS bottom-right floating screenshot preview thumbnails clickable and draggable without unfocusing the tile by pausing auto-reentry while a thumbnail is visible and exiting cleanly when the pointer moves onto it
+- Stop `back()`'s Accessibility and Launch Services fallback timers from stealing focus back after you enter a tile or browser window, defer `executeHandoff` flights until Chukki lands on the active Space, and abort `whenFocused` polling immediately when focus, Space, Settings, modal, or rename state changes
+- Stop tiny empty-title `AXUnknown` browser tab hover preview cards from kicking you out of a tile and being moved onto your real desktop
+- Require resting stationary for 0.5 s at the top 2 pt edge before revealing the Focus Bar in Focus Mode (sweeping across top browser tabs resets the timer), and dismiss it faster (`28 pt` below, sideways below the top 4 pt rim, or `0.9 s` linger) so clicking center tabs stays clear
+- Defer the top-center Command Pill for `0.45 s` (resetting on horizontal motion) when exiting a Near-Full tile across its top edge, tighten its `nearBars` margin to `12 pt` while requiring `alphaValue > 0.5`, and only reveal along the top strip when resting over the center pill so horizontal browser tabs stay clickable
+- Ignore standalone macOS desktop shell overlays (Siri, Spotlight, Control Center, Notification Center, Dock, SystemUIServer) in `lookMenus()` so they never expand tile capture or shift the tile sideways via `setAside`, keep compact `AXUnknown` browser bubbles (`< 600x200`) on stage, and abort `whenFocused` polling immediately when the screen locks or sleeps
+- Make the `madeClick` pairing test wait reliably on busy CI runners
 - Ignore macOS persistent low-layer `Screenshot` and `Notification Centre` backdrop overlays, keep the top toolbar hidden during `Command-Shift-3/4/5` captures, keep the `Command-Shift-5` toolbar on the real display, clear stale screenshot guards on Escape, and always pair synthetic `leftMouseUp` events after `leftMouseDown`
 - Accept file promises and image/document drags onto tiles with live drag previews (`wide` + `foreign`), smoother entry across Near-Full, Split Focus, and Overview, clean crossing over 2-place stage seams, exact screen-edge release, and sustained Dock/Menu Bar edge protection
 - Harden detached browser tab and new window settlement with a 400 ms retry window, WindowServer title fallback, non-colliding stage slot selection, and rescue of declined popups off the hidden display

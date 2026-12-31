@@ -439,6 +439,11 @@ extension CanvasView {
         guard tiles[target.id] === target, !target.closing else { return }
         let now = CACurrentMediaTime()
         if focusSuppressor.isInCooldown(tileID: target.id, now: now) { return }
+        // Defer flights and lid changes until activeSpaceDidChangeNotification lands on the canvas Space.
+        if window?.isOnActiveSpace == false || NSApp.isHidden {
+            pendingHandoff = PendingHandoff(tileID: target.id, pid: target.pid, reason: reason, at: now)
+            return
+        }
         // PageFull safety: exit cleanly before jumping so solid(true)/narrowStage are restored.
         if let activePage = page, activePage.id != target.id {
             pendingHandoff = PendingHandoff(tileID: target.id, pid: target.pid, reason: reason, at: now)

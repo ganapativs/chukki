@@ -4648,10 +4648,62 @@
             !CanvasView.mayAttemptBackIn(
                 at: CGPoint(x: 500, y: 500), now: 10, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 0,
                 edgeReleaseAt: 0, edgeX: nil, edgeY: nil, shotCornerActive: true)
+                && !CanvasView.mayAttemptBackIn(
+                    at: CGPoint(x: 500, y: 500), now: 10, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 0,
+                    edgeReleaseAt: 0, edgeX: nil, edgeY: nil, shotThumbnailActive: true)
                 && CanvasView.mayAttemptBackIn(
                     at: CGPoint(x: 500, y: 500), now: 10, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 0,
-                    edgeReleaseAt: 0, edgeX: nil, edgeY: nil, shotCornerActive: false),
-            "mayAttemptBackIn blocks tile re-entry while shotCornerActive is true")
+                    edgeReleaseAt: 0, edgeX: nil, edgeY: nil, shotCornerActive: false, shotThumbnailActive: false),
+            "mayAttemptBackIn blocks tile re-entry while shotCornerActive or shotThumbnailActive is true")
+
+        func thumbWin(
+            _ owner: String, x: CGFloat, y: CGFloat, w: CGFloat, height: CGFloat, layer: Int = 25,
+            alpha: Double = 1.0, mem: Int? = nil
+        ) -> [String: Any] {
+            var d: [String: Any] = [
+                kCGWindowOwnerName as String: owner,
+                kCGWindowLayer as String: layer,
+                kCGWindowAlpha as String: alpha,
+                kCGWindowBounds as String: CGRect(x: x, y: y, width: w, height: height).dictionaryRepresentation,
+            ]
+            if let mem { d[kCGWindowMemoryUsage as String] = mem }
+            return d
+        }
+        let thumbScreens = [laptop]
+        let brRect = CGRect(x: 1460, y: 920, width: 240, height: 160)
+        assert(
+            screenCaptureThumbnailFrame(
+                thumbWin("Screenshot", x: 1460, y: 920, w: 240, height: 160, layer: 0), screenFrames: thumbScreens)
+                == brRect
+                && screenCaptureThumbnailFrame(
+                    thumbWin("Screenshot", x: 1460, y: 920, w: 240, height: 160, layer: 25),
+                    screenFrames: thumbScreens) == brRect
+                && screenCaptureThumbnailFrame(
+                    thumbWin("screencaptureui", x: 1460, y: 920, w: 240, height: 160, layer: 500),
+                    screenFrames: thumbScreens) == brRect
+                && screenCaptureThumbnailFrame(
+                    thumbWin("screencaptureui", x: 1460, y: 920, w: 240, height: 160, layer: 1000),
+                    screenFrames: thumbScreens) == brRect
+                && screenCaptureThumbnailFrame(
+                    thumbWin("Screenshot", x: 0, y: 0, w: 1728, height: 1117, layer: 500),
+                    screenFrames: thumbScreens) == nil
+                && screenCaptureThumbnailFrame(
+                    thumbWin("Screenshot", x: 1200, y: 1020, w: 420, height: 60, layer: 500),
+                    screenFrames: thumbScreens) == nil
+                && screenCaptureThumbnailFrame(
+                    thumbWin("Screenshot", x: 1460, y: 920, w: 240, height: 160, layer: 25, mem: 2448),
+                    screenFrames: thumbScreens) == nil
+                && screenCaptureThumbnailFrame(
+                    thumbWin("Screenshot", x: 1460, y: 920, w: 240, height: 160, layer: 25, alpha: 0.01),
+                    screenFrames: thumbScreens) == nil
+                && screenCaptureThumbnailFrame(
+                    thumbWin("Screenshot", x: 40, y: 40, w: 240, height: 160, layer: 25),
+                    screenFrames: thumbScreens) == nil
+                && screenCaptureThumbnailFrame(
+                    thumbWin("Finder", x: 1460, y: 920, w: 240, height: 160, layer: 25),
+                    screenFrames: thumbScreens) == nil,
+            "screenCaptureThumbnailFrame matches bottom-right Screenshot/screencaptureui thumbnails and rejects overlays/pills/backdrops"
+        )
         func backdropWin(
             _ owner: String, w: CGFloat, h: CGFloat, layer: Int, mem: Int? = nil, alpha: Double = 1.0
         ) -> [String: Any] {
@@ -4775,6 +4827,86 @@
                 && !emptyHM.holds(.zero),
             "HandMap.holds stays strictly inside stage.insetBy(-2) and rejects empty stage")
 
+        assert(
+            CanvasView.shouldUnlidForSlide(
+                slidingIn: true, hasLids: true, now: 10.5, leftSpaceAt: 10.4, cooldown: 0.35) == false
+                && CanvasView.shouldUnlidForSlide(
+                    slidingIn: true, hasLids: true, now: 10.74, leftSpaceAt: 10.4, cooldown: 0.35) == false
+                && CanvasView.shouldUnlidForSlide(
+                    slidingIn: true, hasLids: true, now: 10.76, leftSpaceAt: 10.4, cooldown: 0.35) == true
+                && CanvasView.shouldUnlidForSlide(
+                    slidingIn: true, hasLids: true, now: 10.5, leftSpaceAt: 0, cooldown: 0.35) == true
+                && CanvasView.shouldUnlidForSlide(
+                    slidingIn: false, hasLids: true, now: 12.0, leftSpaceAt: 10.4, cooldown: 0.35) == false
+                && CanvasView.shouldUnlidForSlide(
+                    slidingIn: true, hasLids: false, now: 12.0, leftSpaceAt: 10.4, cooldown: 0.35) == false,
+            "shouldUnlidForSlide blocks post-leave occlusion bounces and allows real Space-IN unlids"
+        )
+        assert(
+            AppDelegate.isBackSatisfied(appActive: true, onActiveSpace: false, insideTile: false, familyFront: false)
+                && AppDelegate.isBackSatisfied(
+                    appActive: false, onActiveSpace: true, insideTile: true, familyFront: false)
+                && AppDelegate.isBackSatisfied(
+                    appActive: false, onActiveSpace: true, insideTile: false, familyFront: true)
+                && !AppDelegate.isBackSatisfied(
+                    appActive: false, onActiveSpace: true, insideTile: false, familyFront: false)
+                && !AppDelegate.isBackSatisfied(
+                    appActive: false, onActiveSpace: false, insideTile: true, familyFront: true),
+            "AppDelegate.isBackSatisfied prevents LaunchServices focus reversals once user entered a tile"
+        )
+        assert(
+            CanvasView.shouldAbortWhenFocused(
+                sameFocus: true, onActiveSpace: true, settingsShownAfter: false, modalOpen: false, renaming: false)
+                == false
+                && CanvasView.shouldAbortWhenFocused(
+                    sameFocus: false, onActiveSpace: true, settingsShownAfter: false, modalOpen: false, renaming: false)
+                    == true
+                && CanvasView.shouldAbortWhenFocused(
+                    sameFocus: true, onActiveSpace: false, settingsShownAfter: false, modalOpen: false, renaming: false)
+                    == true
+                && CanvasView.shouldAbortWhenFocused(
+                    sameFocus: true, onActiveSpace: true, settingsShownAfter: true, modalOpen: false, renaming: false)
+                    == true
+                && CanvasView.shouldAbortWhenFocused(
+                    sameFocus: true, onActiveSpace: true, settingsShownAfter: false, modalOpen: true, renaming: false)
+                    == true
+                && CanvasView.shouldAbortWhenFocused(
+                    sameFocus: true, onActiveSpace: true, settingsShownAfter: false, modalOpen: false, renaming: true)
+                    == true
+                && CanvasView.shouldAbortWhenFocused(
+                    sameFocus: true, onActiveSpace: true, settingsShownAfter: false, modalOpen: false, renaming: false,
+                    lockedOrAsleep: true) == true,
+            "shouldAbortWhenFocused stops polling immediately when focus, Space, modal, or lock state changes"
+        )
+        assert(
+            CanvasView.shouldDeferToolbarOnTileExit(
+                isTopBar: true, tileViewRect: CGRect(x: 12, y: 38, width: 1704, height: 1041),
+                barFrame: CGRect(x: 730, y: 1070, width: 268, height: 34), exitPoint: CGPoint(x: 860, y: 1060))
+                && !CanvasView.shouldDeferToolbarOnTileExit(
+                    isTopBar: true, tileViewRect: CGRect(x: 12, y: 38, width: 1704, height: 1041),
+                    barFrame: CGRect(x: 730, y: 1070, width: 268, height: 34), exitPoint: CGPoint(x: 860, y: 500))
+                && !CanvasView.shouldDeferToolbarOnTileExit(
+                    isTopBar: true, tileViewRect: CGRect(x: 100, y: 100, width: 400, height: 300),
+                    barFrame: CGRect(x: 730, y: 1070, width: 268, height: 34), exitPoint: CGPoint(x: 860, y: 1060))
+                && CanvasView.shouldDeferToolbarOnTileExit(
+                    isTopBar: false, tileViewRect: CGRect(x: 0, y: 0, width: 800, height: 600),
+                    barFrame: CGRect(x: 16, y: 16, width: 268, height: 34), exitPoint: CGPoint(x: 40, y: 30))
+                && !CanvasView.shouldDeferToolbarOnTileExit(
+                    isTopBar: false, tileViewRect: CGRect(x: 0, y: 0, width: 800, height: 600),
+                    barFrame: CGRect(x: 16, y: 16, width: 268, height: 34), exitPoint: CGPoint(x: 200, y: 30)),
+            "shouldDeferToolbarOnTileExit defers top Command Pill only on near-tile top-edge exits and keeps Left corner logic"
+        )
+        assert(
+            CanvasView.isSystemDesktopShellOverlay(owner: "Siri", bundleID: "com.apple.siri")
+                && CanvasView.isSystemDesktopShellOverlay(owner: "Spotlight", bundleID: "com.apple.Spotlight")
+                && CanvasView.isSystemDesktopShellOverlay(owner: "Control Center", bundleID: nil)
+                && CanvasView.isSystemDesktopShellOverlay(owner: "Notification Centre", bundleID: nil)
+                && !CanvasView.isSystemDesktopShellOverlay(
+                    owner: "Open and Save Panel Service", bundleID: "com.apple.appkit.xpc.openAndSavePanelService")
+                && !CanvasView.isSystemDesktopShellOverlay(owner: "Emoji", bundleID: "com.apple.CharacterPaletteIM")
+                && !CanvasView.isSystemDesktopShellOverlay(owner: "Dictation", bundleID: nil),
+            "isSystemDesktopShellOverlay excludes desktop shell overlays while keeping Open/Save, Emoji, and Dictation"
+        )
         // 4. Tile.shouldUseAloneFilter: foreign XPC overlays always disable browser-only capture even when reach != nil.
         assert(
             Tile.shouldUseAloneFilter(hasOwner: true, wide: false, foreign: false)
@@ -4888,6 +5020,30 @@
                     at: CGPoint(x: 3, y: 400), now: 50.1, releasedAt: 50.0, edgeX: 0, edgeY: nil),
             "edge release grace holds backIn for 0.4 s along the released edge and releases immediately inward")
         let viewBounds = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        assert(
+            CanvasView.topEdgeDwellStep(
+                at: CGPoint(x: 600, y: 1), bounds: viewBounds, immersed: true, headUp: false, dwellAt: 0, anchorX: 0)
+                == .none
+                && CanvasView.topEdgeDwellStep(
+                    at: CGPoint(x: 600, y: viewBounds.maxY - 3), bounds: viewBounds, immersed: true, headUp: false,
+                    dwellAt: 10, anchorX: 600) == .cancel
+                && CanvasView.topEdgeDwellStep(
+                    at: CGPoint(x: 600, y: viewBounds.maxY - 2), bounds: viewBounds, immersed: true, headUp: false,
+                    dwellAt: 0, anchorX: 0) == .arm(anchorX: 600)
+                && CanvasView.topEdgeDwellStep(
+                    at: CGPoint(x: 610, y: viewBounds.maxY - 1), bounds: viewBounds, immersed: true, headUp: false,
+                    dwellAt: 10, anchorX: 600) == .keep
+                && CanvasView.topEdgeDwellStep(
+                    at: CGPoint(x: 625, y: viewBounds.maxY - 1), bounds: viewBounds, immersed: true, headUp: false,
+                    dwellAt: 10, anchorX: 600) == .arm(anchorX: 625)
+                && CanvasView.topEdgeDwellStep(
+                    at: CGPoint(x: 600, y: viewBounds.maxY - 1), bounds: viewBounds, immersed: true, headUp: false,
+                    dwellAt: -1, anchorX: 0) == .none
+                && CanvasView.topEdgeDwellStep(
+                    at: CGPoint(x: 600, y: viewBounds.maxY - 1), bounds: viewBounds, immersed: true, headUp: true,
+                    dwellAt: 0, anchorX: 0) == .none,
+            "topEdgeDwellStep requires stationary rest inside top 2 pt edge and resets on horizontal sweeps"
+        )
         assert(
             CanvasView.edgeReleaseDecision(
                 at: CGPoint(x: 864, y: 1130), bounds: viewBounds, past: 13, immersed: true, headUp: false,
@@ -5402,18 +5558,63 @@
                         subrole: kAXStandardWindowSubrole as String, title: "") == .excludePopup,
                 "pipsHomeAction computes fresh stage spots and promoted layer-3 PiPs bypass excludedPopups")
 
-            // Pillar D: adaptive battery reading cadence (120 -> 60 fps after 2.5 s static on battery, 1.0x Retina),
-            // 8-frame active scroll/video Metal warmup, and 150 ms read-pause hold preserving typing safety.
+            let promotedStagePip = CanvasView.classifyTearOffSettlement(
+                windowAlive: true, role: kAXWindowRole as String, subrole: kAXStandardWindowSubrole as String,
+                isModal: false, isFullScreen: false, layer: 3,
+                frame: CGRect(x: 1800, y: 1200, width: 300, height: 562),
+                axTitle: "Meet", cgTitle: nil, documentURL: nil, bundleID: chromeID, isWebApp: false,
+                onHiddenStage: true, attempt: 0)
+            let promotedScreenPip = CanvasView.classifyTearOffSettlement(
+                windowAlive: true, role: kAXWindowRole as String, subrole: kAXStandardWindowSubrole as String,
+                isModal: false, isFullScreen: false, layer: 3,
+                frame: CGRect(x: 200, y: 200, width: 300, height: 562),
+                axTitle: "Meet", cgTitle: nil, documentURL: nil, bundleID: chromeID, isWebApp: false,
+                onHiddenStage: false, attempt: 0)
+            let oversizedLayer3 = CanvasView.classifyTearOffSettlement(
+                windowAlive: true, role: kAXWindowRole as String, subrole: kAXStandardWindowSubrole as String,
+                isModal: false, isFullScreen: false, layer: 3,
+                frame: CGRect(x: 1800, y: 1200, width: 1704, height: 908),
+                axTitle: "Meet", cgTitle: nil, documentURL: nil, bundleID: chromeID, isWebApp: false,
+                onHiddenStage: true, attempt: 0)
+            let oversizedLayer3Excluded: Bool = {
+                if case .leaveOnScreen(_, let excluded) = oversizedLayer3 { return excluded }
+                return false
+            }()
+            assert(
+                promotedStagePip == .adoptFloatingPip
+                    && promotedScreenPip == .adoptFloatingPip
+                    && oversizedLayer3Excluded
+                    && CanvasView.isLiveNormalWindowLayer(1, liveLayerLookup: { _ in 0 })
+                    && CanvasView.isLiveNormalWindowLayer(2, liveLayerLookup: { _ in nil })
+                    && !CanvasView.isLiveNormalWindowLayer(3, liveLayerLookup: { _ in 3 })
+                    && !CanvasView.isLiveNormalWindowLayer(4, liveLayerLookup: { _ in 101 }),
+                "promoted layer-3 PiPs route to adoptFloatingPip, oversized layer-3 windows exclude, and stale layer-0 snapshots are rejected"
+            )
+
+            // Pillar D: adaptive reading cadence (battery: 120 -> 60 @ 2.5 s -> 30 @ 8.0 s; AC: 120 -> 60 @ 10.0 s),
+            // keeping live video, recording, PageFull, and active Metal scanout smooth.
             assert(
                 CanvasView.adaptiveReadingFPS(
                     maxHz: 120, onBattery: true, staticFor: 2.5, hasLiveVideo: false, isRecording: false,
                     isPageFull: false) == 60
                     && CanvasView.adaptiveReadingFPS(
+                        maxHz: 120, onBattery: true, staticFor: 8.0, hasLiveVideo: false, isRecording: false,
+                        isPageFull: false) == 30
+                    && CanvasView.adaptiveReadingFPS(
+                        maxHz: 120, onBattery: true, staticFor: 8.0, hasLiveVideo: false, isRecording: false,
+                        isPageFull: false, directActive: true) == 60
+                    && CanvasView.adaptiveReadingFPS(
                         maxHz: 120, onBattery: true, staticFor: 2.49, hasLiveVideo: false, isRecording: false,
                         isPageFull: false) == 120
                     && CanvasView.adaptiveReadingFPS(
-                        maxHz: 120, onBattery: false, staticFor: 10.0, hasLiveVideo: false, isRecording: false,
+                        maxHz: 120, onBattery: false, staticFor: 9.9, hasLiveVideo: false, isRecording: false,
                         isPageFull: false) == 120
+                    && CanvasView.adaptiveReadingFPS(
+                        maxHz: 120, onBattery: false, staticFor: 10.0, hasLiveVideo: false, isRecording: false,
+                        isPageFull: false) == 60
+                    && CanvasView.adaptiveReadingFPS(
+                        maxHz: 120, onBattery: false, staticFor: 15.0, hasLiveVideo: false, isRecording: false,
+                        isPageFull: false, directActive: true) == 120
                     && CanvasView.adaptiveReadingFPS(
                         maxHz: 120, onBattery: true, staticFor: 10.0, hasLiveVideo: true, isRecording: false,
                         isPageFull: false) == 120
@@ -5425,8 +5626,11 @@
                         isPageFull: true) == 120
                     && CanvasView.adaptiveReadingFPS(
                         maxHz: 60, onBattery: true, staticFor: 5.0, hasLiveVideo: false, isRecording: false,
-                        isPageFull: false) == 60,
-                "CanvasView.adaptiveReadingFPS caps static battery reading to 60 fps after 2.5 s while keeping plugged-in, video, recording, and PageFull at maxHz"
+                        isPageFull: false) == 60
+                    && CanvasView.adaptiveReadingFPS(
+                        maxHz: 60, onBattery: true, staticFor: 8.0, hasLiveVideo: false, isRecording: false,
+                        isPageFull: false) == 30,
+                "CanvasView.adaptiveReadingFPS steps battery 120->60->30 and AC 120->60 while keeping video, direct scanout, recording, and PageFull smooth"
             )
             assert(
                 !CanvasView.runs(7, activeMotion: true) && CanvasView.runs(8, activeMotion: true)

@@ -1196,6 +1196,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             }
         }
     }
+    /// True once `back()` has brought the canvas back: either Chukki is active, or the canvas is already on the
+    /// active Space and the user moved straight into a tile or its browser (so fallback timers must not steal focus).
+    static func isBackSatisfied(appActive: Bool, onActiveSpace: Bool, insideTile: Bool, familyFront: Bool) -> Bool {
+        appActive || (onActiveSpace && (insideTile || familyFront))
+    }
     /// The canvas comes to the front. Calling activate() three times did nothing for 28 s when another app was
     /// active, so: ask; 0.15 s later, if still not active, make it frontmost by Accessibility; 0.3 s after
     /// that, open it by Launch Services, as a Dock click does. Each step that runs writes a log row.
@@ -1209,8 +1214,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // means you chose another app, and that choice stands.
         let asked = CACurrentMediaTime()
         let quiet = { [weak self] in handsOff(since: asked) && self?.canvas?.lastHand.click ?? 0 < asked }
+        let satisfied = { [weak self] in
+            guard let self else { return true }
+            return Self.isBackSatisfied(
+                appActive: NSApp.isActive, onActiveSpace: self.window.isOnActiveSpace,
+                insideTile: self.canvas?.inside != nil, familyFront: self.canvas?.familyFront == true)
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self, self.backGen == gen, !self.gone, !self.leaving, !NSApp.isActive, quiet() else { return }
+            guard let self, self.backGen == gen, !self.gone, !self.leaving, !satisfied(), quiet() else { return }
             let r = AXUIElementSetAttributeValue(
                 AXUIElementCreateApplication(getpid()), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
             log(
@@ -1218,8 +1229,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             )
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 guard let self, self.backGen == gen, !self.gone, !self.leaving else { return }
-                guard !NSApp.isActive else {
-                    self.window.makeKeyAndOrderFront(nil)
+                guard !satisfied() else {
+                    if NSApp.isActive { self.window.makeKeyAndOrderFront(nil) }
                     return log("back: active again by Accessibility")
                 }
                 guard quiet() else { return log("back: you clicked or typed since, left alone") }
@@ -1230,7 +1241,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                     [weak self] _, err in
                     DispatchQueue.main.async {
                         guard let self, self.backGen == gen, !self.gone, !self.leaving else { return }
-                        self.window.makeKeyAndOrderFront(nil)
+                        if !satisfied() || NSApp.isActive { self.window.makeKeyAndOrderFront(nil) }
                         let detail = err.map { "failed: \($0.localizedDescription)" } ?? "opened this app"
                         log("back: Launch Services \(detail), active \(NSApp.isActive)")
                     }

@@ -105,19 +105,27 @@ extension CanvasView {
     /// direct scanout, stopping Split-divider and tile-edge ping-pong reconfigs.
     static let focusInsideGrace: Double = 1.2
 
-    /// Static reading dwell (seconds) on battery before stepping a focused `inside` tile from 120 fps to 60 fps
-    /// in-place while retaining 1.0x Retina pixels.
+    /// Static reading dwell (seconds) before stepping a focused `inside` tile down:
+    /// on battery 120 -> 60 at 2.5 s and 60 -> 30 at 8.0 s (when not in direct Metal scanout);
+    /// on AC 120 -> 60 at 10.0 s (while retaining 1.0x Retina pixels and snapping back on frame 0 of input).
     static let batteryReadingDwell: Double = 2.5
+    static let batteryDeepReadingDwell: Double = 8.0
+    static let acReadingDwell: Double = 10.0
 
-    /// Pure battery reading cadence rule: drops focused `inside` tiles to `min(maxHz, 60)` after 2.5 s of static
-    /// reading on battery while leaving plugged-in, live-video, recording, and PageFull tiles at `maxHz`.
+    /// Pure adaptive reading cadence rule for focused `inside` tiles. Leaves live-video, recording, and PageFull
+    /// tiles at `maxHz`, keeps active Metal scanout (`directActive`) at >= 60 fps, and wakes to `maxHz` on frame 0.
     static func adaptiveReadingFPS(
-        maxHz: Int, onBattery: Bool, staticFor: Double, hasLiveVideo: Bool, isRecording: Bool, isPageFull: Bool
+        maxHz: Int, onBattery: Bool, staticFor: Double, hasLiveVideo: Bool, isRecording: Bool, isPageFull: Bool,
+        directActive: Bool = false
     ) -> Int {
-        guard onBattery, !isRecording, !isPageFull, !hasLiveVideo, staticFor >= batteryReadingDwell else {
+        guard !isRecording, !isPageFull, !hasLiveVideo else { return maxHz }
+        if onBattery {
+            if !directActive, staticFor >= batteryDeepReadingDwell { return min(maxHz, 30) }
+            if staticFor >= batteryReadingDwell { return min(maxHz, 60) }
             return maxHz
         }
-        return min(maxHz, 60)
+        if !directActive, staticFor >= acReadingDwell { return min(maxHz, 60) }
+        return maxHz
     }
 
     /// Caps non-inside focused tiles on battery (30 fps in quiet Overview, 60 fps when away, in Focus/Split, or
@@ -138,8 +146,8 @@ extension CanvasView {
         return onBattery()
     }
 
-    /// Snaps a battery-capped focused `inside` tile straight back to `effectiveMaxHz` in-place on frame 0 of any
-    /// scroll, keystroke, or pointer move, and updates the single coalesced 2.5 s check with zero IOKit IPCs.
+    /// Snaps a reading-capped focused `inside` tile straight back to `effectiveMaxHz` in-place on frame 0 of any
+    /// scroll, keystroke, or pointer move, and updates the single coalesced check with zero IOKit IPCs.
     func snapFocusReadingRateOnInput(now: Double = CACurrentMediaTime()) {
         guard let t = inside, t === focus, !Tile.held, !t.rests, page?.id != t.id else { return }
         let maxHz = effectiveMaxHz
@@ -149,18 +157,20 @@ extension CanvasView {
             t.wanted = target
             _ = t.setLOD(target, priority: true)
         }
-        if lastBatteryOn == true, maxHz > 60 {
-            scheduleBatteryReadingCheck(for: t, now: now)
+        if maxHz > 60 {
+            let dwell = lastBatteryOn == true ? Self.batteryReadingDwell : Self.acReadingDwell
+            scheduleBatteryReadingCheck(for: t, now: now, dwell: dwell)
         }
     }
 
-    /// Coalesces one single-shot `asyncAfter` check at `now + 2.55 s` while focused `inside` on battery.
-    /// Never schedules a timer when plugged in, on <= 60 Hz displays, out of sight, or already resting at 60 fps.
-    func scheduleBatteryReadingCheck(for t: Tile, now: Double = CACurrentMediaTime()) {
+    /// Coalesces one single-shot `asyncAfter` check at `now + dwell + 0.05 s` while focused `inside`.
+    /// Never schedules a timer on <= 60 Hz displays, out of sight, or when already at the floor rate.
+    func scheduleBatteryReadingCheck(for t: Tile, now: Double = CACurrentMediaTime(), dwell: Double? = nil) {
         guard effectiveMaxHz > 60, !Tile.quitting, !outOfSight, !systemAsleep, inside === t, focus === t,
             page?.id != t.id
         else { return }
-        let due = now + Self.batteryReadingDwell + 0.05
+        let step = dwell ?? (lastBatteryOn == true ? Self.batteryReadingDwell : Self.acReadingDwell)
+        let due = now + step + 0.05
         batteryReadingDue = max(batteryReadingDue, due)
         guard !batteryReadingScheduled else { return }
         armBatteryReadingFire(at: batteryReadingDue)
@@ -180,10 +190,7 @@ extension CanvasView {
                 self.armBatteryReadingFire(at: self.batteryReadingDue)
                 return
             }
-            guard self.effectiveOnBattery() else {
-                self.lastBatteryOn = false
-                return
-            }
+            self.lastBatteryOn = self.effectiveOnBattery()
             self.settled = false
             self.updateLOD(force: true)
         }
@@ -275,6 +282,13 @@ extension CanvasView {
     var slidingIn: Bool {
         window?.occlusionState.contains(.visible) == true && window?.isOnActiveSpace == false
     }
+    /// True when mid-swipe unlidding may run: guards against 10-80 ms post-leave occlusion flickers during
+    /// multi-Space swipes past Chukki.
+    static func shouldUnlidForSlide(
+        slidingIn: Bool, hasLids: Bool, now: Double, leftSpaceAt: Double, cooldown: Double = 0.35
+    ) -> Bool {
+        slidingIn && hasLids && (leftSpaceAt == 0 || now - leftSpaceAt >= cooldown)
+    }
     /// True iff any active live (non-closing, unpaused) window tile still has `lod.res == 0` and needs an initial stream.
     /// Excludes `.shared`, `.concealed`, and closing tiles that permanently sit at `lod.res == 0`.
     static func hasUnstartedLiveTile(_ tiles: some Sequence<Tile>) -> Bool {
@@ -293,7 +307,11 @@ extension CanvasView {
         } else {
             if awayAt == 0 || slidingIn { awayAt = CACurrentMediaTime() }
             // Unlid with alpha 0 while sliding back in so Chrome starts painting during the Space swipe with zero stall.
-            if slidingIn, !lids.isEmpty { unlidVisibleForSlide() }
+            if Self.shouldUnlidForSlide(
+                slidingIn: slidingIn, hasLids: !lids.isEmpty, now: CACurrentMediaTime(), leftSpaceAt: leftSpaceAt)
+            {
+                unlidVisibleForSlide()
+            }
             let remaining = Tokens.awayWait - (CACurrentMediaTime() - awayAt)
             if remaining > 0 {
                 settled = false
@@ -666,18 +684,27 @@ extension CanvasView {
                     best.fps = min(maxHz, 60)
                     t.batteryReadingCapped = false
                 } else if keepInsideRate {
-                    if inside === t, unplugged {
+                    if inside === t {
                         let directStatic = Tile.secondsSinceDirectInput(now: now)
                         let sinceEnter = inAt > 0 ? max(0, now - inAt) : directStatic
                         let staticFor = min(directStatic, sinceEnter)
                         let hasLiveVideo = t.videoAt > 0 && t.media == .audio
+                        let directActive = directTile === t
                         let targetFps = Self.adaptiveReadingFPS(
-                            maxHz: maxHz, onBattery: true, staticFor: staticFor, hasLiveVideo: hasLiveVideo,
-                            isRecording: t.isRecording, isPageFull: false)
+                            maxHz: maxHz, onBattery: unplugged, staticFor: staticFor, hasLiveVideo: hasLiveVideo,
+                            isRecording: t.isRecording, isPageFull: false, directActive: directActive)
                         best.fps = targetFps
                         t.batteryReadingCapped = targetFps < maxHz
-                        if maxHz > 60, !t.batteryReadingCapped, !t.isRecording, !hasLiveVideo {
-                            scheduleBatteryReadingCheck(for: t, now: now - staticFor)
+                        if maxHz > 60, !t.isRecording, !hasLiveVideo, !directActive {
+                            let nextDwell: Double? =
+                                unplugged
+                                ? (staticFor < Self.batteryReadingDwell
+                                    ? Self.batteryReadingDwell
+                                    : (staticFor < Self.batteryDeepReadingDwell ? Self.batteryDeepReadingDwell : nil))
+                                : (staticFor < Self.acReadingDwell ? Self.acReadingDwell : nil)
+                            if let nextDwell {
+                                scheduleBatteryReadingCheck(for: t, now: now - staticFor, dwell: nextDwell)
+                            }
                         }
                     } else {
                         best.fps = maxHz
