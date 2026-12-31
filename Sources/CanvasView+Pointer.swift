@@ -1413,8 +1413,11 @@ extension CanvasView {
         let barFrame = bar.frame
         guard !barFrame.isEmpty, !bounds.isEmpty else { return false }
         for t in tiles.values where !t.closing && !isHiddenCard(t) && !t.layer.isHidden && t.layer.opacity > 0 {
+            let body = c.toView(t.layer.frame)
+            let withStrip = CGRect(
+                x: body.minX, y: body.minY, width: body.width, height: body.height + CanvasView.header)
             if Self.isTileCoveringTopBarForZoom(
-                tileRect: c.toView(t.layer.frame), barFrame: barFrame, bounds: bounds,
+                tileRect: withStrip, barFrame: barFrame, bounds: bounds,
                 alreadyHidden: lastZoomHidToolbar)
             {
                 return true

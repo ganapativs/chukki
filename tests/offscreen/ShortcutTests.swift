@@ -2615,7 +2615,7 @@ private func lidTuck(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Void) {
         "a notice with every display as it was is no display change",
         DisplayGate.lastReal == real
             && DisplayGate.lastChange > any)
-    v.displaysSeen = [:]
+    v.displaysSeen = [CGDirectDisplayID.max: CGRect(x: 0, y: 0, width: 1, height: 1)]
     v.noteDisplays()
     ok("a display that came or went is one", DisplayGate.lastReal > real)
 }
@@ -6441,6 +6441,7 @@ private func renderWave2DRegressions(_ ok: (String, Bool) -> Void) {
 
         let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
         v.wantsLayer = true
+        v.makeMap()
         let tA = v.add(
             id: 981, window: nil2(), size: CGSize(width: 1200, height: 800),
             centre: CGPoint(x: 0, y: 0), appearing: false)
