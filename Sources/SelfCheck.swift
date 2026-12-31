@@ -118,8 +118,74 @@
             mayLeaveLid(angle: 83, shut: false, sinceChange: 5)
                 && !mayLeaveLid(angle: 29, shut: false, sinceChange: 5)
                 && !mayLeaveLid(angle: 83, shut: true, sinceChange: 5)
-                && !mayLeaveLid(angle: 83, shut: false, sinceChange: 0.3),
-            "the hidden display goes in time, before the lid is shut, and in no other display change")
+                && !mayLeaveLid(angle: 83, shut: false, sinceChange: 0.3)
+                && !mayLeaveLid(angle: 83, shut: false, sinceChange: 5, asleep: true),
+            "the hidden display goes in time, before the lid is shut, never while asleep, and in no other display change"
+        )
+        assert(
+            mayTuckAway(sinceChange: DisplayGate.quietSeconds, asleep: false, shut: false)
+                && !mayTuckAway(sinceChange: DisplayGate.quietSeconds - 0.1, asleep: false, shut: false)
+                && !mayTuckAway(sinceChange: 10, asleep: true, shut: false)
+                && !mayTuckAway(sinceChange: 10, asleep: false, shut: true),
+            "hiding browsers stays outside the teardown quiet window, sleep, and a shut lid")
+        assert(
+            shouldTearDownStageOnLock(
+                isLocked: true, systemAsleep: false, mainDisplayAsleep: false, lidAway: false,
+                hasStage: true, dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 1.0)
+                && !shouldTearDownStageOnLock(
+                    isLocked: false, systemAsleep: false, mainDisplayAsleep: false, lidAway: false,
+                    hasStage: true, dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 1.0)
+                && !shouldTearDownStageOnLock(
+                    isLocked: true, systemAsleep: true, mainDisplayAsleep: false, lidAway: false,
+                    hasStage: true, dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 1.0)
+                && !shouldTearDownStageOnLock(
+                    isLocked: true, systemAsleep: false, mainDisplayAsleep: true, lidAway: false,
+                    hasStage: true, dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 1.0)
+                && !shouldTearDownStageOnLock(
+                    isLocked: true, systemAsleep: false, mainDisplayAsleep: false, lidAway: true,
+                    hasStage: true, dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 1.0)
+                && !shouldTearDownStageOnLock(
+                    isLocked: true, systemAsleep: false, mainDisplayAsleep: false, lidAway: false,
+                    hasStage: false, dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 1.0)
+                && !shouldTearDownStageOnLock(
+                    isLocked: true, systemAsleep: false, mainDisplayAsleep: false, lidAway: false,
+                    hasStage: true, dyingEmpty: false, lidShut: false, displayQuiet: true, sinceSpaceChange: 1.0)
+                && !shouldTearDownStageOnLock(
+                    isLocked: true, systemAsleep: false, mainDisplayAsleep: false, lidAway: false,
+                    hasStage: true, dyingEmpty: true, lidShut: true, displayQuiet: true, sinceSpaceChange: 1.0)
+                && !shouldTearDownStageOnLock(
+                    isLocked: true, systemAsleep: false, mainDisplayAsleep: false, lidAway: false,
+                    hasStage: true, dyingEmpty: true, lidShut: false, displayQuiet: false, sinceSpaceChange: 1.0)
+                && !shouldTearDownStageOnLock(
+                    isLocked: true, systemAsleep: false, mainDisplayAsleep: false, lidAway: false,
+                    hasStage: true, dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 0.2),
+            "lock-screen calm teardown runs only while locked, awake, open, quiet, and idle between Spaces")
+        assert(
+            mayRestoreStage(locked: false, lockStageAway: true, idleSeconds: 999, lidRecentlyOpened: false)
+                && !mayRestoreStage(locked: true, lockStageAway: true, idleSeconds: 120, lidRecentlyOpened: false)
+                && mayRestoreStage(locked: true, lockStageAway: true, idleSeconds: 1.5, lidRecentlyOpened: false)
+                && mayRestoreStage(locked: true, lockStageAway: true, idleSeconds: 120, lidRecentlyOpened: true),
+            "locked restore skips ghost wakes and pre-warms immediately on human input or lid open")
+        let dShut = lidBackDelay(
+            shut: true, asleep: false, sessionInactive: false, lockedWaitingHuman: false,
+            sinceFall: 5, sinceRealChange: 5, sinceSpaceChange: 5, sinceFingers: 5)
+        let dGhost = lidBackDelay(
+            shut: false, asleep: false, sessionInactive: false, lockedWaitingHuman: true,
+            sinceFall: 5, sinceRealChange: 5, sinceSpaceChange: 5, sinceFingers: 5)
+        let dGate1 = lidBackDelay(
+            shut: false, asleep: false, sessionInactive: false, lockedWaitingHuman: false,
+            sinceFall: 5, sinceRealChange: 1.0, sinceSpaceChange: 5, sinceFingers: 5)
+        let dGate2 = lidBackDelay(
+            shut: false, asleep: false, sessionInactive: false, lockedWaitingHuman: false,
+            sinceFall: 5, sinceRealChange: 2.0, sinceSpaceChange: 5, sinceFingers: 5)
+        let dFloor = lidBackDelay(
+            shut: false, asleep: false, sessionInactive: false, lockedWaitingHuman: false,
+            sinceFall: 5, sinceRealChange: 2.59, sinceSpaceChange: 5, sinceFingers: 5)
+        assert(
+            dShut == 1.0 && dGhost == 1.0
+                && abs(dGate1 - 1.62) < 0.01 && abs(dGate2 - 0.62) < 0.01 && dFloor == 0.05,
+            "lidBackDelay hits the exact quiet deadline and backs off while waiting: \(dShut), \(dGhost), \(dGate1), \(dGate2), \(dFloor)"
+        )
         for slow in [Array(stride(from: 118, through: 0, by: -1)), (0...393).map { 118 - $0 * 3 / 10 }] {
             assert(
                 lead(slow, 0.01).map { $0 > 4 } == true,

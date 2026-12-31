@@ -6044,10 +6044,31 @@ func renderNextGen() {
         v.tucked = []
         v.untuck()
         let untuckCleared = !v.wasFrontBeforeLock && v.lockedAt == 0 && !v.lidFront
+        // Verify lock-teardown timer cancellation on unlock and sleep, and desktop nudgeLidBack without lidWatch.
+        v.isScreenLocked = true
+        v.systemAsleep = false
+        v.lidAway = false
+        let fakeWork = DispatchWorkItem {}
+        v.lockStageWork = fakeWork
+        let pendingArmed = v.hasPendingLockStageTeardown
+        v.handleSystemWakeNotification(Notification(name: .init("com.apple.screenIsUnlocked")))
+        let unlockCancelled = !v.hasPendingLockStageTeardown && !v.lidAway && fakeWork.isCancelled
+        let fakeWork2 = DispatchWorkItem {}
+        v.lockStageWork = fakeWork2
+        v.cancelLockStageTeardown()
+        let sleepCancelled = !v.hasPendingLockStageTeardown && fakeWork2.isCancelled
+        let prevGen = v.lidBackGen
+        v.lidWatch = nil
+        v.lidAway = true
+        v.nudgeLidBack()
+        let desktopNudgeOK = v.lidBackGen == prevGen &+ 1
+        v.lidAway = false
+        v.isScreenLocked = false
         ok(
             "lock-lid-unlock preserves pre-lock front state, gates Space return, and clears stale flags",
             captureOK && resolveOK && returnOK && lockedPreserved && sleepPreserved
-                && clamshellCleared && unlockCleared && untuckCleared)
+                && clamshellCleared && unlockCleared && untuckCleared
+                && pendingArmed && unlockCancelled && sleepCancelled && desktopNudgeOK)
     }
 
     // Resting apply() and refill() avoid 1 ms lids 0 -> N churn while flights keep the -bounds/2 pre-wake halo;

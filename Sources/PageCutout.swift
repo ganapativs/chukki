@@ -924,11 +924,24 @@ final class PageCutoutView: NSView {
             f.size.height += dy
         }
         let clamped: CGRect
+        let usable = sv.bounds.insetBy(dx: 20, dy: 20)
+        // Bound resized dimensions to the room between the anchored opposite edge and canvas margin so
+        // resizing toward an edge never pushes the anchored edge sideways.
+        let maxAvailW: CGFloat =
+            g.dx < 0
+            ? max(PageCutout.minCardSize.width, g.originFrame.maxX - usable.minX)
+            : (g.dx > 0 ? max(PageCutout.minCardSize.width, usable.maxX - g.originFrame.minX) : usable.width)
+        let maxAvailH: CGFloat =
+            g.dy < 0
+            ? max(PageCutout.minCardSize.height, g.originFrame.maxY - usable.minY)
+            : (g.dy > 0 ? max(PageCutout.minCardSize.height, usable.maxY - g.originFrame.minY) : usable.height)
+        let availPicW = max(1, maxAvailW - PageCutout.cardPadW)
+        let availPicH = max(1, maxAvailH - PageCutout.cardPadH)
         if cutout.keepAspect {
             let aspect = currentAspect()
             let propW = f.width - PageCutout.cardPadW
             let propH = f.height - PageCutout.cardPadH
-            let drivenW: CGFloat
+            var drivenW: CGFloat
             if g.dx != 0, g.dy != 0 {
                 drivenW = max(propW, propH * aspect)
             } else if g.dx != 0 {
@@ -936,6 +949,7 @@ final class PageCutoutView: NSView {
             } else {
                 drivenW = propH * aspect
             }
+            drivenW = min(drivenW, availPicW, availPicH * aspect)
             let drivenH = drivenW / aspect
             let proposed = CGRect(
                 x: f.minX, y: f.minY,
@@ -943,10 +957,14 @@ final class PageCutoutView: NSView {
                 height: drivenH + PageCutout.cardPadH)
             clamped = PageCutout.clampedCardFrame(proposed, aspect: aspect, in: sv.bounds)
         } else {
-            let propW = max(PageCutout.minPictureSize.width, f.width - PageCutout.cardPadW)
-            let propH = max(PageCutout.minPictureSize.height, f.height - PageCutout.cardPadH)
+            let propW = min(availPicW, max(PageCutout.minPictureSize.width, f.width - PageCutout.cardPadW))
+            let propH = min(availPicH, max(PageCutout.minPictureSize.height, f.height - PageCutout.cardPadH))
             let freeAspect = max(PageCutout.minAspect, min(propW / max(1, propH), PageCutout.maxAspect))
-            clamped = PageCutout.clampedCardFrame(f, aspect: freeAspect, in: sv.bounds)
+            let proposed = CGRect(
+                x: f.minX, y: f.minY,
+                width: propW + PageCutout.cardPadW,
+                height: propH + PageCutout.cardPadH)
+            clamped = PageCutout.clampedCardFrame(proposed, aspect: freeAspect, in: sv.bounds)
         }
         // Keep the opposite edge or corner anchored when resizing from left/bottom/corners.
         let anchoredX: CGFloat =
@@ -957,7 +975,6 @@ final class PageCutoutView: NSView {
             g.dy < 0
             ? g.originFrame.maxY - clamped.height
             : (g.dy > 0 ? g.originFrame.minY : g.originFrame.midY - clamped.height / 2)
-        let usable = sv.bounds.insetBy(dx: 20, dy: 20)
         let finalX = min(max(anchoredX, usable.minX), max(usable.minX, usable.maxX - clamped.width))
         let finalY = min(max(anchoredY, usable.minY), max(usable.minY, usable.maxY - clamped.height))
         frame = CGRect(x: finalX.rounded(), y: finalY.rounded(), width: clamped.width, height: clamped.height)
@@ -972,14 +989,27 @@ final class PageCutoutView: NSView {
             jumpToSource()
             return
         }
-        if g.dx == 0, g.dy == 0, !calm, trail.count >= 2, let first = trail.first, let last = trail.last {
+        if g.dx == 0, g.dy == 0, !calm, e.timestamp > 0, trail.count >= 2, let first = trail.first,
+            let last = trail.last
+        {
             let dt = last.t - first.t
-            if dt > 0.008 {
-                let vx = (last.p.x - first.p.x) / dt
-                let vy = (last.p.y - first.p.y) / dt
-                // Exponential projection matching Apple's 0.998 deceleration rate.
+            // Require a real drag interval and clamp throw speed so brief/stalled drags never launch cards across the screen.
+            if dt >= 0.016, dt < 0.25 {
+                let rawVx = (last.p.x - first.p.x) / dt
+                let rawVy = (last.p.y - first.p.y) / dt
+                let speed = hypot(rawVx, rawVy)
+                let maxSpeed: CGFloat = 1400
+                let scale = speed > maxSpeed ? maxSpeed / speed : 1
+                // Exponential projection matching Apple's 0.998 deceleration rate, capped at 280 pt.
                 let factor: CGFloat = 0.22
-                let targetOrigin = CGPoint(x: frame.minX + vx * factor, y: frame.minY + vy * factor)
+                var dxThrow = rawVx * scale * factor
+                var dyThrow = rawVy * scale * factor
+                let throwDist = hypot(dxThrow, dyThrow)
+                if throwDist > 280 {
+                    dxThrow *= 280 / throwDist
+                    dyThrow *= 280 / throwDist
+                }
+                let targetOrigin = CGPoint(x: frame.minX + dxThrow, y: frame.minY + dyThrow)
                 let projected = CGRect(origin: targetOrigin, size: frame.size)
                 let clamped = PageCutout.clampedCardFrame(projected, aspect: currentAspect(), in: sv.bounds)
                 if clamped.origin != frame.origin {

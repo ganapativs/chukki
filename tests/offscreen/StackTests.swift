@@ -2945,6 +2945,20 @@ func renderLayoutAndDisplayFixes() {
                 let leftResizeAnchored = abs(wideView.frame.maxX - beforeLeftResize.maxX) <= 1
                 let leftResizeAspectOK = wideView.frame.width > beforeLeftResize.width && aspectOK(wideView, 3.0)
 
+                // Resizing from left edge past the left canvas margin keeps maxX anchored and aspect locked.
+                let edgeCut = cv.addPageCutout(
+                    tileID: ctA.id, normRect: wideNorm, title: "Edge Clamp",
+                    frame: CGRect(x: 120, y: 200, width: 312, height: 136))!
+                let edgeView = cv.pageCutoutView(id: edgeCut.id)!
+                let beforeEdgeResize = edgeView.frame
+                let edgeLeftPt = CGPoint(x: beforeEdgeResize.minX + 6, y: beforeEdgeResize.minY + 45)
+                edgeView.mouseDown(with: mouseEv(.leftMouseDown, edgeLeftPt))
+                edgeView.mouseDragged(with: mouseEv(.leftMouseDragged, CGPoint(x: -500, y: edgeLeftPt.y)))
+                edgeView.mouseUp(with: mouseEv(.leftMouseUp, CGPoint(x: -500, y: edgeLeftPt.y)))
+                let edgeResizeAnchored = abs(edgeView.frame.maxX - beforeEdgeResize.maxX) <= 1
+                let edgeResizeAspectOK = edgeView.frame.minX >= 20 && aspectOK(edgeView, 3.0)
+                cv.removePageCutout(edgeCut.id)
+
                 // Toggle Keep Aspect off, drag right edge vertically-stretched, toggle back on -> snaps to 3:1.
                 wideView.testToggleAspect()
                 let freeStart = wideView.frame
@@ -2979,10 +2993,22 @@ func renderLayoutAndDisplayFixes() {
                 cvRestore.restorePageCutouts(using: restoreStore)
                 let restoredView = cvRestore.pageCutoutView(id: skewedSaved.id)!
                 let restoreAspectOK = aspectOK(restoredView, 3.0)
+                let cutoutAllOK =
+                    allAspectsOK && animOK && moveAspectOK && leftResizeAnchored && leftResizeAspectOK
+                    && edgeResizeAnchored && edgeResizeAspectOK && freeStretched && snappedBackOK
+                    && recropAspectOK && restoreAspectOK
+                if !cutoutAllOK {
+                    print(
+                        "  pageCutout detail: allAspects=\(allAspectsOK) anim=\(animOK) move=\(moveAspectOK) "
+                            + "leftAnchor=\(leftResizeAnchored) leftAspect=\(leftResizeAspectOK) "
+                            + "edgeAnchor=\(edgeResizeAnchored) edgeAspect=\(edgeResizeAspectOK) "
+                            + "free=\(freeStretched) snap=\(snappedBackOK) recrop=\(recropAspectOK) restore=\(restoreAspectOK) "
+                            + "beforeLeft=\(beforeLeftResize) afterLeft=\(wideView.frame)"
+                    )
+                }
                 ok(
                     "pageCutout: exact inner picture aspect across wide/tall/square/ultra-wide create, drag, anchored resize, free->lock snap, recrop, restore, and uniform appear spring",
-                    allAspectsOK && animOK && moveAspectOK && leftResizeAnchored && leftResizeAspectOK
-                        && freeStretched && snappedBackOK && recropAspectOK && restoreAspectOK)
+                    cutoutAllOK)
 
                 // 13. PiP pill visual parity, button order [crop, pip.exit, xmark], sizing, and wing pass-through.
                 let pillCut = cv.addPageCutout(

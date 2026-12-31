@@ -359,7 +359,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         tuckedOnce = false, untuckGen = 0, lidRests = false, lidStaySaid = -99.0,
         tucked: Set<pid_t> = [],
         lidPageWas: (id: CGWindowID, size: CGSize)?,
-        lidBackGen = 0
+        lidBackGen = 0,
+        lockStageAway = false,
+        lidSawClosed = false,
+        lidOpenedAt = -99.0,
+        lockStageWork: DispatchWorkItem?
+    var hasPendingLockStageTeardown: Bool { lockStageWork != nil }
     // the hidden display's parts, one for each live window (stageCut); which corner and number the newest one has; when
     // the last page left its full screen
     var stageParts = 1 { didSet { if stageParts != oldValue { invalidateStageCuts() } } }
@@ -1173,6 +1178,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     guard let self else { return }
                     self.captureFrontBeforeLock()
                     self.systemAsleep = true
+                    self.cancelLockStageTeardown()
                     self.stopWindowRecording()
                     DisplayGate.markChanged()
                     suspendStreams()
@@ -1200,6 +1206,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 self.captureFrontBeforeLock()
                 self.isScreenLocked = true
                 self.stopWindowRecording()
+                self.scheduleLockStageTeardown()
                 suspendStreams()
                 log("lock: screen locked, rested \(self.tiles.count) stream(s)")
             })
@@ -1646,6 +1653,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         toolbarDelay?.cancel()
         returnWork?.cancel()
         screenSettleWork?.cancel()
+        lockStageWork?.cancel()
+        lockStageWork = nil
         restreamCoalesceWork?.cancel()
         link?.invalidate()
         if frameTimerMade { frameTimer.cancel() }
@@ -1975,6 +1984,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             unlockAt = CACurrentMediaTime()
             isScreenLocked = false
             isScreenSaverActive = false
+            cancelLockStageTeardown()
         } else if n.name.rawValue == "com.apple.screensaver.didstop" {
             isScreenSaverActive = false
         }
@@ -1992,6 +2002,14 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         }
         _ = syncVisibilityState()
         if isLockedOrSaver || screenLocked() {
+            if !systemAsleep {
+                if lidAway {
+                    // Human wake or lid open behind the lock screen pre-warms immediately; ghost wakes stay parked.
+                    nudgeLidBack()
+                } else if isScreenLocked, !stages.isEmpty, !hasPendingLockStageTeardown {
+                    scheduleLockStageTeardown()
+                }
+            }
             if n.name.rawValue == "com.apple.screenIsUnlocked", !isLockedOrSaver {
                 // CGSession can lag briefly behind screenIsUnlocked; retry unlocked() once it clears.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
