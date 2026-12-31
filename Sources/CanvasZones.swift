@@ -151,6 +151,13 @@ struct CanvasZone: Codable, Equatable, Identifiable {
     func hideButtonRect(camScale: CGFloat) -> CGRect {
         zoneHeaderGeometry(zone: self, camScale: camScale).hideButtonRect
     }
+
+    /// True when zone chrome must stay hidden so it never leaks behind Focus Mode, Split Focus, Page Full, or Stack Fan.
+    static func shouldHideZoneLayers(
+        solidMode: Bool, immersed: Bool, splitActive: Bool, pageFullActive: Bool, fanActive: Bool
+    ) -> Bool {
+        solidMode || immersed || splitActive || pageFullActive || fanActive
+    }
 }
 
 /// Shared world-space header geometry used by both `CanvasZoneLayer` rendering and `CanvasZone` hit testing.
@@ -582,6 +589,7 @@ private final class CanvasZoneRuntime {
         )?
     var lastShareState = false
     var lastLayoutScale: CGFloat = -1
+    var lastZonesHidden = false
 
     init(owner: CanvasView) { self.owner = owner }
 }
@@ -833,11 +841,14 @@ extension CanvasView {
         return (result.toHideIDs, result.toShowIDs)
     }
 
-    /// Lightweight camera-frame hook: skips completely when no zones exist or when panning without a zoom change.
+    /// Lightweight camera-frame hook: skips completely when no zones exist or when panning without a zoom or mode change.
     func layoutZonesIfScaleChanged() {
         let rt = zoneRuntime()
         guard !rt.store.zones.isEmpty else { return }
-        guard abs(cam.scale - rt.lastLayoutScale) > 0.005 else { return }
+        let hideNow = CanvasZone.shouldHideZoneLayers(
+            solidMode: bg.isHidden, immersed: immersed, splitActive: splitPair != nil,
+            pageFullActive: page != nil, fanActive: fan != nil)
+        guard abs(cam.scale - rt.lastLayoutScale) > 0.005 || hideNow != rt.lastZonesHidden else { return }
         layoutZones()
     }
 
@@ -857,6 +868,25 @@ extension CanvasView {
         }
         guard !rt.store.zones.isEmpty else {
             rt.lastLayoutScale = -1
+            rt.lastZonesHidden = false
+            return
+        }
+        let hideNow = CanvasZone.shouldHideZoneLayers(
+            solidMode: bg.isHidden, immersed: immersed, splitActive: splitPair != nil,
+            pageFullActive: page != nil, fanActive: fan != nil)
+        rt.lastZonesHidden = hideNow
+        if hideNow {
+            if let drag = rt.dragging {
+                rt.dragging = nil
+                if let zone = rt.store.zone(id: drag.zoneID) {
+                    rt.layers[drag.zoneID]?.setHighlighted(
+                        false, zone: zone, light: Settings.shared.theme.light, ink: ink)
+                }
+            }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for layer in rt.layers.values { layer.isHidden = true }
+            CATransaction.commit()
             return
         }
         rt.lastLayoutScale = cam.scale
@@ -886,6 +916,7 @@ extension CanvasView {
                 world.insertSublayer(layer, at: 0)
                 rt.layers[zone.id] = layer
             }
+            layer.isHidden = false
             layer.update(
                 zone: zone, memberCount: members.count, camScale: cam.scale,
                 light: light, ink: inkColor, backingScale: backing,
@@ -897,7 +928,9 @@ extension CanvasView {
 
     /// Handles pointer-down on a zone header or its Hide/Show capsule. Returns true when consumed.
     func handleZoneMouseDown(at viewPoint: CGPoint) -> Bool {
-        guard splitPair == nil && full == nil && page == nil && fan == nil else { return false }
+        guard !bg.isHidden && !immersed && splitPair == nil && full == nil && page == nil && fan == nil else {
+            return false
+        }
         let rt = zoneRuntime()
         guard !rt.store.zones.isEmpty else { return false }
         guard underPointer(viewPoint).1 == nil, headerTile(at: viewPoint) == nil else { return false }
@@ -923,7 +956,16 @@ extension CanvasView {
     /// Keeps zone updates in memory during drag and persists once in `handleZoneMouseUp`.
     func handleZoneMouseDragged(at viewPoint: CGPoint) -> Bool {
         let rt = zoneRuntime()
-        guard var drag = rt.dragging, var zone = rt.store.zone(id: drag.zoneID) else { return false }
+        guard var drag = rt.dragging else { return false }
+        guard !bg.isHidden && !immersed && splitPair == nil && full == nil && page == nil && fan == nil,
+            var zone = rt.store.zone(id: drag.zoneID)
+        else {
+            rt.dragging = nil
+            if let z = rt.store.zone(id: drag.zoneID) {
+                rt.layers[drag.zoneID]?.setHighlighted(false, zone: z, light: Settings.shared.theme.light, ink: ink)
+            }
+            return false
+        }
         let wp = cam.toWorld(viewPoint)
         let step = CGPoint(x: wp.x - drag.lastWorld.x, y: wp.y - drag.lastWorld.y)
         guard abs(step.x) > 0.01 || abs(step.y) > 0.01 else { return true }
@@ -968,7 +1010,9 @@ extension CanvasView {
 
     /// Builds VoiceOver accessibility elements for all active CanvasZones (to append to CanvasView.accessibilityChildren).
     func zoneAccessibilityElements() -> [NSAccessibilityElement] {
-        guard !canvasZones.isEmpty else { return [] }
+        guard !bg.isHidden && !immersed && splitPair == nil && full == nil && page == nil && fan == nil,
+            !canvasZones.isEmpty
+        else { return [] }
         return canvasZones.map { zone in
             let members = tilesInZone(zone.id)
             let dz = displayZone(for: zone, members: members)
@@ -981,6 +1025,9 @@ extension CanvasView {
 
     /// Builds a right-click context menu when right-clicking a zone header, or nil if `viewPoint` is outside zone headers.
     func zoneContextMenu(at viewPoint: CGPoint) -> NSMenu? {
+        guard !bg.isHidden && !immersed && splitPair == nil && full == nil && page == nil && fan == nil else {
+            return nil
+        }
         guard underPointer(viewPoint).1 == nil, headerTile(at: viewPoint) == nil else { return nil }
         let wp = cam.toWorld(viewPoint)
         guard

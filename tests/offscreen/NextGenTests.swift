@@ -6137,6 +6137,367 @@ func renderNextGen() {
             geometryOK && restingKeepsHaloLid && refillSkipsNoOpApply && flightPreWakesHalo && restoreAnchorOK)
     }
 
+    // MARK: Workbench Audit Regression Tests (WipeCompare, QuickPeek, FilterLens, TabDrawer, PageWatch, CanvasZones)
+    do {
+        // 1. WipeCompare: validates before teardown, leaves tile, cancels CutoutCrop/TabDrawer/FilterLens/QuickPeek,
+        //    dismisses on camera jump / Focus / Split / close / conceal, restores first responder cleanly.
+        let (wcWin, wcView, wcTiles) = makeCanvas(theme: "Graphite")
+        let (wcA, wcB, wcC) = (wcTiles[0], wcTiles[1], wcTiles[2])
+        wcView.cam = wcView.allView()!
+        wcView.apply()
+
+        // Invalid start (same tile) must NOT tear down an open TabDrawer.
+        let prevTD = CanvasView.testTabDrawerProvider
+        CanvasView.testTabDrawerProvider = { _ in
+            [
+                BrowserTab(
+                    id: "t1", windowID: wcA.id, index: 0, title: "Home", url: "https://example.com",
+                    active: true)
+            ]
+        }
+        defer { CanvasView.testTabDrawerProvider = prevTD }
+        wcView.openTabDrawer(for: wcA)
+        wcView.startWipeCompare(left: wcA, right: wcA)
+        let invalidPreservedTD = wcView.isTabDrawerOpen && wcView.wipeCompareOverlay == nil
+
+        // Valid start while inside tile + overlapping overlays clears all conflicts and leaves tile.
+        wcView.showFilterLensBar()
+        wcView.openTabDrawer(for: wcA)
+        let crop = CutoutCropOverlay(
+            frame: wcView.bounds, tileID: wcA.id, targetRect: CGRect(x: 100, y: 100, width: 400, height: 300))
+        wcView.addSubview(crop)
+        let savedWarp = warpHook
+        warpHook = { _ in }
+        wcView.hold = .inside(wcA)
+        wcView.startWipeCompare(left: wcA, right: wcB)
+        let wipeClearedConflicts =
+            wcView.wipeCompareOverlay != nil
+            && wcView.inside == nil
+            && !wcView.isTabDrawerOpen
+            && wcView.filterLensBar == nil
+            && !wcView.isCutoutCropActive
+            && wcWin.firstResponder === wcView.wipeCompareOverlay
+        wcView.dismissWipeCompare()
+        let wipeRestoredResponder = wcView.wipeCompareOverlay == nil && wcWin.firstResponder === wcView
+
+        // Opening WipeCompare in Overview and jumping the camera to another tile dismisses it.
+        wcView.startWipeCompare(left: wcA, right: wcB)
+        wcView.cam = wcView.tileView(wcC)
+        wcView.syncWipeCompare()
+        let wipeDismissedOnJump = wcView.wipeCompareOverlay == nil
+
+        // Open WipeCompare in Overview -> enter Focus Mode -> syncWipeCompare dismisses.
+        wcView.cam = wcView.allView()!
+        wcView.startWipeCompare(left: wcA, right: wcB)
+        wcView.full = (wcC.id, wcC.size)
+        wcView.syncWipeCompare()
+        let wipeDismissedOnFocus = wcView.wipeCompareOverlay == nil
+        wcView.full = nil
+
+        // Open WipeCompare -> conceal right tile -> syncWipeCompare dismisses.
+        wcView.startWipeCompare(left: wcA, right: wcB)
+        wcView.concealed.insert(String(wcB.id))
+        wcView.syncWipeCompare()
+        let wipeDismissedOnConceal = wcView.wipeCompareOverlay == nil
+        wcView.concealed.remove(String(wcB.id))
+
+        // Open WipeCompare -> close left tile -> forget dismisses.
+        wcView.startWipeCompare(left: wcA, right: wcB)
+        wcView.forget(wcA)
+        let wipeDismissedOnClose = wcView.wipeCompareOverlay == nil
+
+        warpHook = savedWarp
+        wcWin.contentView = nil
+        wcWin.close()
+        ok(
+            "WipeCompare validates targets, leaves tile, clears conflicts, restores focus, and dismisses on jump/focus/conceal/close",
+            invalidPreservedTD && wipeClearedConflicts && wipeRestoredResponder
+                && wipeDismissedOnJump && wipeDismissedOnFocus && wipeDismissedOnConceal && wipeDismissedOnClose)
+
+        // 2. QuickPeek: exact aspect ratio on ultra-wide, ultra-tall, and narrow viewport; blocked in Focus/Split/TabDrawer;
+        //    dismisses on jump/focus/split/conceal/close.
+        let wideFrame = QuickPeekPolicy.previewFrame(
+            for: CGRect(x: 100, y: 100, width: 240, height: 60), tileAspect: 4.5,
+            in: CGRect(x: 0, y: 0, width: 900, height: 700))
+        let wideErr = abs((wideFrame.width / max(1, wideFrame.height)) - 4.5) / 4.5
+        let tallFrame = QuickPeekPolicy.previewFrame(
+            for: CGRect(x: 100, y: 100, width: 80, height: 240), tileAspect: 0.35,
+            in: CGRect(x: 0, y: 0, width: 900, height: 700))
+        let tallErr = abs((tallFrame.width / max(1, tallFrame.height)) - 0.35) / 0.35
+        let clampedWideFrame = QuickPeekPolicy.previewFrame(
+            for: CGRect(x: 100, y: 100, width: 300, height: 100), tileAspect: 3.0,
+            in: CGRect(x: 0, y: 0, width: 420, height: 400))
+        let clampedWideErr = abs((clampedWideFrame.width / max(1, clampedWideFrame.height)) - 3.0) / 3.0
+        let croppedAspect = QuickPeekPolicy.pictureAspect(
+            tileSize: CGSize(width: 1200, height: 800),
+            contentsRect: CGRect(x: 0, y: 0.25, width: 1.0, height: 0.5))
+        let qpAspectOK =
+            wideErr < 0.02 && tallErr < 0.02 && clampedWideErr < 0.02 && abs(croppedAspect - 3.0) < 0.01
+
+        let qpBase = { (full: Bool, split: Bool, page: Bool, drawer: Bool, zDrag: Bool) in
+            QuickPeekPolicy.isEligible(
+                optionHeld: true, camScale: 0.35, insideActive: false, overMini: false, dragging: false,
+                modalOpen: false, renaming: false, wipeActive: false, cutoutCropActive: false,
+                tileExists: true, tileConcealed: false, fullActive: full, splitActive: split,
+                pageActive: page, tabDrawerOpen: drawer, zoneDragging: zDrag)
+        }
+        let qpGateOK =
+            qpBase(false, false, false, false, false)
+            && !qpBase(true, false, false, false, false)
+            && !qpBase(false, true, false, false, false)
+            && !qpBase(false, false, true, false, false)
+            && !qpBase(false, false, false, true, false)
+            && !qpBase(false, false, false, false, true)
+
+        let (qpWin, qpView, qpTiles) = makeCanvas(theme: "Graphite")
+        let (qpA, qpB) = (qpTiles[0], qpTiles[1])
+        qpView.cam = qpView.allView()!
+        qpView.apply()
+        let qpPt = CGPoint(x: qpView.cam.toView(qpA.layer.frame).midX, y: qpView.cam.toView(qpA.layer.frame).midY)
+        qpView.updateQuickPeek(at: qpPt, optionHeld: true, holdDelay: 0)
+        let qpShown = qpView.quickPeekOverlay != nil
+        // Opening QuickPeek in Overview and jumping the camera to another tile dismisses it.
+        qpView.cam = qpView.tileView(qpB)
+        qpView.syncQuickPeek()
+        let qpDismissedOnJump = qpView.quickPeekOverlay == nil
+        // Conceal dismisses QuickPeek.
+        qpView.cam = qpView.allView()!
+        qpView.apply()
+        qpView.updateQuickPeek(at: qpPt, optionHeld: true, holdDelay: 0)
+        qpView.concealed.insert(String(qpA.id))
+        qpView.syncQuickPeek()
+        let qpDismissedOnConceal = qpView.quickPeekOverlay == nil
+        qpView.concealed.remove(String(qpA.id))
+        // Focus Mode dismisses QuickPeek even at low scale.
+        qpView.updateQuickPeek(at: qpPt, optionHeld: true, holdDelay: 0)
+        qpView.full = (qpB.id, qpB.size)
+        qpView.syncQuickPeek()
+        let qpDismissedOnFocus = qpView.quickPeekOverlay == nil
+        qpView.full = nil
+        qpWin.contentView = nil
+        qpWin.close()
+        ok(
+            "QuickPeek preserves exact aspect ratio (wide/tall/clamped/cropped), blocks invalid modes, and dismisses on jump/focus/conceal",
+            qpAspectOK && qpGateOK && qpShown && qpDismissedOnJump && qpDismissedOnConceal && qpDismissedOnFocus)
+
+        // 3. FilterLens: hides when Command Pill hides, anchors under Zen Pill, resets on Focus/Split/dimmed-tile jump,
+        //    never recurses, and updates cleanly when the filtered profile's last tile closes.
+        let (flWin, flView, flTiles) = makeCanvas(theme: "Graphite")
+        flView.cam = flView.allView()!
+        flView.apply()
+        flView.toolbar?.isHidden = false
+        flView.toolbar?.alphaValue = 1
+        flView.showFilterLensBar()
+        let flOpened = flView.filterLensBar != nil && flView.filterLensBar?.isHidden == false
+        // Command Pill hides during zoom-in or deferral -> FilterLensBar hides with it (no orphan pill).
+        flView.toolbar?.alphaValue = 0
+        flView.layoutFilterLensBar()
+        let flHiddenWithBar = flView.filterLensBar != nil && flView.filterLensBar?.isHidden == true
+        // Command Pill deferred while still alpha 1 -> FilterLensBar hides immediately on frame 0.
+        flView.toolbar?.alphaValue = 1
+        flView.toolbarDeferred = true
+        flView.layoutFilterLensBar()
+        let flHiddenWhenDeferred = flView.filterLensBar != nil && flView.filterLensBar?.isHidden == true
+        flView.toolbarDeferred = false
+        // Command Pill comes back -> FilterLensBar returns cleanly below it.
+        flView.toolbar?.alphaValue = 1
+        flView.layoutFilterLensBar()
+        let flRestoredWithBar = flView.filterLensBar?.isHidden == false
+        // Zen Mode hides toolbar and shows Zen pill -> FilterLensBar tracks Zen pill.
+        flView.setZen(true, animated: false)
+        flView.zenPill?.isHidden = false
+        flView.zenPill?.alphaValue = 1
+        flView.layoutFilterLensBar()
+        let flUnderZen =
+            flView.filterLensBar != nil && flView.filterLensBar?.isHidden == false
+            && flView.zenPill.map { abs(flView.filterLensBar!.frame.maxY - ($0.frame.minY - 8)) <= 2 } == true
+        flView.setZen(false, animated: false)
+        flView.toolbar?.isHidden = false
+        flView.toolbar?.alphaValue = 1
+        // Set lens to Personal (flTiles[2], flTiles[3]), then jump directly onto dimmed Work tile (flTiles[0]) -> resets.
+        flView.setFilterLens(.profile("Personal"), announce: false)
+        let workDimmed = flView.isTileDimmedByLens(flTiles[0])
+        flView.focus = flTiles[0]
+        flView.cam = flView.tileView(flTiles[0])
+        flView.layoutFilterLensBar()
+        let flResetOnDimmedJump = flView.activeFilterLens == .all && flView.filterLensBar == nil
+        // Focus Mode refuses showFilterLensBar and resets active lens without recursion.
+        flView.cam = flView.allView()!
+        flView.showFilterLensBar()
+        flView.setFilterLens(.profile("Personal"), announce: false)
+        flView.full = (flTiles[0].id, flTiles[0].size)
+        flView.layoutFilterLensBar()
+        let flResetInFocus = flView.activeFilterLens == .all && flView.filterLensBar == nil
+        flView.showFilterLensBar()
+        let flBlockedInFocus = flView.filterLensBar == nil
+        flView.full = nil
+        // Removing all tiles of active profile lens auto-resets lens to .all.
+        flView.showFilterLensBar()
+        flView.setFilterLens(.profile("Personal"), announce: false)
+        flView.forget(flTiles[2])
+        flView.forget(flTiles[3])
+        flView.layoutFilterLensBar()
+        let flResetOnTileClose = flView.activeFilterLens == .all && flTiles[0].layer.opacity > 0.99
+        flWin.contentView = nil
+        flWin.close()
+        ok(
+            "FilterLens tracks Command/Zen pill visibility, resets on Focus/dimmed-tile jump without recursion, and updates on tile close",
+            flOpened && flHiddenWithBar && flHiddenWhenDeferred && flRestoredWithBar && flUnderZen && workDimmed
+                && flResetOnDimmedJump && flResetInFocus && flBlockedInFocus && flResetOnTileClose)
+
+        // 4. TabDrawer: privacy block on concealed tile, leaves tile on open, clears conflicts, dismisses on jump/focus/conceal/close,
+        //    and respects narrow/notched bounds.
+        let (tdWin, tdView, tdTiles) = makeCanvas(theme: "Graphite")
+        let (tdA, tdB) = (tdTiles[0], tdTiles[1])
+        tdView.cam = tdView.allView()!
+        tdView.apply()
+        CanvasView.testTabDrawerProvider = { t in
+            [
+                BrowserTab(
+                    id: "td:\(t.id):0", windowID: t.id, index: 0, title: "Secret Tab",
+                    url: "https://example.com/secret", active: true)
+            ]
+        }
+        tdView.concealed.insert(String(tdA.id))
+        tdView.openTabDrawer(for: tdA)
+        let tdBlockedConcealed = !tdView.isTabDrawerOpen
+        tdView.concealed.remove(String(tdA.id))
+
+        warpHook = { _ in }
+        tdView.hold = .inside(tdA)
+        tdView.openTabDrawer(for: tdA)
+        let tdLeftTile = tdView.isTabDrawerOpen && tdView.inside == nil
+        // Opening TabDrawer on one tile and jumping the camera to another tile dismisses it.
+        tdView.cam = tdView.tileView(tdB)
+        tdView.syncTabDrawer()
+        let tdDismissedOnJump = !tdView.isTabDrawerOpen
+        // Conceal Tile A while open -> dismisses.
+        tdView.cam = tdView.allView()!
+        tdView.openTabDrawer(for: tdA)
+        tdView.concealed.insert(String(tdA.id))
+        tdView.syncTabDrawer()
+        let tdDismissedOnConceal = !tdView.isTabDrawerOpen
+        tdView.concealed.remove(String(tdA.id))
+        // Focus Mode entry while open -> dismisses.
+        tdView.openTabDrawer(for: tdA)
+        tdView.full = (tdB.id, tdB.size)
+        tdView.syncTabDrawer()
+        let tdDismissedOnFocus = !tdView.isTabDrawerOpen
+        tdView.full = nil
+        // Tile close while open -> dismisses.
+        tdView.openTabDrawer(for: tdA)
+        tdView.forget(tdA)
+        tdView.syncTabDrawer()
+        let tdDismissedOnClose = !tdView.isTabDrawerOpen
+        // Window resize preserves in-flight loading state instead of switching to empty state.
+        CanvasView.testTabDrawerProvider = { _ in [] }
+        tdWin.setContentSize(NSSize(width: 900, height: 600))
+        tdView.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
+        tdView.openTabDrawer(for: tdB)
+        let tdWasLoading = tdView.tabDrawerPopover?.isLoading == true
+        tdWin.setContentSize(NSSize(width: 820, height: 600))
+        tdView.frame = NSRect(x: 0, y: 0, width: 820, height: 600)
+        tdView.syncTabDrawer()
+        let tdKeptLoading = tdWasLoading && tdView.tabDrawerPopover?.isLoading == true
+        // Narrow canvas clamp never overflows horizontally.
+        tdWin.setContentSize(NSSize(width: 280, height: 500))
+        tdView.frame = NSRect(x: 0, y: 0, width: 280, height: 500)
+        tdView.openTabDrawer(for: tdB, anchorViewRect: CGRect(x: 260, y: 480, width: 20, height: 28))
+        let tdNarrowOK =
+            tdView.tabDrawerPopover.map { $0.frame.width <= 256 && $0.frame.minX >= 12 && $0.frame.maxX <= 268 }
+            ?? false
+        tdView.closeTabDrawer(animated: false)
+        warpHook = savedWarp
+        tdWin.contentView = nil
+        tdWin.close()
+        ok(
+            "TabDrawer blocks concealed tiles, leaves tile on open, dismisses on jump/focus/conceal/close, preserves loading on resize, and clamps on narrow screens",
+            tdBlockedConcealed && tdLeftTile && tdDismissedOnJump && tdDismissedOnConceal
+                && tdDismissedOnFocus && tdDismissedOnClose && tdKeptLoading && tdNarrowOK)
+
+        // 5. PageWatch badges: never show or eat clicks in Focus Mode, Split Focus, Page Full, solid(true), or hidden stack cards.
+        let (pwWin, pwView, pwTiles) = makeCanvas(theme: "Graphite")
+        let (pwA, pwB) = (pwTiles[0], pwTiles[1])
+        pwView.cam = pwView.allView()!
+        pwView.apply()
+        pwView.togglePageWatch(for: pwA, mode: .untilStill)
+        pwView.syncPageWatchBadges()
+        let pwBadgeVisible = pwView.pageWatchBadge(for: pwA.id)?.isHidden == false
+        let pwCenter =
+            pwView.pageWatchBadge(for: pwA.id).map {
+                NSPoint(x: $0.frame.midX, y: $0.frame.midY)
+            } ?? .zero
+        let pwHitInOverview = pwView.hitPageWatchBadge(at: pwCenter)
+        // Enter Focus Mode on Tile B -> badge for Tile A hides and stops accepting hits.
+        pwView.full = (pwB.id, pwB.size)
+        pwView.syncPageWatchBadges()
+        let pwHiddenInFocus =
+            pwView.pageWatchBadge(for: pwA.id)?.isHidden == true && !pwView.hitPageWatchBadge(at: pwCenter)
+        pwView.full = nil
+        // Split Focus -> badge hides and stops accepting hits.
+        pwView.splitPair = SplitPair(
+            left: pwA.id, right: pwB.id, leftWas: pwA.size, rightWas: pwB.size, leftZoom: 1, rightZoom: 1,
+            ratio: .even)
+        pwView.syncPageWatchBadges()
+        let pwHiddenInSplit =
+            pwView.pageWatchBadge(for: pwA.id)?.isHidden == true && !pwView.hitPageWatchBadge(at: pwCenter)
+        pwView.splitPair = nil
+        // solid(true) even without full/split flags -> hitPageWatchBadge returns false & badge hides.
+        pwView.bg.isHidden = true
+        let pwHitBlockedInSolid = !pwView.hitPageWatchBadge(at: pwCenter)
+        pwView.syncPageWatchBadges()
+        let pwHiddenInSolid = pwView.pageWatchBadge(for: pwA.id)?.isHidden == true
+        pwView.bg.isHidden = false
+        // Concealed / closed clears watch & badge.
+        pwView.forget(pwA)
+        let pwClearedOnClose = !pwView.isWatchingPage(pwA.id) && pwView.pageWatchBadge(for: pwA.id) == nil
+        pwWin.contentView = nil
+        pwWin.close()
+        ok(
+            "PageWatch badges show in Overview, hide and yield clicks in Focus/Split/solid, and clear on close",
+            pwBadgeVisible && pwHitInOverview && pwHiddenInFocus && pwHiddenInSplit
+                && pwHitBlockedInSolid && pwHiddenInSolid && pwClearedOnClose)
+
+        // 6. CanvasZones: hide layers, block context menus/clicks/drags, and suppress VO elements in Focus/Split/solid/Fan.
+        let (czWin, czView, czTiles) = makeCanvas(theme: "Graphite")
+        let zDefaults = UserDefaults(suiteName: "chukki-audit-zones-\(UUID().uuidString)")!
+        czView.setZoneStore(CanvasZoneStore(defaults: zDefaults))
+        let z = czView.createZone(named: "Audit", colorIndex: 0, around: [czTiles[0]])
+        czView.cam = czView.allView()!
+        czView.layoutZones()
+        let headerWorld = z.headerRect(camScale: czView.cam.scale)
+        let headerPt = czView.cam.toView(CGRect(x: headerWorld.midX, y: headerWorld.midY, width: 0, height: 0)).origin
+        let czVOInOverview = !czView.zoneAccessibilityElements().isEmpty
+        // solid(true) hides zone layers, blocks context menu, blocks mouseDown, and clears VO elements.
+        czView.bg.isHidden = true
+        czView.layoutZonesIfScaleChanged()
+        let czLayerHiddenInSolid =
+            czView.world.sublayers?.compactMap({ $0 as? CanvasZoneLayer }).allSatisfy(\.isHidden) == true
+        let czMenuBlockedInSolid = czView.zoneContextMenu(at: headerPt) == nil
+        let czClickBlockedInSolid = !czView.handleZoneMouseDown(at: headerPt)
+        let czVOBlockedInSolid = czView.zoneAccessibilityElements().isEmpty
+        czView.bg.isHidden = false
+        czView.layoutZonesIfScaleChanged()
+        let czRestoredAfterSolid =
+            czView.world.sublayers?.compactMap({ $0 as? CanvasZoneLayer }).allSatisfy({ !$0.isHidden }) == true
+        // Split Focus suppresses zone context menu, VO, and layers.
+        czView.splitPair = SplitPair(
+            left: czTiles[0].id, right: czTiles[1].id, leftWas: czTiles[0].size, rightWas: czTiles[1].size,
+            leftZoom: 1, rightZoom: 1, ratio: .even)
+        czView.layoutZonesIfScaleChanged()
+        let czHiddenInSplit =
+            czView.world.sublayers?.compactMap({ $0 as? CanvasZoneLayer }).allSatisfy(\.isHidden) == true
+            && czView.zoneContextMenu(at: headerPt) == nil
+            && czView.zoneAccessibilityElements().isEmpty
+        czView.splitPair = nil
+        czWin.contentView = nil
+        czWin.close()
+        ok(
+            "CanvasZones hide layers and suppress clicks/context-menus/VO in Focus/Split/solid, restoring in Overview",
+            czVOInOverview && czLayerHiddenInSolid && czMenuBlockedInSolid && czClickBlockedInSolid
+                && czVOBlockedInSolid && czRestoredAfterSolid && czHiddenInSplit)
+    }
+
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
