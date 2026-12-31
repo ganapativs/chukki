@@ -566,7 +566,7 @@ extension CanvasView {
         // Keep non-interactive 24/30/60 fps video on zero-copy CALayer.contents (dt < 15 ms), while admitting
         // Chrome scrolling across occasional 16-33 ms paint/momentum frames (dt < 35 ms) into triple-buffered Metal.
         let scrolling = Tile.recentScroll(within: 0.5, now: now)
-        let liveVideo = t.videoAt > 0 && (t.media == .audio || moving(t))
+        let liveVideo = t.videoAt > 0 && t.media == .audio
         let activeMotion = scrolling || liveVideo
         directRun = Self.directStep(
             run: directRun, dt: now - directAt, scrolling: scrolling, holdPause: activeMotion)
@@ -691,9 +691,15 @@ extension CanvasView {
         syncSteadyLightForDirectScanout()
         CATransaction.commit()
     }
+    /// Idle seconds before tearing down Metal drawables so brief pauses don't churn ~200 MB of drawables.
+    static func directIdleLimit(isPageFull: Bool, typing: Bool, recentScroll: Bool, onBattery: Bool) -> Int {
+        if isPageFull { return 8 }
+        if typing { return 1 }
+        if recentScroll { return onBattery ? 3 : 6 }
+        return onBattery ? 2 : 4
+    }
     /// Once a second: a new pass when the pressure on the Mac changed, the direct fast-path counters, and tears
-    /// down idle Metal drawables (8 s in a page's full screen, 1 s otherwise) without writing `t.layer.contents`
-    /// every second underneath the opaque Metal layer.
+    /// down idle Metal drawables without writing `t.layer.contents` every second underneath the opaque Metal layer.
     func restDirect() {
         let wasPressure = Self.lastReportedPressure
         let nowPressure = SystemPressure.isActive()
@@ -721,9 +727,10 @@ extension CanvasView {
             directN = 0
             directFrom = now
         }
-        // A page's full screen waits longer: a film can stand still. Active scrolling holds 4 s across momentum
-        // pauses; idle or typing windows release Metal after 1 s so typing returns to zero-latency CALayer.
-        let idleLimit = page?.id == t.id ? 8 : (!typingNow && Tile.recentScroll(within: 2.0, now: now) ? 4 : 1)
+        let idleLimit = Self.directIdleLimit(
+            isPageFull: page?.id == t.id, typing: typingNow,
+            recentScroll: !typingNow && Tile.recentScroll(within: 2.0, now: now),
+            onBattery: lastBatteryOn ?? false)
         if directStill >= idleLimit {
             endDirect()
         }

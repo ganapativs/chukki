@@ -660,6 +660,8 @@ extension CanvasView {
     func pageEdgeBand(for t: Tile) -> CGFloat {
         !fills(t) && splitPair == nil && cam.near(tileView(t)) ? nearFullEdgeBand : edgeBand
     }
+    /// Adds 2 pt of entry hysteresis over the exit band so re-entering never lands on the tab-strip exit edge.
+    static func backInBand(edgeBand: CGFloat) -> CGFloat { edgeBand + 2 }
     /// A point of the window on the stage, never on Chrome's resize border.
     private func spot(_ t: Tile, _ u: CGFloat, _ v: CGFloat, in r: CGRect) -> CGPoint {
         let x = min(max(u, 0), 1) * r.width
@@ -670,7 +672,7 @@ extension CanvasView {
                 y: r.minY + min(max(y, 1), max(1, r.height - 2)))
         }
         let whole = edgeToEdge(t)
-        let e = pageEdgeBand(for: t) + 1
+        let e = Self.backInBand(edgeBand: pageEdgeBand(for: t))
         return CGPoint(
             x: r.minX + (whole ? edgeIn(x, r.width) : min(max(x, e), r.width - e)),
             y: r.minY + (whole ? edgeIn(y, r.height) : min(max(y, e), r.height - e)))
@@ -909,7 +911,7 @@ extension CanvasView {
                 panelRescueActive: now < panelRescueUntil)
         else { return false }
         let f = screenRect(t)
-        let band = pageEdgeBand(for: t)
+        let band = Self.backInBand(edgeBand: pageEdgeBand(for: t))
         guard f.contains(p),
             edge || page?.id == t.id
                 || (edgeToEdge(t) ? !atCorner(p, of: f, shown(t)) : inPage(p, of: f, shown(t), band: band)),

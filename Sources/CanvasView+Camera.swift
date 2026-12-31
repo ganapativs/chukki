@@ -924,10 +924,23 @@ extension CanvasView {
         }
     }
 
+    static func shouldDeferOverviewActivation(flying: Bool) -> Bool { flying }
+
     /// Pure overview transition (separated from window visibility check so offscreen tests can exercise it).
     func performOverview() {
         if isCutoutCropActive { cancelCutoutCrop() }
         if pipInside { leavePip() }
+        // Deferring activation until landing prevents frame-1/2 stalls on zoom-out flights.
+        func activateAfterOverview() {
+            guard Self.shouldDeferOverviewActivation(flying: fly != nil) else {
+                activateCanvasIfFamilyFront()
+                return
+            }
+            enqueueOnLanded { [weak self] in
+                guard let self, self.fly == nil, self.full == nil, self.inside == nil else { return }
+                self.activateCanvasIfFamilyFront()
+            }
+        }
         // Exiting Split Focus returns straight to the pre-split camera (or locked `viewHome`) without overwriting
         // the flight with `allWindows()`; a second tap once back in Overview then fits all windows.
         if splitPair != nil {
@@ -936,7 +949,7 @@ extension CanvasView {
             leaveTile(why: "overview")
             fullBefore = nil
             endSplitPair()
-            activateCanvasIfFamilyFront()
+            activateAfterOverview()
             return
         }
         guard fan != nil || viewHome != nil || allPlaces != nil else { return }
@@ -947,7 +960,7 @@ extension CanvasView {
             leaveTile(why: "overview")
             fullBefore = full?.id ?? fullBefore ?? p.id
             exitPageToOverview(pt)
-            activateCanvasIfFamilyFront()
+            activateAfterOverview()
             return
         }
         let now = fly?.to ?? cam
@@ -978,7 +991,7 @@ extension CanvasView {
         } else {
             fullBefore = was
             glide(to: all)
-            activateCanvasIfFamilyFront()
+            activateAfterOverview()
             if fly != nil { flightLog = (0, CACurrentMediaTime(), 0, "") }
         }
     }
@@ -1425,12 +1438,13 @@ extension CanvasView {
         }
     #endif
 
-    /// Dispatches `afterFlight` (browser activation and focus tip) once a flight reaches 95% progress or lands,
-    /// overlapping cross-process activation with the deceleration tail so the target is focused on landing frame 0.
+    /// Dispatches `afterFlight` (browser activation and focus tip) only once the flight lands so cross-process
+    /// activation never stalls the last 95%–100% deceleration frames on 120 Hz.
     static func shouldDispatchAfterFlight(
         flyNil: Bool, flyNear: Bool, modalOpen: Bool, hasCallback: Bool
     ) -> Bool {
-        !modalOpen && hasCallback && (flyNil || flyNear)
+        _ = flyNear
+        return !modalOpen && hasCallback && flyNil
     }
 
     private func stepCamera(now: Double, shown: Double) {
@@ -1508,7 +1522,7 @@ extension CanvasView {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.afterFlightGen == gen else { return }
                 self.afterFlightPending = false
-                guard !Tile.quitting, self.fly == nil || self.fly?.near == true else { return }
+                guard !Tile.quitting, self.fly == nil else { return }
                 if self.modal != nil {
                     if self.afterFlight == nil { self.afterFlight = a }
                     return
@@ -1738,6 +1752,22 @@ extension CanvasView {
         Tile.pixels = 0
         let streamCount = Tile.activeStreams
         Tile.lock.unlock()
+        // Runs outside Tile.lock because wake() locks Tile.lock; only wakes for tiles that can actually reconfigure.
+        if !inMotion, !outOfSight, !Tile.held, inside == nil, full == nil, splitPair == nil, page == nil,
+            Tile.secondsSinceDirectInput(now: t0) >= 3.0
+        {
+            let overviewCap = (lastBatteryOn ?? false) ? 10 : 15
+            if tiles.values.contains(where: {
+                !$0.closing && !$0.rests && $0.staged && $0.paused == nil && $0.window != nil
+                    && $0 !== hovered && $0 !== mini?.tile && $0.lod.fps > overviewCap
+                    && $0.wanted.fps > overviewCap
+                    && !(away === $0 && $0.focusLeftInsideAt > 0)
+                    && !$0.isRecording && !($0.videoAt > 0 && $0.media == .audio)
+            }) {
+                settled = false
+                wake()
+            }
+        }
         if Perf.on {
             if link?.isPaused != false { Perf.shared.endMove() }
             perfSecond(perf, shown: paced.0, repeats: paced.1, mpx: mpx, streams: streamCount)

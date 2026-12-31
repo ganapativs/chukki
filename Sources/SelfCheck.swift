@@ -391,15 +391,18 @@
                 && Tokens.Flight.response <= 0.16 && Tokens.Flight.damping >= 0.95
                 && CanvasView.shouldDispatchAfterFlight(
                     flyNil: true, flyNear: false, modalOpen: false, hasCallback: true)
-                && CanvasView.shouldDispatchAfterFlight(
+                && !CanvasView.shouldDispatchAfterFlight(
                     flyNil: false, flyNear: true, modalOpen: false, hasCallback: true)
                 && !CanvasView.shouldDispatchAfterFlight(
                     flyNil: false, flyNear: false, modalOpen: false, hasCallback: true)
                 && !CanvasView.shouldDispatchAfterFlight(
                     flyNil: true, flyNear: true, modalOpen: true, hasCallback: true)
                 && !CanvasView.shouldDispatchAfterFlight(
-                    flyNil: true, flyNear: true, modalOpen: false, hasCallback: false),
-            "motion tokens stay instant/zero-bounce and afterFlight dispatches at 95% progress or landing")
+                    flyNil: true, flyNear: true, modalOpen: false, hasCallback: false)
+                && CanvasView.shouldDeferOverviewActivation(flying: true)
+                && !CanvasView.shouldDeferOverviewActivation(flying: false),
+            "motion tokens stay instant/zero-bounce, afterFlight waits for landing, and overview activation defers while flying"
+        )
         // The rubber band: monotonic, the identity inside the limits, never past its hard
         // bound, and unband undoes it.
         var prevBand = -CGFloat.infinity
@@ -5908,6 +5911,34 @@
                     && Tile.secondsSinceDirectInput(now: tInput - 0.1) == 0,
                 "Tile.secondsSinceDirectInput reports non-negative elapsed time since direct input")
             Tile.resetDirectInputForTest()
+            assert(
+                CanvasView.overviewIdleFPS(
+                    baseFps: 30, onBattery: true, inputIdle: 2.9, hasLiveVideo: false, isRecording: false) == 30
+                    && CanvasView.overviewIdleFPS(
+                        baseFps: 30, onBattery: true, inputIdle: 3.0, hasLiveVideo: false, isRecording: false) == 10
+                    && CanvasView.overviewIdleFPS(
+                        baseFps: 30, onBattery: false, inputIdle: 3.0, hasLiveVideo: false, isRecording: false) == 15
+                    && CanvasView.overviewIdleFPS(
+                        baseFps: 30, onBattery: true, inputIdle: 10.0, hasLiveVideo: true, isRecording: false) == 30
+                    && CanvasView.overviewIdleFPS(
+                        baseFps: 60, onBattery: true, inputIdle: 10.0, hasLiveVideo: false, isRecording: true) == 60
+                    && CanvasView.directIdleLimit(isPageFull: true, typing: false, recentScroll: false, onBattery: true)
+                        == 8
+                    && CanvasView.directIdleLimit(isPageFull: false, typing: true, recentScroll: true, onBattery: false)
+                        == 1
+                    && CanvasView.directIdleLimit(isPageFull: false, typing: false, recentScroll: true, onBattery: true)
+                        == 3
+                    && CanvasView.directIdleLimit(
+                        isPageFull: false, typing: false, recentScroll: true, onBattery: false) == 6
+                    && CanvasView.directIdleLimit(
+                        isPageFull: false, typing: false, recentScroll: false, onBattery: true) == 2
+                    && CanvasView.directIdleLimit(
+                        isPageFull: false, typing: false, recentScroll: false, onBattery: false) == 4
+                    && CanvasView.backInBand(edgeBand: 2) == 4
+                    && CanvasView.backInBand(edgeBand: 4) == 6
+                    && CanvasView.resizeLivenessTimeout(isLargeReflow: true) >= 0.55
+                    && CanvasView.resizeLivenessTimeout(isLargeReflow: false) == 0.15,
+                "overview idle FPS, direct Metal idle limits, backIn hysteresis, and resize timeout match invariants")
             assert(
                 CanvasView.shouldDeferSpaceReturnIPC(
                     recentScroll: true, recentDirectInput: false, inMotion: false, deferredSoFar: 0.0)

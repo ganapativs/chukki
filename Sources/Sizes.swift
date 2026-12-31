@@ -563,6 +563,8 @@ extension CanvasView {
         enqueueCoalescedResize(
             id, tile: t, order: PendingAXResize(ax: ax, pos: at, size: s, want: want, liveSide: false))
     }
+    static func resizeLivenessTimeout(isLargeReflow: Bool) -> Double { isLargeReflow ? 0.55 : 0.15 }
+
     /// The real window has size `got` now (a preset, Chrome's smallest size, Chrome's zoom). Filmed at 50 fps
     /// (Desktop to Tablet): the old picture squeezed, then the new one stretched for about 250 ms while the
     /// tile sprang; real Chrome snaps. So the stream changes size at once (Tile.size), the tile keeps its old
@@ -593,9 +595,9 @@ extension CanvasView {
         // apart (tick waits while the size is asked)
         if t.lod.res > 0, t.wanted.fps > 0 { t.lod = t.wanted }
         t.size = s  // the stream changes size now (Tile.size)
-        // Large mobile <-> desktop reflows get a 0.34 s liveness ceiling so Blink finishes laying out instead of
-        // flashing Chrome's pre-reflow gutter frame.
-        let wait = isLargeReflow ? 0.34 : 0.15
+        // Large mobile <-> desktop or split reflows get a 0.55 s liveness ceiling so slower PWAs finish laying out
+        // instead of flashing pre-reflow frames.
+        let wait = Self.resizeLivenessTimeout(isLargeReflow: isLargeReflow)
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let self, let w = t.sizing, w.at == at, self.tiles[t.id] === t else { return }
             CATransaction.begin()

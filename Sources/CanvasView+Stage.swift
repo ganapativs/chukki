@@ -1962,8 +1962,16 @@ extension CanvasView {
         // Clear `.shared` on the newly raised tile BEFORE LOD evaluates stream work.
         if !sameFocus || t.paused != nil || shared { pausedLooks() }
         if !deferLOD {
-            updateLOD(force: true)
-            deferUnstagedLaunchStreams()
+            if fly != nil {
+                DispatchQueue.main.async { [weak self, weak t] in
+                    guard let self, let t, !Tile.quitting, self.tiles[t.id] === t else { return }
+                    self.updateLOD(force: true)
+                    self.deferUnstagedLaunchStreams()
+                }
+            } else {
+                updateLOD(force: true)
+                deferUnstagedLaunchStreams()
+            }
         }
     }
 
