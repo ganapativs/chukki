@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.14.0
+
+### Better
+
+- Replace the last native `NSAlert` modals with Chukki-native UI: inline editing directly on Zone headers (including double-click rename) and a reusable, non-blocking `GlassPrompt` sheet with inline validation for Custom Window Size
+- Add progressive zoomed-out LOD for tile strips, split-pair handles, selection checkmarks, and Zone headers: hide cramped/colliding strips at rest (revealing a clean glass pill on hover/focus), hide truncated titles below `44 pt` so bare ellipses never render, tuck colliding split handles inside the bottom edge, use a uniform `20 pt` selection checkmark (hidden below `72 pt`), and stop Zone boxes from ballooning above hidden micro-zoom strips
+- Speed up global shortcut rescue and input latency: race-free launcher rescue with fast per-PID cached Accessibility moves (removing the unconditional `250 ms` wait and double-toggle default), `30 s` cached Spotlight shortcut checks, immediate `NSEvent.modifierFlags` fast-path for screenshot chords, async bar logging, `4 ms` initial focus polling, `25 ms` active-pause wake tiers (preserving `80 ms` deep-idle cap), and lock-free direct key timestamps replacing macOS's `0.5 s` delayed `CGEventSource` typing check
+- Smooth zoom-out and Overview efficiency: defer Overview activation and `afterFlight` callbacks until landing, skip throwaway backdrop rebuilds while entering full screen, cap quiet Overview tiles after `3 s` idle (`10 fps` battery / `15 fps` AC, preserving focus-loss grace), and lengthen large reflow liveness timeouts to `0.55 s` while keeping direct Metal idle drawables across brief pauses
+- Polish micro-interactions and animations: center-anchored reload button spin, GPU transform scaling for optimistic Focus Mode morphs, horizontal hover-plate glide across strip buttons, instant close-button and Tab Drawer row feedback, interruptible Tab Drawer / PiP bar transitions, corner-anchored MiniPlayer exit, and smooth toast cross-replacement
+
+### Fixed
+
+- Route macOS Emoji & Symbols picker selections (`Ctrl+Cmd+Space` and `Fn+E`) reliably into the active browser tile using a transient-marked pasteboard write (all three standard transient markers) with spaced `12 ms` private-state `Cmd+V` and clipboard restore, widen capture immediately at `t=0`, hold Input Method overlays under pointer checks, and skip `clickFocus` while popups/overlays are open
+- Prevent WindowServer deadlock risks across screensaver, fast user switching (`sessionDidResignActiveNotification`), and MacBooks without a lid-angle sensor via calm preventive teardown respecting the `2.6 s` `DisplayGate` quiet window (never tearing down while displays are asleep) and shorter `8 s` lock teardown delay
+- Track auto-hidden Zone windows per tile so ending a call or screen share never unhides manually concealed windows, detect muted-mic browser sharing and active non-browser desktop calls, make Zone membership group-atomic across Stacks and Split Pairs, reject Zone conceal before mutating when a member owns Page Full, and keep saved Zones hidden when no live tiles exist on canvas
+- Make Magic Fit, Arrange, Undo, resize, drag, split, Fit All, Scenes, and Filter Lens respect Canvas Zones so tiles stay grouped, Zone bounds refit cleanly, Undo/Scenes restore Zone rects, empty-match Zones dim under Filter Lens, and starting Wipe Compare resets Filter Lens
+- Keep Live Cutouts and Wipe Compare updating live while scrolling by excluding visible cutout tiles and active comparisons from direct Metal bypass and reading `latestSurface(for:)`, hide cutouts during Page Full, transiently adapt cutout aspect when a source tile resizes, redact incognito window titles from screenshot/recording filenames, keep incognito cutouts session-only in memory, and hide Chrome PiP when its source window is concealed
+- Move the overview-idle `wake()` check outside `Tile.lock` in `report()` with guards against waking non-reconfigurable tiles, defer `foreignOver` until after raise on shared stage places, keep `handWatch` cursor refreshes throttled, prune exited PID AX queues, cache floating-pill styles, and tighten offscreen test-harness tripwires (`prepare.py`)
+
 ## 1.13.4
 
 ### Better
