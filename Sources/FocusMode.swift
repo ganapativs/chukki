@@ -315,6 +315,7 @@ extension CanvasView {
     /// Focus Mode never enters a split-brain state without updating camera and focus.
     func enterFull(_ t: Tile) {
         endRename(commit: true)
+        if isCutoutCropActive { cancelCutoutCrop() }
         if splitPair != nil { endSplitPair(stay: true) }
         endFull(skipNearShade: true)
         hideNearShade()
@@ -612,7 +613,7 @@ extension CanvasView {
         setGlassActive(bar, true)
         layoutCaptureOverlays()
         log("title: over the page")
-        slide(bar, in: true, by: bounds.maxY - bar.frame.minY)
+        slide(bar, in: true, by: 14)
         linger()
     }
     func hideHead() {
@@ -633,9 +634,9 @@ extension CanvasView {
                 self?.focusBarPlayBtn = nil
             }
         }
-        slide(b, in: false, by: bounds.maxY - b.frame.minY, then: finish)
+        slide(b, in: false, by: 14, then: finish)
         // Occluded or off-screen windows may not flush NSAnimationContext completions; guarantee cleanup.
-        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.panelClose + 0.05, execute: finish)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.barOut + 0.06, execute: finish)
     }
     /// After a Focus Bar menu closes while `inside == nil`, schedule a 1.4 s auto-hide if the pointer sits outside
     /// `headZone`, since `linger()` only runs while `inside != nil`.
@@ -653,39 +654,125 @@ extension CanvasView {
             }
         }
     }
-    /// A panel comes out of the screen's edge it belongs to, or goes back into it, from where you see it now: a
-    /// change of mind half way turns it round. by: how far off it starts (up is positive). Reduce Motion: the
-    /// fade only.
+    /// Scales around `(0.5, anchorY)` in normalized bounds and shifts vertically by `dy` without
+    /// mutating `layer.anchorPoint` (AppKit keeps view-layer anchors at `(0, 0)`).
+    static func anchoredSlideTransform(_ l: CALayer, scale: CGFloat, dy: CGFloat, anchorY: CGFloat) -> CATransform3D {
+        let px = l.bounds.width * (0.5 - l.anchorPoint.x)
+        let py = l.bounds.height * (anchorY - l.anchorPoint.y)
+        return CATransform3DConcat(
+            CATransform3DConcat(
+                CATransform3DMakeTranslation(-px, -py, 0),
+                CATransform3DMakeScale(scale, scale, 1)),
+            CATransform3DMakeTranslation(px, py + dy, 0))
+    }
+    /// Reveals or hides a floating chrome bar with a compositor transform (vertical slide + subtle
+    /// origin-anchored scale), opacity fade, and soft Gaussian blur on the inner content view.
+    /// Reversals turn from the live presentation layer; `filters` are always cleared at rest.
     func slide(_ v: NSView, in show: Bool, by: CGFloat, then: @escaping () -> Void = {}) {
-        if calm || abs(by) < 0.01 {
+        v.wantsLayer = true
+        let viewKey = ObjectIdentifier(v)
+        let gen = (slideGen[viewKey] ?? 0) &+ 1
+        slideGen[viewKey] = gen
+        let contentView = glassContentView(of: v)
+        if !calm, !solidMaterials { contentView?.wantsLayer = true }
+        let contentLayer = contentView?.layer
+        let dur = show ? Tokens.barIn : Tokens.barOut
+        let useTransform = !calm && abs(by) >= 0.01
+        let useBlur = useTransform && !solidMaterials && contentLayer != nil
+        if !useTransform {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             v.layer?.removeAnimation(forKey: "edge")
+            v.layer?.transform = CATransform3DIdentity
+            contentLayer?.removeAnimation(forKey: "softBlur")
+            contentLayer?.filters = nil
+            contentView?.layerUsesCoreImageFilters = false
+            CATransaction.commit()
         } else if let l = v.layer {
-            let seen = l.presentation()
-            let off =
-                (seen?.opacity ?? 0) < 0.01
-                ? by : min(max(((seen?.position.y ?? l.position.y) - l.position.y) / by, 0), 1) * by
-            let a = show ? Tokens.spring("position.y", Tokens.panelOpen) : CABasicAnimation(keyPath: "position.y")
-            a.isAdditive = true
-            a.fromValue = off
-            a.toValue = show ? 0 : by
+            let anchorY: CGFloat = by > 0 ? 1 : 0
+            let offTransform = Self.anchoredSlideTransform(
+                l, scale: show ? 0.95 : 0.96, dy: by, anchorY: anchorY)
+            let toTransform = show ? CATransform3DIdentity : offTransform
+            let shownOpacity = l.presentation()?.opacity ?? Float(v.alphaValue)
+            let fromTransform: CATransform3D =
+                shownOpacity > 0.01
+                ? (l.presentation()?.transform ?? l.transform)
+                : (show ? offTransform : CATransform3DIdentity)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if show { l.transform = CATransform3DIdentity }
+            let a = show ? Tokens.spring("transform", Tokens.panelOpen) : CABasicAnimation(keyPath: "transform")
+            a.fromValue = NSValue(caTransform3D: fromTransform)
+            a.toValue = NSValue(caTransform3D: toTransform)
             if !show {
-                a.duration = Tokens.panelClose
-                a.timingFunction = easeOut
+                a.duration = dur
+                a.timingFunction = Tokens.uiEaseOut
                 a.fillMode = .forwards
                 a.isRemovedOnCompletion = false
-            }  // it stays off until the fade completion removes it cleanly (no stuck presentation override)
+            }
             l.add(a, forKey: "edge")
+            if useBlur, let cv = contentView, let cl = contentLayer,
+                let blur = CIFilter(name: "CIGaussianBlur")
+            {
+                cv.layerUsesCoreImageFilters = true
+                let blurMax: CGFloat = 4.5
+                let fromRadius: CGFloat
+                if let pres = cl.presentation(),
+                    let r = pres.value(forKeyPath: "filters.softBlur.inputRadius") as? NSNumber
+                {
+                    fromRadius = min(max(CGFloat(r.doubleValue), 0), blurMax)
+                } else {
+                    fromRadius = show ? blurMax : 0
+                }
+                let toRadius: CGFloat = show ? 0 : blurMax
+                blur.setDefaults()
+                blur.name = "softBlur"
+                blur.setValue(toRadius, forKey: kCIInputRadiusKey)
+                cl.filters = [blur]
+                let bAnim = CABasicAnimation(keyPath: "filters.softBlur.inputRadius")
+                bAnim.fromValue = fromRadius
+                bAnim.toValue = toRadius
+                bAnim.duration = dur
+                bAnim.timingFunction = Tokens.uiEaseOut
+                if !show {
+                    bAnim.fillMode = .forwards
+                    bAnim.isRemovedOnCompletion = false
+                }
+                cl.add(bAnim, forKey: "softBlur")
+            } else {
+                contentLayer?.removeAnimation(forKey: "softBlur")
+                contentLayer?.filters = nil
+                contentView?.layerUsesCoreImageFilters = false
+            }
+            CATransaction.commit()
+        }
+        var completed = false
+        let finish: () -> Void = { [weak self, weak v, weak contentView, weak contentLayer] in
+            guard !completed else { return }
+            completed = true
+            guard let self, self.slideGen[viewKey] == gen else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if !show || calm || abs(by) < 0.01 {
+                v?.layer?.removeAnimation(forKey: "edge")
+                v?.layer?.transform = CATransform3DIdentity
+            }
+            contentLayer?.removeAnimation(forKey: "softBlur")
+            contentLayer?.filters = nil
+            contentView?.layerUsesCoreImageFilters = false
+            CATransaction.commit()
+            if !show { self.slideGen.removeValue(forKey: viewKey) }
+            then()
         }
         NSAnimationContext.runAnimationGroup(
             {
-                $0.duration = show ? Tokens.hoverOut : Tokens.panelClose
-                $0.timingFunction = easeOut
+                $0.duration = calm ? Tokens.calmFade : dur
+                $0.timingFunction = Tokens.uiEaseOut
                 v.animator().alphaValue = show ? 1 : 0
             },
-            completionHandler: {
-                if !show, v.alphaValue < 0.01 { v.layer?.removeAnimation(forKey: "edge") }
-                then()
-            })
+            completionHandler: finish)
+        // Guarantee idle blur cleanup and completion even when an occluded or offscreen window skips CA callbacks.
+        DispatchQueue.main.asyncAfter(deadline: .now() + (calm ? Tokens.calmFade : dur) + 0.08, execute: finish)
     }
     /// The title and the rim around it up to the screen's edge. The page's tabs on both sides of it stay yours.
     var headZone: CGRect? {

@@ -157,7 +157,7 @@ enum Tokens {
     static let tileAppear: Spring = (0.24, 0.86), pileFan: Spring = (0.26, 0.9), pileGather: Spring = (0.22, 0.86),
         pileStack: Spring = (0.26, 0.72), pileTurn: Spring = (0.26, 0.78),
         snapRelease: Spring = (0.18, 0.9), pilePeek: Spring = (0.22, 0.9), arrange: Spring = (0.28, 0.9),
-        panelOpen: Spring = (0.18, 1.0), pressBack: Spring = (0.16, 1.0), badgePop: Spring = (0.2, 0.8),
+        panelOpen: Spring = (0.22, 1.0), pressBack: Spring = (0.16, 1.0), badgePop: Spring = (0.2, 0.8),
         miniMove: Spring = (0.26, 1.0), miniThrow: Spring = (0.32, 0.8),
         tourStep: Spring = (0.28, 0.92), tourCard: Spring = (0.32, 0.86)
     /// Minimum gap between emitted haptic/foley events so rapid drags or scrubs never buzz-spam the trackpad.
@@ -185,7 +185,10 @@ enum Tokens {
     static var hoverOut: Double { time(0.15) }
     static var tileClose: Double { time(0.12) }
     static var focusRingFade: Double { time(0.08) }
+    static let uiEaseOut = CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1)
     static var panelClose: Double { time(0.1) }
+    static var barOut: Double { time(0.15) }
+    static var barIn: Double { time(0.20) }
     static var backdropIn: Double { time(0.14) }
     static var backdropOut: Double { time(0.1) }
     static var press: Double { time(0.09) }

@@ -95,6 +95,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     weak var recBadgePressedTile: Tile?
     var headGenState: UInt64 = 0
     var mapFadeGenState: UInt64 = 0
+    var slideGen: [ObjectIdentifier: UInt64] = [:]
+    var lastZoomHidToolbar = false
     var mapHiddenForEmpty = false
     private var ownedTimers: [Timer] = []
     private var reportTimer: Timer?

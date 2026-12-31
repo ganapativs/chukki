@@ -6430,4 +6430,113 @@ private func renderWave2DRegressions(_ ok: (String, Bool) -> Void) {
             "FocusRing: hidesFocusChrome hides ring on near-full active tile and keeps ring in Overview",
             hidesNearFull && showsInOverview)
     }
+
+    // 6. Fluid chrome motion, blur filter cleanup, Reduce Motion, zoom-in pill hide, and CutoutCropOverlay cancel.
+    do {
+        let savedDomain = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        defer {
+            UserDefaults.standard.setVolatileDomain(savedDomain, forName: UserDefaults.argumentDomain)
+            HotSettings.shared.refresh()
+        }
+
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        v.wantsLayer = true
+        let tA = v.add(
+            id: 981, window: nil2(), size: CGSize(width: 1200, height: 800),
+            centre: CGPoint(x: 0, y: 0), appearing: false)
+        let tB = v.add(
+            id: 982, window: nil2(), size: CGSize(width: 1200, height: 800),
+            centre: CGPoint(x: 2000, y: 0), appearing: false)
+        tA.staged = true
+        tB.staged = true
+        v.cam = v.allView()!
+        v.apply()
+
+        // Zoom-in hide via apply(flying:) flips cached lastZoomHidToolbar without needing inside != nil.
+        UserDefaults.standard.setVolatileDomain(
+            ["theme": "Graphite", "toolbarPlace": "Top", "motion": true],
+            forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+        v.layoutToolbar()
+        v.lastZoomHidToolbar = false
+        v.fadeBars()
+        let shownInOverview = !v.lastZoomHidToolbar
+        v.cam = v.tileView(tA)
+        v.apply(flying: true)
+        let hidOnZoomIn = v.lastZoomHidToolbar
+        v.cam = v.allView()!
+        v.apply(flying: true)
+        let revealedOnZoomOut = !v.lastZoomHidToolbar
+        ok(
+            "Command Pill hides dynamically on zoom-in and reveals on zoom-out via apply(flying:)",
+            shownInOverview && hidOnZoomIn && revealedOnZoomOut)
+
+        // Slide blur filter cleanup at rest and finite transform when by == 0.
+        let panel = glass(NSSize(width: 220, height: 34), radius: Tokens.Radius.toolbar)
+        panel.panel.frame.origin = NSPoint(x: 610, y: 840)
+        v.addSubview(panel.panel)
+        let contentView = glassContentView(of: panel.panel)
+        let wrapper = NSView(frame: panel.panel.frame)
+        let wrappedGlass = glass(NSSize(width: 220, height: 34), radius: Tokens.Radius.toolbar)
+        wrapper.addSubview(wrappedGlass.panel)
+        ok(
+            "glassContentView returns inner content view directly and through wrapper views",
+            contentView === panel.content && glassContentView(of: wrapper) === wrappedGlass.content)
+
+        v.slide(panel.panel, in: false, by: 12)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+        let hideFiltersClean = (contentView?.layer?.filters == nil) && panel.panel.alphaValue < 0.01
+
+        v.slide(panel.panel, in: true, by: 12)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+        let showFiltersClean = (contentView?.layer?.filters == nil) && panel.panel.alphaValue > 0.99
+
+        v.slide(panel.panel, in: false, by: 0)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+        let zeroByClean =
+            (panel.panel.layer?.position.y ?? .nan).isFinite && contentView?.layer?.filters == nil
+        ok(
+            "slide clears CIGaussianBlur filters and layerUsesCoreImageFilters at rest and handles by == 0 cleanly",
+            hideFiltersClean && showFiltersClean && zeroByClean
+                && contentView?.layerUsesCoreImageFilters == false)
+
+        // Rapid reversal: hide -> reveal immediately must end visible with nil filters and identity transform.
+        v.slide(panel.panel, in: false, by: 12)
+        v.slide(panel.panel, in: true, by: 12)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+        ok(
+            "slide rapid reversal ends visible with identity transform and nil filters",
+            panel.panel.alphaValue > 0.99 && contentView?.layer?.filters == nil
+                && CATransform3DIsIdentity(panel.panel.layer?.transform ?? CATransform3DIdentity))
+
+        // Reduce Motion (calm) path skips transform and blur filter.
+        UserDefaults.standard.setVolatileDomain(
+            ["theme": "Graphite", "toolbarPlace": "Top", "motion": false],
+            forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+        let calmMatches = calm
+        v.slide(panel.panel, in: false, by: 12)
+        let calmNoTransformOrBlur =
+            panel.panel.layer?.animation(forKey: "edge") == nil && contentView?.layer?.filters == nil
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        ok(
+            "slide under calm (Reduce Motion) skips transform and blur",
+            !calmMatches || calmNoTransformOrBlur)
+
+        // Gliding/zooming or entering Focus on another tile immediately cancels an open CutoutCropOverlay.
+        v.cam = v.allView()!
+        v.apply()
+        v.startCutoutCrop(for: tA)
+        let cropStarted = v.isCutoutCropActive
+        v.glide(to: v.tileView(tB))
+        let cropCancelledOnGlide = !v.isCutoutCropActive
+        v.startCutoutCrop(for: tA)
+        let cropRestarted = v.isCutoutCropActive
+        v.enterFull(tB)
+        let cropCancelledOnFocus = !v.isCutoutCropActive
+        ok(
+            "CutoutCropOverlay cancels immediately on glide/zoom or Focus entry to another tile",
+            cropStarted && cropCancelledOnGlide && cropRestarted && cropCancelledOnFocus)
+        panel.panel.removeFromSuperview()
+    }
 }

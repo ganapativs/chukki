@@ -1373,11 +1373,54 @@ extension CanvasView {
     /// button.
     func nearBars(_ at: CGPoint) -> Bool {
         func hit(_ v: NSView?) -> Bool {
-            guard let v, !v.isHidden, v.alphaValue > 0.5 else { return false }
-            let pad: CGFloat = (v === toolbar && Settings.shared.string(.toolbarPlace) != "Left") ? 12 : 64
+            guard let v, !v.isHidden, v.alphaValue > 0.5 || (barsNear && (v === toolbar || v === zenPill)) else {
+                return false
+            }
+            let pad: CGFloat = (v === toolbar && Settings.shared.string(.toolbarPlace) != "Left") ? 24 : 64
             return v.frame.insetBy(dx: -pad, dy: -pad).contains(at)
         }
         return hit(toolbar) || hit(map) || hit(playBar) || hit(zenPill)
+    }
+    /// Returns true when `tileRect` intersects `barFrame` and its visible clipped area covers at least 45%
+    /// of `bounds` (42% hysteresis while already hidden) so the top-center pill clears out during zoom-in.
+    static func isTileCoveringTopBarForZoom(
+        tileRect: CGRect, barFrame: CGRect, bounds: CGRect, alreadyHidden: Bool
+    ) -> Bool {
+        guard bounds.width > 0, bounds.height > 0, !barFrame.isEmpty, tileRect.intersects(barFrame) else {
+            return false
+        }
+        let visible = tileRect.intersection(bounds)
+        guard !visible.isNull, !visible.isEmpty else { return false }
+        let share = (visible.width * visible.height) / (bounds.width * bounds.height)
+        return share >= (alreadyHidden ? 0.42 : 0.45)
+    }
+    /// Pure visibility rule for floating bars across zoom-in flights, Focus Mode frame 0,
+    /// screenshot guards, and hover overrides.
+    static func shouldHideCenterToolbar(
+        isTopBar: Bool, immersedOrSplit: Bool, deferred: Bool, hideForShot: Bool,
+        insideTileRect: CGRect?, zoomCovered: Bool, barFrame: CGRect, barsNear: Bool
+    ) -> Bool {
+        if deferred || hideForShot || immersedOrSplit { return true }
+        if barHidden(insideTileRect, bar: barFrame) && !barsNear { return true }
+        if isTopBar && zoomCovered && !barsNear { return true }
+        return false
+    }
+    /// Checks whether any visible non-hidden tile covers the top-center bar at camera `c`.
+    func topBarHiddenByZoom(camera c: Camera) -> Bool {
+        guard Settings.shared.string(.toolbarPlace) != "Left",
+            let bar = zenMode ? zenPill : toolbar
+        else { return false }
+        let barFrame = bar.frame
+        guard !barFrame.isEmpty, !bounds.isEmpty else { return false }
+        for t in tiles.values where !t.closing && !isHiddenCard(t) && !t.layer.isHidden && t.layer.opacity > 0 {
+            if Self.isTileCoveringTopBarForZoom(
+                tileRect: c.toView(t.layer.frame), barFrame: barFrame, bounds: bounds,
+                alreadyHidden: lastZoomHidToolbar)
+            {
+                return true
+            }
+        }
+        return false
     }
     func viewPoint(_ p: CGPoint) -> CGPoint {
         window.map { convert($0.convertPoint(fromScreen: NSPoint(x: p.x, y: mainTop() - p.y)), from: nil) } ?? p
@@ -1409,6 +1452,11 @@ extension CanvasView {
                 if pt.y >= bar.frame.minY - 24 && !bar.frame.insetBy(dx: -24, dy: -24).contains(pt) {
                     return
                 }
+                if bar.frame.insetBy(dx: -24, dy: -24).contains(pt),
+                    self.topBarHiddenByZoom(camera: self.fly?.to ?? self.cam)
+                {
+                    self.barsNear = true
+                }
             }
             self.toolbarDeferred = false
             self.fadeBars()
@@ -1428,23 +1476,30 @@ extension CanvasView {
         let c = fly?.to ?? cam
         // judged by the landing: the bars go as the flight starts
         let tile = inside.map { c.toView(spillOf === $0 ? $0.layer.frame.union(spill.frame) : $0.layer.frame) }
-        let full = immersed || splitPair != nil
+        let enteringFull = full.flatMap { f in tiles[f.id].map { c.near(tileView($0)) } } == true
+        let isFull = immersed || enteringFull || splitPair != nil
         // Keep floating chrome hidden while an interactive macOS screenshot is starting or active so exiting a tile
         // for Cmd+Shift+3/4/5 never pops Chukki's top bar into the capture.
         let hideForShot = shotCornerActive || CACurrentMediaTime() < shotGuardUntil || shotKeysDown()
-        if !full {
+        if !isFull {
             hideHead()
             solid(false)
         }
         let pages = (Array(tiles.values) + loaders).map { c.toView($0.layer.frame) }
         if !outOfSight, let b = playBar, b.small != playSmall { b.place() }
         let isTopBar = Settings.shared.string(.toolbarPlace) != "Left"
+        let zoomCovered = isTopBar && topBarHiddenByZoom(camera: c)
+        lastZoomHidToolbar = zoomCovered
         if zenMode {
             layoutZen()
             if let pill = zenPill {
                 pill.isHidden = false
-                backBar(pill, over: full || pages.contains { barHidden($0, bar: pill.frame) })
-                let to: CGFloat = (full || hideForShot ? true : barHidden(tile, bar: pill.frame) && !barsNear) ? 0 : 1
+                backBar(pill, over: isFull || pages.contains { barHidden($0, bar: pill.frame) })
+                let to: CGFloat =
+                    Self.shouldHideCenterToolbar(
+                        isTopBar: isTopBar, immersedOrSplit: isFull, deferred: false, hideForShot: hideForShot,
+                        insideTileRect: tile, zoomCovered: zoomCovered, barFrame: pill.frame, barsNear: barsNear)
+                    ? 0 : 1
                 if to == 0 { pill.stopPulse() }  // each update starts it again
                 if pill.alphaValue != to {
                     if to == 1 { setGlassActive(pill, !outOfSight, allowHideLayer: false) }
@@ -1471,6 +1526,7 @@ extension CanvasView {
             placeMeter()
             mini?.makeRoom()
             playBar?.hear()
+            if filterLensBar != nil { layoutFilterLensBar() }
             return
         }
         let showMap = Settings.shared.bool(.showMap)
@@ -1490,10 +1546,13 @@ extension CanvasView {
                 }
             }
             // Any window, not only the one in the middle.
-            backBar(v, over: full || pages.contains { barHidden($0, bar: v.frame) })
+            backBar(v, over: isFull || pages.contains { barHidden($0, bar: v.frame) })
             let deferred = v === toolbar && toolbarDeferred
             let to: CGFloat =
-                (deferred || hideForShot) ? 0 : (full ? true : barHidden(tile, bar: v.frame) && !barsNear) ? 0 : 1
+                Self.shouldHideCenterToolbar(
+                    isTopBar: isTopBar && v === toolbar, immersedOrSplit: isFull, deferred: deferred,
+                    hideForShot: hideForShot, insideTileRect: tile, zoomCovered: zoomCovered,
+                    barFrame: v.frame, barsNear: barsNear) ? 0 : 1
             guard v.alphaValue != to else {
                 setGlassActive(v, to > 0.01 && !outOfSight, allowHideLayer: to <= 0.01)
                 continue
@@ -1509,6 +1568,7 @@ extension CanvasView {
         placeMeter()
         mini?.makeRoom()
         playBar?.hear()
+        if filterLensBar != nil { layoutFilterLensBar() }
     }
 
     private func syncPointerActive() {
@@ -1908,6 +1968,12 @@ extension CanvasView {
                     }
                 } else if pt.x >= 96 || pt.y >= 72 {
                     cancelToolbarDefer()
+                }
+            } else if type == .mouseMoved, barsNear {
+                let pt = viewPoint(p)
+                if !nearBars(pt) {
+                    barsNear = false
+                    fadeBars()
                 }
             } else if type == .flagsChanged {
                 updateQuickPeek(at: viewPoint(p), optionHeld: modifiers.contains(.option))

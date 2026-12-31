@@ -187,6 +187,7 @@ extension CanvasView {
         to c: Camera, about: CGPoint? = nil, response: CGFloat? = nil, coast: CGFloat? = nil, deferLOD: Bool = false
     ) {
         guard modal == nil, !viewHeld(c) else { return }  // Lock.swift: pan and zoom locked, the view stays
+        if isCutoutCropActive { cancelCutoutCrop() }
         pageGlidePending = nil
         // a new window, one that comes back, a page's full screen: the view goes elsewhere, so the split is over
         if splitPair != nil { endSplitPair(stay: true) }
@@ -613,20 +614,22 @@ extension CanvasView {
         if rippleHost != nil, cam != rippleCam { endRipple() }
         // the view moves under a still pointer: the peek closes. One compare a frame
         if peekFor != nil { peekAt(nil) }
-        // the view moves: the name field would stay behind, so it takes what you typed and goes
+        // the view moves: the name field and any cutout crop overlay belong to the previous view
         endRename(commit: true)
+        if isCutoutCropActive { cancelCutoutCrop() }
         if !flying { motion = .rest }
         lastMove = max(lastMove, CACurrentMediaTime())
         settled = false  // max: a spring that still settles (settleFor) keeps its later time
         wake()
-        layoutClock(zooming: flying && cam.scale != stripScale)  // it grows and fades with the zoom (Clock.swift)
+        let scaleChanged = cam.scale != stripScale
+        layoutClock(zooming: flying && scaleChanged)  // it grows and fades with the zoom (Clock.swift)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layoutGrid()
         // Strips and rings are in the world layer, so a pan moves them with it. Only a change of zoom lays
         // them out again, viewport-culled so offscreen tiles pay zero Core Animation commits at 120 fps.
         let vis = viewWorld.insetBy(dx: -200 / max(cam.scale, 0.01), dy: -200 / max(cam.scale, 0.01))
-        if cam.scale != stripScale {
+        if scaleChanged {
             stripScale = cam.scale
             let backing = window?.backingScaleFactor ?? 2
             for t in tiles.values where t.window != nil {
@@ -666,7 +669,16 @@ extension CanvasView {
         if armedPageWatchCount > 0 { syncPageWatchBadges() }
         if !flying { layoutZonesIfScaleChanged() }
         if filterLensBar != nil { layoutFilterLensBar() }
+        if quickPeekOverlay != nil { syncQuickPeek() }
+        if wipeCompareOverlay != nil { syncWipeCompare() }
         CATransaction.commit()
+        if scaleChanged {
+            let nextZoomHid = topBarHiddenByZoom(camera: fly?.to ?? cam)
+            if nextZoomHid != lastZoomHidToolbar {
+                lastZoomHidToolbar = nextZoomHid
+                fadeBars()
+            }
+        }
         if !flying { updateNearShade() }
     }
 
@@ -912,6 +924,7 @@ extension CanvasView {
 
     /// Pure overview transition (separated from window visibility check so offscreen tests can exercise it).
     func performOverview() {
+        if isCutoutCropActive { cancelCutoutCrop() }
         if pipInside { leavePip() }
         // Exiting Split Focus returns straight to the pre-split camera (or locked `viewHome`) without overwriting
         // the flight with `allWindows()`; a second tap once back in Overview then fits all windows.

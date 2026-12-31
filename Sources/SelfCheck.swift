@@ -529,6 +529,51 @@
             barHidden(full, bar: bar) && !barHidden(nil, bar: bar)
                 && !barHidden(CGRect(x: 400, y: 300, width: 800, height: 500), bar: bar),
             "a tile that covers the bar hides it; a tile that does not cover it, or no tile, shows it")
+        // Top-center Command Pill zoom coverage and hysteresis (45% enter, 42% hold).
+        let viewBounds = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+        let topPill = CGRect(x: 370, y: 950, width: 260, height: 34)
+        let overviewTile = CGRect(x: 300, y: 700, width: 400, height: 300)  // 12% of bounds
+        let midHysteresis = CGRect(x: 0, y: 570, width: 1000, height: 430)  // 43% of bounds
+        let nearFullTile = CGRect(x: 0, y: 540, width: 1000, height: 460)  // 46% of bounds
+        let lowEdgeTile = CGRect(x: 0, y: 0, width: 1000, height: 500)  // 50%, no bar intersection
+        assert(
+            !CanvasView.isTileCoveringTopBarForZoom(
+                tileRect: overviewTile, barFrame: topPill, bounds: viewBounds, alreadyHidden: false)
+                && !CanvasView.isTileCoveringTopBarForZoom(
+                    tileRect: midHysteresis, barFrame: topPill, bounds: viewBounds, alreadyHidden: false)
+                && CanvasView.isTileCoveringTopBarForZoom(
+                    tileRect: midHysteresis, barFrame: topPill, bounds: viewBounds, alreadyHidden: true)
+                && CanvasView.isTileCoveringTopBarForZoom(
+                    tileRect: nearFullTile, barFrame: topPill, bounds: viewBounds, alreadyHidden: false)
+                && !CanvasView.isTileCoveringTopBarForZoom(
+                    tileRect: lowEdgeTile, barFrame: topPill, bounds: viewBounds, alreadyHidden: true)
+                && !CanvasView.isTileCoveringTopBarForZoom(
+                    tileRect: nearFullTile, barFrame: topPill, bounds: .zero, alreadyHidden: false),
+            "isTileCoveringTopBarForZoom enforces 45% enter / 42% hysteresis and bar intersection")
+        assert(
+            CanvasView.shouldHideCenterToolbar(
+                isTopBar: true, immersedOrSplit: false, deferred: false, hideForShot: false,
+                insideTileRect: nil, zoomCovered: true, barFrame: topPill, barsNear: false)
+                && !CanvasView.shouldHideCenterToolbar(
+                    isTopBar: true, immersedOrSplit: false, deferred: false, hideForShot: false,
+                    insideTileRect: nil, zoomCovered: true, barFrame: topPill, barsNear: true)
+                && CanvasView.shouldHideCenterToolbar(
+                    isTopBar: false, immersedOrSplit: true, deferred: false, hideForShot: false,
+                    insideTileRect: nil, zoomCovered: false, barFrame: topPill, barsNear: true)
+                && !CanvasView.shouldHideCenterToolbar(
+                    isTopBar: false, immersedOrSplit: false, deferred: false, hideForShot: false,
+                    insideTileRect: nil, zoomCovered: true, barFrame: topPill, barsNear: false),
+            "shouldHideCenterToolbar handles zoom-in flight, Focus frame-0, and barsNear hover override")
+        let probeLayer = CALayer()
+        probeLayer.bounds = CGRect(x: 0, y: 0, width: 200, height: 36)
+        probeLayer.anchorPoint = .zero
+        let idTransform = CanvasView.anchoredSlideTransform(probeLayer, scale: 1, dy: 0, anchorY: 1)
+        let topSlide = CanvasView.anchoredSlideTransform(probeLayer, scale: 0.95, dy: 12, anchorY: 1)
+        assert(
+            CATransform3DIsIdentity(idTransform) && probeLayer.anchorPoint == .zero
+                && topSlide.m11.isFinite && topSlide.m22.isFinite && topSlide.m42.isFinite
+                && abs(topSlide.m41 - 5) < 0.001,
+            "anchoredSlideTransform leaves anchorPoint untouched and centers scale around top-center")
         // Settings in a private suite: the user's own settings stay as they are, and Open at login touches
         // no system setting there.
         let suite = "chukki.selfcheck.\(getpid())"  // two test runs can go side by side

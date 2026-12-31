@@ -36,6 +36,26 @@ func glass(_ size: NSSize, radius: CGFloat) -> (panel: NSView, content: NSView) 
     panel.frame = NSRect(origin: .zero, size: size)
     return (panel, content)
 }
+/// Inner content view of a glass panel (or wrapper view such as `ZenPillView` / `PlayBar`) so
+/// Core Image filters soften icons and labels without disturbing `NSGlassEffectView` or
+/// `NSVisualEffectView` backdrop sampling.
+func glassContentView(of view: NSView) -> NSView? {
+    if #available(macOS 26.0, *), let g = view as? NSGlassEffectView {
+        return g.contentView
+    }
+    if let v = view as? NSVisualEffectView {
+        return v.subviews.first
+    }
+    if let first = view.subviews.first {
+        if #available(macOS 26.0, *), first is NSGlassEffectView {
+            return glassContentView(of: first)
+        }
+        if first is NSVisualEffectView {
+            return glassContentView(of: first)
+        }
+    }
+    return view
+}
 /// Pauses live backdrop blur sampling on glass bars while keeping `view.isHidden == false` so VoiceOver and keyboard
 /// shortcuts stay intact. On macOS 26+, `NSGlassEffectView` owns the bar's content sublayers, so only hide its layer
 /// when the bar is faded out or hidden (`allowHideLayer` and `alphaValue < 0.01 || isHidden`), never while visible
