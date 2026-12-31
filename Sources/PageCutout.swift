@@ -175,6 +175,8 @@ private func cutoutHost(for canvas: CanvasView) -> PageCutoutHost {
 final class CutoutCropOverlay: NSView {
     let tileID: CGWindowID
     let targetRect: CGRect
+    /// Full unclipped tile rect in view coordinates so crop normalization stays exact even if Pan/Zoom is locked.
+    let fullTileRect: CGRect
     let closeBtn = Press()
     var onCommit: ((CGRect) -> Void)?
     var onCancel: (() -> Void)?
@@ -195,9 +197,13 @@ final class CutoutCropOverlay: NSView {
         var testBadgeString: String { badgeText.string as? String ?? "" }
     #endif
 
-    init(frame: CGRect, tileID: CGWindowID, targetRect: CGRect, initialSelection: CGRect? = nil) {
+    init(
+        frame: CGRect, tileID: CGWindowID, targetRect: CGRect, fullTileRect: CGRect? = nil,
+        initialSelection: CGRect? = nil
+    ) {
         self.tileID = tileID
         self.targetRect = targetRect
+        self.fullTileRect = fullTileRect ?? targetRect
         super.init(frame: frame)
         wantsLayer = true
         layer!.zPosition = 40
@@ -376,7 +382,7 @@ final class CutoutCropOverlay: NSView {
 
     func commitIfValid() {
         let hadDrag = selection.width > 1 || selection.height > 1
-        guard let norm = PageCutout.normalizeCropRect(selection, in: targetRect) else {
+        guard let norm = PageCutout.normalizeCropRect(selection, in: fullTileRect) else {
             selection = .zero
             updateShapes()
             if hadDrag { onTooSmall?() }
@@ -1054,21 +1060,29 @@ extension CanvasView {
         cancelCutoutCrop()
         guard tiles[tile.id] === tile, !tile.closing, !isConcealed(tile), tile.paused != .concealed else { return }
         if inside != nil { leaveTile(why: "cutout") }
+        endRename(commit: true, restoreFocus: false)
+        closeNewWindowPopover(animated: false, restoreFocus: false)
+        closeTabDrawer(animated: false, restoreFocus: false)
+        dismissQuickPeek()
+        dismissWipeCompare()
         let inOtherFull = full != nil && full?.id != tile.id
         let inOtherSplit = splitPair != nil && splitPair?.has(tile.id) != true
         let inOtherFan = fan != nil && !fanned(tile.id)
+        if isUnder(tile) { bringTop(tile) }
         let viewRect = cam.toView(tile.layer.frame)
         let clipped = viewRect.intersection(bounds)
         let hasEnough =
             !clipped.isNull
             && clipped.width >= PageCutout.minCropPoints.width
             && clipped.height >= PageCutout.minCropPoints.height
-        let mostlyVisible =
+        // Require the tile to be unclipped so crop normalization matches full window coordinates without skew.
+        let unclipped =
             hasEnough
             && viewRect.width > 1 && viewRect.height > 1
-            && (clipped.width * clipped.height) / (viewRect.width * viewRect.height) >= 0.75
+            && clipped.width >= viewRect.width - 2
+            && clipped.height >= viewRect.height - 2
         let needsTileView = preferTileView && !cam.near(tileView(tile))
-        let needsNavigation = inOtherFull || inOtherSplit || inOtherFan || !mostlyVisible || needsTileView
+        let needsNavigation = inOtherFull || inOtherSplit || inOtherFan || !unclipped || needsTileView
         guard needsNavigation else {
             mountCutoutCrop(for: tile, initialNormRect: initialNormRect, onCommit: onCommit)
             return
@@ -1133,15 +1147,17 @@ extension CanvasView {
         let host = cutoutHost(for: self)
         host.pendingCropTileID = nil
         guard tiles[tile.id] === tile, !tile.closing, !isConcealed(tile), tile.paused != .concealed else { return }
-        let targetRect = cam.toView(tile.layer.frame).intersection(bounds)
+        let fullRect = cam.toView(tile.layer.frame)
+        let targetRect = fullRect.intersection(bounds)
         guard !targetRect.isNull, targetRect.width >= PageCutout.minCropPoints.width,
             targetRect.height >= PageCutout.minCropPoints.height
         else { return }
         // Hide all floating cutouts while cropping so none can sit over the source tile.
         for v in host.views.values { v.isHidden = true }
-        let initialSelection = initialNormRect.map { PageCutout.denormalizeCropRect($0, in: targetRect) }
+        let initialSelection = initialNormRect.map { PageCutout.denormalizeCropRect($0, in: fullRect) }
         let overlay = CutoutCropOverlay(
-            frame: bounds, tileID: tile.id, targetRect: targetRect, initialSelection: initialSelection)
+            frame: bounds, tileID: tile.id, targetRect: targetRect, fullTileRect: fullRect,
+            initialSelection: initialSelection)
         overlay.onCommit = { [weak self, weak tile] norm in
             guard let self else { return }
             let sourceRect = overlay.currentSelectionRect

@@ -2125,7 +2125,7 @@ func renderLayoutAndDisplayFixes() {
             let removedOK = v.pageCutoutsCount() == 0 && v.pageCutoutView(id: added.id) == nil
 
             // Crop overlay dimension badge updates and Esc/Cancel clears overlay.
-            v.cam = Camera(scale: 0.8, offset: CGPoint(x: 400, y: 400))
+            v.cam = Camera(scale: 0.8, offset: CGPoint(x: 600, y: 400))
             v.apply()
             v.startCutoutCrop(for: ta)
             let cropActive = v.isCutoutCropActive
@@ -3108,6 +3108,53 @@ func renderLayoutAndDisplayFixes() {
                 ok(
                     "pageCutout: recrop from another focused/off-screen tile flies home before mounting with pre-populated selection and aborts on redirect",
                     exitedFocusAndFlying && mountedOnA && prePopulatedOK && abortOK)
+
+                // 16. Review regressions: buried stack card brought to top, conflicting overlays dismissed,
+                // and partially clipped tile glides to tileView before mounting.
+                let stTopCut = cv.add(
+                    id: 9911, window: nil2(), size: CGSize(width: 1000, height: 700),
+                    centre: CGPoint(x: 12000, y: 0), appearing: false)
+                let stBuriedCut = cv.add(
+                    id: 9912, window: nil2(), size: CGSize(width: 1000, height: 700),
+                    centre: CGPoint(x: 12000, y: 0), appearing: false)
+                stTopCut.staged = true
+                stBuriedCut.staged = true
+                cv.piles = [[stTopCut.id, stBuriedCut.id]]
+                cv.layPiles()
+                let wasBuried = cv.isUnder(stBuriedCut)
+                cv.cam = cv.tileView(stTopCut)
+                cv.fly = nil
+                cv.apply()
+                cv.startWipeCompare(left: stTopCut, right: stBuriedCut)
+                let hadWipeBefore = cv.wipeCompareOverlay != nil
+                let renameField = NSTextField(frame: CGRect(x: 0, y: 0, width: 100, height: 24))
+                renameField.tag = Int(stTopCut.id)
+                cv.renaming = renameField
+                cv.startCutoutCrop(for: stBuriedCut)
+                let broughtToTop = !cv.isUnder(stBuriedCut) && cv.piles.first?.first == stBuriedCut.id
+                let clearedConflicts = cv.wipeCompareOverlay == nil && cv.renaming == nil
+                let mountedBuried = cv.cutoutCropOverlay()?.tileID == stBuriedCut.id
+                cv.cancelCutoutCrop()
+                cv.piles = []
+
+                // Partially clipped tile must glide to unclipped tileView first when animations are on.
+                var clipCheckOK = true
+                UserDefaults.standard.setVolatileDomain(motionOnDomain, forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+                if !calm {
+                    cv.cam = Camera(scale: 0.8, offset: CGPoint(x: 100, y: 500))  // ctA clipped on left
+                    cv.fly = nil
+                    cv.apply()
+                    cv.startCutoutCrop(for: ctA)
+                    clipCheckOK = !cv.isCutoutCropActive && cv.fly != nil && cv.fly!.to.near(cv.tileView(ctA))
+                    cv.cancelCutoutCrop()
+                    cv.fly = nil
+                }
+                UserDefaults.standard.setVolatileDomain(prevArgDomain, forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+                ok(
+                    "pageCutout: startCutoutCrop brings buried stack card to top, dismisses conflicting overlays, and glides partially clipped tiles into view",
+                    wasBuried && hadWipeBefore && broughtToTop && clearedConflicts && mountedBuried && clipCheckOK)
 
                 cutWin.contentView = nil
                 cutWin.close()
