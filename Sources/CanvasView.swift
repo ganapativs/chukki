@@ -569,7 +569,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         set { if newValue { pressMode = .aborted } else if pressMode.isAborted { pressMode = .idle } }
     }
     var realClicks = 0
-    var barsNear = false, headUp = false, barsAt = 0.0, dwellAt = 0.0,
+    var barsNear = false, headUp = false, barsAt = 0.0, dwellAt = 0.0, dwellAnchorX: CGFloat = 0,
         // your press in a window, and where the window was then
         pageDown: (at: CGPoint, frame: CGRect)?,
         pageDownDragCount: Int?,

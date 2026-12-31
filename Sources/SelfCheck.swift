@@ -4937,6 +4937,30 @@
             "edge release grace holds backIn for 0.4 s along the released edge and releases immediately inward")
         let viewBounds = CGRect(x: 0, y: 0, width: 1728, height: 1117)
         assert(
+            CanvasView.topEdgeDwellStep(
+                at: CGPoint(x: 600, y: 1), bounds: viewBounds, immersed: true, headUp: false, dwellAt: 0, anchorX: 0)
+                == .none
+                && CanvasView.topEdgeDwellStep(
+                    at: CGPoint(x: 600, y: viewBounds.maxY - 3), bounds: viewBounds, immersed: true, headUp: false,
+                    dwellAt: 10, anchorX: 600) == .cancel
+                && CanvasView.topEdgeDwellStep(
+                    at: CGPoint(x: 600, y: viewBounds.maxY - 2), bounds: viewBounds, immersed: true, headUp: false,
+                    dwellAt: 0, anchorX: 0) == .arm(anchorX: 600)
+                && CanvasView.topEdgeDwellStep(
+                    at: CGPoint(x: 610, y: viewBounds.maxY - 1), bounds: viewBounds, immersed: true, headUp: false,
+                    dwellAt: 10, anchorX: 600) == .keep
+                && CanvasView.topEdgeDwellStep(
+                    at: CGPoint(x: 625, y: viewBounds.maxY - 1), bounds: viewBounds, immersed: true, headUp: false,
+                    dwellAt: 10, anchorX: 600) == .arm(anchorX: 625)
+                && CanvasView.topEdgeDwellStep(
+                    at: CGPoint(x: 600, y: viewBounds.maxY - 1), bounds: viewBounds, immersed: true, headUp: false,
+                    dwellAt: -1, anchorX: 0) == .none
+                && CanvasView.topEdgeDwellStep(
+                    at: CGPoint(x: 600, y: viewBounds.maxY - 1), bounds: viewBounds, immersed: true, headUp: true,
+                    dwellAt: 0, anchorX: 0) == .none,
+            "topEdgeDwellStep requires stationary rest inside top 2 pt edge and resets on horizontal sweeps"
+        )
+        assert(
             CanvasView.edgeReleaseDecision(
                 at: CGPoint(x: 864, y: 1130), bounds: viewBounds, past: 13, immersed: true, headUp: false,
                 dwellElapsed: 0.2) == .none

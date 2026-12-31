@@ -550,8 +550,8 @@ func renderKeys() {
     ok("toolbarDefer holds toolbar down during overshoot grace", v.toolbarDeferred)
     v.cancelToolbarDefer()
     ok("cancelToolbarDefer releases toolbar immediately", !v.toolbarDeferred)
-    // Focus Mode bottom edge belongs 100% to the macOS Dock and Chrome pages; only top edge reveals the Focus Bar.
-    ok("topEdgeDwell stays 0.20 s", CanvasView.topEdgeDwell == 0.20)
+    // Focus Mode bottom edge belongs 100% to the macOS Dock and Chrome pages; only stationary top edge reveals the Focus Bar.
+    ok("topEdgeDwell stays 0.50 s", CanvasView.topEdgeDwell == 0.50)
     v.fly = nil
     v.focus = t[0]
     v.full = (t[0].id, t[0].size)
@@ -560,12 +560,18 @@ func renderKeys() {
     v.dwell(CGPoint(x: 600, y: 1))
     ok("bottom-edge dwell never triggers bars in Focus Mode", v.dwellAt == 0 && !v.headUp)
     v.dwell(CGPoint(x: 600, y: v.bounds.maxY - 1))
-    ok("top-edge dwell arms unified Focus Bar", v.dwellAt > 0)
-    v.dwell(CGPoint(x: 600, y: v.bounds.maxY - 120))
-    ok("leaving top edge cancels pending reveal", v.dwellAt == 0)
+    let firstDwell = v.dwellAt
+    ok("top-edge dwell arms unified Focus Bar", firstDwell > 0 && v.dwellAnchorX == 600)
+    v.dwell(CGPoint(x: 608, y: v.bounds.maxY - 1))
+    ok("small jitter within 12 pt keeps Focus Bar dwell", v.dwellAt == firstDwell && v.dwellAnchorX == 600)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    v.dwell(CGPoint(x: 630, y: v.bounds.maxY - 1))
+    ok("sweeping horizontally resets Focus Bar dwell timer", v.dwellAt > firstDwell && v.dwellAnchorX == 630)
+    v.dwell(CGPoint(x: 630, y: v.bounds.maxY - 120))
+    ok("leaving top edge cancels pending reveal", v.dwellAt == 0 && v.dwellAnchorX == 0)
     v.dwell(CGPoint(x: 600, y: v.bounds.maxY - 1))
     v.pressedPage()
-    ok("pressedPage suppresses top-edge reveal", v.dwellAt == -1 && !v.headUp)
+    ok("pressedPage suppresses top-edge reveal", v.dwellAt == -1 && v.dwellAnchorX == 0 && !v.headUp)
     v.dwell(CGPoint(x: 600, y: 140))
     v.endFull()
     v.cam = v.allView()!
@@ -2925,6 +2931,7 @@ private func focusCrispnessChecks(_ ok: (String, Bool) -> Void) {
             vp.testOnBatteryOverride = false
             defer { vp.testOnBatteryOverride = nil }
             vp.hold = .inside(a)
+            vp.inAt = CACurrentMediaTime()
             vp.updateLOD(force: true)
             let focusFullRate = a.wanted.fps == vp.effectiveMaxHz
             let audioCapped30 = b.wanted.fps <= 30
@@ -2945,6 +2952,7 @@ private func focusCrispnessChecks(_ ok: (String, Bool) -> Void) {
             let droppedAfterGrace = a.wanted.fps < vp.effectiveMaxHz || vp.effectiveMaxHz <= 60
             // Re-enter and exit with away == nil -> drops immediately without grace.
             vp.hold = .inside(a)
+            vp.inAt = CACurrentMediaTime()
             vp.updateLOD(force: true)
             vp.exiting = true
             vp.hold = .free

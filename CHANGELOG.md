@@ -12,6 +12,7 @@
 
 - Stop `back()`'s Accessibility and Launch Services fallback timers from stealing focus back after you enter a tile or browser window, defer `executeHandoff` flights until Chukki lands on the active Space, and abort `whenFocused` polling immediately when focus, Space, Settings, modal, or rename state changes
 - Stop tiny empty-title `AXUnknown` browser tab hover preview cards from kicking you out of a tile and being moved onto your real desktop
+- Require resting stationary for 0.5 s at the top 2 pt edge before revealing the Focus Bar in Focus Mode (sweeping across top browser tabs resets the timer), and dismiss it faster (`28 pt` below, sideways below the top 4 pt rim, or `0.9 s` linger) so clicking center tabs stays clear
 - Make the `madeClick` pairing test wait reliably on busy CI runners
 - Ignore macOS persistent low-layer `Screenshot` and `Notification Centre` backdrop overlays, keep the top toolbar hidden during `Command-Shift-3/4/5` captures, keep the `Command-Shift-5` toolbar on the real display, clear stale screenshot guards on Escape, and always pair synthetic `leftMouseUp` events after `leftMouseDown`
 - Accept file promises and image/document drags onto tiles with live drag previews (`wide` + `foreign`), smoother entry across Near-Full, Split Focus, and Overview, clean crossing over 2-place stage seams, exact screen-edge release, and sustained Dock/Menu Bar edge protection
