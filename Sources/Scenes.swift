@@ -84,10 +84,11 @@ struct CanvasScene: Codable, Identifiable, Equatable {
     var tiles: [SceneTile]
     var parked: Bool
     var skippedPrivateOrHidden: Int
+    var zones: [CanvasZone]?
 
     init(
         id: String, name: String, icon: String, updatedAt: Double, camera: SavedCamera, tiles: [SceneTile],
-        parked: Bool = false, skippedPrivateOrHidden: Int = 0
+        parked: Bool = false, skippedPrivateOrHidden: Int = 0, zones: [CanvasZone]? = nil
     ) {
         self.id = id
         self.name = name
@@ -97,10 +98,11 @@ struct CanvasScene: Codable, Identifiable, Equatable {
         self.tiles = tiles
         self.parked = parked
         self.skippedPrivateOrHidden = skippedPrivateOrHidden
+        self.zones = zones
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, icon, updatedAt, camera, tiles, parked, skippedPrivateOrHidden
+        case id, name, icon, updatedAt, camera, tiles, parked, skippedPrivateOrHidden, zones
     }
 
     init(from decoder: Decoder) throws {
@@ -113,6 +115,7 @@ struct CanvasScene: Codable, Identifiable, Equatable {
         tiles = try c.decode([SceneTile].self, forKey: .tiles)
         parked = try c.decodeIfPresent(Bool.self, forKey: .parked) ?? false
         skippedPrivateOrHidden = try c.decodeIfPresent(Int.self, forKey: .skippedPrivateOrHidden) ?? 0
+        zones = try c.decodeIfPresent([CanvasZone].self, forKey: .zones)
     }
 }
 
@@ -1145,7 +1148,8 @@ extension CanvasView {
             id: id, name: name, icon: icon, updatedAt: Date().timeIntervalSince1970,
             camera: SavedCamera(
                 scale: Double(view.scale), offsetX: Double(view.offset.x), offsetY: Double(view.offset.y)),
-            tiles: savedTiles)
+            tiles: savedTiles,
+            zones: canvasZones.isEmpty ? nil : canvasZones)
         store.upsert(scene)
         haptic(.snap)
         showToast("Saved scene \"\(name)\"")
@@ -1175,6 +1179,7 @@ extension CanvasView {
         let beforeColours = tileColours
         let beforeNames = tileNames
         let beforePins = pinnedLive
+        let beforeZones = canvasZones
         let beforeCam = fly?.to ?? cam
         var targets: [CGWindowID: (CGPoint, CGFloat)] = [:]
         var groups: [Int: [CGWindowID]] = [:]
@@ -1214,10 +1219,15 @@ extension CanvasView {
         UserDefaults.standard.set(tileNames, forKey: "names")
         morph(targets)
         settlePiles(Tokens.arrange)
+        if let savedZones = scene.zones {
+            replaceZones(savedZones)
+        } else {
+            layoutZones()
+        }
         registerSceneUndo(
             "Scene: \(scene.name)", pos: beforePos, zoom: beforeZoom, piles: beforePiles, splits: beforeSplits,
             colours: beforeColours,
-            names: beforeNames, pins: beforePins, cam: beforeCam)
+            names: beforeNames, pins: beforePins, zones: beforeZones, cam: beforeCam)
         let safeScale = scene.camera.scale.isFinite ? max(Camera.minScale, CGFloat(scene.camera.scale)) : cam.scale
         let safeX = scene.camera.offsetX.isFinite ? CGFloat(scene.camera.offsetX) : cam.offset.x
         let safeY = scene.camera.offsetY.isFinite ? CGFloat(scene.camera.offsetY) : cam.offset.y
@@ -1239,6 +1249,7 @@ extension CanvasView {
         colours snapColours: [String: String],
         names snapNames: [String: String],
         pins snapPins: [CGWindowID],
+        zones snapZones: [CanvasZone]? = nil,
         cam snapCam: Camera
     ) {
         undoStep(actionName) {
@@ -1250,6 +1261,7 @@ extension CanvasView {
                 let curColours = v.tileColours
                 let curNames = v.tileNames
                 let curPins = v.pinnedLive
+                let curZones = v.canvasZones
                 let curCam = v.fly?.to ?? v.cam
                 v.piles = snapPiles
                 v.setSplits(snapSplits)
@@ -1270,12 +1282,17 @@ extension CanvasView {
                     v.updateStateMark(t)
                 }
                 v.settlePiles(Tokens.arrange)
+                if let snapZones {
+                    v.replaceZones(snapZones)
+                } else {
+                    v.layoutZones()
+                }
                 v.glide(to: v.adaptCamera(snapCam))
                 v.savePlaces()
                 v.layoutMap()
                 v.registerSceneUndo(
                     actionName, pos: curPos, zoom: curZoom, piles: curPiles, splits: curSplits, colours: curColours,
-                    names: curNames, pins: curPins, cam: curCam)
+                    names: curNames, pins: curPins, zones: curZones, cam: curCam)
             }
         }
     }
@@ -1395,7 +1412,8 @@ extension CanvasView {
                     scale: Double(view.scale), offsetX: Double(view.offset.x), offsetY: Double(view.offset.y)),
                 tiles: savedTiles,
                 parked: true,
-                skippedPrivateOrHidden: skipped)
+                skippedPrivateOrHidden: skipped,
+                zones: self.canvasZones.isEmpty ? nil : self.canvasZones)
 
             let commitParked = { [weak self] in
                 guard let self else { return }
@@ -1607,6 +1625,7 @@ extension CanvasView {
             }
         }
         box.plan = plan.remaining.isEmpty ? nil : plan
+        layoutZones()
         savePlaces()
         layoutMap()
         return true

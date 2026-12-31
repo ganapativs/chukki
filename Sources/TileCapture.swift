@@ -1022,6 +1022,12 @@ extension CanvasView {
         toggleWindowRecording(for: t)
     }
 
+    /// Redacts private/incognito page titles before writing screenshot or recording filenames/cards to disk.
+    static func captureTitle(for t: Tile, fallback: String) -> String {
+        guard t.incognito else { return fallback }
+        return "\(BrowserRegistry.shared.privateLabel(for: t.app?.bundleIdentifier)) Window"
+    }
+
     /// Tooltip-proof instant screenshot: reads the existing live IOSurface with zero focus change or pointer warp.
     func captureWindowScreenshot(for explicit: Tile? = nil) {
         guard let t = targetForCapture(explicit: explicit) else {
@@ -1030,7 +1036,7 @@ extension CanvasView {
         if isConcealed(t) {
             return showToast(Copy.Capture.hiddenBlocked)
         }
-        let title = baseName(t)
+        let title = Self.captureTitle(for: t, fallback: baseName(t))
         let pointerNorm: CGPoint? = {
             guard Settings.shared.bool(.captureIncludePointer), inside === t, let r = place(t),
                 r.width > 0, r.height > 0, let p = CGEvent(source: nil)?.location
@@ -1218,7 +1224,8 @@ extension CanvasView {
             return showToast(Copy.Capture.lowDiskSpace)
         }
         let fps = Int(Settings.shared.string(.captureVideoFPS)) ?? 60
-        let rec = TileVideoRecorder(tileID: t.id, title: baseName(t), fps: fps)
+        let rec = TileVideoRecorder(
+            tileID: t.id, title: Self.captureTitle(for: t, fallback: baseName(t)), fps: fps)
         rec.onLowDisk = { [weak self] in
             self?.stopWindowRecording(reason: Copy.Capture.lowDiskStopped)
         }

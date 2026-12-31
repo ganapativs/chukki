@@ -550,7 +550,10 @@ extension CanvasView {
             }
             return
         }
-        if let dt = directTile, dt !== focus || dt === mini?.tile || fly != nil || steering != nil || drag != nil {
+        if let dt = directTile,
+            dt !== focus || dt === mini?.tile || hasVisibleCutout(for: dt.id)
+                || fly != nil || steering != nil || drag != nil
+        {
             _ = dt.clearDirectFeed()
         }
         if full, fly == nil, steering == nil, hovered != nil, let w = window {

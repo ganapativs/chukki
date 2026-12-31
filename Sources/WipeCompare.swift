@@ -620,9 +620,11 @@ extension CanvasView {
         closeNewWindowPopover(animated: false)
         if isCutoutCropActive { cancelCutoutCrop() }
         closeTabDrawer(animated: false, restoreFocus: false)
-        hideFilterLensBar(reset: false)
+        hideFilterLensBar(reset: true)
         dismissWipeCompare()
         dismissQuickPeek(animated: false)
+        if directTile === left { _ = left.clearDirectFeed() }
+        if directTile === right { _ = right.clearDirectFeed() }
         let state = WipeCompareState(leftID: left.id, rightID: right.id, ratio: 0.50)
         let overlay = WipeCompareOverlay(
             frame: bounds, state: state,
@@ -672,11 +674,13 @@ extension CanvasView {
             dismissWipeCompare()
             return
         }
+        let (leftSrc, leftRect) = latestSurface(for: left)
+        let (rightSrc, rightRect) = latestSurface(for: right)
         overlay.frame = bounds
         overlay.updateSources(
-            leftContents: left.layer.contents, leftContentsRect: left.layer.contentsRect,
+            leftContents: leftSrc, leftContentsRect: leftRect,
             leftTitle: "Left \u{00B7} \(title(left, profile: false))",
-            rightContents: right.layer.contents, rightContentsRect: right.layer.contentsRect,
+            rightContents: rightSrc, rightContentsRect: rightRect,
             rightTitle: "Right \u{00B7} \(title(right, profile: false))")
     }
 

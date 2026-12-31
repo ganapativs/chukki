@@ -1193,7 +1193,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     log("sleep: \(n.name.rawValue), rested \(self.tiles.count) stream(s)")
                 })
         }
-        // Fast User Switch: suspend LidWatch, DirectFeed, and capture streams while another macOS user owns the console.
+        // Fast User Switch: keep lid watch armed until calm teardown removes the hidden display, then pause cleanly.
         ownedWSObservers.append(
             NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main
@@ -1201,8 +1201,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 guard let self else { return }
                 self.sessionInactive = true
                 self.watchLid()
+                self.scheduleLockStageTeardown(delay: DisplayGate.quietSeconds + 0.1)
                 suspendStreams()
-                log("session: resigned active, paused lid watch and rested \(self.tiles.count) stream(s)")
+                log("session: resigned active, scheduled calm stage teardown and rested \(self.tiles.count) stream(s)")
             })
         // Lock screen and screensaver: track them separately so `screensaver.didstop` never clears a still-locked
         // screen when macOS requires a password after the screensaver begins.
@@ -1225,6 +1226,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 guard let self else { return }
                 self.captureFrontBeforeLock()
                 self.isScreenSaverActive = true
+                self.scheduleLockStageTeardown()
                 suspendStreams()
                 log("lock: screensaver started, rested \(self.tiles.count) stream(s)")
             })
@@ -2110,6 +2112,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     func handleSystemWakeNotification(_ n: Notification, resetSilent: @escaping () -> Void = {}) {
         if n.name == NSWorkspace.sessionDidBecomeActiveNotification {
             sessionInactive = false
+            if !isScreenLocked && !isScreenSaverActive { cancelLockStageTeardown() }
             watchLid()
         }
         if n.name.rawValue == "com.apple.screenIsUnlocked" {
@@ -2119,6 +2122,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             cancelLockStageTeardown()
         } else if n.name.rawValue == "com.apple.screensaver.didstop" {
             isScreenSaverActive = false
+            if !isScreenLocked && !sessionInactive { cancelLockStageTeardown() }
         }
         let isUnlockEvent =
             n.name.rawValue == "com.apple.screenIsUnlocked" || n.name.rawValue == "com.apple.screensaver.didstop"
@@ -2138,7 +2142,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 if lidAway {
                     // Human wake or lid open behind the lock screen pre-warms immediately; ghost wakes stay parked.
                     nudgeLidBack()
-                } else if isScreenLocked, !stages.isEmpty, !hasPendingLockStageTeardown {
+                } else if (isScreenLocked || isScreenSaverActive || sessionInactive), !stages.isEmpty,
+                    !hasPendingLockStageTeardown
+                {
                     scheduleLockStageTeardown()
                 }
             }

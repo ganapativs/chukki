@@ -51,6 +51,7 @@ final class MiniPlayer: NSView {
     var held: Bool { grab != nil }
     var pausedHere = false  // paused by its own button: it stays until you close it
     private var askedAt = 0.0  // the button was pressed then: Chrome's sound mark follows 2 to 4 s later
+    private var pipBarSlideGen: UInt64 = 0
     static let halo: CGFloat = 6, edge: CGFloat = 8, cornerEdge: CGFloat = 14, radius: CGFloat = 12,
         pipHeader: CGFloat = 30, pipBarGap: CGFloat = 4, pipBarHeight: CGFloat = 26, pipBarGripWidth: CGFloat = 42
 
@@ -995,14 +996,17 @@ final class MiniPlayer: NSView {
         guard pipBar.superview === self else { return }
         guard show != pipBarShown else { return }
         pipBarShown = show
+        pipBarSlideGen &+= 1
+        let gen = pipBarSlideGen
         if show { syncPipBarLayout() }
         window?.invalidateCursorRects(for: self)
         let dur = show ? Tokens.hoverIn : Tokens.hoverOut
         if !calm, let l = pipBar.layer {
+            let curOffset = (l.presentation()?.position.y ?? l.position.y) - l.position.y
             l.removeAnimation(forKey: "pipBarSlide")
             let slide = CABasicAnimation(keyPath: "position.y")
             slide.isAdditive = true
-            slide.fromValue = show ? -3.0 : 0.0
+            slide.fromValue = curOffset != 0 ? curOffset : (show ? -3.0 : 0.0)
             slide.toValue = show ? 0.0 : -3.0
             slide.duration = dur
             slide.timingFunction = easeOut
@@ -1019,11 +1023,17 @@ final class MiniPlayer: NSView {
                 pipBar.animator().alphaValue = show ? 1 : 0
             },
             completionHandler: { [weak self] in
-                guard let self else { return }
+                guard let self, self.pipBarSlideGen == gen, !self.pipBarShown else { return }
                 if self.pipBar.alphaValue < 0.01 {
                     self.pipBar.layer?.removeAnimation(forKey: "pipBarSlide")
                 }
             })
+        if !show {
+            DispatchQueue.main.asyncAfter(deadline: .now() + dur + 0.08) { [weak self] in
+                guard let self, self.pipBarSlideGen == gen, !self.pipBarShown else { return }
+                self.pipBar.layer?.removeAnimation(forKey: "pipBarSlide")
+            }
+        }
     }
     private func handlePipMove(_ e: NSEvent) {
         guard let c = canvas, !held else { return }
@@ -1528,7 +1538,10 @@ extension CanvasView {
         if !away, pickMini() !== mini?.tile { settled = false }  // the pass at rest changes it (updateLOD)
     }
     private func pickMini() -> Tile? {
-        if let pip, !miniClosed.contains(pip.id) { return pip }
+        if let pip, !miniClosed.contains(pip.id) {
+            if let src = pipSourceTile(), isConcealed(src) || src.paused == .concealed { return nil }
+            return pip
+        }
         guard Settings.shared.bool(.miniVideo), pipsOut.isEmpty else { return nil }
         let now = CACurrentMediaTime()
         // A pause leaves the picture for 10 s (Chrome takes the sound mark off the tab); a pause by its own
@@ -1734,13 +1747,14 @@ extension CanvasView {
     func endMini() {
         guard let m = mini else { return }
         let wasPip = m.tile === pip
+        let up = (UserDefaults.standard.object(forKey: "miniCorner") as? Int ?? 3) & 2 == 2
         m.cancelDrag()
         m.tile.miniCrop = nil
         leavePip()
         mini = nil
         if wasPip { m.tile.stop() }
         log("mini: gone")
-        sink(m, Tokens.panelClose) { m.picture.contents = nil }
+        sink(m, Tokens.panelClose, to: up ? 4 : -4) { m.picture.contents = nil }
     }
     func miniMenu(_ m: MiniPlayer) -> NSMenu {
         let menu = NSMenu()

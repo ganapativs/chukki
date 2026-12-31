@@ -623,6 +623,7 @@ extension CanvasView {
             && Int(crop.width) == s.width && Int(crop.height) == s.height
         let steady =
             isLive && fullCrop && t.reach == nil && t.shapes.isEmpty && spillOf !== t && mini?.tile !== t
+            && !hasVisibleCutout(for: t.id)
             && t.heldPicture == nil && fly == nil && steering == nil && drag == nil && pageCover == nil
         if steady,
             t.armDirectFeed(
@@ -689,6 +690,7 @@ extension CanvasView {
         directRun = 0
         directStill = 0
         syncSteadyLightForDirectScanout()
+        if keep { syncPageCutouts() }
         CATransaction.commit()
     }
     /// Idle seconds before tearing down Metal drawables so brief pauses don't churn ~200 MB of drawables.

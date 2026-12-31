@@ -500,7 +500,159 @@ func renderConceal() {
         ok(
             "the lid is watched while a hidden display is there or on its way back",
             CanvasView.lidNeeded(stages: 1, away: false) && CanvasView.lidNeeded(stages: 0, away: true)
-                && !CanvasView.lidNeeded(stages: 0, away: false))
+                && !CanvasView.lidNeeded(stages: 0, away: false)
+                && CanvasView.lidNeeded(stages: 1, away: false, sessionInactive: true)
+                && !CanvasView.lidNeeded(stages: 0, away: true, sessionInactive: true)
+                && CanvasView.lockStageTeardownDelay == 8.0)
+
+        // Safety & privacy: muted-mic browser share + non-browser call input detection.
+        ok(
+            "muted-mic browser share reports recording without breaking plain titles",
+            mediaSaid(title: "Room - sharing your screen", tabs: []) == .recording
+                && mediaSaid(title: "Recording a song", tabs: []) == .quiet)
+        if #available(macOS 14.2, *) {
+            let own = "app.test.own"
+            let browser = Set(["com.example.browser"])
+            let onlyBrowser = [
+                AudioProcessEntry(
+                    objectID: 1, pid: 10, hostPID: 10, bundleID: "com.example.browser",
+                    hostBundleID: "com.example.browser", output: false, input: true)
+            ]
+            let onlyOwn = [
+                AudioProcessEntry(
+                    objectID: 2, pid: 11, hostPID: 11, bundleID: own, hostBundleID: own, output: false, input: true)
+            ]
+            let desktopCall = [
+                AudioProcessEntry(
+                    objectID: 3, pid: 12, hostPID: 12, bundleID: "com.example.callapp",
+                    hostBundleID: "com.example.callapp", output: false, input: true)
+            ]
+            ok(
+                "hasExternalCallInput detects non-browser desktop input only",
+                !hasExternalCallInput(entries: onlyBrowser, ownBundleID: own, browserPrefixes: browser)
+                    && !hasExternalCallInput(entries: onlyOwn, ownBundleID: own, browserPrefixes: browser)
+                    && hasExternalCallInput(entries: desktopCall, ownBundleID: own, browserPrefixes: browser))
+        }
+
+        // Zones: per-tile auto-hide ownership, micro-zoom visualZone, inline rename, Magic Fit/Arrange/Undo, Scene JSON, FilterLens.
+        do {
+            let zSuite = "app.chukki.test.safety.zones.\(UUID().uuidString)"
+            let zDefaults = UserDefaults(suiteName: zSuite)!
+            defer { UserDefaults.standard.removePersistentDomain(forName: zSuite) }
+            let zStore = CanvasZoneStore(defaults: zDefaults)
+            v.setZoneStore(zStore)
+            ts[0].layer.position = CGPoint(x: 200, y: 200)
+            ts[1].layer.position = CGPoint(x: 560, y: 200)
+            ts[2].layer.position = CGPoint(x: 200, y: 700)
+            let z = v.createZone(named: "Work", colorIndex: 0, around: [ts[0], ts[1], ts[2]], autoHideOnShare: true)
+            // Manually conceal ts[0] before share starts; share-end must NOT unhide ts[0].
+            v.toggleConcealed([ts[0]])
+            let onShare = v.syncZonesWithScreenShare(desktopSharing: true)
+            let duringOK =
+                onShare.hidden == [z.id]
+                && v.isConcealed(ts[0]) && v.isConcealed(ts[1]) && v.isConcealed(ts[2])
+            let offShare = v.syncZonesWithScreenShare(desktopSharing: false)
+            let afterOK =
+                offShare.shown == [z.id]
+                && v.isConcealed(ts[0]) && !v.isConcealed(ts[1]) && !v.isConcealed(ts[2])
+            v.toggleConcealed([ts[0]])
+            ok(
+                "zone auto-hide reveals only share-hidden tiles and keeps manually hidden tiles concealed",
+                duringOK && afterOK && !v.isConcealed(ts[0]))
+
+            // Micro-zoom visualZone drops strip/gap ballooning when memberStripsVisible is false.
+            let dzHidden = z.visualZone(memberMaxY: 1000, camScale: 0.2, memberStripsVisible: false)
+            let dzShown = z.visualZone(memberMaxY: 1000, camScale: 0.2, memberStripsVisible: true)
+            ok(
+                "visualZone avoids dead-space ballooning when member strips are hidden at micro-zoom",
+                dzHidden.worldRect.maxY < dzShown.worldRect.maxY)
+
+            // Inline zone rename commits without NSAlert.
+            v.beginZoneRename(id: z.id)
+            let startedRename = v.isRenamingZone
+            v.endZoneRename(commit: false)
+            ok("zone inline rename starts and cancels cleanly without NSAlert", startedRename && !v.isRenamingZone)
+
+            // toggleZoneConceal rejects before mutating when a member owns Page Full.
+            let prevPage = v.page
+            v.page = (ts[1].id, ts[1].size, false)
+            v.toggleZoneConceal(id: z.id)
+            let rejectedPageFull = v.zoneStore.zone(id: z.id)?.concealed == false && !v.isConcealed(ts[1])
+            v.page = prevPage
+            ok("toggleZoneConceal rejects before mutating when member is in Page Full", rejectedPageFull)
+
+            // Arrange & Magic Fit keep zone members together and refit zone bounds; Undo restores original rect.
+            let zRectBefore = v.zoneStore.zone(id: z.id)!.worldRect
+            let zCountBefore = v.tilesInZone(z.id).count
+            v.arrange(.grid)
+            let zAfterArrange = v.tilesInZone(z.id).count
+            v.fillScreen()
+            let zAfterFill = v.tilesInZone(z.id).count
+            win.undoManager?.undo()
+            win.undoManager?.undo()
+            let zRectRestored = v.zoneStore.zone(id: z.id)!.worldRect
+            ok(
+                "Arrange and Magic Fit preserve Zone membership and Undo restores zone bounds (\(zCountBefore) -> \(zAfterArrange) -> \(zAfterFill))",
+                zCountBefore == 3 && zAfterArrange == 3 && zAfterFill == 3
+                    && abs(zRectRestored.minX - zRectBefore.minX) < 1
+                    && abs(zRectRestored.minY - zRectBefore.minY) < 1)
+
+            // FilterLens dims empty-match zones cleanly.
+            ts[0].incognito = true
+            ts[1].incognito = false
+            ts[2].incognito = false
+            let emptyZone = v.createZone(named: "PublicOnly", colorIndex: 1, around: [ts[1]])
+            v.setFilterLens(.privateOnly, announce: false)
+            let emptyDimmed =
+                v.zoneStore.zone(id: emptyZone.id) != nil
+                && v.activeFilterLens == .privateOnly
+            v.setFilterLens(.all, announce: false)
+            ts[0].incognito = false
+            ok("FilterLens activates and clears cleanly alongside zones", emptyDimmed)
+
+            // Scene JSON backward compatibility without zones field.
+            let legacyJSON = """
+                {"id":"legacy","name":"Old","icon":"sparkles","updatedAt":1,"camera":{"scale":1,"offsetX":0,"offsetY":0},"tiles":[]}
+                """
+            let decodedLegacy = try? JSONDecoder().decode(CanvasScene.self, from: Data(legacyJSON.utf8))
+            ok(
+                "CanvasScene decodes legacy JSON without zones field",
+                decodedLegacy != nil && decodedLegacy?.zones == nil)
+        }
+
+        // Private/incognito capture title + PageCutout session-only privacy + Page Full hiding.
+        do {
+            let cutSuite = "app.chukki.test.safety.cutout.\(UUID().uuidString)"
+            let cutDefaults = UserDefaults(suiteName: cutSuite)!
+            defer { UserDefaults.standard.removePersistentDomain(forName: cutSuite) }
+            let cutStore = PageCutoutStore(defaults: cutDefaults)
+            v.restorePageCutouts(using: cutStore)
+            ts[0].incognito = true
+            let redacted = CanvasView.captureTitle(for: ts[0], fallback: "Sensitive Page Title")
+            let privCut = v.addPageCutout(
+                tileID: ts[0].id, normRect: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.5),
+                title: "Sensitive Page Title")
+            let visibleNow = v.hasVisibleCutout(for: ts[0].id)
+            let storedAfterPriv = cutStore.load()
+            let prevPage = v.page
+            v.page = (ts[0].id, ts[0].size, false)
+            v.syncPageCutouts()
+            let hiddenInPageFull = !v.hasVisibleCutout(for: ts[0].id)
+            v.page = prevPage
+            v.syncPageCutouts()
+            if let privCut { v.removePageCutout(privCut.id) }
+            ts[0].incognito = false
+            ok(
+                "incognito capture title and PageCutout never persist private titles, and cutouts hide in Page Full",
+                !redacted.contains("Sensitive")
+                    && privCut?.isPrivate == true
+                    && privCut?.identityKey == "tile:\(ts[0].id)"
+                    && privCut?.title.contains("Sensitive") == false
+                    && storedAfterPriv.isEmpty
+                    && visibleNow
+                    && hiddenInPageFull)
+        }
+
         win.contentView = nil
         win.close()
     }

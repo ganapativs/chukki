@@ -685,6 +685,10 @@ extension CanvasView {
         )
         if !liveDragging {
             if pile(t) != nil, fan == nil, splitPair == nil, full == nil { layPiles() }
+            if !canvasZones.isEmpty {
+                expandContainingZone(for: t)
+                layoutZones()
+            }
             scheduleSavePlacesIfChanged()
             DispatchQueue.main.async { [weak self] in
                 guard let self, !Tile.quitting else { return }
@@ -944,6 +948,7 @@ extension CanvasView {
                     log(
                         "size: window \(r.tile.id) shown at \(Int(r.tile.size.width))x\(Int(r.tile.size.height)) after 0 ms"
                     )
+                    if !canvasZones.isEmpty { expandContainingZone(for: r.tile) }
                     savePlaces()
                     layoutMap()
                 }
@@ -967,6 +972,7 @@ extension CanvasView {
                 glide(to: c)
             }
         }
+        if !canvasZones.isEmpty { expandContainingZone(for: r.tile) }
         settled = false
         updateLOD()
         savePlaces()
@@ -1088,49 +1094,162 @@ extension CanvasView {
             let b = self.block(t).size
             return CGSize(width: b.width / t.zoom, height: b.height / t.zoom)
         }
-        guard let plan = fillPlan(o.map(whole), in: room, gap: gap, header: CanvasView.header, big: big) else {
-            log("arrange: fill screen, \(o.count) windows cannot fill one screen, placed as a grid")
-            return arrange(.grid)
-        }
-        var mid = CGPoint(x: box.midX.rounded(), y: box.midY.rounded())
-        if few {
-            let d = clearBy(
-                CGRect(x: mid.x - room.width / 2, y: mid.y - room.height / 2, width: room.width, height: room.height),
-                unpicked())
-            mid = CGPoint(x: (mid.x + d.x).rounded(), y: (mid.y + d.y).rounded())
-        }
-        let top = mid.y + room.height / 2
-        let left = mid.x - room.width / 2
-        var to: [CGWindowID: (CGPoint, CGFloat)] = [:]
         let before = centres()
         let z = zooms()
-        for (t, r) in zip(o, plan) {
-            if let p = split(of: t) {  // a split fills its cell as the one window it looks like
-                let k = r.width / whole(t).width
-                let mid = CGPoint(x: left + r.midX, y: top - r.midY)
-                to[t.id] = (leftSpot(p, mid: mid, zoom: k), k)
-                continue
+        let beforeZones = zoneRectSnapshot()
+        var to: [CGWindowID: (CGPoint, CGFloat)] = [:]
+        var nextZones = beforeZones
+        let mid: CGPoint
+        let left: CGFloat
+        let top: CGFloat
+        let usedArea: Int
+        if !few, !canvasZones.isEmpty {
+            // Partition leaders into non-empty zones + unzoned tiles so Magic Fit preserves Zone membership
+            // and refits each Zone cleanly around its final scaled members.
+            var remaining = o
+            var groups: [(zone: CanvasZone?, leaders: [Tile], naturalSize: CGSize)] = []
+            for zone in canvasZones {
+                let members = remaining.filter { zone.containsTileFrame(block($0)) }
+                guard !members.isEmpty else { continue }
+                let mIDs = Set(members.map(\.id))
+                remaining.removeAll { mIDs.contains($0.id) }
+                let cols = Int(Double(members.count).squareRoot().rounded(.up))
+                let rows = (members.count + cols - 1) / cols
+                let cellW = members.map { whole($0).width }.max() ?? 800
+                let cellH = members.map { whole($0).height }.max() ?? 600
+                let natW =
+                    CGFloat(cols) * cellW + CGFloat(max(0, cols - 1)) * gap + CanvasZone.sidePadding * 2
+                let natH =
+                    CGFloat(rows) * (cellH + CanvasView.header) + CGFloat(max(0, rows - 1)) * gap
+                    + CanvasZone.bottomPadding + CanvasZone.topPadding
+                groups.append((zone, members, CGSize(width: natW, height: natH)))
             }
-            // A stack gets its cell whole: the top card is cut by what the cards under it reach past
-            // it, its title in line with the others of its row.
-            let c = pile(t) ?? [t]
-            let own = { (m: Tile) in min(r.width / m.size.width, r.height / m.size.height, 1) }
-            let out = pileReach(
-                c.map { m in CGSize(width: m.size.width * own(m), height: m.size.height * own(m)) },
-                step: pileOffset(1), snug: Tokens.pileSnug)
-            let k = max(min((r.width - out.width) / r.width, (r.height - out.height) / r.height), 0.5)
-            let w = r.width * k
-            let h = r.height * k
-            to[t.id] = (CGPoint(x: left + r.minX + w / 2, y: top - r.minY - h / 2), w / t.size.width)
-            for m in c.dropFirst() { fitted[m.id] = (own(m), m.zoom) }
+            for t in remaining {
+                groups.append((nil, [t], whole(t)))
+            }
+            guard
+                let superPlan = fillPlan(
+                    groups.map(\.naturalSize), in: room, gap: gap, header: CanvasView.header, big: nil)
+            else {
+                log("arrange: fill screen, \(o.count) windows cannot fill one screen with zones, placed as a grid")
+                return arrange(.grid)
+            }
+            let baseMid = CGPoint(x: box.midX.rounded(), y: box.midY.rounded())
+            mid = baseMid
+            top = baseMid.y + room.height / 2
+            left = baseMid.x - room.width / 2
+            var sumArea = 0
+            for (group, cell) in zip(groups, superPlan) {
+                if let zone = group.zone {
+                    let innerW = max(120, cell.width - CanvasZone.sidePadding * 2)
+                    let innerH = max(80, cell.height - CanvasZone.bottomPadding - CanvasZone.topPadding)
+                    let localBig = (group.leaders.first { $0 === focus }).flatMap { f in
+                        group.leaders.firstIndex { $0 === f }
+                    }
+                    guard
+                        let subPlan = fillPlan(
+                            group.leaders.map(whole), in: CGSize(width: innerW, height: innerH),
+                            gap: gap, header: CanvasView.header, big: localBig)
+                    else {
+                        log("arrange: fill screen, zone members did not fit, placed as a grid")
+                        return arrange(.grid)
+                    }
+                    let zLeft = left + cell.minX + CanvasZone.sidePadding
+                    let zTop = top - cell.minY - CanvasZone.topPadding
+                    var memberRects: [CGRect] = []
+                    for (t, r) in zip(group.leaders, subPlan) {
+                        let wWhole = whole(t)
+                        if let p = split(of: t) {
+                            let k = r.width / max(wWhole.width, 1)
+                            let mPt = CGPoint(x: zLeft + r.midX, y: zTop - r.midY)
+                            to[t.id] = (leftSpot(p, mid: mPt, zoom: k), k)
+                            memberRects.append(
+                                CGRect(x: zLeft + r.minX, y: zTop - r.maxY, width: r.width, height: r.height))
+                        } else {
+                            let c = pile(t) ?? [t]
+                            let own = { (m: Tile) in min(r.width / m.size.width, r.height / m.size.height, 1) }
+                            let out = pileReach(
+                                c.map { m in CGSize(width: m.size.width * own(m), height: m.size.height * own(m)) },
+                                step: pileOffset(1), snug: Tokens.pileSnug)
+                            let k = max(min((r.width - out.width) / r.width, (r.height - out.height) / r.height), 0.5)
+                            let w = r.width * k
+                            let h = r.height * k
+                            let ox = zLeft + r.minX
+                            let oy = zTop - r.minY - h
+                            to[t.id] = (CGPoint(x: ox + w / 2, y: oy + h / 2), w / t.size.width)
+                            memberRects.append(CGRect(x: ox, y: oy, width: w, height: h))
+                            for m in c.dropFirst() { fitted[m.id] = (own(m), m.zoom) }
+                        }
+                        sumArea += Int(r.width * r.height)
+                    }
+                    nextZones[zone.id] = CanvasZone.enclosingRect(for: memberRects)
+                } else {
+                    let t = group.leaders[0]
+                    let r = cell
+                    if let p = split(of: t) {
+                        let k = r.width / whole(t).width
+                        let mPt = CGPoint(x: left + r.midX, y: top - r.midY)
+                        to[t.id] = (leftSpot(p, mid: mPt, zoom: k), k)
+                    } else {
+                        let c = pile(t) ?? [t]
+                        let own = { (m: Tile) in min(r.width / m.size.width, r.height / m.size.height, 1) }
+                        let out = pileReach(
+                            c.map { m in CGSize(width: m.size.width * own(m), height: m.size.height * own(m)) },
+                            step: pileOffset(1), snug: Tokens.pileSnug)
+                        let k = max(min((r.width - out.width) / r.width, (r.height - out.height) / r.height), 0.5)
+                        let w = r.width * k
+                        let h = r.height * k
+                        to[t.id] = (CGPoint(x: left + r.minX + w / 2, y: top - r.minY - h / 2), w / t.size.width)
+                        for m in c.dropFirst() { fitted[m.id] = (own(m), m.zoom) }
+                    }
+                    sumArea += Int(r.width * r.height)
+                }
+            }
+            usedArea = sumArea
+        } else {
+            guard let plan = fillPlan(o.map(whole), in: room, gap: gap, header: CanvasView.header, big: big) else {
+                log("arrange: fill screen, \(o.count) windows cannot fill one screen, placed as a grid")
+                return arrange(.grid)
+            }
+            var mPt = CGPoint(x: box.midX.rounded(), y: box.midY.rounded())
+            if few {
+                let d = clearBy(
+                    CGRect(
+                        x: mPt.x - room.width / 2, y: mPt.y - room.height / 2, width: room.width, height: room.height),
+                    unpicked())
+                mPt = CGPoint(x: (mPt.x + d.x).rounded(), y: (mPt.y + d.y).rounded())
+            }
+            mid = mPt
+            top = mid.y + room.height / 2
+            left = mid.x - room.width / 2
+            for (t, r) in zip(o, plan) {
+                if let p = split(of: t) {  // a split fills its cell as the one window it looks like
+                    let k = r.width / whole(t).width
+                    let mPt2 = CGPoint(x: left + r.midX, y: top - r.midY)
+                    to[t.id] = (leftSpot(p, mid: mPt2, zoom: k), k)
+                    continue
+                }
+                // A stack gets its cell whole: the top card is cut by what the cards under it reach past
+                // it, its title in line with the others of its row.
+                let c = pile(t) ?? [t]
+                let own = { (m: Tile) in min(r.width / m.size.width, r.height / m.size.height, 1) }
+                let out = pileReach(
+                    c.map { m in CGSize(width: m.size.width * own(m), height: m.size.height * own(m)) },
+                    step: pileOffset(1), snug: Tokens.pileSnug)
+                let k = max(min((r.width - out.width) / r.width, (r.height - out.height) / r.height), 0.5)
+                let w = r.width * k
+                let h = r.height * k
+                to[t.id] = (CGPoint(x: left + r.minX + w / 2, y: top - r.minY - h / 2), w / t.size.width)
+                for m in c.dropFirst() { fitted[m.id] = (own(m), m.zoom) }
+            }
+            usedArea = plan.reduce(0) { $0 + Int($1.width * $1.height) }
         }
         // the cards under a top ride the same spring at the same time
         layPiles(Tokens.arrange, step: pileOffset(1), after: morph(to))
-        registerUndo("Arrange", before, zooms: z)
+        if !nextZones.isEmpty { restoreZoneRectSnapshot(nextZones) }
+        registerUndo("Arrange", before, zooms: z, zones: beforeZones.isEmpty ? nil : beforeZones)
         let roomArea = Int(max(room.width * room.height, 1))
-        log(
-            "arrange: fill screen, \(o.count) windows, \(plan.reduce(0) { $0 + Int($1.width * $1.height) } * 100 / roomArea)% of the screen"
-        )
+        log("arrange: fill screen, \(o.count) windows, \(usedArea * 100 / roomArea)% of the screen")
         if lastLayout != .fill || Settings.shared.string(.lastLayout) != Layout.fill.rawValue {
             lastLayout = .fill
             Settings.shared.set(.lastLayout, Layout.fill.rawValue)

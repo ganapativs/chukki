@@ -548,6 +548,7 @@ extension CanvasView {
             .union(BrowserRegistry.shared.enabledBundleIDs)
             .union(NativeMusicBridge.supportedApps)
         let ids = BrowserRegistry.shared.audioBundlePrefixes(for: baseIDs)
+        let checkDesktopShare = hasAutoHideZone
         let npID = nowPlayingTileID
         let npOn = nowPlayingOn
         let npSongObj = npID.flatMap { tiles[$0]?.song }
@@ -559,10 +560,20 @@ extension CanvasView {
         mediaQueue.async { [weak self] in
             guard let self else { return }
             let on = chromeAudioState(ids)
+            let desktopCallActive: Bool = {
+                guard checkDesktopShare else { return false }
+                if #available(macOS 14.2, *) {
+                    return hasExternalCallInput(entries: SoundWatch.currentEntries(), browserPrefixes: ids)
+                }
+                return false
+            }()
             let newlyStartedPIDs = on.outputPIDs.subtracting(prevOutputPIDs)
             defer {
                 DispatchQueue.main.async {  // after the marks below
                     self.mediaBusy = false
+                    if checkDesktopShare {
+                        _ = self.syncZonesWithScreenShare(desktopSharing: desktopCallActive)
+                    }
                     if sweep, on.output || on.input || !effectiveForce {
                         self.sweptAt = asked
                     }

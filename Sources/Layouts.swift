@@ -115,11 +115,94 @@ extension CanvasView {
             if let p = split(of: t), let c = to[t.id] { to[t.id] = leftSpot(p, mid: c, zoom: t.zoom) }
         }
         let before = centres()
-        let waits = glideTiles(to, from: mid)
+        let beforeZones = zoneRectSnapshot()
+        let waits: [CGWindowID: Double]
+        if !few, !canvasZones.isEmpty {
+            var remaining = o
+            var zoneEntries: [(zone: CanvasZone, leaders: [Tile], internalPos: [CGWindowID: CGPoint], rect: CGRect)] =
+                []
+            for zone in canvasZones {
+                let members = remaining.filter { zone.containsTileFrame(block($0)) }
+                guard !members.isEmpty else { continue }
+                let memberIDs = Set(members.map(\.id))
+                remaining.removeAll { memberIDs.contains($0.id) }
+                let zItems = members.map {
+                    LayoutItem(
+                        id: $0.id, profile: $0.profile, incognito: $0.incognito, used: $0.used, size: block($0).size)
+                }
+                let localMid = CGPoint(x: zone.worldRect.midX, y: zone.worldRect.midY)
+                let localPos = arrangement(kind, zItems, around: localMid, focus: f?.id)
+                let memberRects = members.compactMap { t -> CGRect? in
+                    guard let c = localPos[t.id] else { return nil }
+                    let s = block(t).size
+                    return CGRect(x: c.x - s.width / 2, y: c.y - s.height / 2, width: s.width, height: s.height)
+                }
+                let refit = CanvasZone.enclosingRect(for: memberRects)
+                zoneEntries.append((zone, members, localPos, refit))
+            }
+            // Super-items: each non-empty zone block + each unzoned leader tile.
+            let zoneTokenBase: CGWindowID = 0xF000_0000
+            var superItems: [LayoutItem] = []
+            var zoneIndexByToken: [CGWindowID: Int] = [:]
+            for (idx, entry) in zoneEntries.enumerated() {
+                let tok = zoneTokenBase + CGWindowID(idx)
+                zoneIndexByToken[tok] = idx
+                superItems.append(
+                    LayoutItem(
+                        id: tok, profile: nil, incognito: false,
+                        used: entry.leaders.map(\.used).max() ?? 0, size: entry.rect.size))
+            }
+            for t in remaining {
+                superItems.append(
+                    LayoutItem(
+                        id: t.id, profile: t.profile, incognito: t.incognito, used: t.used, size: block(t).size))
+            }
+            let focusSuperID: CGWindowID? = {
+                guard let fid = f?.id else { return nil }
+                if let idx = zoneEntries.firstIndex(where: { $0.leaders.contains { $0.id == fid } }) {
+                    return zoneTokenBase + CGWindowID(idx)
+                }
+                return fid
+            }()
+            let superPos = arrangement(kind, superItems, around: mid, focus: focusSuperID)
+            var zoneTo: [CGWindowID: CGPoint] = [:]
+            var nextZones = beforeZones
+            for (idx, entry) in zoneEntries.enumerated() {
+                let tok = zoneTokenBase + CGWindowID(idx)
+                guard let targetMid = superPos[tok] else { continue }
+                let dx = (targetMid.x - entry.rect.midX).rounded()
+                let dy = (targetMid.y - entry.rect.midY).rounded()
+                nextZones[entry.zone.id] = entry.rect.offsetBy(dx: dx, dy: dy)
+                for t in entry.leaders {
+                    guard let lp = entry.internalPos[t.id] else { continue }
+                    let shifted = CGPoint(x: lp.x + dx, y: lp.y + dy)
+                    if let p = split(of: t) {
+                        zoneTo[t.id] = leftSpot(p, mid: shifted, zoom: t.zoom)
+                    } else {
+                        zoneTo[t.id] = shifted
+                    }
+                }
+            }
+            for t in remaining {
+                guard let c = superPos[t.id] else { continue }
+                if let p = split(of: t) {
+                    zoneTo[t.id] = leftSpot(p, mid: c, zoom: t.zoom)
+                } else {
+                    zoneTo[t.id] = c
+                }
+            }
+            waits = glideTiles(zoneTo, from: mid)
+            restoreZoneRectSnapshot(nextZones)
+        } else {
+            waits = glideTiles(to, from: mid)
+            if !canvasZones.isEmpty { layoutZones() }
+        }
         let tops = around(few ? o : ordered.filter { !isUnder($0) }).map(allView)
         // the cards under a top go with it, with the step of the zoom the view goes to
         layPiles(Tokens.arrange, step: tops.map { pileOffset($0.scale) }, after: waits)
-        if centres() != before { registerUndo("Arrange", before) }
+        if centres() != before || zoneRectSnapshot() != beforeZones {
+            registerUndo("Arrange", before, zones: beforeZones.isEmpty ? nil : beforeZones)
+        }
         log("arrange: \(kind.title), \(o.count) windows")
         if lastLayout != kind || Settings.shared.string(.lastLayout) != kind.rawValue {
             lastLayout = kind
@@ -204,9 +287,14 @@ extension CanvasView {
         }
     }
 
-    func registerUndo(_ name: String, _ before: [CGWindowID: CGPoint], zooms: [CGWindowID: CGFloat]? = nil) {
+    func registerUndo(
+        _ name: String, _ before: [CGWindowID: CGPoint], zooms: [CGWindowID: CGFloat]? = nil,
+        zones: [String: CGRect]? = nil
+    ) {
         // the Edit menu reads "Undo Move" or "Undo Arrange"
-        undoStep(name) { $0.registerUndo(withTarget: self) { $0.putBack(before, name, zooms: zooms) } }
+        undoStep(name) {
+            $0.registerUndo(withTarget: self) { $0.putBack(before, name, zooms: zooms, zones: zones) }
+        }
     }
     /// One action, one undo step. AppKit closes its automatic undo group only at the end of an event, so
     /// actions with no event between them (test hook lines, a demo's drop) fell into one group, and "Undo
@@ -230,8 +318,12 @@ extension CanvasView {
         }
     }
     /// Undo and redo: every tile back where it was. It registers its own way back as it runs, which is the redo.
-    func putBack(_ c: [CGWindowID: CGPoint], _ name: String, zooms z: [CGWindowID: CGFloat]? = nil) {
-        registerUndo(name, centres(), zooms: z.map { _ in zooms() })
+    func putBack(
+        _ c: [CGWindowID: CGPoint], _ name: String, zooms z: [CGWindowID: CGFloat]? = nil,
+        zones: [String: CGRect]? = nil
+    ) {
+        let curZones = zones != nil ? zoneRectSnapshot() : nil
+        registerUndo(name, centres(), zooms: z.map { _ in zooms() }, zones: curZones)
         if splitPair != nil { endSplitPair(animated: false) }
         gather(follow: false)  // an open stack closes: the places are those of the canvas
         // a card under a top goes with it (layPiles)
@@ -242,6 +334,11 @@ extension CanvasView {
             after: z.map { z in
                 morph(Dictionary(uniqueKeysWithValues: c.map { id, p in (id, (p, z[id] ?? tiles[id]!.zoom)) }))
             } ?? glideTiles(c, from: nil))
+        if let zones {
+            restoreZoneRectSnapshot(zones)
+        } else if !canvasZones.isEmpty {
+            layoutZones()
+        }
         log("undo: \(name.lowercased()), \(c.filter { tiles[$0.key] != nil }.count) windows back where they were")
         layoutMap()
         savePlaces()

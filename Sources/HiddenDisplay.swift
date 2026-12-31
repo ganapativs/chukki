@@ -162,6 +162,13 @@ func stageMode(_ w: Int, _ h: Int, scale: Int = currentStageScale) -> CGVirtualD
     s.modes = [CGVirtualDisplayMode(width: UInt(w), height: UInt(h), refreshRate: CGFloat(stageHz))]
     return s
 }
+/// True when the Mac exposes a built-in clamshell lid property (laptops vs desktops).
+func hasBuiltInLid() -> Bool {
+    let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+    guard root != 0 else { return false }
+    defer { IOObjectRelease(root) }
+    return IORegistryEntryCreateCFProperty(root, "AppleClamshellState" as CFString, nil, 0) != nil
+}
 /// The Mac's lid, as the power manager sees it. A Mac with no lid: false.
 func lidClosed() -> Bool {
     let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
