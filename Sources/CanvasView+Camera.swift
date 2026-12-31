@@ -668,9 +668,10 @@ extension CanvasView {
         layoutMap(ringOnly: true)
         if armedPageWatchCount > 0 { syncPageWatchBadges() }
         if !flying { layoutZonesIfScaleChanged() }
-        if filterLensBar != nil { layoutFilterLensBar() }
+        if filterLensBar != nil || activeFilterLens != .all { layoutFilterLensBar() }
         if quickPeekOverlay != nil { syncQuickPeek() }
         if wipeCompareOverlay != nil { syncWipeCompare() }
+        if isTabDrawerOpen { syncTabDrawer() }
         CATransaction.commit()
         if scaleChanged {
             let nextZoomHid = topBarHiddenByZoom(camera: fly?.to ?? cam)

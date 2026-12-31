@@ -597,6 +597,7 @@ extension CanvasView {
         let anchorBar: NSView? = zenMode ? zenPill : (place == "Left" ? nil : toolbar)
         let anchorHidden =
             (anchorBar === toolbar && toolbarDeferred)
+            || ((anchorBar === toolbar || anchorBar === zenPill) && lastZoomHidToolbar && !barsNear)
             || (anchorBar.map { $0.isHidden || $0.alphaValue < 0.05 } ?? zenMode)
         let hideForShot = shotCornerActive || CACurrentMediaTime() < shotGuardUntil || shotKeysDown()
         let shouldHide = FilterLens.shouldHideBarTemporarily(

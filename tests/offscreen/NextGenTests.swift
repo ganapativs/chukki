@@ -6367,9 +6367,9 @@ func renderNextGen() {
         tdView.hold = .inside(tdA)
         tdView.openTabDrawer(for: tdA)
         let tdLeftTile = tdView.isTabDrawerOpen && tdView.inside == nil
-        // Opening TabDrawer on one tile and jumping the camera to another tile dismisses it.
+        // Opening TabDrawer on one tile and jumping the camera via apply(flying:) dismisses it automatically.
         tdView.cam = tdView.tileView(tdB)
-        tdView.syncTabDrawer()
+        tdView.apply(flying: true)
         let tdDismissedOnJump = !tdView.isTabDrawerOpen
         // Conceal Tile A while open -> dismisses.
         tdView.cam = tdView.allView()!

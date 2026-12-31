@@ -1063,7 +1063,7 @@ extension CanvasView {
         endRename(commit: true, restoreFocus: false)
         closeNewWindowPopover(animated: false, restoreFocus: false)
         closeTabDrawer(animated: false, restoreFocus: false)
-        dismissQuickPeek()
+        dismissQuickPeek(animated: false)
         dismissWipeCompare()
         let inOtherFull = full != nil && full?.id != tile.id
         let inOtherSplit = splitPair != nil && splitPair?.has(tile.id) != true
