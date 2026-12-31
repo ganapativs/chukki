@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.13.4
+
+### Better
+
+- Hide the top-center Command Pill (and Zen Pill) dynamically as you zoom into a window (45% enter / 42% hysteresis) and on frame 0 of Focus Mode entry, revealing smoothly as you zoom out or dwell over the top-center zone
+- Upgrade floating chrome transitions (Command Pill, Focus Bar, Zen Pill, Map, PlayBar) to a cohesive origin-anchored slide, subtle scale, opacity fade, and transient inner-content Gaussian blur cleared to `nil` at rest (skipped under Reduce Motion and Reduce Transparency)
+- Match Live Cutout floating hover pills to PiP styling, button sizing (`24x22` pt), and order (`crop`, `pip.exit`, `xmark`) with smooth 4 pt hover slide, resize/hand cursors, and click pass-through on transparent header wings
+
+### Fixed
+
+- Preserve exact Live Cutout inner-picture aspect ratio (`0.2`–`8.0`) across creation, drag, anchored resize, free-to-locked snap, recrop, and restore, and map the crop-to-card spring uniformly onto the inner picture rect
+- Fix Live Cutout `Adjust Crop` and crop-overlay overlap scenarios: hide floating cutouts while cropping and restore them cleanly on cancel/commit, bring buried stack cards to the top, dismiss conflicting overlays, glide off-screen or partially clipped tiles into view before mounting with the existing crop pre-selected, and cancel active crop overlays immediately on camera zoom/glide/Focus/Overview transitions
+- Preserve exact Quick Peek picture aspect ratio on wide, tall, narrow-viewport, and cropped tiles, and dismiss stale Wipe Compare, Quick Peek, Tab Drawer, Filter Lens, Page Watch, and Canvas Zone overlays cleanly across camera jumps, Focus Mode, Split Focus, Page Full, Space changes, tile concealment, and tile closing
+- Block Tab Drawer on concealed tiles so hidden tab titles and URLs are never exposed, preserve in-flight loading state across window resizes, and clamp drawer width and top-safe placement on narrow or notched displays
+
 ## 1.13.3
 
 ### Better
