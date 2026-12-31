@@ -10,6 +10,8 @@
 
 ### Fixed
 
+- Stop promoted floating Document PiP windows (such as Google Meet) from being adopted or resized as full-size tiles when a tab tear-off race or stale window-list snapshot reports `layer 0`, routing them to PiP instead and verifying live `layer == 0` before adopting or staging new tiles
+- Keep macOS bottom-right floating screenshot preview thumbnails clickable and draggable without unfocusing the tile by pausing auto-reentry while a thumbnail is visible and exiting cleanly when the pointer moves onto it
 - Stop `back()`'s Accessibility and Launch Services fallback timers from stealing focus back after you enter a tile or browser window, defer `executeHandoff` flights until Chukki lands on the active Space, and abort `whenFocused` polling immediately when focus, Space, Settings, modal, or rename state changes
 - Stop tiny empty-title `AXUnknown` browser tab hover preview cards from kicking you out of a tile and being moved onto your real desktop
 - Require resting stationary for 0.5 s at the top 2 pt edge before revealing the Focus Bar in Focus Mode (sweeping across top browser tabs resets the timer), and dismiss it faster (`28 pt` below, sideways below the top 4 pt rim, or `0.9 s` linger) so clicking center tabs stays clear

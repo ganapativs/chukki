@@ -685,6 +685,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var shotGuardUntil = 0.0, shotProbeUntil = 0.0, shotKeysSent = false, systemPanelAt = 0.0
     var shotCornerTimer: DispatchSourceTimer?
     var shotCornerCheckAt = 0.0, shotCornerActive = false
+    var shotThumbnailRects: [CGRect] = []
+    var shotThumbnailGraceUntil = 0.0, shotThumbnailWatchUntil = 0.0
+    var shotThumbnailTimer: DispatchSourceTimer?
     var edgeReleaseAt = 0.0, edgeReleaseX: CGFloat?, edgeReleaseY: CGFloat?, edgeDwellStart = 0.0
     var systemSheetOver = Set<CGWindowID>()
     var clampedQuickLookAt: [CGWindowID: (firstSeen: Double, lastClamped: Double)] = [:]
@@ -1629,6 +1632,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         handWatchTimer = nil
         shotCornerTimer?.cancel()
         shotCornerTimer = nil
+        shotThumbnailTimer?.cancel()
+        shotThumbnailTimer = nil
         ownedTimers.forEach { $0.invalidate() }
         stopPeriodicTimers()
         restTimer?.invalidate()

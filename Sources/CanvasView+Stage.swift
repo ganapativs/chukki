@@ -1494,6 +1494,19 @@ extension CanvasView {
                 }
             }
             guard let ax = axWindow(id, pid: pid, known: known) else { return again() }
+            if let liveLayer = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?
+                .first?[kCGWindowLayer as String] as? Int, liveLayer != 0
+            {
+                DispatchQueue.main.async {
+                    guard let self, let t, self.tiles[id] === t else { return }
+                    log("stage: window \(id) promoted to layer \(liveLayer), aborting tile stage")
+                    if self.focus === t { self.focus = nil }
+                    self.forget(t)
+                    self.lookDue = true
+                    self.refresh()
+                }
+                return
+            }
             // before reached() below: focusOn needs it
             DispatchQueue.main.async {
                 guard let self, let t, self.tiles[id] === t else { return }
@@ -2084,6 +2097,7 @@ extension CanvasView {
         }
         let optedInSnapshot = CompanionAppStore.shared.optedInBundleIDs
         let pulledSnapshot = CompanionAppStore.shared.pulledWindowIDs
+        let existingTileIDs = Set(self.tiles.keys)
         let refreshStart = nowRefresh
         // Off the main thread: it stalled it 15 to 70 ms (measured). Runs at `.utility` when not `pollFast`
         // so background discovery never competes with 120 FPS capture/setup threads.
@@ -2433,7 +2447,14 @@ extension CanvasView {
                     // to the main thread; the walk itself cost 8 to 81 ms there.
                     let every = content?.windows ?? []
                     let me = getpid()
-                    let chromeWins = every.filter { $0.windowLayer == 0 && ofChrome($0) }
+                    let chromeWins = every.filter { w in
+                        guard w.windowLayer == 0 && ofChrome(w) else { return false }
+                        if existingTileIDs.contains(w.windowID) { return true }
+                        return Self.isLiveNormalWindowLayer(w.windowID) { id in
+                            (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?
+                                .first?[kCGWindowLayer as String] as? Int
+                        }
+                    }
                     let maxID = every.map(\.windowID).max() ?? 0
                     let there = Set(every.map(\.windowID))
                     DiaAdapter.prune(keeping: there)
@@ -2593,6 +2614,7 @@ extension CanvasView {
                             // Do not adopt a mid-drag detached tab window until mouse-up confirms it wasn't merged back.
                             if Self.pendingTearOffs[w.windowID] != nil { return false }
                             if Self.excludedPopups[w.windowID] != nil { return false }
+                            if self.knownPipAX[w.windowID] != nil || self.pip?.id == w.windowID { return false }
                             // Gate `chromeMadeWindow` vs `refresh()` race: never adopt a newly created transient
                             // window while the left button is down (or tear-off inspection is in flight) for the
                             // active tile's PID.
@@ -4287,9 +4309,17 @@ extension CanvasView {
         case mergedBack
         case retry
         case adopt(title: String)
+        case adoptFloatingPip
         case deferToRefresh(reason: String)
         case rescueToScreen(reason: String)
         case leaveOnScreen(reason: String, excluded: Bool)
+    }
+
+    /// True unless WindowServer currently reports a non-zero layer for `id`, guarding against stale
+    /// `SCShareableContent` snapshots where a window was promoted from layer 0 to a floating layer.
+    static func isLiveNormalWindowLayer(_ id: CGWindowID, liveLayerLookup: (CGWindowID) -> Int?) -> Bool {
+        guard let layer = liveLayerLookup(id) else { return true }
+        return layer == 0
     }
 
     /// Keeps a pending tear-off alive across `refresh()` while settling or within a 2 s grace window so a
@@ -4342,6 +4372,11 @@ extension CanvasView {
         {
             return .adopt(title: title)
         }
+        if Self.classifyDirectNewWindowFallback(
+            liveLayer: layer, frame: frame, subrole: subrole, title: title) == .adoptFloatingPip
+        {
+            return .adoptFloatingPip
+        }
         let reason =
             "role=\(role ?? "nil") subrole=\(subrole ?? "nil") layer=\(layer) size=\(Int(frame.width))x\(Int(frame.height)) emptyTitle=\(emptyTitle) excluded=\(excluded)"
         let isStandardCandidate =
@@ -4360,7 +4395,7 @@ extension CanvasView {
             }
             return .rescueToScreen(reason: reason)
         }
-        return .leaveOnScreen(reason: reason, excluded: excluded && layer == 0 && !isPipTitle(title))
+        return .leaveOnScreen(reason: reason, excluded: (excluded || layer != 0) && !isPipTitle(title))
     }
 
     /// Pure slot picker for newly detached or created windows: chooses the least crowded non-reserved slot while
@@ -4523,6 +4558,35 @@ extension CanvasView {
                         log("tear-off: staged detached tab window \(id) directly to place \(slot)")
                         self.lookDue = true
                         self.refresh()
+                    }
+                }
+            case .adoptFloatingPip:
+                let liveTitle = Self.resolvedTearOffTitle(
+                    axTitle: axTitle, cgTitle: cgTitle, bundleID: pending.bundleID)
+                let isOnScreen = (liveInfo?[kCGWindowIsOnscreen as String] as? Bool) == true
+                log(
+                    "tear-off: window \(id) promoted to floating PiP (layer=\(layer) size=\(Int(frame.width))x\(Int(frame.height))), handing off to PiP"
+                )
+                DispatchQueue.main.async {
+                    guard Self.pendingTearOffs[id] != nil else { return }
+                    guard let self, !Tile.quitting else {
+                        Self.pendingTearOffs.removeValue(forKey: id)
+                        return
+                    }
+                    // Record knownPipAX BEFORE clearing pendingTearOffs so an overlapping refresh() can never adopt it.
+                    self.knownPipAX[id] = (pending.ax, CACurrentMediaTime())
+                    Self.pendingTearOffs.removeValue(forKey: id)
+                    let inFullScreen = self.window?.styleMask.contains(.fullScreen) == true
+                    let isVisible = self.window?.occlusionState.contains(.visible) == true
+                    let placesNow = self.places
+                    let busySlot = (self.inside ?? self.focus).flatMap {
+                        placesNow.isEmpty ? nil : $0.slot % placesNow.count
+                    }
+                    Self.pidAXQueue(for: pending.pid).async { [weak self] in
+                        self?.handleNewFloatingPip(
+                            id: id, element: pending.ax, frame: frame, winTitle: liveTitle, isOnScreen: isOnScreen,
+                            inFullScreen: inFullScreen, isVisible: isVisible, stageNow: stageNow,
+                            placesNow: placesNow, busySlot: busySlot)
                     }
                 }
             case .deferToRefresh(let reason):

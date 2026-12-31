@@ -100,25 +100,19 @@ func isEmptySystemBackdrop(_ w: [String: Any], screenAreas: [CGFloat]) -> Bool {
     return owner == "screenshot" || owner.contains("screencapture")
 }
 
-/// True when `w` belongs to an active interactive macOS screenshot session (`/usr/sbin/screencapture` or a
-/// full-screen/high-layer `screencaptureui` overlay, which macOS 26/27 reports as owner `"Screenshot"` at layer 500),
-/// ignoring the 5 s floating preview thumbnail, small recording indicator pill, and persistent empty system backdrops.
-func isInteractiveScreenCaptureWindow(
+/// True when `w` belongs to macOS's `screencaptureui` / `Screenshot` app (by owner name, bundle ID, or path).
+private func isScreenCaptureUIOwner(
     _ w: [String: Any],
-    screenAreas: [CGFloat],
     bundleIDForPID: ((pid_t) -> String?)? = nil,
-    pathForPID: ((pid_t) -> String?)? = nil
+    pathForPID: ((pid_t) -> String?)? = nil,
+    includeCaptureCLI: Bool = false
 ) -> Bool {
-    // Ignore hidden/transparent overlay windows left alive by macOS while floating preview thumbnails linger.
-    if let alpha = w[kCGWindowAlpha as String] as? Double, alpha <= 0.01 { return false }
-    // Ignore macOS's persistent full-screen low-layer empty backdrops (Screenshot layer 24, Notification Centre layer 23).
-    if isEmptySystemBackdrop(w, screenAreas: screenAreas) { return false }
     let owner = (w[kCGWindowOwnerName as String] as? String)?.lowercased() ?? ""
-    if owner == "screencapture" { return true }
+    if includeCaptureCLI && owner == "screencapture" { return true }
     let ownerMatchesUI = owner.contains("screencapture") || owner == "screenshot"
     var bid: String?
     var path: String?
-    if !ownerMatchesUI || bundleIDForPID != nil || pathForPID != nil {
+    if !ownerMatchesUI || includeCaptureCLI || bundleIDForPID != nil || pathForPID != nil {
         if let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid > 0 {
             if bundleIDForPID != nil || pathForPID != nil {
                 bid = bundleIDForPID?(pid)?.lowercased()
@@ -145,12 +139,41 @@ func isInteractiveScreenCaptureWindow(
             }
         }
     }
-    if path?.hasSuffix("/screencapture") == true { return true }
-    let isCaptureUI =
-        ownerMatchesUI
+    if includeCaptureCLI && path?.hasSuffix("/screencapture") == true { return true }
+    return ownerMatchesUI
         || bid == "com.apple.screencaptureui"
         || path?.contains("screencaptureui.app") == true
-    guard isCaptureUI else { return false }
+}
+
+/// True when `w` belongs to an active interactive macOS screenshot session (`/usr/sbin/screencapture` or a
+/// full-screen/high-layer `screencaptureui` overlay, which macOS 26/27 reports as owner `"Screenshot"` at layer 500),
+/// ignoring the 5 s floating preview thumbnail, small recording indicator pill, and persistent empty system backdrops.
+func isInteractiveScreenCaptureWindow(
+    _ w: [String: Any],
+    screenAreas: [CGFloat],
+    bundleIDForPID: ((pid_t) -> String?)? = nil,
+    pathForPID: ((pid_t) -> String?)? = nil
+) -> Bool {
+    // Ignore hidden/transparent overlay windows left alive by macOS while floating preview thumbnails linger.
+    if let alpha = w[kCGWindowAlpha as String] as? Double, alpha <= 0.01 { return false }
+    // Ignore macOS's persistent full-screen low-layer empty backdrops (Screenshot layer 24, Notification Centre layer 23).
+    if isEmptySystemBackdrop(w, screenAreas: screenAreas) { return false }
+    guard
+        isScreenCaptureUIOwner(
+            w, bundleIDForPID: bundleIDForPID, pathForPID: pathForPID, includeCaptureCLI: true)
+    else { return false }
+    let owner = (w[kCGWindowOwnerName as String] as? String)?.lowercased() ?? ""
+    if owner == "screencapture" { return true }
+    if let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid > 0 {
+        let p =
+            pathForPID?(pid)?.lowercased()
+            ?? {
+                captureAppCacheLock.lock()
+                defer { captureAppCacheLock.unlock() }
+                return captureAppCache[pid]?.path
+            }()
+        if p?.hasSuffix("/screencapture") == true { return true }
+    }
     guard let f = wsFrame(w), f.width > 0, f.height > 0 else { return false }
     let layer = (w[kCGWindowLayer as String] as? Int) ?? 0
     if layer >= 500, f.width >= 400, f.height >= 400 {
@@ -160,6 +183,32 @@ func isInteractiveScreenCaptureWindow(
     if layer > 0, layer < 500 { return false }
     let area = f.width * f.height
     return screenAreas.contains { $0 > 0 && area > $0 * 0.5 }
+}
+
+/// Returns the screen-space frame (top-down CG coordinates) when `w` is an active macOS floating screenshot
+/// preview thumbnail in the bottom-right region of a real display, ignoring full-screen capture overlays,
+/// slim recording/toolbar pills, and empty low-memory backdrops.
+func screenCaptureThumbnailFrame(
+    _ w: [String: Any],
+    screenFrames: [CGRect],
+    bundleIDForPID: ((pid_t) -> String?)? = nil,
+    pathForPID: ((pid_t) -> String?)? = nil
+) -> CGRect? {
+    if let alpha = w[kCGWindowAlpha as String] as? Double, alpha <= 0.05 { return nil }
+    let areas = screenFrames.map { $0.width * $0.height }
+    if isEmptySystemBackdrop(w, screenAreas: areas) { return nil }
+    if isInteractiveScreenCaptureWindow(
+        w, screenAreas: areas, bundleIDForPID: bundleIDForPID, pathForPID: pathForPID)
+    {
+        return nil
+    }
+    guard isScreenCaptureUIOwner(w, bundleIDForPID: bundleIDForPID, pathForPID: pathForPID) else { return nil }
+    if let mem = (w[kCGWindowMemoryUsage as String] as? NSNumber)?.intValue, mem <= 8192 { return nil }
+    guard let f = wsFrame(w), f.width >= 80, f.width <= 520, f.height >= 70, f.height <= 420 else { return nil }
+    guard screenFrames.contains(where: { $0.intersects(f) && f.midX >= $0.midX && f.midY >= $0.midY }) else {
+        return nil
+    }
+    return f
 }
 func realScreenAreas() -> [CGFloat] {
     NSScreen.screens.filter { !isChukkiStage($0.displayID) }.map { $0.frame.width * $0.frame.height }

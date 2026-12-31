@@ -4648,10 +4648,62 @@
             !CanvasView.mayAttemptBackIn(
                 at: CGPoint(x: 500, y: 500), now: 10, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 0,
                 edgeReleaseAt: 0, edgeX: nil, edgeY: nil, shotCornerActive: true)
+                && !CanvasView.mayAttemptBackIn(
+                    at: CGPoint(x: 500, y: 500), now: 10, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 0,
+                    edgeReleaseAt: 0, edgeX: nil, edgeY: nil, shotThumbnailActive: true)
                 && CanvasView.mayAttemptBackIn(
                     at: CGPoint(x: 500, y: 500), now: 10, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 0,
-                    edgeReleaseAt: 0, edgeX: nil, edgeY: nil, shotCornerActive: false),
-            "mayAttemptBackIn blocks tile re-entry while shotCornerActive is true")
+                    edgeReleaseAt: 0, edgeX: nil, edgeY: nil, shotCornerActive: false, shotThumbnailActive: false),
+            "mayAttemptBackIn blocks tile re-entry while shotCornerActive or shotThumbnailActive is true")
+
+        func thumbWin(
+            _ owner: String, x: CGFloat, y: CGFloat, w: CGFloat, height: CGFloat, layer: Int = 25,
+            alpha: Double = 1.0, mem: Int? = nil
+        ) -> [String: Any] {
+            var d: [String: Any] = [
+                kCGWindowOwnerName as String: owner,
+                kCGWindowLayer as String: layer,
+                kCGWindowAlpha as String: alpha,
+                kCGWindowBounds as String: CGRect(x: x, y: y, width: w, height: height).dictionaryRepresentation,
+            ]
+            if let mem { d[kCGWindowMemoryUsage as String] = mem }
+            return d
+        }
+        let thumbScreens = [laptop]
+        let brRect = CGRect(x: 1460, y: 920, width: 240, height: 160)
+        assert(
+            screenCaptureThumbnailFrame(
+                thumbWin("Screenshot", x: 1460, y: 920, w: 240, height: 160, layer: 0), screenFrames: thumbScreens)
+                == brRect
+                && screenCaptureThumbnailFrame(
+                    thumbWin("Screenshot", x: 1460, y: 920, w: 240, height: 160, layer: 25),
+                    screenFrames: thumbScreens) == brRect
+                && screenCaptureThumbnailFrame(
+                    thumbWin("screencaptureui", x: 1460, y: 920, w: 240, height: 160, layer: 500),
+                    screenFrames: thumbScreens) == brRect
+                && screenCaptureThumbnailFrame(
+                    thumbWin("screencaptureui", x: 1460, y: 920, w: 240, height: 160, layer: 1000),
+                    screenFrames: thumbScreens) == brRect
+                && screenCaptureThumbnailFrame(
+                    thumbWin("Screenshot", x: 0, y: 0, w: 1728, height: 1117, layer: 500),
+                    screenFrames: thumbScreens) == nil
+                && screenCaptureThumbnailFrame(
+                    thumbWin("Screenshot", x: 1200, y: 1020, w: 420, height: 60, layer: 500),
+                    screenFrames: thumbScreens) == nil
+                && screenCaptureThumbnailFrame(
+                    thumbWin("Screenshot", x: 1460, y: 920, w: 240, height: 160, layer: 25, mem: 2448),
+                    screenFrames: thumbScreens) == nil
+                && screenCaptureThumbnailFrame(
+                    thumbWin("Screenshot", x: 1460, y: 920, w: 240, height: 160, layer: 25, alpha: 0.01),
+                    screenFrames: thumbScreens) == nil
+                && screenCaptureThumbnailFrame(
+                    thumbWin("Screenshot", x: 40, y: 40, w: 240, height: 160, layer: 25),
+                    screenFrames: thumbScreens) == nil
+                && screenCaptureThumbnailFrame(
+                    thumbWin("Finder", x: 1460, y: 920, w: 240, height: 160, layer: 25),
+                    screenFrames: thumbScreens) == nil,
+            "screenCaptureThumbnailFrame matches bottom-right Screenshot/screencaptureui thumbnails and rejects overlays/pills/backdrops"
+        )
         func backdropWin(
             _ owner: String, w: CGFloat, h: CGFloat, layer: Int, mem: Int? = nil, alpha: Double = 1.0
         ) -> [String: Any] {
@@ -5505,6 +5557,39 @@
                         liveLayer: 0, frame: CGRect(x: 1200, y: 800, width: 320, height: 120),
                         subrole: kAXStandardWindowSubrole as String, title: "") == .excludePopup,
                 "pipsHomeAction computes fresh stage spots and promoted layer-3 PiPs bypass excludedPopups")
+
+            let promotedStagePip = CanvasView.classifyTearOffSettlement(
+                windowAlive: true, role: kAXWindowRole as String, subrole: kAXStandardWindowSubrole as String,
+                isModal: false, isFullScreen: false, layer: 3,
+                frame: CGRect(x: 1800, y: 1200, width: 300, height: 562),
+                axTitle: "Meet", cgTitle: nil, documentURL: nil, bundleID: chromeID, isWebApp: false,
+                onHiddenStage: true, attempt: 0)
+            let promotedScreenPip = CanvasView.classifyTearOffSettlement(
+                windowAlive: true, role: kAXWindowRole as String, subrole: kAXStandardWindowSubrole as String,
+                isModal: false, isFullScreen: false, layer: 3,
+                frame: CGRect(x: 200, y: 200, width: 300, height: 562),
+                axTitle: "Meet", cgTitle: nil, documentURL: nil, bundleID: chromeID, isWebApp: false,
+                onHiddenStage: false, attempt: 0)
+            let oversizedLayer3 = CanvasView.classifyTearOffSettlement(
+                windowAlive: true, role: kAXWindowRole as String, subrole: kAXStandardWindowSubrole as String,
+                isModal: false, isFullScreen: false, layer: 3,
+                frame: CGRect(x: 1800, y: 1200, width: 1704, height: 908),
+                axTitle: "Meet", cgTitle: nil, documentURL: nil, bundleID: chromeID, isWebApp: false,
+                onHiddenStage: true, attempt: 0)
+            let oversizedLayer3Excluded: Bool = {
+                if case .leaveOnScreen(_, let excluded) = oversizedLayer3 { return excluded }
+                return false
+            }()
+            assert(
+                promotedStagePip == .adoptFloatingPip
+                    && promotedScreenPip == .adoptFloatingPip
+                    && oversizedLayer3Excluded
+                    && CanvasView.isLiveNormalWindowLayer(1, liveLayerLookup: { _ in 0 })
+                    && CanvasView.isLiveNormalWindowLayer(2, liveLayerLookup: { _ in nil })
+                    && !CanvasView.isLiveNormalWindowLayer(3, liveLayerLookup: { _ in 3 })
+                    && !CanvasView.isLiveNormalWindowLayer(4, liveLayerLookup: { _ in 101 }),
+                "promoted layer-3 PiPs route to adoptFloatingPip, oversized layer-3 windows exclude, and stale layer-0 snapshots are rejected"
+            )
 
             // Pillar D: adaptive reading cadence (battery: 120 -> 60 @ 2.5 s -> 30 @ 8.0 s; AC: 120 -> 60 @ 10.0 s),
             // keeping live video, recording, PageFull, and active Metal scanout smooth.

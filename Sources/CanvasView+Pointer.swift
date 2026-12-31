@@ -879,9 +879,10 @@ extension CanvasView {
     /// Foreign floating overlays are rejected via live `NSWindow.windowNumber(at:) == me` rather than stale `panels`.
     static func mayAttemptBackIn(
         at p: CGPoint, now: Double, shotGuardUntil: Double, shotKeysHeld: Bool, pressedButtons: Int,
-        edgeReleaseAt: Double, edgeX: CGFloat?, edgeY: CGFloat?, shotCornerActive: Bool = false
+        edgeReleaseAt: Double, edgeX: CGFloat?, edgeY: CGFloat?, shotCornerActive: Bool = false,
+        shotThumbnailActive: Bool = false
     ) -> Bool {
-        !shotCornerActive && now >= shotGuardUntil && !shotKeysHeld && pressedButtons == 0
+        !shotCornerActive && !shotThumbnailActive && now >= shotGuardUntil && !shotKeysHeld && pressedButtons == 0
             && !isInEdgeReleaseGrace(at: p, now: now, releasedAt: edgeReleaseAt, edgeX: edgeX, edgeY: edgeY)
             && !isPinnedToReleasedEdge(at: p, now: now, releasedAt: edgeReleaseAt, edgeX: edgeX, edgeY: edgeY)
     }
@@ -895,7 +896,8 @@ extension CanvasView {
                 at: p, now: now, shotGuardUntil: shotGuardUntil, shotKeysHeld: shotKeysDown(),
                 pressedButtons: NSEvent.pressedMouseButtons,
                 edgeReleaseAt: edgeReleaseAt, edgeX: edgeReleaseX, edgeY: edgeReleaseY,
-                shotCornerActive: shotCornerActive)
+                shotCornerActive: shotCornerActive,
+                shotThumbnailActive: !shotThumbnailRects.isEmpty || now < shotThumbnailGraceUntil)
         else { return false }
         let f = screenRect(t)
         let band = pageEdgeBand(for: t)
@@ -1089,6 +1091,52 @@ extension CanvasView {
         if wasActive { fadeBars() }
     }
 
+    func stopShotThumbnailWatch(clearRects: Bool = true) {
+        shotThumbnailTimer?.cancel()
+        shotThumbnailTimer = nil
+        shotThumbnailWatchUntil = 0
+        shotThumbnailGraceUntil = 0
+        if clearRects { shotThumbnailRects = [] }
+    }
+
+    /// Watches briefly (~5 Hz) after a screenshot for macOS's bottom-right floating preview thumbnail so the user
+    /// can move to it, click, or drag it without leaving or unfocusing the tile.
+    func armShotThumbnailWatch(grace: Double = 0.8, watch: Double = 7.5) {
+        let now = CACurrentMediaTime()
+        shotThumbnailWatchUntil = max(shotThumbnailWatchUntil, now + watch)
+        if grace > 0 { shotThumbnailGraceUntil = max(shotThumbnailGraceUntil, now + grace) }
+        guard shotThumbnailTimer == nil else { return }
+        var checking = false
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + .milliseconds(80), repeating: .milliseconds(200), leeway: .milliseconds(40))
+        timer.setEventHandler { [weak self] in
+            guard let self, !Tile.quitting, !self.systemAsleep, !self.sessionInactive, !self.isLockedOrSaver else {
+                self?.stopShotThumbnailWatch()
+                return
+            }
+            guard !checking else { return }
+            checking = true
+            let realFrames = self.cachedRealScreenRects()
+            DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                let thumbs = ((CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]]) ?? [])
+                    .compactMap { screenCaptureThumbnailFrame($0, screenFrames: realFrames) }
+                DispatchQueue.main.async {
+                    checking = false
+                    guard let self else { return }
+                    self.shotThumbnailRects = thumbs
+                    let now = CACurrentMediaTime()
+                    if !thumbs.isEmpty {
+                        self.shotThumbnailWatchUntil = max(self.shotThumbnailWatchUntil, now + 1.5)
+                    } else if now >= self.shotThumbnailWatchUntil && !self.shotCornerActive {
+                        self.stopShotThumbnailWatch()
+                    }
+                }
+            }
+        }
+        shotThumbnailTimer = timer
+        timer.resume()
+    }
+
     /// Clears lingering screenshot guard state once Chukki itself receives a real mouse press (proving no
     /// interactive macOS screenshot crosshair is intercepting input), unless screenshot keys are actively held.
     func clearStaleShotGuardOnCanvasClick(shotKeysHeld: Bool = shotKeysDown()) {
@@ -1098,6 +1146,8 @@ extension CanvasView {
             shotCornerActive || shotCornerTimer != nil || now < shotGuardUntil || now < shotProbeUntil
         shotGuardUntil = 0
         shotProbeUntil = 0
+        shotThumbnailGraceUntil = 0
+        if shotThumbnailRects.isEmpty { stopShotThumbnailWatch() }
         capWas = true
         capBaselinePending = true
         if shotCornerActive || shotCornerTimer != nil {
@@ -1116,6 +1166,7 @@ extension CanvasView {
         guard wasActive else { return false }
         shotGuardUntil = 0
         shotProbeUntil = 0
+        stopShotThumbnailWatch()
         if shotCornerActive || shotCornerTimer != nil {
             stopShotCornerGuard()
         } else {
@@ -1127,7 +1178,11 @@ extension CanvasView {
     /// Runs a lightweight 120 Hz corner clamp ONLY while an interactive macOS screenshot (`Cmd+Shift+3/4/5`) is
     /// starting or active (even when out of sight), self-cancelling to 0 idle wakeups as soon as capture ends.
     func armShotCornerGuard(probeOnly: Bool = false) {
-        if !probeOnly { shotCornerActive = true }
+        if !probeOnly {
+            shotCornerActive = true
+        } else {
+            armShotThumbnailWatch(grace: 0.8, watch: 7.5)
+        }
         if inside == nil { fadeBars() }
         guard shotCornerTimer == nil else { return }
         shotCornerCheckAt = CACurrentMediaTime()
@@ -1190,6 +1245,7 @@ extension CanvasView {
                         if !active, sawActiveCapture, !stillHoldingMods {
                             self.shotGuardUntil = 0
                             self.shotProbeUntil = 0
+                            self.armShotThumbnailWatch(grace: 0.8, watch: 7.5)
                             self.stopShotCornerGuard()
                         } else if !active, !stillHoldingMods, CACurrentMediaTime() >= self.shotGuardUntil,
                             CACurrentMediaTime() >= self.shotProbeUntil, !shotKeysDown()
@@ -1594,6 +1650,7 @@ extension CanvasView {
             if shotKind != .none {
                 shotGuardUntil = max(shotGuardUntil, CACurrentMediaTime() + (shotKind == .instant ? 0.35 : 1.0))
                 armShotCornerGuard(probeOnly: shotKind == .instant)
+                if shotKind == .instant { armShotThumbnailWatch(grace: 0.8, watch: 7.5) }
                 if shotKind == .toolbar, !outOfSight, window?.isOnActiveSpace == true {
                     NSApp.activate(ignoringOtherApps: true)
                 }
@@ -2003,6 +2060,11 @@ extension CanvasView {
             dwell(at)  // Before the panel: out on another app's window the bars go too.
             // Another app's panel over the page (a clipboard shelf, a dictation bar, a notification):
             // the pointer you see is on it, so the real one goes there too.
+            if !shotThumbnailRects.isEmpty,
+                shotThumbnailRects.contains(where: { $0.insetBy(dx: -8, dy: -8).contains(seenAt) })
+            {
+                return goOut(t, p, why: "screenshot thumbnail")
+            }
             if !panels.isEmpty, panels.contains(where: { $0.contains(seenAt) }) { askTop(over: t) }
         }
         // a press may open a menu: a look now and up to 12 Hz for 0.5 s
@@ -2469,6 +2531,7 @@ extension CanvasView {
         let draggingLeft = (NSEvent.pressedMouseButtons & 1) != 0
         // the menus of the tile's own process: Chrome's, or X's
         let here = window?.screen.map { flipY($0.frame) } ?? .zero
+        let realFrames = cachedRealScreenRects()
         let screenAreas = realScreenAreas()
         DispatchQueue.global(qos: .userInteractive).async {
             // Only the tile's window and what lies above it (audit perf 3): a window below the tile
@@ -2635,6 +2698,9 @@ extension CanvasView {
                     return id
                 })
             let panels = list.compactMap { w -> CGRect? in
+                if let thumb = screenCaptureThumbnailFrame(w, screenFrames: realFrames) {
+                    return thumb
+                }
                 guard let o = w[kCGWindowOwnerPID as String] as? pid_t, o != me,
                     let owner = w[kCGWindowOwnerName as String] as? String,
                     owner != "Window Server", owner != "WindowManager", owner != "Dock",
@@ -2726,6 +2792,7 @@ extension CanvasView {
                     let guardDur = shotKind == .instant ? 0.35 : 0.6
                     self.shotGuardUntil = max(self.shotGuardUntil, CACurrentMediaTime() + guardDur)
                     self.armShotCornerGuard(probeOnly: shotKind == .instant)
+                    if shotKind == .instant { self.armShotThumbnailWatch(grace: 0.8, watch: 7.5) }
                     log("screenshot: the system's screenshot started, pointer back on the canvas")
                     self.leaveForAWhile(t, p) { self.goOut(t, p, why: "screenshot") }
                     if shotKind == .toolbar, !self.outOfSight, self.window?.isOnActiveSpace == true {

@@ -5864,10 +5864,7 @@ func renderNextGen() {
             if case .leaveOnScreen(_, let excluded) = leaveTitledBubbleOnStage { return excluded }
             return false
         }()
-        let leavePipOK: Bool = {
-            if case .leaveOnScreen(_, let excluded) = leavePip { return !excluded }
-            return false
-        }()
+        let leavePipOK = leavePip == .adoptFloatingPip
         let rescueUnknownSubroleOK: Bool = {
             if case .rescueToScreen(let reason) = rescueUnknownSubroleExhausted {
                 return reason.contains("subrole=AXUnknown")

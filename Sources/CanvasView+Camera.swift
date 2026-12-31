@@ -1330,6 +1330,7 @@ extension CanvasView {
             case .instant:
                 shotGuardUntil = max(shotGuardUntil, now + 0.35)
                 armShotCornerGuard(probeOnly: true)
+                armShotThumbnailWatch(grace: 0.8, watch: 7.5)
             case .interactive, .toolbar:
                 shotGuardUntil = max(shotGuardUntil, now + 1.0)
                 armShotCornerGuard(probeOnly: false)
