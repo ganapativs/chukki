@@ -174,6 +174,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     }
     // Bottom-left vertical-tabs overshoot grace so bumping Chrome's `+` never flashes Chukki's toolbar over it.
     var toolbarDelay: DispatchWorkItem?, toolbarDeferred = false
+    var toolbarDeferAnchorX: CGFloat = 0
     var ticks = 0, worstTick = 0.0, worstNow = 0.0, lastTick = 0.0, cursorSeen = Int32(0), cursorLost = false,
         cursorReading = false, cursorHasArtwork = false, lastCursorTransparent = false
     // per second: ms from the stage frame (its displayTime) to the screen frame that shows it
@@ -468,14 +469,17 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             // link left a frozen arrow on the tile after a 3-finger swipe, a launcher key or a
             // screenshot.
             if old !== inside {
-                if let t = inside {
+                if inside != nil {
                     cancelToolbarDefer()
-                    _ = t
-                } else if let o = old, let bar = toolbar, Settings.shared.string(.toolbarPlace) == "Left",
-                    (fly?.to ?? cam).toView(o.layer.frame).intersects(bar.frame)
-                {
+                } else if let o = old, let bar = toolbar {
+                    let isTop = Settings.shared.string(.toolbarPlace) != "Left"
                     let pt = viewPoint(seenAt)
-                    if pt.x < 96, pt.y < 72 { deferToolbarReveal() }
+                    if Self.shouldDeferToolbarOnTileExit(
+                        isTopBar: isTop, tileViewRect: (fly?.to ?? cam).toView(o.layer.frame),
+                        barFrame: bar.frame, exitPoint: pt)
+                    {
+                        deferToolbarReveal(delay: isTop ? 0.45 : 0.26, anchorX: pt.x)
+                    }
                 }
                 barsNear = inside != nil && (old == nil || barsNear) && nearBars(viewPoint(seenAt))
                 settled = false

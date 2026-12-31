@@ -1966,9 +1966,10 @@ extension CanvasView {
     }
 
     static func shouldAbortWhenFocused(
-        sameFocus: Bool, onActiveSpace: Bool, settingsShownAfter: Bool, modalOpen: Bool, renaming: Bool
+        sameFocus: Bool, onActiveSpace: Bool, settingsShownAfter: Bool, modalOpen: Bool, renaming: Bool,
+        lockedOrAsleep: Bool = false
     ) -> Bool {
-        !sameFocus || !onActiveSpace || settingsShownAfter || modalOpen || renaming
+        !sameFocus || !onActiveSpace || settingsShownAfter || modalOpen || renaming || lockedOrAsleep
     }
 
     /// Runs `then` when the tile's window is Chrome's focused window and Chrome is active (asked every 10 ms,
@@ -1991,7 +1992,8 @@ extension CanvasView {
                         !Self.shouldAbortWhenFocused(
                             sameFocus: self.focus === f0, onActiveSpace: self.window?.isOnActiveSpace == true,
                             settingsShownAfter: SettingsWindow.shownAt >= t0, modalOpen: self.modal != nil,
-                            renaming: self.renaming != nil)
+                            renaming: self.renaming != nil,
+                            lockedOrAsleep: self.isLockedOrSaver || self.systemAsleep)
                     else {
                         return then(false)  // hidden, left Space, or switched focus: stop polling immediately
                     }
@@ -4349,9 +4351,11 @@ extension CanvasView {
             return .deferToRefresh(reason: reason)
         }
         if onHiddenStage, layer == 0, !isFullScreen, !isPipTitle(title) {
-            // Browser tab hover preview cards are tiny empty-title AXUnknown windows; leaving them on stage keeps
-            // the user inside the tile instead of kicking them out and moving the card onto the real desktop.
-            if excluded && emptyTitle && subrole == kAXUnknownSubrole as String && tinyFrame {
+            // Browser tab hover preview cards and compact bubbles (e.g. 270x100, 448x144) are AXUnknown windows;
+            // leaving them on stage keeps the user inside the tile instead of kicking them out onto the desktop.
+            if excluded && subrole == kAXUnknownSubrole as String
+                && (tinyFrame || (frame.size.width < 600 && frame.size.height < 200))
+            {
                 return .leaveOnScreen(reason: reason, excluded: true)
             }
             return .rescueToScreen(reason: reason)

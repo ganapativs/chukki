@@ -4820,8 +4820,40 @@
                     == true
                 && CanvasView.shouldAbortWhenFocused(
                     sameFocus: true, onActiveSpace: true, settingsShownAfter: false, modalOpen: false, renaming: true)
-                    == true,
-            "shouldAbortWhenFocused stops polling immediately when focus, Space, or modal state changes"
+                    == true
+                && CanvasView.shouldAbortWhenFocused(
+                    sameFocus: true, onActiveSpace: true, settingsShownAfter: false, modalOpen: false, renaming: false,
+                    lockedOrAsleep: true) == true,
+            "shouldAbortWhenFocused stops polling immediately when focus, Space, modal, or lock state changes"
+        )
+        assert(
+            CanvasView.shouldDeferToolbarOnTileExit(
+                isTopBar: true, tileViewRect: CGRect(x: 12, y: 38, width: 1704, height: 1041),
+                barFrame: CGRect(x: 730, y: 1070, width: 268, height: 34), exitPoint: CGPoint(x: 860, y: 1060))
+                && !CanvasView.shouldDeferToolbarOnTileExit(
+                    isTopBar: true, tileViewRect: CGRect(x: 12, y: 38, width: 1704, height: 1041),
+                    barFrame: CGRect(x: 730, y: 1070, width: 268, height: 34), exitPoint: CGPoint(x: 860, y: 500))
+                && !CanvasView.shouldDeferToolbarOnTileExit(
+                    isTopBar: true, tileViewRect: CGRect(x: 100, y: 100, width: 400, height: 300),
+                    barFrame: CGRect(x: 730, y: 1070, width: 268, height: 34), exitPoint: CGPoint(x: 860, y: 1060))
+                && CanvasView.shouldDeferToolbarOnTileExit(
+                    isTopBar: false, tileViewRect: CGRect(x: 0, y: 0, width: 800, height: 600),
+                    barFrame: CGRect(x: 16, y: 16, width: 268, height: 34), exitPoint: CGPoint(x: 40, y: 30))
+                && !CanvasView.shouldDeferToolbarOnTileExit(
+                    isTopBar: false, tileViewRect: CGRect(x: 0, y: 0, width: 800, height: 600),
+                    barFrame: CGRect(x: 16, y: 16, width: 268, height: 34), exitPoint: CGPoint(x: 200, y: 30)),
+            "shouldDeferToolbarOnTileExit defers top Command Pill only on near-tile top-edge exits and keeps Left corner logic"
+        )
+        assert(
+            CanvasView.isSystemDesktopShellOverlay(owner: "Siri", bundleID: "com.apple.siri")
+                && CanvasView.isSystemDesktopShellOverlay(owner: "Spotlight", bundleID: "com.apple.Spotlight")
+                && CanvasView.isSystemDesktopShellOverlay(owner: "Control Center", bundleID: nil)
+                && CanvasView.isSystemDesktopShellOverlay(owner: "Notification Centre", bundleID: nil)
+                && !CanvasView.isSystemDesktopShellOverlay(
+                    owner: "Open and Save Panel Service", bundleID: "com.apple.appkit.xpc.openAndSavePanelService")
+                && !CanvasView.isSystemDesktopShellOverlay(owner: "Emoji", bundleID: "com.apple.CharacterPaletteIM")
+                && !CanvasView.isSystemDesktopShellOverlay(owner: "Dictation", bundleID: nil),
+            "isSystemDesktopShellOverlay excludes desktop shell overlays while keeping Open/Save, Emoji, and Dictation"
         )
         // 4. Tile.shouldUseAloneFilter: foreign XPC overlays always disable browser-only capture even when reach != nil.
         assert(

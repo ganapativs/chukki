@@ -1317,25 +1317,48 @@ extension CanvasView {
     /// button.
     func nearBars(_ at: CGPoint) -> Bool {
         func hit(_ v: NSView?) -> Bool {
-            guard let v, !v.isHidden else { return false }
-            return v.frame.insetBy(dx: -64, dy: -64).contains(at)
+            guard let v, !v.isHidden, v.alphaValue > 0.5 else { return false }
+            let pad: CGFloat = (v === toolbar && Settings.shared.string(.toolbarPlace) != "Left") ? 12 : 64
+            return v.frame.insetBy(dx: -pad, dy: -pad).contains(at)
         }
         return hit(toolbar) || hit(map) || hit(playBar) || hit(zenPill)
     }
     func viewPoint(_ p: CGPoint) -> CGPoint {
         window.map { convert($0.convertPoint(fromScreen: NSPoint(x: p.x, y: mainTop() - p.y)), from: nil) } ?? p
     }
-    func deferToolbarReveal() {
+    /// True when exiting a tile near the Top-Center Command Pill (or bottom-left vertical-tab corner for `Left`)
+    /// should defer Command Pill reveal so overshooting into browser tabs never pops the pill over the tab strip.
+    static func shouldDeferToolbarOnTileExit(
+        isTopBar: Bool, tileViewRect: CGRect, barFrame: CGRect, exitPoint: CGPoint
+    ) -> Bool {
+        if !isTopBar {
+            return tileViewRect.intersects(barFrame) && exitPoint.x < 96 && exitPoint.y < 72
+        }
+        let topOverlap = tileViewRect.insetBy(dx: 0, dy: -36).intersects(barFrame)
+        return topOverlap && exitPoint.y >= barFrame.minY - 24
+    }
+    func deferToolbarReveal(delay: Double? = nil, anchorX: CGFloat? = nil) {
         toolbarDelay?.cancel()
         toolbarDeferred = true
+        if let anchorX { toolbarDeferAnchorX = anchorX }
+        let isTop = Settings.shared.string(.toolbarPlace) != "Left"
+        let wait = delay ?? (isTop ? 0.45 : 0.26)
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            self.toolbarDeferred = false
             self.toolbarDelay = nil
+            if isTop, self.inside == nil, let bar = self.toolbar {
+                let pt = self.viewPoint(liveCursorLocation() ?? seenAt)
+                // Along the top header strip, reveal only when resting over the center pill itself so right-side
+                // tile header controls stay unobstructed and hovering them never drops the center pill.
+                if pt.y >= bar.frame.minY - 24 && !bar.frame.insetBy(dx: -24, dy: -24).contains(pt) {
+                    return
+                }
+            }
+            self.toolbarDeferred = false
             self.fadeBars()
         }
         toolbarDelay = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.26, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: item)
     }
     func cancelToolbarDefer() {
         toolbarDelay?.cancel()
@@ -1815,11 +1838,19 @@ extension CanvasView {
             } else if type == .mouseMoved, let a = away, !backIn(a, p, syncFallback: false), immersed, let w = window {
                 dwell(convert(w.convertPoint(fromScreen: NSPoint(x: p.x, y: mainTop() - p.y)), from: nil))
             } else if type == .mouseMoved, toolbarDeferred {
+                let pt = viewPoint(p)
                 if HotSettings.shared.toolbarPlace != "Left" {
+                    guard let bar = toolbar else {
+                        cancelToolbarDefer()
+                        return
+                    }
+                    if pt.y < bar.frame.minY - 36 {
+                        cancelToolbarDefer()
+                    } else if abs(pt.x - toolbarDeferAnchorX) > 12 {
+                        deferToolbarReveal(delay: 0.45, anchorX: pt.x)
+                    }
+                } else if pt.x >= 96 || pt.y >= 72 {
                     cancelToolbarDefer()
-                } else {
-                    let pt = viewPoint(p)
-                    if pt.x >= 96 || pt.y >= 72 { cancelToolbarDefer() }
                 }
             } else if type == .flagsChanged {
                 updateQuickPeek(at: viewPoint(p), optionHeld: modifiers.contains(.option))
@@ -2400,6 +2431,23 @@ extension CanvasView {
         return shotStarts(keys, keysWas, hasNewCap, capWas && !hasNewCap)
     }
 
+    /// True for standalone macOS desktop shell overlays (Siri, Spotlight, Control Center, Notification Center,
+    /// Dock, SystemUIServer) that are never child menus/sheets of a browser tile and must never expand stage capture
+    /// or trigger `setAside` camera shifts.
+    static func isSystemDesktopShellOverlay(owner: String, bundleID: String?) -> Bool {
+        let lowOwner = owner.lowercased()
+        if [
+            "siri", "spotlight", "control center", "control centre", "notification center", "notification centre",
+            "dock", "systemuiserver",
+        ].contains(lowOwner) {
+            return true
+        }
+        guard let bid = bundleID?.lowercased() else { return false }
+        return bid == "com.apple.siri" || bid == "com.apple.siri.launcher" || bid == "com.apple.spotlight"
+            || bid == "com.apple.controlcenter" || bid == "com.apple.notificationcenterui"
+            || bid == "com.apple.dock" || bid == "com.apple.systemuiserver"
+    }
+
     /// One look at a time, off the main thread.
     func lookMenus() {
         if looking {
@@ -2500,6 +2548,7 @@ extension CanvasView {
                             return v
                         }()
                     let owner = (w[kCGWindowOwnerName as String] as? String) ?? ""
+                    if Self.isSystemDesktopShellOverlay(owner: owner, bundleID: info.bundleID) { return nil }
                     let isAuth = isSystemAuthOwner(name: owner, bundleID: info.bundleID)
                     // Exclude non-auth system status-bar overlays at layer > 1000 (e.g. MenuBarAgent).
                     if layer > 1000, !isAuth { return nil }
