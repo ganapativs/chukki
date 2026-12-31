@@ -1527,29 +1527,32 @@ func renderLayoutAndDisplayFixes() {
             "35/65 split at fitAll (~112 pt left half) keeps both strips visible and Split opener clickable",
             left.strip.opacity == 1 && right.strip.opacity == 1 && left.opener?.isHidden == false && opHit)
 
-        // Zoom further so left half is 52 pt wide (combined split ~149 pt >= 120 pt) and solo is 50 pt (< 64 pt).
+        // Zoom further so left half is 52 pt wide (< 110 pt micro-zoom floor) and solo is 50 pt.
+        // At rest both hide cleanly; hovering left reveals its compact pill strip with zero stateMark/closer overlap.
         let sNarrow: CGFloat = 52.0 / 603.0
         v.cam = Camera(scale: sNarrow, offset: CGPoint(x: 400, y: 600))
         v.apply()
         left.media = .audio
         v.updateStateMark(left)
+        v.hovered = nil
         v.layoutStrip(left)
         v.layoutLabel(left)
         v.layoutStrip(solo)
         v.layoutLabel(solo)
-        let narrowHalfClean =
-            left.strip.opacity == 1 && left.stateMark.isHidden && left.closer.isHidden && !left.keyCap.isHidden
-            && left.keyCap.frame.maxX <= 52
-        // Standalone tile at W = 50 pt (< 64 pt floor): scale 50 / 500 = 0.10.
-        v.cam = Camera(scale: 0.10, offset: CGPoint(x: 400, y: 600))
-        v.apply()
-        v.layoutStrip(solo)
-        v.layoutLabel(solo)
+        let narrowHiddenAtRest = left.strip.opacity == 0 && solo.strip.opacity == 0
+        v.hovered = left
+        v.layoutStrip(left)
+        v.layoutLabel(left)
+        let narrowHalfHoverClean =
+            left.strip.opacity == 1 && left.strip.backgroundColor != nil
+            && left.stateMark.isHidden && left.closer.isHidden && !left.keyCap.isHidden
+            && left.label.isHidden && left.keyCap.frame.maxX <= 52
+        v.hovered = nil
         ok(
-            "52 pt split half hides stateMark and closer with zero keyCap overlap while 50 pt standalone tile hides strip",
-            narrowHalfClean && solo.strip.opacity == 0)
+            "52 pt split half hides strip at rest and reveals clean pill (no stateMark/closer/ellipsis) on hover",
+            narrowHiddenAtRest && narrowHalfHoverClean)
 
-        // 35/65 split across combined width 120..137 pt keeps left half (~41.9..47.8 pt) strip and opener clickable.
+        // 35/65 split across combined width 120 pt hides micro-zoomed strips cleanly at rest and reveals on hover.
         let splitBlockW = v.block(left).width
         let s120: CGFloat = 120.0 / splitBlockW
         v.cam = Camera(scale: s120, offset: CGPoint(x: 400, y: 600))
@@ -1558,14 +1561,11 @@ func renderLayoutAndDisplayFixes() {
         v.layoutLabel(left)
         v.layoutStrip(right)
         v.layoutLabel(right)
-        v.showOpeners(CGPoint(x: -1000, y: -1000))
-        let op120Rect = v.openerRect(left)
-        let op120Hit = op120Rect.flatMap { v.opener(at: CGPoint(x: $0.midX, y: $0.midY)) } === left
         ok(
-            "35/65 split at 120 pt combined width keeps both strips visible and Split opener clickable",
-            left.strip.opacity == 1 && right.strip.opacity == 1 && left.opener?.isHidden == false && op120Hit)
+            "35/65 split at 120 pt combined width hides strips cleanly at rest instead of showing giant badges",
+            left.strip.opacity == 0 && right.strip.opacity == 0)
 
-        // Stack top badge hides at W = 64..100 pt so it never collides with closer, then reappears when wider.
+        // Stack top badge hides at W = 112 pt (visible strip, cramped room) so it never collides with closer, then reappears when wider.
         let s1 = v.add(
             id: 8204, window: nil2(), size: CGSize(width: 1000, height: 700), centre: CGPoint(x: 5000, y: 0),
             appearing: false)
@@ -1581,11 +1581,16 @@ func renderLayoutAndDisplayFixes() {
         v.piles = [sp.pile, [s1.id, s2.id]]
         v.layPiles()
         v.dressStrips()
-        v.cam = Camera(scale: 0.08, offset: CGPoint(x: 0, y: 600))  // s1 W = 80 pt
+        // With active audio stateMark taking 21 pt at W = 112 pt, badge + title both hide cleanly instead of colliding.
+        s1.media = .audio
+        v.updateStateMark(s1)
+        v.cam = Camera(scale: 0.112, offset: CGPoint(x: 0, y: 600))  // s1 W = 112 pt, H = 78.4 pt
         v.apply()
         v.layoutStrip(s1)
         v.layoutLabel(s1)
-        let badgeHiddenNarrow = s1.strip.opacity == 1 && s1.badge?.isHidden == true
+        let badgeHiddenNarrow = s1.strip.opacity == 1 && s1.badge?.isHidden == true && s1.label.isHidden
+        s1.media = .quiet
+        v.updateStateMark(s1)
         v.cam = Camera(scale: 0.22, offset: CGPoint(x: 0, y: 600))  // s1 W = 220 pt
         v.apply()
         v.layoutStrip(s1)
@@ -1600,18 +1605,27 @@ func renderLayoutAndDisplayFixes() {
             let pt = CGPoint(x: tileViewRect.minX + W + CGFloat(dx), y: headerY)
             return v.onCloseMark(s1, pt) == (v.headerPart(s1, pt) == "close")
         }
-        // Moving zoom-out hides stateMark immediately without glyph overlap and reconciles at rest.
-        s1.media = .audio
+        // Moving zoom-out hides saver stateMark (< 120 pt) immediately without glyph overlap and reconciles at rest.
+        s1.paused = .shared
+        s1.media = .quiet
         v.updateStateMark(s1)
         v.layoutStrip(s1)
-        v.cam = Camera(scale: 0.07, offset: CGPoint(x: 0, y: 600))  // W = 70 pt < 76 pt
+        v.layoutLabel(s1)
+        // W = 112 pt: strip visible, saver stateMark hidden (< 120 pt).
+        v.cam = Camera(scale: 0.112, offset: CGPoint(x: 0, y: 600))
         v.layoutLabel(s1, moving: true)
         let hiddenWhileMoving = s1.stateMark.isHidden && s1.stripIconsDirty
+        // W = 80 pt: strip hidden at micro-zoom.
+        v.cam = Camera(scale: 0.08, offset: CGPoint(x: 0, y: 600))
+        v.layoutLabel(s1, moving: true)
+        let hiddenAtMicro = s1.strip.opacity == 0
+        v.cam = Camera(scale: 0.112, offset: CGPoint(x: 0, y: 600))
         v.layoutLabel(s1, moving: false)
         let reconciledAtRest = !s1.stripIconsDirty && s1.stateMark.isHidden
         ok(
             "stack badge hides cleanly at narrow strip widths, onCloseMark matches headerPart, and moving zoom hides left icons",
-            badgeHiddenNarrow && badgeVisibleWide && parityOK && hiddenWhileMoving && reconciledAtRest)
+            badgeHiddenNarrow && badgeVisibleWide && parityOK && hiddenWhileMoving && hiddenAtMicro
+                && reconciledAtRest)
     }
 
     // Fanned Stack resize, Focus-to-Fan clamp, zoomed nearCard resize, and gather lookout preservation.
@@ -3186,6 +3200,85 @@ func renderLayoutAndDisplayFixes() {
                 cutWin.close()
             }
         }
+    }
+
+    // UX & zoomed-out LOD regressions: strip LOD, openerY clearance, uniform checkmark, centered spin, GlassPrompt.
+    do {
+        let normal = CanvasView.shouldShowStrip(
+            width: 240, height: 150, aboveClearance: 60, hovered: false, focused: false, closing: false,
+            draggedHidden: false)
+        let microRest = CanvasView.shouldShowStrip(
+            width: 90, height: 58, aboveClearance: 60, hovered: false, focused: false, closing: false,
+            draggedHidden: false)
+        let microHover = CanvasView.shouldShowStrip(
+            width: 90, height: 58, aboveClearance: 60, hovered: true, focused: false, closing: false,
+            draggedHidden: false)
+        let collideRest = CanvasView.shouldShowStrip(
+            width: 240, height: 150, aboveClearance: 12, hovered: false, focused: false, closing: false,
+            draggedHidden: false)
+        let collideFocus = CanvasView.shouldShowStrip(
+            width: 240, height: 150, aboveClearance: 12, hovered: false, focused: true, closing: false,
+            draggedHidden: false)
+        ok(
+            "strip LOD hides micro-zoom and colliding strips at rest and reveals floating pill on hover/focus",
+            normal.show && !normal.floatingPill && !microRest.show && microHover.show && microHover.floatingPill
+                && !collideRest.show && collideFocus.show && collideFocus.floatingPill)
+
+        let uv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800))
+        uv.wantsLayer = true
+        let opCard = CGRect(x: 200, y: 300, width: 320, height: 200)
+        ok(
+            "openerY tucks handle inside bottom edge when lower tile is within 36 pt and keeps default otherwise",
+            uv.openerY(opCard, 48, belowClearance: 18) == opCard.minY + 14
+                && uv.openerY(opCard, 48) == opCard.minY)
+
+        // Uniform 20 screen pt checkmark on legible tiles; hidden below 72 pt with 1.5 pt crisp border.
+        let hostBig = CALayer()
+        hostBig.bounds = CGRect(x: 0, y: 0, width: 1200, height: 800)
+        let markBig = PickMark(hostBig)
+        markBig.paint(.controlAccentColor, tick: .white)
+        markBig.fit(0.25, 3)
+        let hostMid = CALayer()
+        hostMid.bounds = CGRect(x: 0, y: 0, width: 600, height: 400)
+        let markMid = PickMark(hostMid)
+        markMid.paint(.controlAccentColor, tick: .white)
+        markMid.fit(0.25, 3)
+        let hostTiny = CALayer()
+        hostTiny.bounds = CGRect(x: 0, y: 0, width: 200, height: 160)
+        let markTiny = PickMark(hostTiny)
+        markTiny.paint(.controlAccentColor, tick: .white)
+        markTiny.fit(0.25, 3)
+        ok(
+            "selection checkmark uses constant 20 screen pt diameter, crisp 1.5/2.0 border, and hides below 72 pt",
+            abs(markBig.check.frame.width * 0.25 - 20) < 0.01
+                && abs(markMid.check.frame.width * 0.25 - 20) < 0.01
+                && abs(markBig.borderWidth * 0.25 - 2.0) < 0.01
+                && markTiny.check.isHidden && abs(markTiny.borderWidth * 0.25 - 1.5) < 0.01)
+
+        // centeredRotationTransform keeps AppKit (0,0)-anchored button center stationary across rotation.
+        let probe = CALayer()
+        probe.anchorPoint = .zero
+        probe.bounds = CGRect(x: 0, y: 0, width: 24, height: 24)
+        let midPt = CGPoint(x: 12, y: 12)
+        let rot = SplitSeamView.centeredRotationTransform(probe, angle: -.pi / 2)
+        let aff = CATransform3DGetAffineTransform(rot)
+        let moved = midPt.applying(aff)
+        ok(
+            "centeredRotationTransform rotates reload button around visual center without orbiting",
+            hypot(moved.x - midPt.x, moved.y - midPt.y) < 0.001)
+
+        // GlassPrompt validates inline without closing and confirms cleanly via openModal(.prompt).
+        var submitted: String?
+        let prompt = uv.showGlassPrompt(
+            title: "Custom Size", subtitle: "Width by height", initialText: "bad", confirmTitle: "Resize",
+            validate: { $0 == "bad" ? "Enter two numbers." : nil },
+            onConfirm: { submitted = $0 })
+        let rejected = !prompt.submit() && !prompt.errorLabel.isHidden && uv.modal?.kind == .prompt && submitted == nil
+        prompt.field.stringValue = "1280 x 720"
+        let accepted = prompt.submit() && submitted == "1280 x 720" && uv.modal == nil
+        ok(
+            "GlassPrompt shows inline validation error on bad input and closes on valid submit",
+            rejected && accepted)
     }
     Camera.maxScale = 1
 }

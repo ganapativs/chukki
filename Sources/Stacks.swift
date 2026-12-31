@@ -302,6 +302,7 @@ extension CanvasView {
         layPiles(s)
         dressStrips()
         layoutMap()
+        layoutZones()
         // the full pass (hidden cards to 1 picture a second) comes from the 0.1 s timer once the cards stop
         settleFor(s)
     }
@@ -421,11 +422,16 @@ extension CanvasView {
     func openerRect(_ t: Tile) -> CGRect? {
         guard let o = t.opener, pile(t)?.first === t else { return nil }
         let v = cam.toView(block(t))
+        let below = stripBelowClearance(for: t, scale: cam.scale)
         return CGRect(
-            x: v.midX - o.bounds.width / 2, y: openerY(v, o.bounds.width) - 12, width: o.bounds.width, height: 24)
+            x: v.midX - o.bounds.width / 2,
+            y: openerY(v, o.bounds.width, belowClearance: below) - 12,
+            width: o.bounds.width, height: 24)
     }
-    /// Its middle: the card's bottom edge, or clear of the bars over it, on the card. Zero allocations on zoom frames.
-    func openerY(_ v: CGRect, _ w: CGFloat) -> CGFloat {
+    /// Its middle: the card's bottom edge, tucked inside (`v.minY + 14`) when a lower tile sits within 36 screen pt
+    /// below, or clear of the bars over it, on the card. Zero allocations on zoom frames.
+    func openerY(_ v: CGRect, _ w: CGFloat, belowClearance: CGFloat = .infinity) -> CGFloat {
+        if belowClearance < 36 { return min(v.minY + 14, v.maxY - 12) }
         let lo = v.midX - w / 2
         let hi = v.midX + w / 2
         func overlaps(_ b: NSView) -> Bool {

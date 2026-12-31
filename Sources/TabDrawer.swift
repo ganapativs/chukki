@@ -115,6 +115,7 @@ private final class TabDrawerRowView: NSView {
         closeRef = { [weak self] in self?.onClose?() }
 
         wantsLayer = true
+        layer!.actions = Chrome.still("backgroundColor", "borderWidth", "borderColor")
         layer!.cornerRadius = Tokens.Radius.button
         layer!.cornerCurve = .continuous
 
@@ -243,14 +244,10 @@ private final class TabDrawerRowView: NSView {
 
     override func mouseDown(with e: NSEvent) {
         let pt = convert(e.locationInWindow, from: nil)
-        if !popOutBtn.isHidden && popOutBtn.frame.contains(pt) {
-            haptic(.press)
-            onPopOut?()
-            return
-        }
-        if !closeBtn.isHidden && closeBtn.frame.contains(pt) {
-            haptic(.press)
-            onClose?()
+        if (!popOutBtn.isHidden && popOutBtn.frame.contains(pt))
+            || (!closeBtn.isHidden && closeBtn.frame.contains(pt))
+        {
+            super.mouseDown(with: e)
             return
         }
         haptic(.press)
@@ -310,6 +307,7 @@ final class TabDrawerPopover: NSView {
     private let listDoc = NSView()
     private let emptyLabel: NSTextField
     private var rowViews: [TabDrawerRowView] = []
+    private var lastRowsSignature: String?
 
     private(set) var tabs: [BrowserTab] = []
     private(set) var isLoading = false
@@ -497,7 +495,22 @@ final class TabDrawerPopover: NSView {
         emptyLabel.isHidden = !nextTabs.isEmpty
         emptyLabel.frame = NSRect(x: 12, y: (listH - 16) / 2, width: w - 24, height: 16)
 
-        rebuildRows()
+        let th = Settings.shared.theme
+        let sig =
+            "\(nextTabs.map { "\($0.id)|\($0.title)|\($0.active)|\($0.audible)" }.joined(separator: ";"))#\(duplicateIDs.sorted())#\(sleepingIDs.sorted())#\(th.light)#\(highContrast)"
+        if sig == lastRowsSignature {
+            let w = bounds.width > 0 ? bounds.width : Self.popoverWidth
+            let docH = max(scrollView.bounds.height, CGFloat(tabs.count) * Self.rowHeight + 12)
+            if listDoc.frame.size != NSSize(width: w, height: docH) {
+                listDoc.frame.size = NSSize(width: w, height: docH)
+            }
+            for row in rowViews where row.frame.width != w - 12 {
+                row.frame.size.width = w - 12
+            }
+        } else {
+            lastRowsSignature = sig
+            rebuildRows()
+        }
         syncFocusRings()
     }
 
@@ -571,6 +584,7 @@ final class TabDrawerPopover: NSView {
         closeBtn.hoverInk = ink
         divider.backgroundColor = ink.withAlphaComponent(highContrast ? 0.50 : 0.10).cgColor
         divider.frame.size.height = highContrast ? 1 : 0.5
+        lastRowsSignature = nil
         rebuildRows()
         syncFocusRings()
     }
@@ -627,6 +641,7 @@ final class TabDrawerPopover: NSView {
 
     func markSleeping(_ ids: [String]) {
         sleepingIDs.formUnion(ids)
+        lastRowsSignature = nil
         rebuildRows()
         syncFocusRings()
     }
@@ -1022,7 +1037,7 @@ extension CanvasView {
                 var t = CATransform3DMakeTranslation(ax * (1 - s), ay * (1 - s), 0)
                 t = CATransform3DScale(t, s, s, 1)
                 let a = CABasicAnimation(keyPath: "transform")
-                a.fromValue = NSValue(caTransform3D: CATransform3DIdentity)
+                a.fromValue = NSValue(caTransform3D: l.presentation()?.transform ?? l.transform)
                 a.toValue = NSValue(caTransform3D: t)
                 a.duration = Tokens.panelClose
                 a.timingFunction = easeOut
@@ -1030,13 +1045,19 @@ extension CanvasView {
                 a.isRemovedOnCompletion = false
                 l.add(a, forKey: "close")
             }
-            NSAnimationContext.runAnimationGroup({
-                $0.duration = Tokens.panelClose
-                $0.timingFunction = easeOut
-                pop.animator().alphaValue = 0
-            }) {
-                pop.removeFromSuperview()
+            var removed = false
+            let finish: () -> Void = { [weak pop] in
+                guard !removed else { return }
+                removed = true
+                pop?.removeFromSuperview()
             }
+            NSAnimationContext.runAnimationGroup(
+                {
+                    $0.duration = Tokens.panelClose
+                    $0.timingFunction = easeOut
+                    pop.animator().alphaValue = 0
+                }, completionHandler: finish)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.panelClose + 0.08, execute: finish)
         } else {
             pop.removeFromSuperview()
         }
