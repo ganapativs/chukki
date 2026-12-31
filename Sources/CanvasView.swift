@@ -495,14 +495,14 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 if inside != nil, headUp { linger() }
             }  // on a change only: each move on the canvas sets nil again
             if inside != nil { canvasScroll = false }  // a scroll from here on began in the tile (scrollWheel)
-            if let o = old, o !== inside, !systemSheetOver.contains(o.id) {
+            if let o = old, o !== inside, !systemSheetOver.contains(o.id), shotPreservingWideTileID != o.id {
                 if o.reach != nil { setReach(o, nil) }
                 setWide(o, false)
                 wideTill = 0
             }
             if old !== inside {
                 popups = []  // the 0.2 s look's list is of the tile you were in
-                if let a = aside, let o = old, !systemSheetOver.contains(o.id),
+                if let a = aside, let o = old, !systemSheetOver.contains(o.id), shotPreservingWideTileID != o.id,
                     asideTileID == nil || asideTileID == o.id
                 {
                     (menuOverflow, aside, asideTileID) = (.zero, nil, nil)
@@ -691,7 +691,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var capSeenIDs = Set<CGWindowID>(), capBaselinePending = false
     var shotGuardUntil = 0.0, shotProbeUntil = 0.0, shotKeysSent = false, systemPanelAt = 0.0
     var shotCornerTimer: DispatchSourceTimer?
-    var shotCornerCheckAt = 0.0, shotCornerActive = false
+    var shotCornerCheckAt = 0.0, shotCornerActive = false, shotSuppressesBars = false
+    var shotPreservingWideTileID: CGWindowID?
     var shotThumbnailRects: [CGRect] = []
     var shotThumbnailGraceUntil = 0.0, shotThumbnailWatchUntil = 0.0
     var shotThumbnailTimer: DispatchSourceTimer?

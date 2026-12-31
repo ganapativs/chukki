@@ -1911,45 +1911,61 @@ extension CanvasView {
         let writtenCount = pb.changeCount
         emojiPasteWrittenCount = writtenCount
 
+        let scheduleRestore: (Double) -> Void = { [weak self] delay in
+            guard let self else { return }
+            self.emojiPasteRestoreWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                let pb = NSPasteboard.general
+                if pb.changeCount == self.emojiPasteWrittenCount, let snapshot = self.emojiPasteSnapshot {
+                    pb.clearContents()
+                    if !snapshot.isEmpty {
+                        let restored: [NSPasteboardItem] = snapshot.compactMap { entry in
+                            guard !entry.isEmpty else { return nil }
+                            let restoredItem = NSPasteboardItem()
+                            for (type, data) in entry {
+                                restoredItem.setData(data, forType: type)
+                            }
+                            return restoredItem
+                        }
+                        if !restored.isEmpty { pb.writeObjects(restored) }
+                    }
+                }
+                self.emojiPasteSnapshot = nil
+                self.emojiPasteWrittenCount = nil
+                self.emojiPasteRestoreWork = nil
+            }
+            self.emojiPasteRestoreWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+        // Safety fallback so a timed-out or aborted focus wait never leaves the clipboard dirty.
+        scheduleRestore(2.5)
+
         focusOn(target, deferLOD: false, knownYours: true, verifyFocus: true)
         whenFocused(target, keys: true) { [weak self] ready in
-            guard let self, self.tiles[target.id] === target else { return }
+            guard let self, self.tiles[target.id] === target else {
+                scheduleRestore(0.05)
+                return
+            }
             let targetFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid
-            guard ready || targetFront else { return }
+            guard ready || targetFront else {
+                scheduleRestore(0.05)
+                return
+            }
             guard let src = CGEventSource(stateID: .hidSystemState),
                 let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
                 let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false)
-            else { return }
+            else {
+                scheduleRestore(0.05)
+                return
+            }
             down.flags = .maskCommand
             up.flags = .maskCommand
             down.post(tap: .cghidEventTap)
             up.post(tap: .cghidEventTap)
+            scheduleRestore(0.25)
             log("emoji: forwarded \(raw.count) char(s) to window \(target.id)")
         }
-
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            let pb = NSPasteboard.general
-            if pb.changeCount == self.emojiPasteWrittenCount, let snapshot = self.emojiPasteSnapshot {
-                pb.clearContents()
-                if !snapshot.isEmpty {
-                    let restored: [NSPasteboardItem] = snapshot.compactMap { entry in
-                        guard !entry.isEmpty else { return nil }
-                        let restoredItem = NSPasteboardItem()
-                        for (type, data) in entry {
-                            restoredItem.setData(data, forType: type)
-                        }
-                        return restoredItem
-                    }
-                    if !restored.isEmpty { pb.writeObjects(restored) }
-                }
-            }
-            self.emojiPasteSnapshot = nil
-            self.emojiPasteWrittenCount = nil
-            self.emojiPasteRestoreWork = nil
-        }
-        emojiPasteRestoreWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
     }
 
 }

@@ -5692,13 +5692,19 @@ func renderNextGen() {
         let madeClickPairedOK =
             postedPaired == [.mouseMoved, .leftMouseDown, .leftMouseUp] && postedAborted == [.mouseMoved]
 
-        // 4. fadeBars keeps toolbar hidden during screenshot guard and restores when guard clears.
+        // 4. fadeBars keeps toolbar hidden when exiting a tile for a screenshot and restores when guard clears,
+        // while keeping already-visible canvas chrome visible when arming screenshot guard outside a tile.
         let bar = sdView.toolbar
+        sdView.shotSuppressesBars = false
         sdView.armShotCornerGuard()
         sdView.shotGuardUntil = CACurrentMediaTime() + 1.0
         sdView.fadeBars()
         RunLoop.main.run(until: Date().addingTimeInterval(0.25))
-        let barHiddenDuringShot = bar != nil && (bar?.alphaValue ?? 1) < 0.05
+        let barKeptOnCanvasShot = bar != nil && (bar?.alphaValue ?? 0) > 0.95
+        sdView.shotSuppressesBars = true
+        sdView.fadeBars()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        let barHiddenDuringShot = barKeptOnCanvasShot && bar != nil && (bar?.alphaValue ?? 1) < 0.05
         sdView.clearStaleShotGuardOnCanvasClick(shotKeysHeld: false)
         RunLoop.main.run(until: Date().addingTimeInterval(0.25))
         let barRestoredAfterShot = bar != nil && (bar?.alphaValue ?? 0) > 0.95
@@ -5847,6 +5853,21 @@ func renderNextGen() {
             frame: CGRect(x: 4100, y: 100, width: 448, height: 144), axTitle: "Site Info", cgTitle: nil,
             documentURL: nil, bundleID: chromeID, isWebApp: false, onHiddenStage: true,
             attempt: CanvasView.tearOffMaxAttempts)
+        let leaveProfileSwitcherAttempt0 = CanvasView.classifyTearOffSettlement(
+            windowAlive: true, role: kAXWindowRole as String, subrole: "AXUnknown",
+            isModal: false, isFullScreen: false, layer: 0,
+            frame: CGRect(x: 4100, y: 100, width: 328, height: 541), axTitle: "Profile", cgTitle: nil,
+            documentURL: nil, bundleID: chromeID, isWebApp: false, onHiddenStage: true, attempt: 0)
+        let leaveExtensionsAttempt0 = CanvasView.classifyTearOffSettlement(
+            windowAlive: true, role: kAXWindowRole as String, subrole: "AXUnknown",
+            isModal: false, isFullScreen: false, layer: 0,
+            frame: CGRect(x: 4100, y: 100, width: 448, height: 618), axTitle: "", cgTitle: nil,
+            documentURL: nil, bundleID: chromeID, isWebApp: false, onHiddenStage: true, attempt: 0)
+        let leaveWideExtPopupAttempt0 = CanvasView.classifyTearOffSettlement(
+            windowAlive: true, role: kAXWindowRole as String, subrole: "AXUnknown",
+            isModal: false, isFullScreen: false, layer: 0,
+            frame: CGRect(x: 4100, y: 100, width: 640, height: 600), axTitle: "", cgTitle: nil,
+            documentURL: nil, bundleID: chromeID, isWebApp: false, onHiddenStage: true, attempt: 0)
         let leavePip = CanvasView.classifyTearOffSettlement(
             windowAlive: true, role: kAXWindowRole as String, subrole: kAXStandardWindowSubrole as String,
             isModal: false, isFullScreen: false, layer: 3, frame: popupFrame, axTitle: "Picture in Picture",
@@ -5884,6 +5905,13 @@ func renderNextGen() {
             if case .leaveOnScreen(_, let excluded) = leaveTitledBubbleOnStage { return excluded }
             return false
         }()
+        let leaveToolbarBubblesOK: Bool = {
+            let results = [leaveProfileSwitcherAttempt0, leaveExtensionsAttempt0, leaveWideExtPopupAttempt0]
+            return results.allSatisfy {
+                if case .leaveOnScreen(_, let excluded) = $0 { return excluded }
+                return false
+            }
+        }()
         let leavePipOK = leavePip == .adoptFloatingPip
         let rescueUnknownSubroleOK: Bool = {
             if case .rescueToScreen(let reason) = rescueUnknownSubroleExhausted {
@@ -5897,7 +5925,7 @@ func renderNextGen() {
             && rescueUnknownSubroleOK && adoptFromCGName == .adopt(title: "Example - Google Chrome")
             && adoptCGOverUnsuffixedAX == .adopt(title: "Example - Google Chrome")
             && deferReasonOK && rescuePopupOK && leavePopupOK && rescueTinyOK && leaveHoverCardOK
-            && leaveTitledBubbleOK && leavePipOK
+            && leaveTitledBubbleOK && leaveToolbarBubblesOK && leavePipOK
 
         let pruneOK =
             CanvasView.shouldKeepPendingTearOff(
@@ -6136,11 +6164,48 @@ func renderNextGen() {
         v.panelRescueUntil = 0
         v.stopShotCornerGuard()
         v.stopShotThumbnailWatch()
+        // Taking a screenshot while already on the canvas (outside any tile/PiP) never hides visible chrome.
+        let barsBeforeShot = CanvasView.shouldSuppressBarsForScreenshot(
+            wasInside: false, alreadySuppressed: v.shotSuppressesBars)
+        v.exitTileForScreenshot(at: nil, kind: .interactive)
+        let canvasShotKeepsBars = !v.shotSuppressesBars && !barsBeforeShot
+        v.stopShotCornerGuard()
+        v.stopShotThumbnailWatch()
+        // Exiting a tile for a screenshot suppresses bars until guard clears via Escape or canvas click.
+        v.shotSuppressesBars = CanvasView.shouldSuppressBarsForScreenshot(
+            wasInside: true, alreadySuppressed: v.shotSuppressesBars)
+        let tileShotHidesBars = v.shotSuppressesBars
+        v.clearStaleShotGuardOnCanvasClick(shotKeysHeld: false)
+        let clickClearsShotSuppress = !v.shotSuppressesBars
+        v.shotSuppressesBars = true
+        v.shotGuardUntil = CACurrentMediaTime() + 1.0
+        _ = v.clearShotGuardOnEscape(shotKeysHeld: false)
+        let escClearsShotSuppress = !v.shotSuppressesBars
+        let shotActivateOK =
+            CanvasView.shouldActivateAppForScreenshot(kind: .toolbar)
+            && !CanvasView.shouldActivateAppForScreenshot(kind: .instant)
+            && !CanvasView.shouldActivateAppForScreenshot(kind: .interactive)
+            && !CanvasView.shouldActivateAppForScreenshot(kind: .none)
+        let shotTile = Tile(id: 99_401, window: nil, size: CGSize(width: 800, height: 600), origin: .zero)
+        v.tiles[shotTile.id] = shotTile
+        shotTile.wide = true
+        v.exiting = true
+        v.hold = .inside(shotTile)
+        v.exiting = false
+        v.exitTileForScreenshot(at: nil, kind: .interactive)
+        let widePreservedOnShot = v.shotPreservingWideTileID == shotTile.id && shotTile.wide
+        _ = v.clearShotGuardOnEscape(shotKeysHeld: false)
+        let wideClearedAfterShot = v.shotPreservingWideTileID == nil && !shotTile.wide
+        v.tiles.removeValue(forKey: shotTile.id)
+        v.stopShotCornerGuard()
+        v.stopShotThumbnailWatch()
         ok(
             "fullScreenMenuReveal shifts top chrome below revealed titlebar and exitTileForScreenshot releases auto-reentry",
             shiftedTop && shiftedCentered && tbShiftedDown && tbRestored
                 && holdCleared && graceArmed && backInBlocked && explicitInputUnblocked
-                && passiveThumbStillBlocks && rescueBlocks && rescueUnblocks)
+                && passiveThumbStillBlocks && rescueBlocks && rescueUnblocks
+                && canvasShotKeepsBars && tileShotHidesBars && clickClearsShotSuppress && escClearsShotSuppress
+                && shotActivateOK && widePreservedOnShot && wideClearedAfterShot)
     }
 
     // Resting apply() and refill() avoid 1 ms lids 0 -> N churn while flights keep the -bounds/2 pre-wake halo;

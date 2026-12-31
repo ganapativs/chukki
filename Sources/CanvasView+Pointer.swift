@@ -589,6 +589,7 @@ extension CanvasView {
         let t0 = CACurrentMediaTime()
         defer { slow("way in", t0) }
         Tile.noteDirectInput(scroll: false, at: t0)
+        shotPreservingWideTileID = nil
         let focusChangedHere = focus !== t
         let preWarpFrom: CGPoint? = (seenAt != .zero && !stageBounds.contains(seenAt)) ? seenAt : nil
         // Coalesce quitHeld + fadeBars once across hold and focus transitions inside goIn.
@@ -1091,11 +1092,34 @@ extension CanvasView {
         seenAt = to
     }
 
+    /// True when taking a macOS screenshot should suppress Chukki's floating top/bottom chrome (only when exiting a
+    /// tile or PiP, or already suppressed — never hiding already-visible canvas chrome on `Cmd+Shift+3/4/5`).
+    static func shouldSuppressBarsForScreenshot(wasInside: Bool, alreadySuppressed: Bool) -> Bool {
+        wasInside || alreadySuppressed
+    }
+
+    /// Only `Cmd+Shift+5` (`.toolbar`) needs Chukki activated so its HUD stays on the real display; `Cmd+Shift+3/4`
+    /// leave the active browser frontmost so open menus and dropdowns stay visible in the capture.
+    static func shouldActivateAppForScreenshot(kind: ShotKeyKind) -> Bool {
+        kind == .toolbar
+    }
+
+    func clearShotPreservedWide() {
+        guard let wid = shotPreservingWideTileID else { return }
+        shotPreservingWideTileID = nil
+        guard inside?.id != wid, let tile = tiles[wid], !systemSheetOver.contains(wid) else { return }
+        if tile.reach != nil { setReach(tile, nil) }
+        setWide(tile, false)
+        wideTill = 0
+    }
+
     func stopShotCornerGuard() {
-        let wasActive = shotCornerActive || shotCornerTimer != nil
+        let wasActive = shotCornerActive || shotCornerTimer != nil || shotSuppressesBars
         shotCornerTimer?.cancel()
         shotCornerTimer = nil
         shotCornerActive = false
+        shotSuppressesBars = false
+        clearShotPreservedWide()
         if wasActive { fadeBars() }
     }
 
@@ -1159,6 +1183,8 @@ extension CanvasView {
         shotGuardUntil = 0
         shotProbeUntil = 0
         shotThumbnailGraceUntil = 0
+        shotSuppressesBars = false
+        clearShotPreservedWide()
         if shotThumbnailRects.isEmpty { stopShotThumbnailWatch() }
         capWas = true
         capBaselinePending = true
@@ -1178,6 +1204,8 @@ extension CanvasView {
         guard wasActive else { return false }
         shotGuardUntil = 0
         shotProbeUntil = 0
+        shotSuppressesBars = false
+        clearShotPreservedWide()
         stopShotThumbnailWatch()
         if shotCornerActive || shotCornerTimer != nil {
             stopShotCornerGuard()
@@ -1192,6 +1220,17 @@ extension CanvasView {
     /// and activates Chukki so the HUD and thumbnail always stay on the real display.
     func exitTileForScreenshot(at p: CGPoint?, kind: ShotKeyKind) {
         let now = CACurrentMediaTime()
+        let wasInside = inside != nil || pipInside
+        if let t = inside, t.wide, kind != .toolbar {
+            shotPreservingWideTileID = t.id
+            if kind == .instant {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                    self?.clearShotPreservedWide()
+                }
+            }
+        }
+        shotSuppressesBars = Self.shouldSuppressBarsForScreenshot(
+            wasInside: wasInside, alreadySuppressed: shotSuppressesBars)
         let guardDur: Double = kind == .instant ? 0.6 : 1.2
         shotGuardUntil = max(shotGuardUntil, now + guardDur)
         armShotCornerGuard(probeOnly: kind == .instant)
@@ -1208,7 +1247,7 @@ extension CanvasView {
         if hold != .free {
             hold = holdStep(hold, .clickOutside)
         }
-        if !outOfSight, window?.isOnActiveSpace == true {
+        if Self.shouldActivateAppForScreenshot(kind: kind), !outOfSight, window?.isOnActiveSpace == true {
             NSApp.activate(ignoringOtherApps: true)
         }
     }
@@ -1221,7 +1260,7 @@ extension CanvasView {
         } else {
             armShotThumbnailWatch(grace: 1.5, watch: 8.5)
         }
-        if inside == nil { fadeBars() }
+        if inside == nil, shotSuppressesBars { fadeBars() }
         guard shotCornerTimer == nil else { return }
         shotCornerCheckAt = CACurrentMediaTime()
         var checking = false
@@ -1520,9 +1559,10 @@ extension CanvasView {
         let tile = inside.map { c.toView(spillOf === $0 ? $0.layer.frame.union(spill.frame) : $0.layer.frame) }
         let enteringFull = full.flatMap { f in tiles[f.id].map { c.near(tileView($0)) } } == true
         let isFull = immersed || enteringFull || splitPair != nil
-        // Keep floating chrome hidden while an interactive macOS screenshot is starting or active so exiting a tile
-        // for Cmd+Shift+3/4/5 never pops Chukki's top bar into the capture.
-        let hideForShot = shotCornerActive || CACurrentMediaTime() < shotGuardUntil || shotKeysDown()
+        // Keep floating chrome hidden while an interactive macOS screenshot exited a tile or PiP so leaving a tile
+        // for Cmd+Shift+3/4/5 never pops Chukki's top bar into the capture, while keeping already-visible canvas bars.
+        let hideForShot =
+            shotSuppressesBars && (shotCornerActive || CACurrentMediaTime() < shotGuardUntil || shotKeysDown())
         if !isFull {
             hideHead()
             solid(false)
@@ -2798,8 +2838,12 @@ extension CanvasView {
                 if isPageFull, Self.isPageFullHelperOverlay(sameOwner: o == pid, layer: layer, height: b.height) {
                     return nil
                 }
-                // Ignore a detached browser tab window during left-button tab tear-off drag so setWide never churns mid-drag.
-                if draggingLeft, o == pid, layer == 0, b.width >= 300, b.height >= 200 { return nil }
+                // Ignore a detached browser tab window during left-button tab tear-off drag so setWide never churns mid-drag,
+                // without ignoring anchored extension/profile popups when dragging scrollbars or selecting text inside them.
+                // Pending tear-off IDs are already excluded above via `ignoredOverlaps`.
+                if draggingLeft, o == pid, layer == 0, b.width >= 800 && b.height >= 500 {
+                    return nil
+                }
                 if o != pid {
                     let info =
                         appCache[o]

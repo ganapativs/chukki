@@ -5783,6 +5783,57 @@
                 "promoted layer-3 PiPs route to adoptFloatingPip, oversized layer-3 windows exclude, and stale layer-0 snapshots are rejected"
             )
 
+            // Anchored Chrome toolbar dropdowns (Profile Switcher, Extensions, extension popups) stay on stage.
+            let profileBubble = CanvasView.classifyTearOffSettlement(
+                windowAlive: true, role: kAXWindowRole as String, subrole: kAXUnknownSubrole as String,
+                isModal: false, isFullScreen: false, layer: 0,
+                frame: CGRect(x: 3000, y: 1200, width: 328, height: 541),
+                axTitle: "Profile", cgTitle: nil, documentURL: nil, bundleID: chromeID, isWebApp: false,
+                onHiddenStage: true, attempt: 0)
+            let extensionsBubble = CanvasView.classifyTearOffSettlement(
+                windowAlive: true, role: kAXWindowRole as String, subrole: kAXUnknownSubrole as String,
+                isModal: false, isFullScreen: false, layer: 0,
+                frame: CGRect(x: 3000, y: 1200, width: 448, height: 618),
+                axTitle: "", cgTitle: nil, documentURL: nil, bundleID: chromeID, isWebApp: false,
+                onHiddenStage: true, attempt: 0)
+            let wideExtBubble = CanvasView.classifyTearOffSettlement(
+                windowAlive: true, role: kAXWindowRole as String, subrole: kAXUnknownSubrole as String,
+                isModal: false, isFullScreen: false, layer: 0,
+                frame: CGRect(x: 3000, y: 1200, width: 640, height: 600),
+                axTitle: "", cgTitle: nil, documentURL: nil, bundleID: chromeID, isWebApp: false,
+                onHiddenStage: true, attempt: 0)
+            let profileOK: Bool = {
+                if case .leaveOnScreen(_, let excluded) = profileBubble { return excluded }
+                return false
+            }()
+            let extOK: Bool = {
+                if case .leaveOnScreen(_, let excluded) = extensionsBubble { return excluded }
+                return false
+            }()
+            let wideExtOK: Bool = {
+                if case .leaveOnScreen(_, let excluded) = wideExtBubble { return excluded }
+                return false
+            }()
+            assert(
+                profileOK && extOK && wideExtOK
+                    && !CanvasView.isAnchoredBrowserBubble(
+                        subrole: kAXUnknownSubrole as String, isModal: false, isFullScreen: false, layer: 0,
+                        frame: CGRect(x: 3000, y: 1200, width: 1200, height: 800),
+                        title: "Example - Google Chrome", documentURL: nil, isWebApp: false)
+                    && !CanvasView.isAnchoredBrowserBubble(
+                        subrole: kAXStandardWindowSubrole as String, isModal: false, isFullScreen: false, layer: 0,
+                        frame: CGRect(x: 3000, y: 1200, width: 500, height: 650),
+                        title: "Sign in", documentURL: "https://accounts.google.com/o/oauth2", isWebApp: false)
+                    && !CanvasView.shouldSuppressBarsForScreenshot(wasInside: false, alreadySuppressed: false)
+                    && CanvasView.shouldSuppressBarsForScreenshot(wasInside: true, alreadySuppressed: false)
+                    && CanvasView.shouldSuppressBarsForScreenshot(wasInside: false, alreadySuppressed: true)
+                    && CanvasView.shouldActivateAppForScreenshot(kind: .toolbar)
+                    && !CanvasView.shouldActivateAppForScreenshot(kind: .instant)
+                    && !CanvasView.shouldActivateAppForScreenshot(kind: .interactive)
+                    && !CanvasView.shouldActivateAppForScreenshot(kind: .none),
+                "anchored browser bubbles stay on stage at attempt 0, screenshot bar suppression only triggers when exiting a tile or PiP, and only Cmd+Shift+5 activates Chukki"
+            )
+
             // Pillar D: adaptive reading cadence (battery: 120 -> 60 @ 2.5 s -> 30 @ 8.0 s; AC: 120 -> 60 @ 10.0 s),
             // keeping live video, recording, PageFull, and active Metal scanout smooth.
             assert(
