@@ -925,6 +925,7 @@ extension CanvasView {
             resizeEnd()
         } else if drag != nil {
             dragEnd(free: NSEvent.modifierFlags.contains(.command))
+            if !canvasZones.isEmpty { layoutZones() }
             savePlaces()
         }
         // Drags still in the queue do not count either: the first one moved the view by the whole way since
@@ -1002,7 +1003,12 @@ extension CanvasView {
         }
         guard !dragged else {
             // the grid catches it if no guide did; it rests on whole points
-            if dragTile != nil { dragEnd(free: e.modifierFlags.contains(.command)) } else { panEnded() }
+            if dragTile != nil {
+                dragEnd(free: e.modifierFlags.contains(.command))
+                if !canvasZones.isEmpty { layoutZones() }
+            } else {
+                panEnded()
+            }
             settled = false
             updateLOD()
             savePlaces()

@@ -511,24 +511,20 @@ extension CanvasView {
     }  // seen: the view was above 100% for your scale
     @objc func customSizeItem(_ i: NSMenuItem) {
         guard let t = tiles[CGWindowID(i.tag)], free(.sizes) else { return }
-        let a = NSAlert()
-        let f = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
-        a.messageText = Copy.Strip.customTitle
-        a.informativeText = Copy.Strip.customHint
-        f.stringValue = "\(Int(t.size.width)) \u{00D7} \(Int(t.size.height))"
-        a.accessoryView = f
-        a.addButton(withTitle: Copy.Strip.resize)
-        a.addButton(withTitle: Copy.Strip.cancel)
-        a.window.initialFirstResponder = f
-        a.window.preventsApplicationTerminationWhenModal = false  // Command-Q works while it asks
-        guard a.runModal() == .alertFirstButtonReturn else { return }
-        guard tiles[t.id] === t else { return }
-        let n = f.stringValue.split { $0 == "x" || $0 == "X" || $0 == "\u{00D7}" || $0 == "," || $0.isWhitespace }
-            .compactMap { Double($0) }  // any separator: x, ×, comma or space (supports decimals)
-        guard n.count == 2, n[0] >= 200, n[1] >= 200 else {
-            return showToast(Copy.Strip.badSize, action: Copy.Toast.tryAgain) { [weak self] in self?.customSizeItem(i) }
-        }
-        yourSize(t, CGSize(width: n[0], height: n[1]))
+        showGlassPrompt(
+            title: Copy.Strip.customTitle, subtitle: Copy.Strip.customHint,
+            initialText: "\(Int(t.size.width)) \u{00D7} \(Int(t.size.height))", confirmTitle: Copy.Strip.resize,
+            validate: { s in
+                let n = s.split { $0 == "x" || $0 == "X" || $0 == "\u{00D7}" || $0 == "," || $0.isWhitespace }
+                    .compactMap(Double.init)
+                return (n.count == 2 && n[0] >= 200 && n[1] >= 200) ? nil : Copy.Strip.badSize
+            },
+            onConfirm: { [weak self] s in
+                guard let self, self.tiles[t.id] === t else { return }
+                let n = s.split { $0 == "x" || $0 == "X" || $0 == "\u{00D7}" || $0 == "," || $0.isWhitespace }
+                    .compactMap(Double.init)
+                if n.count == 2 { self.yourSize(t, CGSize(width: n[0], height: n[1])) }
+            })
     }
     /// A size you pick. In focus: focus ends, at that size.
     func yourSize(_ t: Tile, _ s: CGSize) {

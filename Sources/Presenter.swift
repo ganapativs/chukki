@@ -656,8 +656,8 @@ extension CanvasView {
     static func runs(_ n: Int, activeMotion: Bool = false) -> Bool {
         n >= (activeMotion ? 8 : 30)
     }
-    /// A key in the last second. macOS 27 says so half a second late, so nothing may need it for the first letter.
-    static var typing: Bool { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) < 1 }
+    /// A key in the last second, stamped from direct NSEvent monitors to avoid macOS 27's 0.5 s CGEventSource lag.
+    static var typing: Bool { Tile.secondsSinceDirectKeyInput() < 1 }
     /// Under 20 pictures a second nothing moves: fast typing is less, a film is 24. By the time that really went by: the
     /// timer comes up to 0.2 s early, and a film's 19 pictures of 0.8 s ended Metal and made it anew.
     /// While you type under 60: only a scroll is more.

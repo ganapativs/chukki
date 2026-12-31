@@ -1878,7 +1878,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                         magnification: e.magnification, phase: e.phase, timestamp: e.timestamp, at: pt)
                     return
                 }
-                Tile.noteDirectInput(scroll: isScroll)
+                Tile.noteDirectInput(scroll: isScroll, key: !isScroll)
                 self?.clearSwipeFreeze()
                 guard let s = self else { return }
                 s.snapFocusReadingRateOnInput()
@@ -1887,6 +1887,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     if e.keyCode == 53 { s.lastEscapeAt = e.timestamp }
                     if !e.modifierFlags.intersection([.command, .control, .function]).isEmpty {
                         s.checkSystemAndShotKeysNow()
+                        s.scheduleShortcutStrayBurst()
                     }
                 }
                 if let t = s.inside {

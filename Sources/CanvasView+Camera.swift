@@ -1025,7 +1025,11 @@ extension CanvasView {
     }
     /// The view of every window, with 80 points of air, at 60% zoom at most; windows that Magic Fit made small
     /// may come as near as 60% of their real size, at 100% at most.
-    func allView() -> Camera? { allPlaces.map(allView) }
+    func allView() -> Camera? {
+        allPlaces.map { r in
+            allView(visibleZonesUnionRect().map { r.union($0) } ?? r)
+        }
+    }
     func allView(_ r: CGRect) -> Camera {
         let isTop = HotSettings.shared.toolbarPlace != "Left"
         // Before full-screen entry finishes (window == nil in CanvasView.init), bounds still include the
