@@ -695,6 +695,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var shotThumbnailRects: [CGRect] = []
     var shotThumbnailGraceUntil = 0.0, shotThumbnailWatchUntil = 0.0
     var shotThumbnailTimer: DispatchSourceTimer?
+    var fullScreenMenuReveal: CGFloat = 0
+    var fullScreenMenuTimer: DispatchSourceTimer?
+    var fullScreenMenuWatchUntil: Double = 0
     var edgeReleaseAt = 0.0, edgeReleaseX: CGFloat?, edgeReleaseY: CGFloat?, edgeDwellStart = 0.0
     var systemSheetOver = Set<CGWindowID>()
     var clampedQuickLookAt: [CGWindowID: (firstSeen: Double, lastClamped: Double)] = [:]
@@ -1370,11 +1373,25 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         }
         syncActiveInputMonitors(active: !outOfSight && !NSApp.isHidden)
         ownedNCObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil
+            ) { [weak self] _ in
+                DispatchQueue.main.async {
+                    guard let self, self.window?.styleMask.contains(.fullScreen) == true else { return }
+                    self.refreshFullScreenMenuReveal(animated: true)
+                    self.armFullScreenMenuRevealWatch(for: 0.9)
+                }
+            })
+        ownedNCObservers.append(
             NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil)
             { [weak self] _ in
                 DispatchQueue.main.async {
                     self?.endPress()
                     self?.focusBarMenuEnded()
+                    if self?.window?.styleMask.contains(.fullScreen) == true {
+                        self?.refreshFullScreenMenuReveal(animated: true)
+                        self?.armFullScreenMenuRevealWatch(for: 1.2)
+                    }
                 }
             })  // after its command ran
         // A finger gesture ends the window as yours, also when the pointer is already past its edge or out
@@ -1643,6 +1660,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         shotCornerTimer = nil
         shotThumbnailTimer?.cancel()
         shotThumbnailTimer = nil
+        fullScreenMenuTimer?.cancel()
+        fullScreenMenuTimer = nil
         ownedTimers.forEach { $0.invalidate() }
         stopPeriodicTimers()
         restTimer?.invalidate()
@@ -1970,6 +1989,114 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         lastLinkHz = hz
         link?.preferredFrameRateRange = CAFrameRateRange(minimum: hz, maximum: hz, preferred: hz)
         hand?.setPreferredRate(hz)
+    }
+
+    /// Exact top overlap (in CanvasView points) covered by macOS's revealed full-screen titlebar / menu-bar
+    /// overlay windows (`NSToolbarFullScreenWindow`). Returns 0 outside full screen or while hidden.
+    static func fullScreenTopRevealInset(
+        windowFrame: CGRect,
+        titlebarOverlays: [(frame: CGRect, alpha: CGFloat, visible: Bool)],
+        fullScreen: Bool
+    ) -> CGFloat {
+        guard fullScreen, windowFrame.width > 0, windowFrame.height > 0 else { return 0 }
+        var inset: CGFloat = 0
+        for ov in titlebarOverlays where ov.visible && ov.alpha > 0.05 {
+            guard ov.frame.width > 100, ov.frame.height > 4,
+                ov.frame.maxX > windowFrame.minX, ov.frame.minX < windowFrame.maxX
+            else { continue }
+            let overlap = windowFrame.maxY - ov.frame.minY
+            // Only count strips anchored near the top edge (never modal sheets or full-height windows).
+            if overlap > 0, overlap <= 140, ov.frame.maxY >= windowFrame.maxY - 60 {
+                inset = max(inset, overlap)
+            }
+        }
+        return inset.rounded(.up)
+    }
+
+    /// Reads in-process AppKit full-screen titlebar overlays (`NSToolbarFullScreenWindow`) with zero WindowServer IPC
+    /// and smoothly shifts top-anchored chrome below the revealed strip.
+    func refreshFullScreenMenuReveal(animated: Bool = true) {
+        guard let win = window else {
+            if fullScreenMenuReveal != 0 {
+                fullScreenMenuReveal = 0
+                relayoutTopChromeForMenuReveal(animated: false)
+            }
+            return
+        }
+        let isFull = win.styleMask.contains(.fullScreen)
+        let next: CGFloat
+        if isFull {
+            let overlays = NSApp.windows.compactMap { w -> (frame: CGRect, alpha: CGFloat, visible: Bool)? in
+                guard w !== win, String(describing: type(of: w)).contains("FullScreen") else { return nil }
+                return (frame: w.frame, alpha: w.alphaValue, visible: w.isVisible)
+            }
+            next = Self.fullScreenTopRevealInset(
+                windowFrame: win.frame, titlebarOverlays: overlays, fullScreen: true)
+        } else {
+            next = 0
+        }
+        guard abs(next - fullScreenMenuReveal) >= 1 else { return }
+        fullScreenMenuReveal = next
+        relayoutTopChromeForMenuReveal(animated: animated)
+    }
+
+    /// Repositions every top-anchored HUD surface when `fullScreenMenuReveal` changes.
+    func relayoutTopChromeForMenuReveal(animated: Bool) {
+        let apply = {
+            self.layoutHeadBar()
+            self.layoutToolbar()
+            self.layoutZen()
+            self.shapeMap(settled: true)
+            self.layoutClock()
+            self.layoutFilterLensBar()
+            self.layoutCaptureOverlays()
+            self.layoutToastAndCoach()
+        }
+        guard animated, !calm else {
+            apply()
+            return
+        }
+        let prevOrigins: [(NSView, NSPoint)] = [
+            toolbar, focusBar, zenPill, map, recordingPill, filterLensBar,
+        ].compactMap { v in v.map { ($0, $0.frame.origin) } }
+        apply()
+        var shifted: [(NSView, NSPoint, NSPoint)] = []
+        for (v, old) in prevOrigins where !v.isHidden && v.alphaValue > 0.01 && v.frame.origin != old {
+            shifted.append((v, old, v.frame.origin))
+        }
+        guard !shifted.isEmpty else { return }
+        for (v, old, _) in shifted { v.setFrameOrigin(old) }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.18
+            ctx.timingFunction = Tokens.uiEaseOut
+            for (v, _, target) in shifted { v.animator().setFrameOrigin(target) }
+        }
+    }
+
+    /// Watches briefly (~8 Hz) while the user approaches the top edge or macOS's full-screen menu bar is revealed,
+    /// self-cancelling to 0 timers at rest once the strip retracts.
+    func armFullScreenMenuRevealWatch(for seconds: Double = 1.2) {
+        let now = CACurrentMediaTime()
+        fullScreenMenuWatchUntil = max(fullScreenMenuWatchUntil, now + seconds)
+        guard fullScreenMenuTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + .milliseconds(80), repeating: .milliseconds(120), leeway: .milliseconds(25))
+        timer.setEventHandler { [weak self] in
+            guard let self, !Tile.quitting, !self.systemAsleep, !self.sessionInactive,
+                self.window?.styleMask.contains(.fullScreen) == true
+            else {
+                self?.fullScreenMenuTimer?.cancel()
+                self?.fullScreenMenuTimer = nil
+                return
+            }
+            self.refreshFullScreenMenuReveal(animated: true)
+            if self.fullScreenMenuReveal <= 0, CACurrentMediaTime() >= self.fullScreenMenuWatchUntil {
+                self.fullScreenMenuTimer?.cancel()
+                self.fullScreenMenuTimer = nil
+            }
+        }
+        fullScreenMenuTimer = timer
+        timer.resume()
     }
 
     /// Handles macOS system sleep/screen/session/unlock wake notifications: marks `lookDue = true` unconditionally

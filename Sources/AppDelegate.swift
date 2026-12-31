@@ -1066,6 +1066,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         fillPolling = false
         pendingFillOnReturn = false
         DisplayGate.markFullScreenChanged(replacing: window.toggledAt)
+        canvas?.refreshFullScreenMenuReveal(animated: false)
         canvas?.onLaunchFullScreenEntered()
         canvas?.schedulePipsHome()
         if launchStagePending {
@@ -1098,6 +1099,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     func windowDidExitFullScreen(_ n: Notification) {
         canvas?.enteringFullScreen = false
         canvas?.filling = false
+        canvas?.refreshFullScreenMenuReveal(animated: false)
         DisplayGate.markChanged()
         leaveTimer?.invalidate()
         leaveTimer = nil

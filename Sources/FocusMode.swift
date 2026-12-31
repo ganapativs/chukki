@@ -440,6 +440,10 @@ extension CanvasView {
     /// window menu, compact Now Playing when audio plays, `⋯` overflow, Close) slides down. The bottom edge belongs
     /// to the macOS Dock and Chrome pages so Chukki never pops bottom chrome over your work in Focus Mode.
     func dwell(_ at: CGPoint) {
+        if window?.styleMask.contains(.fullScreen) == true, at.y >= bounds.maxY - 120 || fullScreenMenuReveal > 0 {
+            refreshFullScreenMenuReveal(animated: true)
+            armFullScreenMenuRevealWatch(for: 0.9)
+        }
         if let h = headZone, at.y < h.minY - 28 || (!h.contains(at) && at.y < bounds.maxY - 4) { hideHead() }
         switch Self.topEdgeDwellStep(
             at: at, bounds: bounds, immersed: immersed, headUp: headUp, dwellAt: dwellAt, anchorX: dwellAnchorX)
@@ -597,6 +601,7 @@ extension CanvasView {
     /// The window's title, out of the top edge, for as long as the pointer is on it.
     func showHead(_ t: Tile) {
         guard !headUp, immersed, focus === t else { return }
+        refreshFullScreenMenuReveal(animated: false)
         // Rebuild the Focus Bar if a stale exiting bar belonged to a different tile.
         let reuse = focusBarTileID == t.id ? focusBar : nil
         if let old = focusBar, reuse == nil { old.removeFromSuperview() }
@@ -786,21 +791,24 @@ extension CanvasView {
     /// With the title out, the last 4 points at the top: the pointer is the canvas's there, so one more push
     /// goes on to the Mac's menu bar.
     var headRim: CGRect? { headUp ? CGRect(x: 0, y: bounds.maxY - 4, width: bounds.width, height: 4) : nil }
-    /// Pure top offset for centered Focus chrome: clears `notchOverlap` on notched full-screen displays and reserves
-    /// menu-bar height on notchless full-screen displays; stays 0 when windowed below the menu bar.
+    /// Pure top offset for centered Focus chrome: clears `notchOverlap` on notched full-screen displays, reserves
+    /// menu-bar height on notchless full-screen displays, and clears any revealed full-screen titlebar strip.
     static func focusHeadBarTopOffset(
         fullScreen: Bool, safeAreaTop: CGFloat, notchOverlap: CGFloat,
-        menuBarHeight: CGFloat = NSStatusBar.system.thickness
+        menuBarHeight: CGFloat = NSStatusBar.system.thickness,
+        menuReveal: CGFloat = 0
     ) -> CGFloat {
-        if notchOverlap > 0 { return notchOverlap }
-        return fullScreen && safeAreaTop == 0 ? menuBarHeight + 6 : 0
+        let base: CGFloat =
+            notchOverlap > 0 ? notchOverlap : (fullScreen && safeAreaTop == 0 ? menuBarHeight + 6 : 0)
+        return max(base, fullScreen ? menuReveal : 0)
     }
     /// Menu-bar and camera-notch clearance reserved at the top edge in Focus Mode for centered top chrome.
     var focusHeadBarTopOffset: CGFloat {
         Self.focusHeadBarTopOffset(
             fullScreen: window?.styleMask.contains(.fullScreen) == true,
             safeAreaTop: window?.screen?.safeAreaInsets.top ?? 0,
-            notchOverlap: notchOverlap)
+            notchOverlap: notchOverlap,
+            menuReveal: fullScreenMenuReveal)
     }
     /// Synchronizes the Focus Bar's compact play/pause control with the active `PlayBar` track and disables it
     /// when the track cannot be reached directly.

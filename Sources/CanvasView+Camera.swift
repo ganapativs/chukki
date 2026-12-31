@@ -1338,28 +1338,9 @@ extension CanvasView {
         let shotKind = mods ? shotKeyKind() : .none
         let shotHit = shotKind != .none
         if shotHit, !shotKeysSent {
-            let now = CACurrentMediaTime()
             keysWas = true
-            switch shotKind {
-            case .instant:
-                shotGuardUntil = max(shotGuardUntil, now + 0.35)
-                armShotCornerGuard(probeOnly: true)
-                armShotThumbnailWatch(grace: 0.8, watch: 7.5)
-            case .interactive, .toolbar:
-                shotGuardUntil = max(shotGuardUntil, now + 1.0)
-                armShotCornerGuard(probeOnly: false)
-            case .none:
-                break
-            }
-            if pipInside { leavePip() }
-            if let t = inside, let p = CGEvent(source: nil)?.location {
-                log("screenshot: command-shift-3/4/5 in window \(t.id), pointer back on the canvas")
-                leaveForAWhile(t, p) { goOut(t, p, why: "screenshot") }
-            }
-            // Cmd+Shift+5 opens its HUD on the frontmost app's display; activating Chukki keeps it on the real screen.
-            if shotKind == .toolbar, !outOfSight, window?.isOnActiveSpace == true {
-                NSApp.activate(ignoringOtherApps: true)
-            }
+            log("screenshot: command-shift-3/4/5, releasing tile focus for capture and thumbnail")
+            exitTileForScreenshot(at: CGEvent(source: nil)?.location, kind: shotKind)
         }
         shotKeysSent = shotHit
         return (keysIn, mods)

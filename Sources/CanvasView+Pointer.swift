@@ -484,7 +484,9 @@ extension CanvasView {
             hold = holdStep(hold, .spotDone)
             return
         }  // another app stayed in front: forget the spot, and the window list below every 2 s
-        guard !shotCornerActive, CACurrentMediaTime() >= shotGuardUntil, !shotKeysDown(),
+        guard !shotCornerActive, shotThumbnailRects.isEmpty,
+            CACurrentMediaTime() >= shotThumbnailGraceUntil,
+            CACurrentMediaTime() >= shotGuardUntil, !shotKeysDown(),
             NSEvent.pressedMouseButtons == 0
         else {
             return
@@ -504,7 +506,10 @@ extension CanvasView {
             let canvasOnTop = me > 0 && NSWindow.windowNumber(at: nsPt, belowWindowWithWindowNumber: 0) == me
             DispatchQueue.main.async {
                 Self.resumeChecking.remove(ownerKey)
-                guard let self, !hasCapture, canvasOnTop, CACurrentMediaTime() >= self.shotGuardUntil, !shotKeysDown(),
+                guard let self, !hasCapture, canvasOnTop,
+                    self.shotThumbnailRects.isEmpty,
+                    CACurrentMediaTime() >= self.shotThumbnailGraceUntil,
+                    CACurrentMediaTime() >= self.shotGuardUntil, !shotKeysDown(),
                     NSEvent.pressedMouseButtons == 0,
                     self.fly == nil, self.steering == nil, self.drag == nil, self.resizing == nil,
                     case .away(let curTile, let curSpot?) = self.hold, curTile.id == tileID, curSpot == s,
@@ -888,7 +893,7 @@ extension CanvasView {
     }
 
     @discardableResult func backIn(
-        _ t: Tile, _ p: CGPoint, edge: Bool = false, syncFallback: Bool = true
+        _ t: Tile, _ p: CGPoint, edge: Bool = false, syncFallback: Bool = true, ignoreThumbnail: Bool = false
     ) -> Bool {
         let now = CACurrentMediaTime()
         guard
@@ -897,7 +902,8 @@ extension CanvasView {
                 pressedButtons: NSEvent.pressedMouseButtons,
                 edgeReleaseAt: edgeReleaseAt, edgeX: edgeReleaseX, edgeY: edgeReleaseY,
                 shotCornerActive: shotCornerActive,
-                shotThumbnailActive: !shotThumbnailRects.isEmpty || now < shotThumbnailGraceUntil)
+                shotThumbnailActive: !ignoreThumbnail
+                    && (!shotThumbnailRects.isEmpty || now < shotThumbnailGraceUntil))
         else { return false }
         let f = screenRect(t)
         let band = pageEdgeBand(for: t)
@@ -1179,13 +1185,39 @@ extension CanvasView {
         return true
     }
 
+    /// Exits tile/PiP focus cleanly when a macOS screenshot starts, clears any auto-reentry hold so the pointer
+    /// never snaps back onto the hidden stage before the user selects or drags the bottom-right thumbnail,
+    /// and activates Chukki so the HUD and thumbnail always stay on the real display.
+    func exitTileForScreenshot(at p: CGPoint?, kind: ShotKeyKind) {
+        let now = CACurrentMediaTime()
+        let guardDur: Double = kind == .instant ? 0.6 : 1.2
+        shotGuardUntil = max(shotGuardUntil, now + guardDur)
+        armShotCornerGuard(probeOnly: kind == .instant)
+        armShotThumbnailWatch(grace: 1.5, watch: 8.5)
+        if pipInside { leavePip() }
+        if let t = inside {
+            if let p {
+                goOut(t, p, why: "screenshot")
+            } else {
+                leaveTile(why: "screenshot", yours: false)
+            }
+        }
+        // Clear any pending `away` auto-reentry so moving toward the bottom-right thumbnail never re-enters a tile.
+        if hold != .free {
+            hold = holdStep(hold, .clickOutside)
+        }
+        if !outOfSight, window?.isOnActiveSpace == true {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
     /// Runs a lightweight 120 Hz corner clamp ONLY while an interactive macOS screenshot (`Cmd+Shift+3/4/5`) is
     /// starting or active (even when out of sight), self-cancelling to 0 idle wakeups as soon as capture ends.
     func armShotCornerGuard(probeOnly: Bool = false) {
         if !probeOnly {
             shotCornerActive = true
         } else {
-            armShotThumbnailWatch(grace: 0.8, watch: 7.5)
+            armShotThumbnailWatch(grace: 1.5, watch: 8.5)
         }
         if inside == nil { fadeBars() }
         guard shotCornerTimer == nil else { return }
@@ -1249,12 +1281,12 @@ extension CanvasView {
                         if !active, sawActiveCapture, !stillHoldingMods {
                             self.shotGuardUntil = 0
                             self.shotProbeUntil = 0
-                            self.armShotThumbnailWatch(grace: 0.8, watch: 7.5)
+                            self.armShotThumbnailWatch(grace: 1.5, watch: 8.5)
                             self.stopShotCornerGuard()
                         } else if !active, !stillHoldingMods, CACurrentMediaTime() >= self.shotGuardUntil,
                             CACurrentMediaTime() >= self.shotProbeUntil, !shotKeysDown()
                         {
-                            self.armShotThumbnailWatch(grace: 0.8, watch: 7.5)
+                            self.armShotThumbnailWatch(grace: 1.5, watch: 8.5)
                             self.stopShotCornerGuard()
                         }
                     }
@@ -1716,12 +1748,7 @@ extension CanvasView {
         {
             let shotKind = shotKeyKind()
             if shotKind != .none {
-                shotGuardUntil = max(shotGuardUntil, CACurrentMediaTime() + (shotKind == .instant ? 0.35 : 1.0))
-                armShotCornerGuard(probeOnly: shotKind == .instant)
-                if shotKind == .instant { armShotThumbnailWatch(grace: 0.8, watch: 7.5) }
-                if shotKind == .toolbar, !outOfSight, window?.isOnActiveSpace == true {
-                    NSApp.activate(ignoringOtherApps: true)
-                }
+                exitTileForScreenshot(at: CGEvent(source: nil)?.location, kind: shotKind)
             } else if outOfSight {
                 shotProbeUntil = max(shotProbeUntil, CACurrentMediaTime() + 0.8)
                 armShotCornerGuard(probeOnly: true)
@@ -1960,26 +1987,31 @@ extension CanvasView {
                     // a click on the canvas outside the window: it is no longer yours, and no 2 s look
                     // takes you back. Not a click in another app, on another desktop, or on the PlayBar
                 }
-            } else if type == .mouseMoved, let a = away, !backIn(a, p, syncFallback: false), immersed, let w = window {
-                dwell(convert(w.convertPoint(fromScreen: NSPoint(x: p.x, y: mainTop() - p.y)), from: nil))
-            } else if type == .mouseMoved, toolbarDeferred {
+            } else if type == .mouseMoved {
                 let pt = viewPoint(p)
-                if HotSettings.shared.toolbarPlace != "Left" {
-                    guard let bar = toolbar else {
-                        cancelToolbarDefer()
-                        return
-                    }
-                    if pt.y < bar.frame.minY - 36 {
-                        cancelToolbarDefer()
-                    } else if abs(pt.x - toolbarDeferAnchorX) > 12 {
-                        deferToolbarReveal(delay: 0.45, anchorX: pt.x)
-                    }
-                } else if pt.x >= 96 || pt.y >= 72 {
-                    cancelToolbarDefer()
+                if window?.styleMask.contains(.fullScreen) == true,
+                    pt.y >= bounds.maxY - 120 || fullScreenMenuReveal > 0
+                {
+                    refreshFullScreenMenuReveal(animated: true)
+                    armFullScreenMenuRevealWatch(for: 0.9)
                 }
-            } else if type == .mouseMoved, barsNear {
-                let pt = viewPoint(p)
-                if !nearBars(pt) {
+                if let a = away, !backIn(a, p, syncFallback: false), immersed {
+                    dwell(pt)
+                } else if toolbarDeferred {
+                    if HotSettings.shared.toolbarPlace != "Left" {
+                        guard let bar = toolbar else {
+                            cancelToolbarDefer()
+                            return
+                        }
+                        if pt.y < bar.frame.minY - 36 {
+                            cancelToolbarDefer()
+                        } else if abs(pt.x - toolbarDeferAnchorX) > 12 {
+                            deferToolbarReveal(delay: 0.45, anchorX: pt.x)
+                        }
+                    } else if pt.x >= 96 || pt.y >= 72 {
+                        cancelToolbarDefer()
+                    }
+                } else if barsNear, !nearBars(pt) {
                     barsNear = false
                     fadeBars()
                 }
@@ -2771,6 +2803,7 @@ extension CanvasView {
                     else { return nil }
                     return id
                 })
+            let liveThumbs = list.compactMap { screenCaptureThumbnailFrame($0, screenFrames: realFrames) }
             let panels = list.compactMap { w -> CGRect? in
                 if let thumb = screenCaptureThumbnailFrame(w, screenFrames: realFrames) {
                     return thumb
@@ -2863,16 +2896,15 @@ extension CanvasView {
                 if gone { self.pollFast = max(self.pollFast, CACurrentMediaTime() + 1) }
 
                 if shot, let p = CGEvent(source: nil)?.location {
-                    let guardDur = shotKind == .instant ? 0.35 : 0.6
-                    self.shotGuardUntil = max(self.shotGuardUntil, CACurrentMediaTime() + guardDur)
-                    self.armShotCornerGuard(probeOnly: shotKind == .instant)
-                    if shotKind == .instant { self.armShotThumbnailWatch(grace: 0.8, watch: 7.5) }
                     log("screenshot: the system's screenshot started, pointer back on the canvas")
-                    self.leaveForAWhile(t, p) { self.goOut(t, p, why: "screenshot") }
-                    if shotKind == .toolbar, !self.outOfSight, self.window?.isOnActiveSpace == true {
-                        NSApp.activate(ignoringOtherApps: true)
-                    }
+                    self.exitTileForScreenshot(at: p, kind: shotKind)
                     return
+                }
+                if !liveThumbs.isEmpty, self.shotThumbnailRects.isEmpty {
+                    // Only track the thumbnail rect so moving onto it releases cleanly without interrupting clicks or typing.
+                    self.shotThumbnailRects = liveThumbs
+                    self.armShotThumbnailWatch(grace: 0, watch: 8.0)
+                    log("shot: thumbnail detected while in tile \(t.id) (\(liveThumbs.count))")
                 }
                 if newNCBanner {
                     log("panel: Notification Center appeared on the hidden display, pointer back on the canvas")

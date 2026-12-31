@@ -4803,6 +4803,12 @@
                     screenFrames: thumbScreens) == nil
                 && screenCaptureThumbnailFrame(
                     thumbWin("Screenshot", x: 1460, y: 920, w: 240, height: 160, layer: 25, mem: 2448),
+                    screenFrames: thumbScreens) == brRect
+                && screenCaptureThumbnailFrame(
+                    thumbWin("Screenshot", x: 1460, y: 920, w: 240, height: 160, layer: 25, mem: 0),
+                    screenFrames: thumbScreens) == nil
+                && screenCaptureThumbnailFrame(
+                    thumbWin("Screenshot", x: 0, y: 0, w: 1728, height: 1117, layer: 24, mem: 2448),
                     screenFrames: thumbScreens) == nil
                 && screenCaptureThumbnailFrame(
                     thumbWin("Screenshot", x: 1460, y: 920, w: 240, height: 160, layer: 25, alpha: 0.01),
@@ -4924,6 +4930,40 @@
                     now: 10.221, enteredAt: 10.0, stillSince: 10.221, distanceMoved: 30, isPrimaryTile: false,
                     inInterior: true),
             "shouldEnterTileForDrag supports smooth primary-tile entry (0.06 s) and overview stillness/hover entry")
+        assert(
+            CanvasView.shouldPreFocusDragTarget(currentFocusID: nil, targetID: 10, isSharedPaused: false)
+                && CanvasView.shouldPreFocusDragTarget(currentFocusID: 9, targetID: 10, isSharedPaused: false)
+                && CanvasView.shouldPreFocusDragTarget(currentFocusID: 10, targetID: 10, isSharedPaused: true)
+                && !CanvasView.shouldPreFocusDragTarget(currentFocusID: 10, targetID: 10, isSharedPaused: false),
+            "shouldPreFocusDragTarget focuses unfocused or shared-paused drop targets on frame 0")
+        let fsWin = CGRect(x: 0, y: 0, width: 1728, height: 1084)
+        assert(
+            CanvasView.fullScreenTopRevealInset(
+                windowFrame: fsWin,
+                titlebarOverlays: [(CGRect(x: 0, y: 1052, width: 1728, height: 32), alpha: 0, visible: true)],
+                fullScreen: true) == 0
+                && CanvasView.fullScreenTopRevealInset(
+                    windowFrame: fsWin,
+                    titlebarOverlays: [(CGRect(x: 0, y: 1052, width: 1728, height: 32), alpha: 1, visible: true)],
+                    fullScreen: false) == 0
+                && CanvasView.fullScreenTopRevealInset(
+                    windowFrame: fsWin,
+                    titlebarOverlays: [(CGRect(x: 0, y: 1052, width: 1728, height: 32), alpha: 1, visible: true)],
+                    fullScreen: true) == 32
+                && CanvasView.fullScreenTopRevealInset(
+                    windowFrame: fsWin,
+                    titlebarOverlays: [(CGRect(x: 0, y: 1024, width: 1728, height: 60), alpha: 1, visible: true)],
+                    fullScreen: true) == 60
+                && CanvasView.fullScreenTopRevealInset(
+                    windowFrame: fsWin,
+                    titlebarOverlays: [(CGRect(x: 400, y: 400, width: 600, height: 400), alpha: 1, visible: true)],
+                    fullScreen: true) == 0
+                && CanvasView.fullScreenTopRevealInset(
+                    windowFrame: fsWin,
+                    titlebarOverlays: [(CGRect(x: 2000, y: 1052, width: 1728, height: 32), alpha: 1, visible: true)],
+                    fullScreen: true) == 0,
+            "fullScreenTopRevealInset measures visible top full-screen titlebar strips and ignores hidden/sheets/other screens"
+        )
         assert(
             CanvasView.isPinnedToReleasedEdge(
                 at: CGPoint(x: 420, y: 1116), now: 50.8, releasedAt: 50.0, edgeX: nil, edgeY: 1116)

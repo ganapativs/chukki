@@ -189,9 +189,20 @@ extension CanvasView {
         return mask.isEmpty ? .copy : mask
     }
 
+    /// True when hovering `targetID` during an external drag should immediately focus and raise that tile
+    /// on frame 0 so its browser window is on top of its stage slot before the dragging pointer enters.
+    static func shouldPreFocusDragTarget(
+        currentFocusID: CGWindowID?, targetID: CGWindowID, isSharedPaused: Bool
+    ) -> Bool {
+        currentFocusID != targetID || isSharedPaused
+    }
+
     override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation {
         clearStaleShotGuardOnCanvasClick()
         dropAt = nil
+        if s.draggingSource == nil, inside != nil, modal == nil, newWindowPopover == nil {
+            leaveTile(why: "external drag", yours: false)
+        }
         let op = draggingUpdated(s)
         if s.draggingSource == nil, inside == nil, modal == nil, newWindowPopover == nil {
             return op.isEmpty ? Self.externalDragOperation(mask: s.draggingSourceOperationMask) : op
@@ -244,6 +255,7 @@ extension CanvasView {
             return []
         }
         var d: (tileID: CGWindowID, enteredAt: Double, stillAt: CGPoint, stillSince: Double)
+        let enteredNewTile = dropAt?.tileID != t.id
         if var cur = dropAt, cur.tileID == t.id {
             if hypot(p.x - cur.stillAt.x, p.y - cur.stillAt.y) >= 16 {
                 cur.stillAt = p
@@ -255,7 +267,17 @@ extension CanvasView {
         }
         dropAt = d
         showContextDropRing(on: t)
-        let isPrimary = fills(t) || t === focus || cam.near(tileView(t)) || (splitPair != nil && inSplit(t))
+        if enteredNewTile {
+            let sharedPaused = t.paused == .shared
+            if sharedPaused { t.forced = false }
+            if Self.shouldPreFocusDragTarget(
+                currentFocusID: focus?.id, targetID: t.id, isSharedPaused: sharedPaused)
+            {
+                focusOn(t, deferLOD: false, knownYours: false, verifyFocus: false)
+            }
+        }
+        let isPrimary =
+            fills(t) || page?.id == t.id || t === focus || cam.near(tileView(t)) || (splitPair != nil && inSplit(t))
         let interior = r.width > 48 && r.height > 48 ? r.insetBy(dx: 24, dy: 24) : r
         let dist = hypot(p.x - d.stillAt.x, p.y - d.stillAt.y)
         let dragOp = Self.externalDragOperation(mask: s.draggingSourceOperationMask)
@@ -413,6 +435,15 @@ extension CanvasView {
             return
         }
         scrollWaits = false
+        let isExplicitScroll = e.phase == .began || (e.phase.isEmpty && e.momentumPhase.isEmpty)
+        let scrollPoint = isExplicitScroll ? liveCursorLocation() : nil
+        let clearOfThumb =
+            scrollPoint.map { sp in
+                !shotThumbnailRects.contains(where: { $0.insetBy(dx: -8, dy: -8).contains(sp) })
+            } ?? true
+        if isExplicitScroll, clearOfThumb {
+            clearStaleShotGuardOnCanvasClick()
+        }
         if !e.modifierFlags.contains(.command), starts || (e.phase.isEmpty && e.momentumPhase.isEmpty) {
             func forwardOrWait(_ entered: Bool, target: Tile, linkSplit: Bool) {
                 if entered {
@@ -444,7 +475,9 @@ extension CanvasView {
                     if underPointer(at).1 === target {
                         let f = screenRect(target)
                         if away === target {
-                            forwardOrWait(backIn(target, p, edge: true), target: target, linkSplit: true)
+                            forwardOrWait(
+                                backIn(target, p, edge: true, ignoreThumbnail: clearOfThumb),
+                                target: target, linkSplit: true)
                         } else if f.width > 0, f.height > 0, window?.isOnActiveSpace != false,
                             NSApp.isActive || familyFront
                         {
@@ -463,7 +496,7 @@ extension CanvasView {
                 // pointer to scroll
                 guard screenRect(a).contains(p) else { return }
                 if waitIfPendingStart() { return }
-                let ok = backIn(a, p, edge: true)
+                let ok = backIn(a, p, edge: true, ignoreThumbnail: clearOfThumb)
                 forwardOrWait(ok, target: a, linkSplit: splitPair != nil)
                 if !ok {
                     log("scroll: over window \(a.id), which is still yours, but the pointer cannot go in now: no pan")
@@ -1174,6 +1207,7 @@ extension CanvasView {
         Tile.noteDirectInput(scroll: false)
         snapFocusReadingRateOnInput()
         clearSwipeFreeze()
+        if !shotKeysDown() { clearStaleShotGuardOnCanvasClick() }
         if inside == nil, Int(e.keyCode) == kVK_Escape, clearShotGuardOnEscape() {
             return
         }

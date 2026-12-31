@@ -4665,6 +4665,14 @@ func renderNextGen() {
                 == 0
             && CanvasView.focusHeadBarTopOffset(fullScreen: true, safeAreaTop: 0, notchOverlap: 0, menuBarHeight: 24)
                 == 30
+            && CanvasView.focusHeadBarTopOffset(
+                fullScreen: true, safeAreaTop: 38, notchOverlap: 0, menuBarHeight: 24, menuReveal: 32) == 32
+            && CanvasView.focusHeadBarTopOffset(
+                fullScreen: true, safeAreaTop: 38, notchOverlap: 38, menuBarHeight: 24, menuReveal: 32) == 38
+            && CanvasView.focusHeadBarTopOffset(
+                fullScreen: true, safeAreaTop: 38, notchOverlap: 38, menuBarHeight: 24, menuReveal: 60) == 60
+            && CanvasView.focusHeadBarTopOffset(
+                fullScreen: false, safeAreaTop: 38, notchOverlap: 0, menuBarHeight: 24, menuReveal: 32) == 0
         let (fWin, fView, fTiles) = makeCanvas(theme: "Graphite")
         fView.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1117)]
         let ft = fTiles[0]
@@ -6069,6 +6077,60 @@ func renderNextGen() {
             captureOK && resolveOK && returnOK && lockedPreserved && sleepPreserved
                 && clamshellCleared && unlockCleared && untuckCleared
                 && pendingArmed && unlockCancelled && sleepCancelled && desktopNudgeOK)
+    }
+
+    // Full-screen revealed menu-bar/titlebar clearance shifts top chrome down cleanly and restores to 0;
+    // exitTileForScreenshot clears away hold, arms thumbnail grace, and blocks backIn.
+    do {
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+        let baseTop = v.topSafeInset()
+        let baseCentered = v.centeredTopSafeInset()
+        let tb = NSView(frame: NSRect(x: 400, y: 740, width: 240, height: 36))
+        v.toolbar = tb
+        v.addSubview(tb)
+        v.layoutToolbar()
+        let tbRestY = tb.frame.minY
+        v.fullScreenMenuReveal = 32
+        let shiftedTop = v.topSafeInset() == baseTop + 32
+        let shiftedCentered = v.centeredTopSafeInset() == max(v.notchOverlap, 32) + Shelf.edge
+        v.relayoutTopChromeForMenuReveal(animated: false)
+        let tbShiftedDown = abs((tbRestY - tb.frame.minY) - 32) <= 1
+        v.fullScreenMenuReveal = 0
+        v.relayoutTopChromeForMenuReveal(animated: false)
+        let tbRestored =
+            abs(tb.frame.minY - tbRestY) <= 1 && v.topSafeInset() == baseTop
+            && v.centeredTopSafeInset() == baseCentered
+
+        let t = v.add(
+            id: 9701, window: nil2(), size: CGSize(width: 900, height: 600),
+            centre: .zero, appearing: false)
+        v.hold = holdStep(.free, .paused(t, Spot(u: 0.5, v: 0.5, at: .zero, since: CACurrentMediaTime())))
+        v.exitTileForScreenshot(at: nil, kind: .instant)
+        let now = CACurrentMediaTime()
+        let holdCleared = v.hold == .free
+        let graceArmed = v.shotThumbnailGraceUntil > now
+        let backInBlocked = !CanvasView.mayAttemptBackIn(
+            at: CGPoint(x: 500, y: 500), now: now, shotGuardUntil: v.shotGuardUntil,
+            shotKeysHeld: false, pressedButtons: 0, edgeReleaseAt: 0, edgeX: nil, edgeY: nil,
+            shotCornerActive: v.shotCornerActive, shotThumbnailActive: now < v.shotThumbnailGraceUntil)
+        // Explicit user input (click / scroll clear of thumbnail / right-click / key) unblocks immediately.
+        v.clearStaleShotGuardOnCanvasClick(shotKeysHeld: false)
+        let afterClick = CACurrentMediaTime()
+        let explicitInputUnblocked = CanvasView.mayAttemptBackIn(
+            at: CGPoint(x: 500, y: 500), now: afterClick, shotGuardUntil: v.shotGuardUntil,
+            shotKeysHeld: false, pressedButtons: 0, edgeReleaseAt: 0, edgeX: nil, edgeY: nil,
+            shotCornerActive: v.shotCornerActive, shotThumbnailActive: false)
+        let passiveThumbStillBlocks = !CanvasView.mayAttemptBackIn(
+            at: CGPoint(x: 500, y: 500), now: afterClick, shotGuardUntil: v.shotGuardUntil,
+            shotKeysHeld: false, pressedButtons: 0, edgeReleaseAt: 0, edgeX: nil, edgeY: nil,
+            shotCornerActive: v.shotCornerActive, shotThumbnailActive: true)
+        v.stopShotCornerGuard()
+        v.stopShotThumbnailWatch()
+        ok(
+            "fullScreenMenuReveal shifts top chrome below revealed titlebar and exitTileForScreenshot releases auto-reentry",
+            shiftedTop && shiftedCentered && tbShiftedDown && tbRestored
+                && holdCleared && graceArmed && backInBlocked && explicitInputUnblocked
+                && passiveThumbStillBlocks)
     }
 
     // Resting apply() and refill() avoid 1 ms lids 0 -> N churn while flights keep the -bounds/2 pre-wake halo;

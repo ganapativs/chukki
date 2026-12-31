@@ -772,16 +772,17 @@ extension CanvasView {
         if let m = mini, !m.held, m.frame.minX < minX + 320, m.frame.minY < baseY + 48 {
             baseY = max(baseY, m.frame.maxY + 8)
         }
+        let topClear = max(notchOverlap, fullScreenMenuReveal)
         if let c = coach {
             let x = max(16, min(minX, bounds.maxX - c.frame.width - 16 - rightClear))
-            let maxY = max(16, bounds.maxY - c.frame.height - 16 - notchOverlap)
+            let maxY = max(16, bounds.maxY - c.frame.height - 16 - topClear)
             let pt = NSPoint(x: x.rounded(), y: min(baseY, maxY).rounded())
             if c.frame.origin != pt { c.setFrameOrigin(pt) }
         }
         if let p = toast {
             let coachOffset = coach.map { $0.isHidden ? 0 : $0.frame.height + 8 } ?? 0
             let x = max(16, min(minX, bounds.maxX - p.frame.width - 16 - rightClear))
-            let maxY = max(16, bounds.maxY - p.frame.height - 16 - notchOverlap)
+            let maxY = max(16, bounds.maxY - p.frame.height - 16 - topClear)
             let pt = NSPoint(x: x.rounded(), y: min(baseY + coachOffset, maxY).rounded())
             if p.frame.origin != pt { p.setFrameOrigin(pt) }
         }
