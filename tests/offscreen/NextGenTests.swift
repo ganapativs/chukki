@@ -6603,6 +6603,44 @@ func renderNextGen() {
                 && czVOBlockedInSolid && czRestoredAfterSolid && czHiddenInSplit)
     }
 
+    // Emoji picker & IME overlay classification, chord detection, and text-forwarding guards.
+    do {
+        let imMatches =
+            CanvasView.isSystemInputMethodOverlay(
+                owner: "CharacterPalette", path: "/System/Library/Input Methods/CharacterPalette.app",
+                bundleID: "com.apple.CharacterPaletteIM")
+            && CanvasView.isSystemInputMethodOverlay(
+                owner: "CursorUIViewService", path: "", bundleID: "com.apple.CursorUIViewService")
+            && !CanvasView.isSystemInputMethodOverlay(
+                owner: "Google Chrome", path: "/Applications/Google Chrome.app", bundleID: "com.google.Chrome")
+            && !CanvasView.isSystemInputMethodOverlay(
+                owner: "Spotlight", path: "/System/Library/CoreServices/Spotlight.app",
+                bundleID: "com.apple.Spotlight")
+        let chordMatches =
+            CanvasView.isEmojiPickerChord(flags: [.maskCommand, .maskControl], spaceDown: true, eDown: false)
+            && CanvasView.isEmojiPickerChord(flags: [.maskSecondaryFn], spaceDown: false, eDown: true)
+            && !CanvasView.isEmojiPickerChord(flags: [.maskCommand], spaceDown: true, eDown: false)
+        let forwardMatches =
+            CanvasView.canForwardSystemTextToTile(
+                text: "👍", inside: false, modalOpen: false, popoverOpen: false, renaming: false,
+                tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false, hasTargetTile: true)
+            && !CanvasView.canForwardSystemTextToTile(
+                text: "👍", inside: true, modalOpen: false, popoverOpen: false, renaming: false,
+                tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false, hasTargetTile: true)
+            && !CanvasView.canForwardSystemTextToTile(
+                text: "👍", inside: false, modalOpen: false, popoverOpen: false, renaming: true,
+                tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false, hasTargetTile: true)
+            && CanvasView.shouldRedirectCharacterPaletteToTile(
+                appActive: true, inside: false, modalOpen: false, popoverOpen: false, renaming: false,
+                tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false, hasTargetTile: true)
+            && !CanvasView.shouldRedirectCharacterPaletteToTile(
+                appActive: true, inside: false, modalOpen: true, popoverOpen: false, renaming: false,
+                tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false, hasTargetTile: true)
+        ok(
+            "emoji picker overlay, chord, and forwarding guards keep selections routed to the active tile",
+            imMatches && chordMatches && forwardMatches)
+    }
+
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)

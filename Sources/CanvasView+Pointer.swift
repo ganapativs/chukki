@@ -2688,6 +2688,23 @@ extension CanvasView {
             || bid == "com.apple.dock" || bid == "com.apple.systemuiserver"
     }
 
+    /// True for macOS Input Method / Emoji & Symbols overlays (`CharacterPalette`, `EmojiFunctionRowIM`,
+    /// `CursorUIViewService`, `TextInputUIMacHelper`, or any bundle under `/Input Methods/`).
+    static func isSystemInputMethodOverlay(owner: String, path: String, bundleID: String?) -> Bool {
+        if path.contains("/Input Methods/") { return true }
+        if let bid = bundleID?.lowercased() {
+            if bid == "com.apple.characterpaletteim" || bid == "com.apple.emojifunctionrowim"
+                || bid == "com.apple.textinputuimachelper" || bid == "com.apple.cursoruiviewservice"
+                || bid.hasPrefix("com.apple.inputmethod.")
+            {
+                return true
+            }
+        }
+        let lowOwner = owner.lowercased()
+        return lowOwner == "emoji & symbols" || lowOwner == "characterpalette"
+            || lowOwner == "emojifunctionrowim" || lowOwner == "cursoruiviewservice"
+    }
+
     /// One look at a time, off the main thread.
     func lookMenus() {
         if looking {
@@ -2749,16 +2766,21 @@ extension CanvasView {
             var systemOverlayPopups: [(frame: CGRect, layer: Int)] = []
             var hasSystemSheet = false
             let me = getpid()
+            let searchAreaForIM = r.insetBy(dx: -300, dy: -300)
             let over = list.compactMap { w -> String? in
                 guard let n = w[kCGWindowNumber as String] as? CGWindowID, !ids.contains(n),
                     !ignoredOverlaps.contains(n), !movingHomeIDs.contains(n),
                     let o = w[kCGWindowOwnerPID as String] as? pid_t, o != me,
                     ((w[kCGWindowAlpha as String] as? Double) ?? 1) > 0, let b = wsFrame(w),
                     // under 0: the desktop and wallpaper of every display
-                    b.intersects(r.insetBy(dx: 1, dy: 1)), ((w[kCGWindowLayer as String] as? Int) ?? 0) >= 0,
+                    b.intersects(r.insetBy(dx: 1, dy: 1))
+                        || (o != pid && stage.contains(CGPoint(x: b.midX, y: b.midY))
+                            && b.intersects(searchAreaForIM)),
+                    ((w[kCGWindowLayer as String] as? Int) ?? 0) >= 0,
                     let ownerName = w[kCGWindowOwnerName as String] as? String,
                     ownerName != "Window Server", ownerName != "WindowManager"
                 else { return nil }  // the menu bar, the recording dot
+                let intersectsTile = b.intersects(r.insetBy(dx: 1, dy: 1))
                 let layer = (w[kCGWindowLayer as String] as? Int) ?? 0
                 // Exclude macOS interactive screenshot overlays and empty system backdrops from tile stage-capture.
                 if isInteractiveScreenCaptureWindow(w, screenAreas: screenAreas)
@@ -2790,13 +2812,16 @@ extension CanvasView {
                         }()
                     let owner = (w[kCGWindowOwnerName as String] as? String) ?? ""
                     if Self.isSystemDesktopShellOverlay(owner: owner, bundleID: info.bundleID) { return nil }
+                    let isInputMethod = Self.isSystemInputMethodOverlay(
+                        owner: owner, path: info.path, bundleID: info.bundleID)
+                    if !intersectsTile && !isInputMethod { return nil }
                     let isAuth = isSystemAuthOwner(name: owner, bundleID: info.bundleID)
-                    // Exclude non-auth system status-bar overlays at layer > 1000 (e.g. MenuBarAgent).
-                    if layer > 1000, !isAuth { return nil }
+                    // Exclude non-auth, non-IME system status-bar overlays at layer > 1000 (e.g. MenuBarAgent).
+                    if layer > 1000, !isAuth, !isInputMethod { return nil }
                     // Always preserve system XPC services (Open/Save panel, AutoFill, Passkey, Dictation, Emoji,
                     // Input Methods) and system auth prompts over the tile.
                     let isSystemOverlay =
-                        info.path.hasPrefix("/System/") || info.path.contains("/Input Methods/") || isAuth
+                        info.path.hasPrefix("/System/") || isInputMethod || isAuth
                     if isSystemOverlay {
                         systemOverlayPopups.append((b, layer))
                         if isOpenSavePanelOwner(name: owner, path: info.path, bundleID: info.bundleID) {

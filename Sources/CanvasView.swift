@@ -728,6 +728,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // straysSeen: other apps' panels on the hidden display at the last look. launching: launcherHere is at work.
     var straysSeen = Set<CGWindowID>(), launching = false
     var strayBurstGen: UInt64 = 0, lastShortcutModHeld = false, panelRescueUntil = 0.0
+    var emojiPasteSnapshot: [[NSPasteboard.PasteboardType: Data]]?
+    var emojiPasteWrittenCount: Int?
+    var emojiPasteRestoreWork: DispatchWorkItem?
     var lastHand = LastHand(), screenNotices = NoticeBurst()
     var focusSuppressor = SelfFocusSuppressor()
     var pendingHandoff: PendingHandoff?
@@ -1879,7 +1882,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 if !isScroll {
                     if isReturnKeyCode(e.keyCode) { s.lastHand.noteReturn(e.timestamp) }
                     if e.keyCode == 53 { s.lastEscapeAt = e.timestamp }
-                    if !e.modifierFlags.intersection([.command, .control]).isEmpty {
+                    if !e.modifierFlags.intersection([.command, .control, .function]).isEmpty {
                         s.checkSystemAndShotKeysNow()
                     }
                 }

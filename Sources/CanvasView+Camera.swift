@@ -1,5 +1,6 @@
 // CanvasView camera: apply, steer, glide, fly to views, the display-link tick and its report.
 import AppKit
+import Carbon.HIToolbox
 
 func linkHolds(
     visible: Bool, idleFor: Double, proMotion: Bool = true, hold: Double = Tokens.linkHold
@@ -1292,6 +1293,12 @@ extension CanvasView {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    /// True when the user pressed macOS's Emoji & Symbols shortcut (`Ctrl+Cmd+Space` or `Fn+E`).
+    static func isEmojiPickerChord(flags: CGEventFlags, spaceDown: Bool, eDown: Bool) -> Bool {
+        (flags.isSuperset(of: [.maskCommand, .maskControl]) && spaceDown)
+            || (flags.contains(.maskSecondaryFn) && eDown)
+    }
+
     /// Checks system shortcuts (Cmd+Tab, Cmd+Space, Ctrl+Arrow) and screenshot chords (Cmd+Shift+3/4/5) sub-frame.
     /// Callable from display-link ticks as well as `.flagsChanged`/`.keyDown` monitors so screenshot and launcher
     /// shortcuts leave the hidden stage in < 1 ms instead of waiting for a 200 ms poll.
@@ -1304,14 +1311,19 @@ extension CanvasView {
         let chordHit = systemKeyChord.shouldFire(
             flags: snap.flags, tabDown: snap.tabDown, spaceDown: snap.spaceDown,
             arrowDown: snap.arrowDown, now: now)
-        // Ctrl+Cmd+Space opens macOS Emoji & Symbols in the browser input: keep focus inside and trigger
-        // an immediate menu look so CharacterPalette flips `wide` + `foreign` without stealing keys.
-        if keysIn != nil, snap.flags.isSuperset(of: [.maskCommand, .maskControl]), snap.spaceDown {
-            lookSoon = max(lookSoon, now + 1.5)
+        // Ctrl+Cmd+Space or Fn+E opens macOS Emoji & Symbols in the browser input: keep focus inside and trigger
+        // immediate menu looks so CharacterPalette flips `wide` + `foreign` without stealing keys.
+        let eDown =
+            snap.flags.contains(.maskSecondaryFn)
+            && CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_ANSI_E))
+        if keysIn != nil, Self.isEmojiPickerChord(flags: snap.flags, spaceDown: snap.spaceDown, eDown: eDown) {
+            lookSoon = max(lookSoon, now + 1.8)
             wakeLookTimer(urgent: true)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
-                guard let self, self.inside != nil else { return }
-                self.lookMenus()
+            for delay in [0.08, 0.22] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self, self.inside != nil else { return }
+                    self.lookMenus()
+                }
             }
         }
         // One action per press: activate is not immediate, so for a few ticks the keys still count through

@@ -5969,6 +5969,80 @@
                         && cmdSpaceLater && cmdTabNow && ctrlArrowNow,
                     "SystemKeyChordState suppresses Ctrl+Cmd+Space early-release misfires without delaying Cmd+Space, Cmd+Tab, or Ctrl+Arrow"
                 )
+                assert(
+                    CanvasView.isSystemInputMethodOverlay(
+                        owner: "CharacterPalette", path: "/System/Library/Input Methods/CharacterPalette.app",
+                        bundleID: "com.apple.CharacterPaletteIM")
+                        && CanvasView.isSystemInputMethodOverlay(
+                            owner: "Emoji & Symbols", path: "", bundleID: nil)
+                        && CanvasView.isSystemInputMethodOverlay(
+                            owner: "CursorUIViewService", path: "", bundleID: "com.apple.CursorUIViewService")
+                        && CanvasView.isSystemInputMethodOverlay(
+                            owner: "CustomIME", path: "/Library/Input Methods/CustomIME.app",
+                            bundleID: "com.example.customime")
+                        && !CanvasView.isSystemInputMethodOverlay(
+                            owner: "Google Chrome", path: "/Applications/Google Chrome.app",
+                            bundleID: "com.google.Chrome")
+                        && !CanvasView.isSystemInputMethodOverlay(
+                            owner: "Spotlight", path: "/System/Library/CoreServices/Spotlight.app",
+                            bundleID: "com.apple.Spotlight"),
+                    "isSystemInputMethodOverlay matches Emoji/IME overlays and excludes browsers and Spotlight"
+                )
+                assert(
+                    CanvasView.isEmojiPickerChord(flags: [.maskCommand, .maskControl], spaceDown: true, eDown: false)
+                        && CanvasView.isEmojiPickerChord(flags: [.maskSecondaryFn], spaceDown: false, eDown: true)
+                        && !CanvasView.isEmojiPickerChord(flags: [.maskCommand], spaceDown: true, eDown: false)
+                        && !CanvasView.isEmojiPickerChord(
+                            flags: [.maskCommand, .maskAlternate], spaceDown: true, eDown: false)
+                        && !CanvasView.isEmojiPickerChord(flags: [], spaceDown: false, eDown: true),
+                    "isEmojiPickerChord matches Ctrl+Cmd+Space and Fn+E without false positives"
+                )
+                assert(
+                    CanvasView.canForwardSystemTextToTile(
+                        text: "😀", inside: false, modalOpen: false, popoverOpen: false, renaming: false,
+                        tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false, hasTargetTile: true)
+                        && !CanvasView.canForwardSystemTextToTile(
+                            text: "", inside: false, modalOpen: false, popoverOpen: false, renaming: false,
+                            tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false,
+                            hasTargetTile: true)
+                        && !CanvasView.canForwardSystemTextToTile(
+                            text: "😀", inside: true, modalOpen: false, popoverOpen: false, renaming: false,
+                            tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false,
+                            hasTargetTile: true)
+                        && !CanvasView.canForwardSystemTextToTile(
+                            text: "😀", inside: false, modalOpen: true, popoverOpen: false, renaming: false,
+                            tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false,
+                            hasTargetTile: true)
+                        && !CanvasView.canForwardSystemTextToTile(
+                            text: "😀", inside: false, modalOpen: false, popoverOpen: false, renaming: true,
+                            tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false,
+                            hasTargetTile: true)
+                        && !CanvasView.canForwardSystemTextToTile(
+                            text: "😀", inside: false, modalOpen: false, popoverOpen: false, renaming: false,
+                            tabDrawerOpen: true, filterLensOpen: false, firstResponderIsText: false,
+                            hasTargetTile: true)
+                        && !CanvasView.canForwardSystemTextToTile(
+                            text: "😀", inside: false, modalOpen: false, popoverOpen: false, renaming: false,
+                            tabDrawerOpen: false, filterLensOpen: true, firstResponderIsText: false,
+                            hasTargetTile: true)
+                        && !CanvasView.canForwardSystemTextToTile(
+                            text: "😀", inside: false, modalOpen: false, popoverOpen: false, renaming: false,
+                            tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: true,
+                            hasTargetTile: true)
+                        && CanvasView.shouldRedirectCharacterPaletteToTile(
+                            appActive: true, inside: false, modalOpen: false, popoverOpen: false, renaming: false,
+                            tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false,
+                            hasTargetTile: true)
+                        && !CanvasView.shouldRedirectCharacterPaletteToTile(
+                            appActive: false, inside: false, modalOpen: false, popoverOpen: false, renaming: false,
+                            tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false,
+                            hasTargetTile: true)
+                        && !CanvasView.shouldRedirectCharacterPaletteToTile(
+                            appActive: true, inside: false, modalOpen: false, popoverOpen: true, renaming: false,
+                            tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false,
+                            hasTargetTile: true),
+                    "Emoji/IME text forwarding and palette redirection guard against Chukki text UI and missing targets"
+                )
             }
 
             // CompanionAppStore eligibility classifier and Settings.canvasApps validation.

@@ -1805,4 +1805,197 @@ extension CanvasView {
         }
     }
 
+    /// True when system-inserted text (for example from the macOS Emoji & Symbols picker) arrived on the canvas
+    /// with no Chukki text UI open and should be forwarded to the active browser tile.
+    static func canForwardSystemTextToTile(
+        text: String, inside: Bool, modalOpen: Bool, popoverOpen: Bool,
+        renaming: Bool, tabDrawerOpen: Bool, filterLensOpen: Bool,
+        firstResponderIsText: Bool, hasTargetTile: Bool
+    ) -> Bool {
+        !text.isEmpty && !inside && !modalOpen && !popoverOpen && !renaming
+            && !tabDrawerOpen && !filterLensOpen && !firstResponderIsText && hasTargetTile
+    }
+
+    /// True when invoking `orderFrontCharacterPalette(_:)` while Chukki is frontmost should focus the active tile
+    /// and open the picker against the browser instead of attaching it to the canvas.
+    static func shouldRedirectCharacterPaletteToTile(
+        appActive: Bool, inside: Bool, modalOpen: Bool, popoverOpen: Bool,
+        renaming: Bool, tabDrawerOpen: Bool, filterLensOpen: Bool,
+        firstResponderIsText: Bool, hasTargetTile: Bool
+    ) -> Bool {
+        appActive && !inside && !modalOpen && !popoverOpen && !renaming
+            && !tabDrawerOpen && !filterLensOpen && !firstResponderIsText && hasTargetTile
+    }
+
+    func activeTextTargetTile() -> Tile? {
+        guard let t = inside ?? away ?? focus,
+            tiles[t.id] === t, t.staged, !t.closing, t.paused == nil, !isConcealed(t),
+            t.app != nil, t.ax != nil
+        else { return nil }
+        return t
+    }
+
+    @objc func orderFrontCharacterPalette(_ sender: Any?) {
+        let target = activeTextTargetTile()
+        guard
+            Self.shouldRedirectCharacterPaletteToTile(
+                appActive: NSApp.isActive,
+                inside: inside != nil,
+                modalOpen: modal != nil,
+                popoverOpen: newWindowPopover != nil,
+                renaming: renaming != nil,
+                tabDrawerOpen: isTabDrawerOpen,
+                filterLensOpen: filterLensBar != nil,
+                firstResponderIsText: window?.firstResponder is NSText,
+                hasTargetTile: target != nil),
+            let t = target
+        else {
+            NSApp.orderFrontCharacterPalette(sender)
+            return
+        }
+        focusOn(t, deferLOD: false, knownYours: true, verifyFocus: true)
+        whenFocused(t, keys: true) { [weak self] ready in
+            guard let self else { return }
+            guard ready, self.tiles[t.id] === t else {
+                NSApp.orderFrontCharacterPalette(sender)
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+                guard let self, self.tiles[t.id] === t else { return }
+                guard let src = CGEventSource(stateID: .hidSystemState),
+                    let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_Space), keyDown: true),
+                    let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_Space), keyDown: false)
+                else {
+                    NSApp.orderFrontCharacterPalette(sender)
+                    return
+                }
+                down.flags = [.maskCommand, .maskControl]
+                up.flags = [.maskCommand, .maskControl]
+                down.post(tap: .cghidEventTap)
+                up.post(tap: .cghidEventTap)
+                self.lookSoon = max(self.lookSoon, CACurrentMediaTime() + 1.8)
+                self.wakeLookTimer(urgent: true)
+                for delay in [0.08, 0.20, 0.38] {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                        guard let self, self.inside != nil else { return }
+                        self.lookMenus()
+                    }
+                }
+            }
+        }
+    }
+
+    /// Forwards text committed to `CanvasView` (for example from the macOS Emoji & Symbols picker) into `target`
+    /// using a transient pasteboard write that clipboard managers ignore, restoring the prior clipboard afterward.
+    func forwardInsertedText(_ raw: String, to target: Tile) {
+        let pb = NSPasteboard.general
+        emojiPasteRestoreWork?.cancel()
+        if emojiPasteSnapshot == nil {
+            let items = pb.pasteboardItems ?? []
+            emojiPasteSnapshot = items.map { item in
+                var dict: [NSPasteboard.PasteboardType: Data] = [:]
+                for type in item.types {
+                    if let data = item.data(forType: type) {
+                        dict[type] = data
+                    }
+                }
+                return dict
+            }
+        }
+        let item = NSPasteboardItem()
+        item.setString(raw, forType: .string)
+        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.AutoGeneratedType"))
+        pb.clearContents()
+        pb.writeObjects([item])
+        let writtenCount = pb.changeCount
+        emojiPasteWrittenCount = writtenCount
+
+        focusOn(target, deferLOD: false, knownYours: true, verifyFocus: true)
+        whenFocused(target, keys: true) { [weak self] ready in
+            guard let self, self.tiles[target.id] === target else { return }
+            let targetFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid
+            guard ready || targetFront else { return }
+            guard let src = CGEventSource(stateID: .hidSystemState),
+                let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
+                let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false)
+            else { return }
+            down.flags = .maskCommand
+            up.flags = .maskCommand
+            down.post(tap: .cghidEventTap)
+            up.post(tap: .cghidEventTap)
+            log("emoji: forwarded \(raw.count) char(s) to window \(target.id)")
+        }
+
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let pb = NSPasteboard.general
+            if pb.changeCount == self.emojiPasteWrittenCount, let snapshot = self.emojiPasteSnapshot {
+                pb.clearContents()
+                if !snapshot.isEmpty {
+                    let restored: [NSPasteboardItem] = snapshot.compactMap { entry in
+                        guard !entry.isEmpty else { return nil }
+                        let restoredItem = NSPasteboardItem()
+                        for (type, data) in entry {
+                            restoredItem.setData(data, forType: type)
+                        }
+                        return restoredItem
+                    }
+                    if !restored.isEmpty { pb.writeObjects(restored) }
+                }
+            }
+            self.emojiPasteSnapshot = nil
+            self.emojiPasteWrittenCount = nil
+            self.emojiPasteRestoreWork = nil
+        }
+        emojiPasteRestoreWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+    }
+
+}
+
+extension CanvasView: NSTextInputClient {
+    func insertText(_ string: Any, replacementRange: NSRange) {
+        let raw = (string as? String) ?? (string as? NSAttributedString)?.string ?? ""
+        let target = activeTextTargetTile()
+        guard
+            Self.canForwardSystemTextToTile(
+                text: raw,
+                inside: inside != nil,
+                modalOpen: modal != nil,
+                popoverOpen: newWindowPopover != nil,
+                renaming: renaming != nil,
+                tabDrawerOpen: isTabDrawerOpen,
+                filterLensOpen: filterLensBar != nil,
+                firstResponderIsText: window?.firstResponder is NSText,
+                hasTargetTile: target != nil),
+            let t = target
+        else { return }
+        forwardInsertedText(raw, to: t)
+    }
+
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {}
+    func unmarkText() {}
+    func selectedRange() -> NSRange { NSRange(location: 0, length: 0) }
+    func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
+    func hasMarkedText() -> Bool { false }
+
+    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
+        nil
+    }
+
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        let mouse = NSEvent.mouseLocation
+        var x = mouse.x
+        var y = mouse.y
+        if let f = window?.frame, !f.isEmpty {
+            x = min(max(x, f.minX), max(f.minX, f.maxX - 1))
+            y = min(max(y, f.minY), max(f.minY, f.maxY - 18))
+        }
+        return NSRect(x: x, y: y, width: 1, height: 18)
+    }
+
+    func characterIndex(for point: NSPoint) -> Int { 0 }
 }
