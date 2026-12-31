@@ -154,11 +154,13 @@ struct CanvasZone: Codable, Equatable, Identifiable {
         zoneHeaderGeometry(zone: self, camScale: camScale).hideButtonRect
     }
 
-    /// True when zone chrome must stay hidden so it never leaks behind Focus Mode, Split Focus, Page Full, or Stack Fan.
+    /// True when zone chrome must stay hidden so it never leaks behind Focus Mode, Split Focus, Page Full, Stack Fan,
+    /// or an empty/no-stage canvas with zero live tiles.
     static func shouldHideZoneLayers(
-        solidMode: Bool, immersed: Bool, splitActive: Bool, pageFullActive: Bool, fanActive: Bool
+        solidMode: Bool, immersed: Bool, splitActive: Bool, pageFullActive: Bool, fanActive: Bool,
+        noTiles: Bool = false
     ) -> Bool {
-        solidMode || immersed || splitActive || pageFullActive || fanActive
+        solidMode || immersed || splitActive || pageFullActive || fanActive || noTiles
     }
 }
 
@@ -680,7 +682,9 @@ extension CanvasView {
 
     /// Union of visible zone world rects for `allView()` / `fitAll()`.
     func visibleZonesUnionRect() -> CGRect? {
-        guard !bg.isHidden && !immersed && splitPair == nil && full == nil && page == nil && fan == nil else {
+        guard !bg.isHidden && !immersed && splitPair == nil && full == nil && page == nil && fan == nil,
+            !tiles.values.allSatisfy(\.closing)
+        else {
             return nil
         }
         let rt = zoneRuntime()
@@ -1024,7 +1028,8 @@ extension CanvasView {
         guard !rt.store.zones.isEmpty else { return }
         let hideNow = CanvasZone.shouldHideZoneLayers(
             solidMode: bg.isHidden, immersed: immersed, splitActive: splitPair != nil,
-            pageFullActive: page != nil, fanActive: fan != nil)
+            pageFullActive: page != nil, fanActive: fan != nil,
+            noTiles: tiles.values.allSatisfy(\.closing))
         guard abs(cam.scale - rt.lastLayoutScale) > 0.005 || hideNow != rt.lastZonesHidden else {
             if let active = rt.renaming { positionZoneRenameField(id: active.zoneID) }
             return
@@ -1065,7 +1070,8 @@ extension CanvasView {
         }
         let hideNow = CanvasZone.shouldHideZoneLayers(
             solidMode: bg.isHidden, immersed: immersed, splitActive: splitPair != nil,
-            pageFullActive: page != nil, fanActive: fan != nil)
+            pageFullActive: page != nil, fanActive: fan != nil,
+            noTiles: tiles.values.allSatisfy(\.closing))
         rt.lastZonesHidden = hideNow
         if hideNow {
             if rt.renaming != nil { endZoneRename(commit: true) }
@@ -1129,7 +1135,9 @@ extension CanvasView {
 
     /// Handles pointer-down on a zone header or its Hide/Show capsule. Returns true when consumed.
     func handleZoneMouseDown(at viewPoint: CGPoint) -> Bool {
-        guard !bg.isHidden && !immersed && splitPair == nil && full == nil && page == nil && fan == nil else {
+        guard !bg.isHidden && !immersed && splitPair == nil && full == nil && page == nil && fan == nil,
+            !tiles.values.allSatisfy(\.closing)
+        else {
             return false
         }
         let rt = zoneRuntime()
@@ -1216,7 +1224,7 @@ extension CanvasView {
     /// Builds VoiceOver accessibility elements for all active CanvasZones (to append to CanvasView.accessibilityChildren).
     func zoneAccessibilityElements() -> [NSAccessibilityElement] {
         guard !bg.isHidden && !immersed && splitPair == nil && full == nil && page == nil && fan == nil,
-            !canvasZones.isEmpty
+            !tiles.values.allSatisfy(\.closing), !canvasZones.isEmpty
         else { return [] }
         return canvasZones.map { zone in
             let members = tilesInZone(zone.id)

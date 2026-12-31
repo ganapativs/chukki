@@ -618,6 +618,25 @@ func renderConceal() {
             ok(
                 "CanvasScene decodes legacy JSON without zones field",
                 decodedLegacy != nil && decodedLegacy?.zones == nil)
+
+            // Empty-canvas / no-stage zone hiding: saved zones stay hidden when no live tiles exist.
+            let emptyZoneView = CanvasView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800))
+            emptyZoneView.wantsLayer = true
+            let orphan = CanvasZone(
+                id: "orphan-zone", name: "Saved", colorIndex: 0,
+                worldRect: CGRect(x: 0, y: 0, width: 600, height: 400))
+            emptyZoneView.replaceZones([orphan])
+            emptyZoneView.layoutZones()
+            let emptyHidden =
+                CanvasZone.shouldHideZoneLayers(
+                    solidMode: false, immersed: false, splitActive: false, pageFullActive: false, fanActive: false,
+                    noTiles: true)
+                && !CanvasZone.shouldHideZoneLayers(
+                    solidMode: false, immersed: false, splitActive: false, pageFullActive: false, fanActive: false,
+                    noTiles: false)
+                && emptyZoneView.visibleZonesUnionRect() == nil
+                && emptyZoneView.zoneAccessibilityElements().isEmpty
+            ok("saved zones stay hidden on an empty/no-stage canvas without deleting persisted zones", emptyHidden)
         }
 
         // Private/incognito capture title + PageCutout session-only privacy + Page Full hiding.
