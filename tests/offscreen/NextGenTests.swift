@@ -6706,6 +6706,23 @@ func renderNextGen() {
             imMatches && chordMatches && forwardMatches)
     }
 
+    // Zero-lag asymmetric motion tokens and early 95% flight pre-activation guard.
+    do {
+        let tokensSnappy =
+            Tokens.hoverIn <= 0.002 && Tokens.hoverOut <= 0.11 && Tokens.press <= 0.04
+            && Tokens.focusRingFade <= 0.002 && Tokens.guideIn <= 0.002
+            && Tokens.Flight.response <= 0.16 && Tokens.Flight.damping >= 0.95
+        let afterFlightOK =
+            CanvasView.shouldDispatchAfterFlight(flyNil: true, flyNear: false, modalOpen: false, hasCallback: true)
+            && CanvasView.shouldDispatchAfterFlight(flyNil: false, flyNear: true, modalOpen: false, hasCallback: true)
+            && !CanvasView.shouldDispatchAfterFlight(flyNil: false, flyNear: false, modalOpen: false, hasCallback: true)
+            && !CanvasView.shouldDispatchAfterFlight(flyNil: true, flyNear: true, modalOpen: true, hasCallback: true)
+            && !CanvasView.shouldDispatchAfterFlight(flyNil: true, flyNear: true, modalOpen: false, hasCallback: false)
+        ok(
+            "zero-lag hover/press tokens and 95% flight pre-activation guard match responsiveness targets",
+            tokensSnappy && afterFlightOK)
+    }
+
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)

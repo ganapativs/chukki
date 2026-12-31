@@ -1425,6 +1425,14 @@ extension CanvasView {
         }
     #endif
 
+    /// Dispatches `afterFlight` (browser activation and focus tip) once a flight reaches 95% progress or lands,
+    /// overlapping cross-process activation with the deceleration tail so the target is focused on landing frame 0.
+    static func shouldDispatchAfterFlight(
+        flyNil: Bool, flyNear: Bool, modalOpen: Bool, hasCallback: Bool
+    ) -> Bool {
+        !modalOpen && hasCallback && (flyNil || flyNear)
+    }
+
     private func stepCamera(now: Double, shown: Double) {
         // Mark 95% progress for depth lift and click-in-tail handling without reconfiguring SCStreams mid-flight;
         // full LOD reconciliation runs cleanly on landing frame +1.
@@ -1486,24 +1494,27 @@ extension CanvasView {
                     "flight: \(l.id == 0 ? "to all windows" : "in window \(l.id)"), \(Int((now - l.at) * 1000)) ms, 95% there after \(Int((flightThere - l.at) * 1000)) ms,\(l.late.isEmpty ? "" : " late at\(l.late) ms,") slow frames \(l.slow)"
                 )
             }
-            if modal == nil, let a = afterFlight {
-                afterFlight = nil
-                let gen = afterFlightGen
-                afterFlightPending = true
-                // Defer activation and focusTip out of stepCamera's synchronous CATransaction (matching
-                // drainLandingCallbacks and backIn) so concealed-flight keysHome -> NSApp.activate + syncHotKeys
-                // never stalls the landing tick for 10-12 ms.
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.afterFlightGen == gen else { return }
-                    self.afterFlightPending = false
-                    guard !Tile.quitting, self.fly == nil else { return }
-                    if self.modal != nil {
-                        if self.afterFlight == nil { self.afterFlight = a }
-                        return
-                    }
-                    a()
-                    self.focusTip()
+        }
+        if Self.shouldDispatchAfterFlight(
+            flyNil: fly == nil, flyNear: fly?.near == true, modalOpen: modal != nil, hasCallback: afterFlight != nil),
+            let a = afterFlight
+        {
+            afterFlight = nil
+            let gen = afterFlightGen
+            afterFlightPending = true
+            // Defer activation and focusTip out of stepCamera's synchronous CATransaction (matching
+            // drainLandingCallbacks and backIn) so concealed-flight keysHome -> NSApp.activate + syncHotKeys
+            // never stalls the landing tick for 10-12 ms.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.afterFlightGen == gen else { return }
+                self.afterFlightPending = false
+                guard !Tile.quitting, self.fly == nil || self.fly?.near == true else { return }
+                if self.modal != nil {
+                    if self.afterFlight == nil { self.afterFlight = a }
+                    return
                 }
+                a()
+                self.focusTip()
             }
         }
         // 95% of the way, or a hand took the view over: the others come back

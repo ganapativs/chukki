@@ -666,7 +666,7 @@ extension CanvasView {
         if !calm, let l = p.layer {
             let a = Tokens.spring("position.y", Tokens.panelOpen)
             a.isAdditive = true
-            a.fromValue = -8
+            a.fromValue = -4
             a.toValue = 0
             l.add(a, forKey: "rise")
         }

@@ -679,11 +679,9 @@ extension CanvasView {
         let gen = (slideGen[viewKey] ?? 0) &+ 1
         slideGen[viewKey] = gen
         let contentView = glassContentView(of: v)
-        if !calm, !solidMaterials { contentView?.wantsLayer = true }
         let contentLayer = contentView?.layer
         let dur = show ? Tokens.barIn : Tokens.barOut
         let useTransform = !calm && abs(by) >= 0.01
-        let useBlur = useTransform && !solidMaterials && contentLayer != nil
         if !useTransform {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -696,7 +694,7 @@ extension CanvasView {
         } else if let l = v.layer {
             let anchorY: CGFloat = by > 0 ? 1 : 0
             let offTransform = Self.anchoredSlideTransform(
-                l, scale: show ? 0.95 : 0.96, dy: by, anchorY: anchorY)
+                l, scale: 0.97, dy: by * 0.7, anchorY: anchorY)
             let toTransform = show ? CATransform3DIdentity : offTransform
             let shownOpacity = l.presentation()?.opacity ?? Float(v.alphaValue)
             let fromTransform: CATransform3D =
@@ -716,39 +714,9 @@ extension CanvasView {
                 a.isRemovedOnCompletion = false
             }
             l.add(a, forKey: "edge")
-            if useBlur, let cv = contentView, let cl = contentLayer,
-                let blur = CIFilter(name: "CIGaussianBlur")
-            {
-                cv.layerUsesCoreImageFilters = true
-                let blurMax: CGFloat = 4.5
-                let fromRadius: CGFloat
-                if let pres = cl.presentation(),
-                    let r = pres.value(forKeyPath: "filters.softBlur.inputRadius") as? NSNumber
-                {
-                    fromRadius = min(max(CGFloat(r.doubleValue), 0), blurMax)
-                } else {
-                    fromRadius = show ? blurMax : 0
-                }
-                let toRadius: CGFloat = show ? 0 : blurMax
-                blur.setDefaults()
-                blur.name = "softBlur"
-                blur.setValue(toRadius, forKey: kCIInputRadiusKey)
-                cl.filters = [blur]
-                let bAnim = CABasicAnimation(keyPath: "filters.softBlur.inputRadius")
-                bAnim.fromValue = fromRadius
-                bAnim.toValue = toRadius
-                bAnim.duration = dur
-                bAnim.timingFunction = Tokens.uiEaseOut
-                if !show {
-                    bAnim.fillMode = .forwards
-                    bAnim.isRemovedOnCompletion = false
-                }
-                cl.add(bAnim, forKey: "softBlur")
-            } else {
-                contentLayer?.removeAnimation(forKey: "softBlur")
-                contentLayer?.filters = nil
-                contentView?.layerUsesCoreImageFilters = false
-            }
+            contentLayer?.removeAnimation(forKey: "softBlur")
+            contentLayer?.filters = nil
+            contentView?.layerUsesCoreImageFilters = false
             CATransaction.commit()
         }
         var completed = false

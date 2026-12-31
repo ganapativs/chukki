@@ -385,6 +385,21 @@
         assert(
             !Fly(from: neighbour(1, 0), to: neighbour(1, 1500), view: v, at: 0).long,
             "a neighbour jump is short: no arc, no dim")
+        assert(
+            Tokens.hoverIn <= 0.002 && Tokens.hoverOut <= 0.11 && Tokens.press <= 0.04
+                && Tokens.focusRingFade <= 0.002 && Tokens.guideIn <= 0.002
+                && Tokens.Flight.response <= 0.16 && Tokens.Flight.damping >= 0.95
+                && CanvasView.shouldDispatchAfterFlight(
+                    flyNil: true, flyNear: false, modalOpen: false, hasCallback: true)
+                && CanvasView.shouldDispatchAfterFlight(
+                    flyNil: false, flyNear: true, modalOpen: false, hasCallback: true)
+                && !CanvasView.shouldDispatchAfterFlight(
+                    flyNil: false, flyNear: false, modalOpen: false, hasCallback: true)
+                && !CanvasView.shouldDispatchAfterFlight(
+                    flyNil: true, flyNear: true, modalOpen: true, hasCallback: true)
+                && !CanvasView.shouldDispatchAfterFlight(
+                    flyNil: true, flyNear: true, modalOpen: false, hasCallback: false),
+            "motion tokens stay instant/zero-bounce and afterFlight dispatches at 95% progress or landing")
         // The rubber band: monotonic, the identity inside the limits, never past its hard
         // bound, and unband undoes it.
         var prevBand = -CGFloat.infinity

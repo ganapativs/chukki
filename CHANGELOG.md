@@ -5,7 +5,8 @@
 ### Better
 
 - Hide the top-center Command Pill (and Zen Pill) dynamically as you zoom into a window (45% enter / 42% hysteresis) and on frame 0 of Focus Mode entry, revealing smoothly as you zoom out or dwell over the top-center zone
-- Upgrade floating chrome transitions (Command Pill, Focus Bar, Zen Pill, Map, PlayBar) to a cohesive origin-anchored slide, subtle scale, opacity fade, and transient inner-content Gaussian blur cleared to `nil` at rest (skipped under Reduce Motion and Reduce Transparency)
+- Upgrade floating chrome transitions (Command Pill, Focus Bar, Zen Pill, Map, PlayBar) to a crisp, compositor-only origin-anchored scale (`0.97`), tighter vertical slide, and opacity fade with zero live CoreImage blur passes during animation (skipped under Reduce Motion)
+- Tighten interaction latency across the canvas: instant frame-0 hover-in, focus ring, snap guide, and header icon scrub (`100 ms` hover-out), snappier press (`35 ms`), popover/bar timings, and zero-bounce spatial springs/camera flights (`0.16–0.215 s`, damping `0.955`), frame-0 tile/resize/marquee drag response (`2.5 pt` threshold), `350 ms` initial tooltip delay, and early browser pre-activation at 95% of camera flight progress
 - Match Live Cutout floating hover pills to PiP styling, button sizing (`24x22` pt), and order (`crop`, `pip.exit`, `xmark`) with smooth 4 pt hover slide, resize/hand cursors, and click pass-through on transparent header wings
 
 ### Fixed

@@ -784,8 +784,10 @@ extension CanvasView {
         if pressOver || openerDown != nil { return }
         if splitPair != nil || full != nil || page != nil { return }
         let p = e.locationInWindow
-        if !dragged, hypot(p.x - downAt.x, p.y - downAt.y) < 4 { return }  // a click with a shaky hand is still a click
+        // Filter tiny click tremor while starting drags immediately.
+        if !dragged, hypot(p.x - downAt.x, p.y - downAt.y) < 2.5 { return }
         if let t = dragTile, t.id == 0 { return }
+        let wasDragged = dragged
         if !dragged {
             fly = nil
             hover(nil)
@@ -804,6 +806,7 @@ extension CanvasView {
             if window == nil {
                 boxTo(convert(p, from: nil))
             } else {
+                if !wasDragged { pull(to: p) }
                 wake()
             }
             return
@@ -830,6 +833,7 @@ extension CanvasView {
         if !onMap, lockedDrag(p) { return }  // Lock.swift: a locked part keeps the press
         if resizing != nil {
             dragged = true
+            if !wasDragged { pull(to: p) }
             return wake()
         }  // pull
         if onMap {
@@ -842,7 +846,10 @@ extension CanvasView {
         }  // Guides.swift: lift, and above the others. A fan card or an Option-drag of a pile's strip can tear off
         dragged = true
         // drag a tile: anywhere on the canvas, guides snap it; Command held: no snapping (pull)
-        if dragTile != nil { return wake() }
+        if dragTile != nil {
+            if !wasDragged { pull(to: p) }
+            return wake()
+        }
         let d = CGPoint(x: p.x - lastDrag.x, y: p.y - lastDrag.y)
         lastDrag = p
         steer(e.timestamp) {

@@ -201,8 +201,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             RunLoop.main.perform(inModes: [.common]) { NSApp.terminate(nil) }
         }
         onTerm.resume()
-        // DESIGN.md section 8: tooltips after 500 ms, in this app only
-        UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 500])
+        // DESIGN.md section 8: tooltips after 350 ms, in this app only
+        UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 350])
         if !hooks {
             Updates.shared.start()
             ExtensionBridge.shared.syncWithSetting()
