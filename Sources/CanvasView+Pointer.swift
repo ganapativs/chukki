@@ -1123,7 +1123,11 @@ extension CanvasView {
                 DispatchQueue.main.async {
                     checking = false
                     guard let self else { return }
+                    let wasEmpty = self.shotThumbnailRects.isEmpty
                     self.shotThumbnailRects = thumbs
+                    if wasEmpty, !thumbs.isEmpty {
+                        log("shot: thumbnail visible (\(thumbs.count))")
+                    }
                     let now = CACurrentMediaTime()
                     if !thumbs.isEmpty {
                         self.shotThumbnailWatchUntil = max(self.shotThumbnailWatchUntil, now + 1.5)
@@ -1229,7 +1233,7 @@ extension CanvasView {
                 // Always clamp to the nearest real-display point so active screenshot drags stay pinned to the edge.
                 self.clampPointerOffStage(p, jumped: false)
             }
-            if !checking, now - self.shotCornerCheckAt >= 0.25 {
+            if !checking, now - self.shotCornerCheckAt >= 0.12 {
                 checking = true
                 self.shotCornerCheckAt = now
                 let areas = realScreenAreas()
@@ -1250,6 +1254,7 @@ extension CanvasView {
                         } else if !active, !stillHoldingMods, CACurrentMediaTime() >= self.shotGuardUntil,
                             CACurrentMediaTime() >= self.shotProbeUntil, !shotKeysDown()
                         {
+                            self.armShotThumbnailWatch(grace: 0.8, watch: 7.5)
                             self.stopShotCornerGuard()
                         }
                     }

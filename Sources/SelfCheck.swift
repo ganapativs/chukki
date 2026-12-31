@@ -4745,10 +4745,33 @@
                     thumbWin("Screenshot", x: 40, y: 40, w: 240, height: 160, layer: 25),
                     screenFrames: thumbScreens) == nil
                 && screenCaptureThumbnailFrame(
+                    thumbWin("Screenshot", x: 1460, y: 1030, w: 200, height: 52, layer: 25),
+                    screenFrames: thumbScreens) == CGRect(x: 1460, y: 1030, width: 200, height: 52)
+                && screenCaptureThumbnailFrame(
                     thumbWin("Finder", x: 1460, y: 920, w: 240, height: 160, layer: 25),
                     screenFrames: thumbScreens) == nil,
             "screenCaptureThumbnailFrame matches bottom-right Screenshot/screencaptureui thumbnails and rejects overlays/pills/backdrops"
         )
+        assert(
+            CanvasView.externalDragOperation(mask: .copy) == .copy
+                && CanvasView.externalDragOperation(mask: .generic) == .generic
+                && CanvasView.externalDragOperation(mask: .link) == .link
+                && CanvasView.externalDragOperation(mask: .move) == .move
+                && CanvasView.externalDragOperation(mask: []) == .copy,
+            "externalDragOperation picks a concrete accepted drag operation for external drops")
+        let freeBounds = CGRect(x: 0, y: 0, width: 1400, height: 900)
+        let freeSize = CGSize(width: 280, height: 180)
+        let freeMid = CGPoint(x: 520, y: 310)
+        let freeNorm = MiniPlayer.normalizedFreeOrigin(freeMid, size: freeSize, in: freeBounds, topInset: 24)
+        let freeResolved = MiniPlayer.resolvedFreeOrigin(
+            normalized: freeNorm, size: freeSize, in: freeBounds, topInset: 24)
+        let shrunkResolved = MiniPlayer.resolvedFreeOrigin(
+            normalized: freeNorm, size: freeSize, in: CGRect(x: 0, y: 0, width: 600, height: 400), topInset: 24)
+        assert(
+            abs(freeResolved.x - freeMid.x) <= 1 && abs(freeResolved.y - freeMid.y) <= 1
+                && shrunkResolved.x >= 8 && shrunkResolved.x + freeSize.width <= 592
+                && shrunkResolved.y >= 8 && shrunkResolved.y + freeSize.height <= 368,
+            "MiniPlayer free placement round-trips normalized position and clamps inside shrunk bounds")
         func backdropWin(
             _ owner: String, w: CGFloat, h: CGFloat, layer: Int, mem: Int? = nil, alpha: Double = 1.0
         ) -> [String: Any] {

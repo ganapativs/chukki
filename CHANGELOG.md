@@ -10,6 +10,8 @@
 
 ### Fixed
 
+- Allow floating PiP and MiniPlayer windows to be dragged and kept anywhere on screen (instead of snapping back to one of the four corners), preserving relative placement across window resizes and keeping `"Move to next corner"` to return to corner snapping
+- Return a concrete accepted `NSDragOperation` on frame 0 of external drags in `draggingEntered` / `draggingUpdated`, poll capture completion every `0.12 s`, arm the bottom-right thumbnail watcher on both fast and standard capture exits, and recognize narrow strip thumbnails (`>= 50x45`, excluding wide toolbar pills) so macOS screenshot thumbnails can be selected and dragged directly onto tiles
 - Preserve exact Live Cutout inner-picture aspect ratio (`0.2`–`8.0`) across creation, drag, anchored resize, free-to-locked snap, recrop, and restore, and map the crop-to-card spring uniformly onto the inner picture rect
 - Fix Live Cutout `Adjust Crop` and crop-overlay overlap scenarios: hide floating cutouts while cropping and restore them cleanly on cancel/commit, bring buried stack cards to the top, dismiss conflicting overlays, glide off-screen or partially clipped tiles into view before mounting with the existing crop pre-selected, and cancel active crop overlays immediately on camera zoom/glide/Focus/Overview transitions
 - Preserve exact Quick Peek picture aspect ratio on wide, tall, narrow-viewport, and cropped tiles, and dismiss stale Wipe Compare, Quick Peek, Tab Drawer, Filter Lens, Page Watch, and Canvas Zone overlays cleanly across camera jumps, Focus Mode, Split Focus, Page Full, Space changes, tile concealment, and tile closing

@@ -5047,6 +5047,8 @@ func renderNextGen() {
         pwView.mini = m
         pwView.addSubview(m)
         let prevCorner = UserDefaults.standard.object(forKey: "miniCorner")
+        let prevPipFree = UserDefaults.standard.object(forKey: CanvasView.pipFreePosKey)
+        let prevMiniFree = UserDefaults.standard.object(forKey: CanvasView.miniFreePosKey)
         let startFrame = m.frame
         let startScreen = CGPoint(x: startFrame.midX, y: mainTop() - startFrame.midY)
         m.beginCarriedMoveDrag(fromScreen: startScreen)
@@ -5060,6 +5062,16 @@ func renderNextGen() {
             UserDefaults.standard.set(prevCorner, forKey: "miniCorner")
         } else {
             UserDefaults.standard.removeObject(forKey: "miniCorner")
+        }
+        if let prevPipFree {
+            UserDefaults.standard.set(prevPipFree, forKey: CanvasView.pipFreePosKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: CanvasView.pipFreePosKey)
+        }
+        if let prevMiniFree {
+            UserDefaults.standard.set(prevMiniFree, forKey: CanvasView.miniFreePosKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: CanvasView.miniFreePosKey)
         }
 
         // Screenshot guard blocks both mayAttemptBackIn and goIn.

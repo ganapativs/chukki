@@ -769,8 +769,7 @@ extension CanvasView {
         let minX = 16 + leftDockClearance()
         let rightClear = rightDockClearance()
         var baseY: CGFloat = isTop ? 16 : CanvasView.aboveBar
-        let corner = UserDefaults.standard.object(forKey: "miniCorner") as? Int ?? 3
-        if let m = mini, !m.held, corner & 1 == 0, corner & 2 == 0 {
+        if let m = mini, !m.held, m.frame.minX < minX + 320, m.frame.minY < baseY + 48 {
             baseY = max(baseY, m.frame.maxY + 8)
         }
         if let c = coach {

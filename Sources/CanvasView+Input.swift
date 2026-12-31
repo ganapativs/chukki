@@ -179,10 +179,24 @@ extension CanvasView {
     /// click and no flight. The real pointer, still dragging, is then over the window on the stage, and Chrome
     /// takes the drop (an upload field, a link that opens). A drag that started here is not one. A 10 pt margin
     /// around the screen edge keeps drags aimed at the Dock, hot corners, or other Spaces on the real screen.
+    /// Picks a concrete accepted `NSDragOperation` from the drag source's mask so AppKit keeps delivering
+    /// `draggingUpdated` events across dwell timing and handoff onto the hidden display.
+    static func externalDragOperation(mask: NSDragOperation) -> NSDragOperation {
+        if mask.contains(.copy) { return .copy }
+        if mask.contains(.generic) { return .generic }
+        if mask.contains(.link) { return .link }
+        if mask.contains(.move) { return .move }
+        return mask.isEmpty ? .copy : mask
+    }
+
     override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation {
         clearStaleShotGuardOnCanvasClick()
         dropAt = nil
-        return draggingUpdated(s)
+        let op = draggingUpdated(s)
+        if s.draggingSource == nil, inside == nil, modal == nil, newWindowPopover == nil {
+            return op.isEmpty ? Self.externalDragOperation(mask: s.draggingSourceOperationMask) : op
+        }
+        return op
     }
     override func draggingExited(_ s: NSDraggingInfo?) {
         dropAt = nil
@@ -244,11 +258,12 @@ extension CanvasView {
         let isPrimary = fills(t) || t === focus || cam.near(tileView(t)) || (splitPair != nil && inSplit(t))
         let interior = r.width > 48 && r.height > 48 ? r.insetBy(dx: 24, dy: 24) : r
         let dist = hypot(p.x - d.stillAt.x, p.y - d.stillAt.y)
+        let dragOp = Self.externalDragOperation(mask: s.draggingSourceOperationMask)
         guard
             Self.shouldEnterTileForDrag(
                 now: now, enteredAt: d.enteredAt, stillSince: d.stillSince, distanceMoved: dist,
                 isPrimaryTile: isPrimary, inInterior: interior.contains(p))
-        else { return [] }
+        else { return dragOp }
         dropAt = nil
         clearContextDropRing()
         clearStaleShotGuardOnCanvasClick()
@@ -261,7 +276,7 @@ extension CanvasView {
             wideTill = max(wideTill, now + 1.0)
             setWide(t, true, ["drag"], foreign: true)
         }
-        return []
+        return dragOp
     }
     override func performDragOperation(_ s: NSDraggingInfo) -> Bool {
         defer { clearContextDropRing() }

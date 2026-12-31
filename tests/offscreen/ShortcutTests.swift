@@ -5313,6 +5313,8 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
         let savedWarpTo = lastWarpTo
         let savedCorner = UserDefaults.standard.object(forKey: "miniCorner")
         let savedWide = UserDefaults.standard.object(forKey: "miniWide")
+        let savedPipFree = UserDefaults.standard.object(forKey: CanvasView.pipFreePosKey)
+        let savedMiniFree = UserDefaults.standard.object(forKey: CanvasView.miniFreePosKey)
         warpHook = { warped.append($0) }
         cursorHook = { nil }
         defer {
@@ -5330,6 +5332,16 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
                 UserDefaults.standard.set(savedWide, forKey: "miniWide")
             } else {
                 UserDefaults.standard.removeObject(forKey: "miniWide")
+            }
+            if let savedPipFree {
+                UserDefaults.standard.set(savedPipFree, forKey: CanvasView.pipFreePosKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: CanvasView.pipFreePosKey)
+            }
+            if let savedMiniFree {
+                UserDefaults.standard.set(savedMiniFree, forKey: CanvasView.miniFreePosKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: CanvasView.miniFreePosKey)
             }
             UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
             HotSettings.shared.refresh()
@@ -5803,6 +5815,7 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
         v.pip = nil
 
         // Non-PiP MiniPlayer: non-drag edge click and Option-click must not fire go() (which calls endMini()).
+        v.setMiniFreePosition(nil, isPip: false)
         let nonPipMini = MiniPlayer(f1, v)
         v.mini = nonPipMini
         nonPipMini.frame = v.miniFrame(nonPipMini)
@@ -5842,6 +5855,89 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
             "MiniPlayer single-edge resize anchors top-right corner, large Document PiP shrinks to 160 pt, and non-drag edge/Option clicks suppress pipClick/go",
             singleEdgeAnchored && largeDocShrunkTo160 && pipEdgeClickSuppressed && pipOptionClickSuppressed
                 && nonPipEdgeSafe && nonPipOptionSafe)
+
+        // (f2) Free placement: dragging PiP to an arbitrary center spot keeps it there (no corner snap),
+        // resizing while freely placed stays anchored without snapping to a corner, window resize clamps it
+        // inside bounds, and "Move to next corner" clears free placement and resumes corner cycling.
+        UserDefaults.standard.set(3, forKey: "miniCorner")
+        v.setMiniFreePosition(nil, isPip: true)
+        v.pip = docPip
+        v.pipStageFrame = CGRect(x: 2600, y: 1600, width: 800, height: 500)
+        v.pipWide = 320
+        v.updateMini()
+        var freeDropStayed = false
+        var freeResizeStayed = false
+        var freeShrunkContained = false
+        var nextCornerClearedFree = false
+        if let fmp = v.mini {
+            fmp.layoutSubtreeIfNeeded()
+            let startOrigin = fmp.frame.origin
+            let grabPt = CGPoint(x: fmp.frame.midX, y: fmp.frame.midY)
+            let dropPt = CGPoint(x: 680, y: 460)
+            let expectedOrigin = CGPoint(
+                x: startOrigin.x + (dropPt.x - grabPt.x), y: startOrigin.y + (dropPt.y - grabPt.y))
+            let ts = ProcessInfo.processInfo.systemUptime
+            fmp.mouseDown(
+                with: NSEvent.mouseEvent(
+                    with: .leftMouseDown, location: grabPt, modifierFlags: [], timestamp: ts,
+                    windowNumber: win.windowNumber, context: nil, eventNumber: 40, clickCount: 1, pressure: 1)!)
+            fmp.mouseDragged(
+                with: NSEvent.mouseEvent(
+                    with: .leftMouseDragged, location: dropPt, modifierFlags: [], timestamp: ts + 0.05,
+                    windowNumber: win.windowNumber, context: nil, eventNumber: 41, clickCount: 1, pressure: 1)!)
+            // Pause briefly at drop point so velocity is 0 (calm drop, not a flick).
+            fmp.mouseUp(
+                with: NSEvent.mouseEvent(
+                    with: .leftMouseUp, location: dropPt, modifierFlags: [], timestamp: ts + 0.30,
+                    windowNumber: win.windowNumber, context: nil, eventNumber: 42, clickCount: 1, pressure: 0)!)
+            let resolvedFrame = v.miniFrame(fmp)
+            freeDropStayed =
+                v.miniFreePosition(isPip: true) != nil
+                && abs(resolvedFrame.minX - expectedOrigin.x) <= 2
+                && abs(resolvedFrame.minY - expectedOrigin.y) <= 2
+
+            // Resize from right edge while freely placed: keeps free placement & doesn't snap to a corner.
+            let preResize = fmp.frame
+            let rStart = CGPoint(x: preResize.maxX - 2, y: preResize.minY + fmp.pipPictureRect.midY)
+            let rEnd = CGPoint(x: rStart.x + 60, y: rStart.y)
+            fmp.mouseDown(
+                with: NSEvent.mouseEvent(
+                    with: .leftMouseDown, location: rStart, modifierFlags: [], timestamp: ts + 0.2,
+                    windowNumber: win.windowNumber, context: nil, eventNumber: 43, clickCount: 1, pressure: 1)!)
+            fmp.mouseDragged(
+                with: NSEvent.mouseEvent(
+                    with: .leftMouseDragged, location: rEnd, modifierFlags: [], timestamp: ts + 0.22,
+                    windowNumber: win.windowNumber, context: nil, eventNumber: 44, clickCount: 1, pressure: 1)!)
+            fmp.follow(late: false, at: rEnd)
+            fmp.mouseUp(
+                with: NSEvent.mouseEvent(
+                    with: .leftMouseUp, location: rEnd, modifierFlags: [], timestamp: ts + 0.24,
+                    windowNumber: win.windowNumber, context: nil, eventNumber: 45, clickCount: 1, pressure: 0)!)
+            let postResize = v.miniFrame(fmp)
+            freeResizeStayed =
+                v.miniFreePosition(isPip: true) != nil
+                && abs(postResize.minX - preResize.minX) <= 30
+                && postResize.width > preResize.width + 20
+
+            // Shrinking canvas keeps free-placed PiP clamped inside bounds.
+            v.setFrameSize(CGSize(width: 700, height: 500))
+            freeShrunkContained = v.bounds.insetBy(dx: -0.5, dy: -0.5).contains(fmp.frame)
+            v.setFrameSize(CGSize(width: 1728, height: 1117))
+
+            // Accessibility action "Move to next corner" clears free placement and snaps to next corner.
+            let nextAct = fmp.accessibilityCustomActions()?.first(where: { $0.name == "Move to next corner" })
+            if let nextAct {
+                _ = nextAct.handler?()
+                nextCornerClearedFree =
+                    v.miniFreePosition(isPip: true) == nil && UserDefaults.standard.integer(forKey: "miniCorner") == 0
+            }
+        }
+        v.endMini()
+        v.pip = nil
+        v.setMiniFreePosition(nil, isPip: true)
+        ok(
+            "PiP free placement keeps exact drop spot, preserves position on resize, clamps on shrink, and clears on Move to next corner",
+            freeDropStayed && freeResizeStayed && freeShrunkContained && nextCornerClearedFree)
 
         // (g) Tall narrow PiP enforces picSize.width >= 130 so 123 pt pipBar never overflows bounds,
         // and cleanupInterruptedPageFull skips sizeLanded when lidAway is true.
