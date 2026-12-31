@@ -1,5 +1,6 @@
 // CanvasView camera: apply, steer, glide, fly to views, the display-link tick and its report.
 import AppKit
+import Carbon.HIToolbox
 
 func linkHolds(
     visible: Bool, idleFor: Double, proMotion: Bool = true, hold: Double = Tokens.linkHold
@@ -187,6 +188,7 @@ extension CanvasView {
         to c: Camera, about: CGPoint? = nil, response: CGFloat? = nil, coast: CGFloat? = nil, deferLOD: Bool = false
     ) {
         guard modal == nil, !viewHeld(c) else { return }  // Lock.swift: pan and zoom locked, the view stays
+        if isCutoutCropActive { cancelCutoutCrop() }
         pageGlidePending = nil
         // a new window, one that comes back, a page's full screen: the view goes elsewhere, so the split is over
         if splitPair != nil { endSplitPair(stay: true) }
@@ -613,20 +615,22 @@ extension CanvasView {
         if rippleHost != nil, cam != rippleCam { endRipple() }
         // the view moves under a still pointer: the peek closes. One compare a frame
         if peekFor != nil { peekAt(nil) }
-        // the view moves: the name field would stay behind, so it takes what you typed and goes
+        // the view moves: the name field and any cutout crop overlay belong to the previous view
         endRename(commit: true)
+        if isCutoutCropActive { cancelCutoutCrop() }
         if !flying { motion = .rest }
         lastMove = max(lastMove, CACurrentMediaTime())
         settled = false  // max: a spring that still settles (settleFor) keeps its later time
         wake()
-        layoutClock(zooming: flying && cam.scale != stripScale)  // it grows and fades with the zoom (Clock.swift)
+        let scaleChanged = cam.scale != stripScale
+        layoutClock(zooming: flying && scaleChanged)  // it grows and fades with the zoom (Clock.swift)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layoutGrid()
         // Strips and rings are in the world layer, so a pan moves them with it. Only a change of zoom lays
         // them out again, viewport-culled so offscreen tiles pay zero Core Animation commits at 120 fps.
         let vis = viewWorld.insetBy(dx: -200 / max(cam.scale, 0.01), dy: -200 / max(cam.scale, 0.01))
-        if cam.scale != stripScale {
+        if scaleChanged {
             stripScale = cam.scale
             let backing = window?.backingScaleFactor ?? 2
             for t in tiles.values where t.window != nil {
@@ -665,8 +669,18 @@ extension CanvasView {
         layoutMap(ringOnly: true)
         if armedPageWatchCount > 0 { syncPageWatchBadges() }
         if !flying { layoutZonesIfScaleChanged() }
-        if filterLensBar != nil { layoutFilterLensBar() }
+        if filterLensBar != nil || activeFilterLens != .all { layoutFilterLensBar() }
+        if quickPeekOverlay != nil { syncQuickPeek() }
+        if wipeCompareOverlay != nil { syncWipeCompare() }
+        if isTabDrawerOpen { syncTabDrawer() }
         CATransaction.commit()
+        if scaleChanged {
+            let nextZoomHid = topBarHiddenByZoom(camera: fly?.to ?? cam)
+            if nextZoomHid != lastZoomHidToolbar {
+                lastZoomHidToolbar = nextZoomHid
+                fadeBars()
+            }
+        }
         if !flying { updateNearShade() }
     }
 
@@ -912,6 +926,7 @@ extension CanvasView {
 
     /// Pure overview transition (separated from window visibility check so offscreen tests can exercise it).
     func performOverview() {
+        if isCutoutCropActive { cancelCutoutCrop() }
         if pipInside { leavePip() }
         // Exiting Split Focus returns straight to the pre-split camera (or locked `viewHome`) without overwriting
         // the flight with `allWindows()`; a second tap once back in Overview then fits all windows.
@@ -1278,6 +1293,12 @@ extension CanvasView {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    /// True when the user pressed macOS's Emoji & Symbols shortcut (`Ctrl+Cmd+Space` or `Fn+E`).
+    static func isEmojiPickerChord(flags: CGEventFlags, spaceDown: Bool, eDown: Bool) -> Bool {
+        (flags.isSuperset(of: [.maskCommand, .maskControl]) && spaceDown)
+            || (flags.contains(.maskSecondaryFn) && eDown)
+    }
+
     /// Checks system shortcuts (Cmd+Tab, Cmd+Space, Ctrl+Arrow) and screenshot chords (Cmd+Shift+3/4/5) sub-frame.
     /// Callable from display-link ticks as well as `.flagsChanged`/`.keyDown` monitors so screenshot and launcher
     /// shortcuts leave the hidden stage in < 1 ms instead of waiting for a 200 ms poll.
@@ -1290,14 +1311,19 @@ extension CanvasView {
         let chordHit = systemKeyChord.shouldFire(
             flags: snap.flags, tabDown: snap.tabDown, spaceDown: snap.spaceDown,
             arrowDown: snap.arrowDown, now: now)
-        // Ctrl+Cmd+Space opens macOS Emoji & Symbols in the browser input: keep focus inside and trigger
-        // an immediate menu look so CharacterPalette flips `wide` + `foreign` without stealing keys.
-        if keysIn != nil, snap.flags.isSuperset(of: [.maskCommand, .maskControl]), snap.spaceDown {
-            lookSoon = max(lookSoon, now + 1.5)
+        // Ctrl+Cmd+Space or Fn+E opens macOS Emoji & Symbols in the browser input: keep focus inside and trigger
+        // immediate menu looks so CharacterPalette flips `wide` + `foreign` without stealing keys.
+        let eDown =
+            snap.flags.contains(.maskSecondaryFn)
+            && CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_ANSI_E))
+        if keysIn != nil, Self.isEmojiPickerChord(flags: snap.flags, spaceDown: snap.spaceDown, eDown: eDown) {
+            lookSoon = max(lookSoon, now + 1.8)
             wakeLookTimer(urgent: true)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
-                guard let self, self.inside != nil else { return }
-                self.lookMenus()
+            for delay in [0.08, 0.22] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self, self.inside != nil else { return }
+                    self.lookMenus()
+                }
             }
         }
         // One action per press: activate is not immediate, so for a few ticks the keys still count through
@@ -1324,28 +1350,9 @@ extension CanvasView {
         let shotKind = mods ? shotKeyKind() : .none
         let shotHit = shotKind != .none
         if shotHit, !shotKeysSent {
-            let now = CACurrentMediaTime()
             keysWas = true
-            switch shotKind {
-            case .instant:
-                shotGuardUntil = max(shotGuardUntil, now + 0.35)
-                armShotCornerGuard(probeOnly: true)
-                armShotThumbnailWatch(grace: 0.8, watch: 7.5)
-            case .interactive, .toolbar:
-                shotGuardUntil = max(shotGuardUntil, now + 1.0)
-                armShotCornerGuard(probeOnly: false)
-            case .none:
-                break
-            }
-            if pipInside { leavePip() }
-            if let t = inside, let p = CGEvent(source: nil)?.location {
-                log("screenshot: command-shift-3/4/5 in window \(t.id), pointer back on the canvas")
-                leaveForAWhile(t, p) { goOut(t, p, why: "screenshot") }
-            }
-            // Cmd+Shift+5 opens its HUD on the frontmost app's display; activating Chukki keeps it on the real screen.
-            if shotKind == .toolbar, !outOfSight, window?.isOnActiveSpace == true {
-                NSApp.activate(ignoringOtherApps: true)
-            }
+            log("screenshot: command-shift-3/4/5, releasing tile focus for capture and thumbnail")
+            exitTileForScreenshot(at: CGEvent(source: nil)?.location, kind: shotKind)
         }
         shotKeysSent = shotHit
         return (keysIn, mods)
@@ -1418,6 +1425,14 @@ extension CanvasView {
         }
     #endif
 
+    /// Dispatches `afterFlight` (browser activation and focus tip) once a flight reaches 95% progress or lands,
+    /// overlapping cross-process activation with the deceleration tail so the target is focused on landing frame 0.
+    static func shouldDispatchAfterFlight(
+        flyNil: Bool, flyNear: Bool, modalOpen: Bool, hasCallback: Bool
+    ) -> Bool {
+        !modalOpen && hasCallback && (flyNil || flyNear)
+    }
+
     private func stepCamera(now: Double, shown: Double) {
         // Mark 95% progress for depth lift and click-in-tail handling without reconfiguring SCStreams mid-flight;
         // full LOD reconciliation runs cleanly on landing frame +1.
@@ -1479,24 +1494,27 @@ extension CanvasView {
                     "flight: \(l.id == 0 ? "to all windows" : "in window \(l.id)"), \(Int((now - l.at) * 1000)) ms, 95% there after \(Int((flightThere - l.at) * 1000)) ms,\(l.late.isEmpty ? "" : " late at\(l.late) ms,") slow frames \(l.slow)"
                 )
             }
-            if modal == nil, let a = afterFlight {
-                afterFlight = nil
-                let gen = afterFlightGen
-                afterFlightPending = true
-                // Defer activation and focusTip out of stepCamera's synchronous CATransaction (matching
-                // drainLandingCallbacks and backIn) so concealed-flight keysHome -> NSApp.activate + syncHotKeys
-                // never stalls the landing tick for 10-12 ms.
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.afterFlightGen == gen else { return }
-                    self.afterFlightPending = false
-                    guard !Tile.quitting, self.fly == nil else { return }
-                    if self.modal != nil {
-                        if self.afterFlight == nil { self.afterFlight = a }
-                        return
-                    }
-                    a()
-                    self.focusTip()
+        }
+        if Self.shouldDispatchAfterFlight(
+            flyNil: fly == nil, flyNear: fly?.near == true, modalOpen: modal != nil, hasCallback: afterFlight != nil),
+            let a = afterFlight
+        {
+            afterFlight = nil
+            let gen = afterFlightGen
+            afterFlightPending = true
+            // Defer activation and focusTip out of stepCamera's synchronous CATransaction (matching
+            // drainLandingCallbacks and backIn) so concealed-flight keysHome -> NSApp.activate + syncHotKeys
+            // never stalls the landing tick for 10-12 ms.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.afterFlightGen == gen else { return }
+                self.afterFlightPending = false
+                guard !Tile.quitting, self.fly == nil || self.fly?.near == true else { return }
+                if self.modal != nil {
+                    if self.afterFlight == nil { self.afterFlight = a }
+                    return
                 }
+                a()
+                self.focusTip()
             }
         }
         // 95% of the way, or a hand took the view over: the others come back

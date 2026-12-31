@@ -118,8 +118,74 @@
             mayLeaveLid(angle: 83, shut: false, sinceChange: 5)
                 && !mayLeaveLid(angle: 29, shut: false, sinceChange: 5)
                 && !mayLeaveLid(angle: 83, shut: true, sinceChange: 5)
-                && !mayLeaveLid(angle: 83, shut: false, sinceChange: 0.3),
-            "the hidden display goes in time, before the lid is shut, and in no other display change")
+                && !mayLeaveLid(angle: 83, shut: false, sinceChange: 0.3)
+                && !mayLeaveLid(angle: 83, shut: false, sinceChange: 5, asleep: true),
+            "the hidden display goes in time, before the lid is shut, never while asleep, and in no other display change"
+        )
+        assert(
+            mayTuckAway(sinceChange: DisplayGate.quietSeconds, asleep: false, shut: false)
+                && !mayTuckAway(sinceChange: DisplayGate.quietSeconds - 0.1, asleep: false, shut: false)
+                && !mayTuckAway(sinceChange: 10, asleep: true, shut: false)
+                && !mayTuckAway(sinceChange: 10, asleep: false, shut: true),
+            "hiding browsers stays outside the teardown quiet window, sleep, and a shut lid")
+        assert(
+            shouldTearDownStageOnLock(
+                isLocked: true, systemAsleep: false, mainDisplayAsleep: false, lidAway: false,
+                hasStage: true, dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 1.0)
+                && !shouldTearDownStageOnLock(
+                    isLocked: false, systemAsleep: false, mainDisplayAsleep: false, lidAway: false,
+                    hasStage: true, dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 1.0)
+                && !shouldTearDownStageOnLock(
+                    isLocked: true, systemAsleep: true, mainDisplayAsleep: false, lidAway: false,
+                    hasStage: true, dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 1.0)
+                && !shouldTearDownStageOnLock(
+                    isLocked: true, systemAsleep: false, mainDisplayAsleep: true, lidAway: false,
+                    hasStage: true, dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 1.0)
+                && !shouldTearDownStageOnLock(
+                    isLocked: true, systemAsleep: false, mainDisplayAsleep: false, lidAway: true,
+                    hasStage: true, dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 1.0)
+                && !shouldTearDownStageOnLock(
+                    isLocked: true, systemAsleep: false, mainDisplayAsleep: false, lidAway: false,
+                    hasStage: false, dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 1.0)
+                && !shouldTearDownStageOnLock(
+                    isLocked: true, systemAsleep: false, mainDisplayAsleep: false, lidAway: false,
+                    hasStage: true, dyingEmpty: false, lidShut: false, displayQuiet: true, sinceSpaceChange: 1.0)
+                && !shouldTearDownStageOnLock(
+                    isLocked: true, systemAsleep: false, mainDisplayAsleep: false, lidAway: false,
+                    hasStage: true, dyingEmpty: true, lidShut: true, displayQuiet: true, sinceSpaceChange: 1.0)
+                && !shouldTearDownStageOnLock(
+                    isLocked: true, systemAsleep: false, mainDisplayAsleep: false, lidAway: false,
+                    hasStage: true, dyingEmpty: true, lidShut: false, displayQuiet: false, sinceSpaceChange: 1.0)
+                && !shouldTearDownStageOnLock(
+                    isLocked: true, systemAsleep: false, mainDisplayAsleep: false, lidAway: false,
+                    hasStage: true, dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 0.2),
+            "lock-screen calm teardown runs only while locked, awake, open, quiet, and idle between Spaces")
+        assert(
+            mayRestoreStage(locked: false, lockStageAway: true, idleSeconds: 999, lidRecentlyOpened: false)
+                && !mayRestoreStage(locked: true, lockStageAway: true, idleSeconds: 120, lidRecentlyOpened: false)
+                && mayRestoreStage(locked: true, lockStageAway: true, idleSeconds: 1.5, lidRecentlyOpened: false)
+                && mayRestoreStage(locked: true, lockStageAway: true, idleSeconds: 120, lidRecentlyOpened: true),
+            "locked restore skips ghost wakes and pre-warms immediately on human input or lid open")
+        let dShut = lidBackDelay(
+            shut: true, asleep: false, sessionInactive: false, lockedWaitingHuman: false,
+            sinceFall: 5, sinceRealChange: 5, sinceSpaceChange: 5, sinceFingers: 5)
+        let dGhost = lidBackDelay(
+            shut: false, asleep: false, sessionInactive: false, lockedWaitingHuman: true,
+            sinceFall: 5, sinceRealChange: 5, sinceSpaceChange: 5, sinceFingers: 5)
+        let dGate1 = lidBackDelay(
+            shut: false, asleep: false, sessionInactive: false, lockedWaitingHuman: false,
+            sinceFall: 5, sinceRealChange: 1.0, sinceSpaceChange: 5, sinceFingers: 5)
+        let dGate2 = lidBackDelay(
+            shut: false, asleep: false, sessionInactive: false, lockedWaitingHuman: false,
+            sinceFall: 5, sinceRealChange: 2.0, sinceSpaceChange: 5, sinceFingers: 5)
+        let dFloor = lidBackDelay(
+            shut: false, asleep: false, sessionInactive: false, lockedWaitingHuman: false,
+            sinceFall: 5, sinceRealChange: 2.59, sinceSpaceChange: 5, sinceFingers: 5)
+        assert(
+            dShut == 1.0 && dGhost == 1.0
+                && abs(dGate1 - 1.62) < 0.01 && abs(dGate2 - 0.62) < 0.01 && dFloor == 0.05,
+            "lidBackDelay hits the exact quiet deadline and backs off while waiting: \(dShut), \(dGhost), \(dGate1), \(dGate2), \(dFloor)"
+        )
         for slow in [Array(stride(from: 118, through: 0, by: -1)), (0...393).map { 118 - $0 * 3 / 10 }] {
             assert(
                 lead(slow, 0.01).map { $0 > 4 } == true,
@@ -319,6 +385,21 @@
         assert(
             !Fly(from: neighbour(1, 0), to: neighbour(1, 1500), view: v, at: 0).long,
             "a neighbour jump is short: no arc, no dim")
+        assert(
+            Tokens.hoverIn <= 0.002 && Tokens.hoverOut <= 0.11 && Tokens.press <= 0.04
+                && Tokens.focusRingFade <= 0.002 && Tokens.guideIn <= 0.002
+                && Tokens.Flight.response <= 0.16 && Tokens.Flight.damping >= 0.95
+                && CanvasView.shouldDispatchAfterFlight(
+                    flyNil: true, flyNear: false, modalOpen: false, hasCallback: true)
+                && CanvasView.shouldDispatchAfterFlight(
+                    flyNil: false, flyNear: true, modalOpen: false, hasCallback: true)
+                && !CanvasView.shouldDispatchAfterFlight(
+                    flyNil: false, flyNear: false, modalOpen: false, hasCallback: true)
+                && !CanvasView.shouldDispatchAfterFlight(
+                    flyNil: true, flyNear: true, modalOpen: true, hasCallback: true)
+                && !CanvasView.shouldDispatchAfterFlight(
+                    flyNil: true, flyNear: true, modalOpen: false, hasCallback: false),
+            "motion tokens stay instant/zero-bounce and afterFlight dispatches at 95% progress or landing")
         // The rubber band: monotonic, the identity inside the limits, never past its hard
         // bound, and unband undoes it.
         var prevBand = -CGFloat.infinity
@@ -529,6 +610,51 @@
             barHidden(full, bar: bar) && !barHidden(nil, bar: bar)
                 && !barHidden(CGRect(x: 400, y: 300, width: 800, height: 500), bar: bar),
             "a tile that covers the bar hides it; a tile that does not cover it, or no tile, shows it")
+        // Top-center Command Pill zoom coverage and hysteresis (45% enter, 42% hold).
+        let viewBounds = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+        let topPill = CGRect(x: 370, y: 950, width: 260, height: 34)
+        let overviewTile = CGRect(x: 300, y: 700, width: 400, height: 300)  // 12% of bounds
+        let midHysteresis = CGRect(x: 0, y: 570, width: 1000, height: 430)  // 43% of bounds
+        let nearFullTile = CGRect(x: 0, y: 540, width: 1000, height: 460)  // 46% of bounds
+        let lowEdgeTile = CGRect(x: 0, y: 0, width: 1000, height: 500)  // 50%, no bar intersection
+        assert(
+            !CanvasView.isTileCoveringTopBarForZoom(
+                tileRect: overviewTile, barFrame: topPill, bounds: viewBounds, alreadyHidden: false)
+                && !CanvasView.isTileCoveringTopBarForZoom(
+                    tileRect: midHysteresis, barFrame: topPill, bounds: viewBounds, alreadyHidden: false)
+                && CanvasView.isTileCoveringTopBarForZoom(
+                    tileRect: midHysteresis, barFrame: topPill, bounds: viewBounds, alreadyHidden: true)
+                && CanvasView.isTileCoveringTopBarForZoom(
+                    tileRect: nearFullTile, barFrame: topPill, bounds: viewBounds, alreadyHidden: false)
+                && !CanvasView.isTileCoveringTopBarForZoom(
+                    tileRect: lowEdgeTile, barFrame: topPill, bounds: viewBounds, alreadyHidden: true)
+                && !CanvasView.isTileCoveringTopBarForZoom(
+                    tileRect: nearFullTile, barFrame: topPill, bounds: .zero, alreadyHidden: false),
+            "isTileCoveringTopBarForZoom enforces 45% enter / 42% hysteresis and bar intersection")
+        assert(
+            CanvasView.shouldHideCenterToolbar(
+                isTopBar: true, immersedOrSplit: false, deferred: false, hideForShot: false,
+                insideTileRect: nil, zoomCovered: true, barFrame: topPill, barsNear: false)
+                && !CanvasView.shouldHideCenterToolbar(
+                    isTopBar: true, immersedOrSplit: false, deferred: false, hideForShot: false,
+                    insideTileRect: nil, zoomCovered: true, barFrame: topPill, barsNear: true)
+                && CanvasView.shouldHideCenterToolbar(
+                    isTopBar: false, immersedOrSplit: true, deferred: false, hideForShot: false,
+                    insideTileRect: nil, zoomCovered: false, barFrame: topPill, barsNear: true)
+                && !CanvasView.shouldHideCenterToolbar(
+                    isTopBar: false, immersedOrSplit: false, deferred: false, hideForShot: false,
+                    insideTileRect: nil, zoomCovered: true, barFrame: topPill, barsNear: false),
+            "shouldHideCenterToolbar handles zoom-in flight, Focus frame-0, and barsNear hover override")
+        let probeLayer = CALayer()
+        probeLayer.bounds = CGRect(x: 0, y: 0, width: 200, height: 36)
+        probeLayer.anchorPoint = .zero
+        let idTransform = CanvasView.anchoredSlideTransform(probeLayer, scale: 1, dy: 0, anchorY: 1)
+        let topSlide = CanvasView.anchoredSlideTransform(probeLayer, scale: 0.95, dy: 12, anchorY: 1)
+        assert(
+            CATransform3DIsIdentity(idTransform) && probeLayer.anchorPoint == .zero
+                && topSlide.m11.isFinite && topSlide.m22.isFinite && topSlide.m42.isFinite
+                && abs(topSlide.m41 - 5) < 0.001,
+            "anchoredSlideTransform leaves anchorPoint untouched and centers scale around top-center")
         // Settings in a private suite: the user's own settings stay as they are, and Open at login touches
         // no system setting there.
         let suite = "chukki.selfcheck.\(getpid())"  // two test runs can go side by side
@@ -4692,6 +4818,12 @@
                     screenFrames: thumbScreens) == nil
                 && screenCaptureThumbnailFrame(
                     thumbWin("Screenshot", x: 1460, y: 920, w: 240, height: 160, layer: 25, mem: 2448),
+                    screenFrames: thumbScreens) == brRect
+                && screenCaptureThumbnailFrame(
+                    thumbWin("Screenshot", x: 1460, y: 920, w: 240, height: 160, layer: 25, mem: 0),
+                    screenFrames: thumbScreens) == nil
+                && screenCaptureThumbnailFrame(
+                    thumbWin("Screenshot", x: 0, y: 0, w: 1728, height: 1117, layer: 24, mem: 2448),
                     screenFrames: thumbScreens) == nil
                 && screenCaptureThumbnailFrame(
                     thumbWin("Screenshot", x: 1460, y: 920, w: 240, height: 160, layer: 25, alpha: 0.01),
@@ -4700,10 +4832,33 @@
                     thumbWin("Screenshot", x: 40, y: 40, w: 240, height: 160, layer: 25),
                     screenFrames: thumbScreens) == nil
                 && screenCaptureThumbnailFrame(
+                    thumbWin("Screenshot", x: 1460, y: 1030, w: 200, height: 52, layer: 25),
+                    screenFrames: thumbScreens) == CGRect(x: 1460, y: 1030, width: 200, height: 52)
+                && screenCaptureThumbnailFrame(
                     thumbWin("Finder", x: 1460, y: 920, w: 240, height: 160, layer: 25),
                     screenFrames: thumbScreens) == nil,
             "screenCaptureThumbnailFrame matches bottom-right Screenshot/screencaptureui thumbnails and rejects overlays/pills/backdrops"
         )
+        assert(
+            CanvasView.externalDragOperation(mask: .copy) == .copy
+                && CanvasView.externalDragOperation(mask: .generic) == .generic
+                && CanvasView.externalDragOperation(mask: .link) == .link
+                && CanvasView.externalDragOperation(mask: .move) == .move
+                && CanvasView.externalDragOperation(mask: []) == .copy,
+            "externalDragOperation picks a concrete accepted drag operation for external drops")
+        let freeBounds = CGRect(x: 0, y: 0, width: 1400, height: 900)
+        let freeSize = CGSize(width: 280, height: 180)
+        let freeMid = CGPoint(x: 520, y: 310)
+        let freeNorm = MiniPlayer.normalizedFreeOrigin(freeMid, size: freeSize, in: freeBounds, topInset: 24)
+        let freeResolved = MiniPlayer.resolvedFreeOrigin(
+            normalized: freeNorm, size: freeSize, in: freeBounds, topInset: 24)
+        let shrunkResolved = MiniPlayer.resolvedFreeOrigin(
+            normalized: freeNorm, size: freeSize, in: CGRect(x: 0, y: 0, width: 600, height: 400), topInset: 24)
+        assert(
+            abs(freeResolved.x - freeMid.x) <= 1 && abs(freeResolved.y - freeMid.y) <= 1
+                && shrunkResolved.x >= 8 && shrunkResolved.x + freeSize.width <= 592
+                && shrunkResolved.y >= 8 && shrunkResolved.y + freeSize.height <= 368,
+            "MiniPlayer free placement round-trips normalized position and clamps inside shrunk bounds")
         func backdropWin(
             _ owner: String, w: CGFloat, h: CGFloat, layer: Int, mem: Int? = nil, alpha: Double = 1.0
         ) -> [String: Any] {
@@ -4790,6 +4945,58 @@
                     now: 10.221, enteredAt: 10.0, stillSince: 10.221, distanceMoved: 30, isPrimaryTile: false,
                     inInterior: true),
             "shouldEnterTileForDrag supports smooth primary-tile entry (0.06 s) and overview stillness/hover entry")
+        assert(
+            CanvasView.shouldPreFocusDragTarget(currentFocusID: nil, targetID: 10, isSharedPaused: false)
+                && CanvasView.shouldPreFocusDragTarget(currentFocusID: 9, targetID: 10, isSharedPaused: false)
+                && CanvasView.shouldPreFocusDragTarget(currentFocusID: 10, targetID: 10, isSharedPaused: true)
+                && !CanvasView.shouldPreFocusDragTarget(currentFocusID: 10, targetID: 10, isSharedPaused: false),
+            "shouldPreFocusDragTarget focuses unfocused or shared-paused drop targets on frame 0")
+        assert(
+            CanvasView.shouldProbeStrayPanelsOnModifierChange(
+                prevHasShortcutMod: false, curHasShortcutMod: true, hasStage: true, familyFrontOrInside: true)
+                && CanvasView.shouldProbeStrayPanelsOnModifierChange(
+                    prevHasShortcutMod: true, curHasShortcutMod: false, hasStage: true, familyFrontOrInside: true)
+                && !CanvasView.shouldProbeStrayPanelsOnModifierChange(
+                    prevHasShortcutMod: false, curHasShortcutMod: false, hasStage: true, familyFrontOrInside: true)
+                && !CanvasView.shouldProbeStrayPanelsOnModifierChange(
+                    prevHasShortcutMod: true, curHasShortcutMod: false, hasStage: false, familyFrontOrInside: true)
+                && !CanvasView.shouldProbeStrayPanelsOnModifierChange(
+                    prevHasShortcutMod: false, curHasShortcutMod: true, hasStage: true, familyFrontOrInside: false)
+                && !CanvasView.mayAttemptBackIn(
+                    at: CGPoint(x: 420, y: 420), now: 10, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 0,
+                    edgeReleaseAt: 0, edgeX: nil, edgeY: nil, panelRescueActive: true)
+                && CanvasView.mayAttemptBackIn(
+                    at: CGPoint(x: 420, y: 420), now: 10, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 0,
+                    edgeReleaseAt: 0, edgeX: nil, edgeY: nil, panelRescueActive: false),
+            "shortcut modifier press/release probes stray panels and panelRescueActive prevents re-entry bounce")
+        let fsWin = CGRect(x: 0, y: 0, width: 1728, height: 1084)
+        assert(
+            CanvasView.fullScreenTopRevealInset(
+                windowFrame: fsWin,
+                titlebarOverlays: [(CGRect(x: 0, y: 1052, width: 1728, height: 32), alpha: 0, visible: true)],
+                fullScreen: true) == 0
+                && CanvasView.fullScreenTopRevealInset(
+                    windowFrame: fsWin,
+                    titlebarOverlays: [(CGRect(x: 0, y: 1052, width: 1728, height: 32), alpha: 1, visible: true)],
+                    fullScreen: false) == 0
+                && CanvasView.fullScreenTopRevealInset(
+                    windowFrame: fsWin,
+                    titlebarOverlays: [(CGRect(x: 0, y: 1052, width: 1728, height: 32), alpha: 1, visible: true)],
+                    fullScreen: true) == 32
+                && CanvasView.fullScreenTopRevealInset(
+                    windowFrame: fsWin,
+                    titlebarOverlays: [(CGRect(x: 0, y: 1024, width: 1728, height: 60), alpha: 1, visible: true)],
+                    fullScreen: true) == 60
+                && CanvasView.fullScreenTopRevealInset(
+                    windowFrame: fsWin,
+                    titlebarOverlays: [(CGRect(x: 400, y: 400, width: 600, height: 400), alpha: 1, visible: true)],
+                    fullScreen: true) == 0
+                && CanvasView.fullScreenTopRevealInset(
+                    windowFrame: fsWin,
+                    titlebarOverlays: [(CGRect(x: 2000, y: 1052, width: 1728, height: 32), alpha: 1, visible: true)],
+                    fullScreen: true) == 0,
+            "fullScreenTopRevealInset measures visible top full-screen titlebar strips and ignores hidden/sheets/other screens"
+        )
         assert(
             CanvasView.isPinnedToReleasedEdge(
                 at: CGPoint(x: 420, y: 1116), now: 50.8, releasedAt: 50.0, edgeX: nil, edgeY: 1116)
@@ -5591,6 +5798,57 @@
                 "promoted layer-3 PiPs route to adoptFloatingPip, oversized layer-3 windows exclude, and stale layer-0 snapshots are rejected"
             )
 
+            // Anchored Chrome toolbar dropdowns (Profile Switcher, Extensions, extension popups) stay on stage.
+            let profileBubble = CanvasView.classifyTearOffSettlement(
+                windowAlive: true, role: kAXWindowRole as String, subrole: kAXUnknownSubrole as String,
+                isModal: false, isFullScreen: false, layer: 0,
+                frame: CGRect(x: 3000, y: 1200, width: 328, height: 541),
+                axTitle: "Profile", cgTitle: nil, documentURL: nil, bundleID: chromeID, isWebApp: false,
+                onHiddenStage: true, attempt: 0)
+            let extensionsBubble = CanvasView.classifyTearOffSettlement(
+                windowAlive: true, role: kAXWindowRole as String, subrole: kAXUnknownSubrole as String,
+                isModal: false, isFullScreen: false, layer: 0,
+                frame: CGRect(x: 3000, y: 1200, width: 448, height: 618),
+                axTitle: "", cgTitle: nil, documentURL: nil, bundleID: chromeID, isWebApp: false,
+                onHiddenStage: true, attempt: 0)
+            let wideExtBubble = CanvasView.classifyTearOffSettlement(
+                windowAlive: true, role: kAXWindowRole as String, subrole: kAXUnknownSubrole as String,
+                isModal: false, isFullScreen: false, layer: 0,
+                frame: CGRect(x: 3000, y: 1200, width: 640, height: 600),
+                axTitle: "", cgTitle: nil, documentURL: nil, bundleID: chromeID, isWebApp: false,
+                onHiddenStage: true, attempt: 0)
+            let profileOK: Bool = {
+                if case .leaveOnScreen(_, let excluded) = profileBubble { return excluded }
+                return false
+            }()
+            let extOK: Bool = {
+                if case .leaveOnScreen(_, let excluded) = extensionsBubble { return excluded }
+                return false
+            }()
+            let wideExtOK: Bool = {
+                if case .leaveOnScreen(_, let excluded) = wideExtBubble { return excluded }
+                return false
+            }()
+            assert(
+                profileOK && extOK && wideExtOK
+                    && !CanvasView.isAnchoredBrowserBubble(
+                        subrole: kAXUnknownSubrole as String, isModal: false, isFullScreen: false, layer: 0,
+                        frame: CGRect(x: 3000, y: 1200, width: 1200, height: 800),
+                        title: "Example - Google Chrome", documentURL: nil, isWebApp: false)
+                    && !CanvasView.isAnchoredBrowserBubble(
+                        subrole: kAXStandardWindowSubrole as String, isModal: false, isFullScreen: false, layer: 0,
+                        frame: CGRect(x: 3000, y: 1200, width: 500, height: 650),
+                        title: "Sign in", documentURL: "https://accounts.google.com/o/oauth2", isWebApp: false)
+                    && !CanvasView.shouldSuppressBarsForScreenshot(wasInside: false, alreadySuppressed: false)
+                    && CanvasView.shouldSuppressBarsForScreenshot(wasInside: true, alreadySuppressed: false)
+                    && CanvasView.shouldSuppressBarsForScreenshot(wasInside: false, alreadySuppressed: true)
+                    && CanvasView.shouldActivateAppForScreenshot(kind: .toolbar)
+                    && !CanvasView.shouldActivateAppForScreenshot(kind: .instant)
+                    && !CanvasView.shouldActivateAppForScreenshot(kind: .interactive)
+                    && !CanvasView.shouldActivateAppForScreenshot(kind: .none),
+                "anchored browser bubbles stay on stage at attempt 0, screenshot bar suppression only triggers when exiting a tile or PiP, and only Cmd+Shift+5 activates Chukki"
+            )
+
             // Pillar D: adaptive reading cadence (battery: 120 -> 60 @ 2.5 s -> 30 @ 8.0 s; AC: 120 -> 60 @ 10.0 s),
             // keeping live video, recording, PageFull, and active Metal scanout smooth.
             assert(
@@ -5776,6 +6034,80 @@
                     emojiHeld && ctrlEarlyShort && ctrlEarlyLong && cmdSpaceTooSoon
                         && cmdSpaceLater && cmdTabNow && ctrlArrowNow,
                     "SystemKeyChordState suppresses Ctrl+Cmd+Space early-release misfires without delaying Cmd+Space, Cmd+Tab, or Ctrl+Arrow"
+                )
+                assert(
+                    CanvasView.isSystemInputMethodOverlay(
+                        owner: "CharacterPalette", path: "/System/Library/Input Methods/CharacterPalette.app",
+                        bundleID: "com.apple.CharacterPaletteIM")
+                        && CanvasView.isSystemInputMethodOverlay(
+                            owner: "Emoji & Symbols", path: "", bundleID: nil)
+                        && CanvasView.isSystemInputMethodOverlay(
+                            owner: "CursorUIViewService", path: "", bundleID: "com.apple.CursorUIViewService")
+                        && CanvasView.isSystemInputMethodOverlay(
+                            owner: "CustomIME", path: "/Library/Input Methods/CustomIME.app",
+                            bundleID: "com.example.customime")
+                        && !CanvasView.isSystemInputMethodOverlay(
+                            owner: "Google Chrome", path: "/Applications/Google Chrome.app",
+                            bundleID: "com.google.Chrome")
+                        && !CanvasView.isSystemInputMethodOverlay(
+                            owner: "Spotlight", path: "/System/Library/CoreServices/Spotlight.app",
+                            bundleID: "com.apple.Spotlight"),
+                    "isSystemInputMethodOverlay matches Emoji/IME overlays and excludes browsers and Spotlight"
+                )
+                assert(
+                    CanvasView.isEmojiPickerChord(flags: [.maskCommand, .maskControl], spaceDown: true, eDown: false)
+                        && CanvasView.isEmojiPickerChord(flags: [.maskSecondaryFn], spaceDown: false, eDown: true)
+                        && !CanvasView.isEmojiPickerChord(flags: [.maskCommand], spaceDown: true, eDown: false)
+                        && !CanvasView.isEmojiPickerChord(
+                            flags: [.maskCommand, .maskAlternate], spaceDown: true, eDown: false)
+                        && !CanvasView.isEmojiPickerChord(flags: [], spaceDown: false, eDown: true),
+                    "isEmojiPickerChord matches Ctrl+Cmd+Space and Fn+E without false positives"
+                )
+                assert(
+                    CanvasView.canForwardSystemTextToTile(
+                        text: "😀", inside: false, modalOpen: false, popoverOpen: false, renaming: false,
+                        tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false, hasTargetTile: true)
+                        && !CanvasView.canForwardSystemTextToTile(
+                            text: "", inside: false, modalOpen: false, popoverOpen: false, renaming: false,
+                            tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false,
+                            hasTargetTile: true)
+                        && !CanvasView.canForwardSystemTextToTile(
+                            text: "😀", inside: true, modalOpen: false, popoverOpen: false, renaming: false,
+                            tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false,
+                            hasTargetTile: true)
+                        && !CanvasView.canForwardSystemTextToTile(
+                            text: "😀", inside: false, modalOpen: true, popoverOpen: false, renaming: false,
+                            tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false,
+                            hasTargetTile: true)
+                        && !CanvasView.canForwardSystemTextToTile(
+                            text: "😀", inside: false, modalOpen: false, popoverOpen: false, renaming: true,
+                            tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false,
+                            hasTargetTile: true)
+                        && !CanvasView.canForwardSystemTextToTile(
+                            text: "😀", inside: false, modalOpen: false, popoverOpen: false, renaming: false,
+                            tabDrawerOpen: true, filterLensOpen: false, firstResponderIsText: false,
+                            hasTargetTile: true)
+                        && !CanvasView.canForwardSystemTextToTile(
+                            text: "😀", inside: false, modalOpen: false, popoverOpen: false, renaming: false,
+                            tabDrawerOpen: false, filterLensOpen: true, firstResponderIsText: false,
+                            hasTargetTile: true)
+                        && !CanvasView.canForwardSystemTextToTile(
+                            text: "😀", inside: false, modalOpen: false, popoverOpen: false, renaming: false,
+                            tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: true,
+                            hasTargetTile: true)
+                        && CanvasView.shouldRedirectCharacterPaletteToTile(
+                            appActive: true, inside: false, modalOpen: false, popoverOpen: false, renaming: false,
+                            tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false,
+                            hasTargetTile: true)
+                        && !CanvasView.shouldRedirectCharacterPaletteToTile(
+                            appActive: false, inside: false, modalOpen: false, popoverOpen: false, renaming: false,
+                            tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false,
+                            hasTargetTile: true)
+                        && !CanvasView.shouldRedirectCharacterPaletteToTile(
+                            appActive: true, inside: false, modalOpen: false, popoverOpen: true, renaming: false,
+                            tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false,
+                            hasTargetTile: true),
+                    "Emoji/IME text forwarding and palette redirection guard against Chukki text UI and missing targets"
                 )
             }
 

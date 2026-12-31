@@ -203,8 +203,11 @@ func screenCaptureThumbnailFrame(
         return nil
     }
     guard isScreenCaptureUIOwner(w, bundleIDForPID: bundleIDForPID, pathForPID: pathForPID) else { return nil }
-    if let mem = (w[kCGWindowMemoryUsage as String] as? NSNumber)?.intValue, mem <= 8192 { return nil }
-    guard let f = wsFrame(w), f.width >= 80, f.width <= 520, f.height >= 70, f.height <= 420 else { return nil }
+    // On macOS 27 real backed windows (including Screenshot thumbnails) report 2448 bytes; only reject 0-byte ghosts.
+    if let mem = (w[kCGWindowMemoryUsage as String] as? NSNumber)?.intValue, mem == 0 { return nil }
+    guard let f = wsFrame(w), f.width >= 50, f.width <= 520, f.height >= 45, f.height <= 420 else { return nil }
+    // Reject wide slim recording/toolbar pills (e.g. 420x60) while keeping narrow strip thumbnails (e.g. 200x52).
+    if f.width >= 340 && f.height <= 68 { return nil }
     guard screenFrames.contains(where: { $0.intersects(f) && f.midX >= $0.midX && f.midY >= $0.midY }) else {
         return nil
     }

@@ -312,6 +312,7 @@ final class TabDrawerPopover: NSView {
     private var rowViews: [TabDrawerRowView] = []
 
     private(set) var tabs: [BrowserTab] = []
+    private(set) var isLoading = false
     private(set) var duplicateIDs: Set<String> = []
     private(set) var sleepingIDs: Set<String> = []
     private(set) var selectedIndex = 0
@@ -433,6 +434,7 @@ final class TabDrawerPopover: NSView {
 
     func applyTabs(_ nextTabs: [BrowserTab], loading: Bool = false) {
         tabs = nextTabs
+        isLoading = loading
         duplicateIDs = findDuplicateTabIDs(in: nextTabs)
         if !nextTabs.isEmpty {
             selectedIndex = min(max(selectedIndex, 0), nextTabs.count - 1)
@@ -443,9 +445,15 @@ final class TabDrawerPopover: NSView {
         let maxH = min(340, max(140, (canvas?.bounds.height ?? 600) - 96))
         let listContentH = nextTabs.isEmpty ? 52 : CGFloat(nextTabs.count) * Self.rowHeight + 12
         let totalH = min(maxH, Self.headerHeight + listContentH + 2)
-        let size = NSSize(width: Self.popoverWidth, height: totalH)
         let canvasBounds = canvas?.bounds ?? CGRect(x: 0, y: 0, width: 1280, height: 800)
-        let placed = clampedTabDrawerOrigin(anchor: anchorViewRect, size: size, in: canvasBounds)
+        let topInset = max(12, canvas?.topSafeInset() ?? 12)
+        let safeBounds = CGRect(
+            x: canvasBounds.minX, y: canvasBounds.minY,
+            width: canvasBounds.width,
+            height: max(180, canvasBounds.height - (topInset - 12)))
+        let w = min(Self.popoverWidth, max(220, canvasBounds.width - 24))
+        let size = NSSize(width: w, height: totalH)
+        let placed = clampedTabDrawerOrigin(anchor: anchorViewRect, size: size, in: safeBounds)
         flippedAbove = placed.flippedAbove
 
         frame = NSRect(origin: placed.origin, size: size)
@@ -462,7 +470,7 @@ final class TabDrawerPopover: NSView {
 
         let sleepW: CGFloat = 76
         let dupesW: CGFloat = 78
-        closeBtn.frame = NSRect(x: Self.popoverWidth - 28, y: totalH - 29, width: 22, height: 22)
+        closeBtn.frame = NSRect(x: w - 28, y: totalH - 29, width: 22, height: 22)
         sleepIdleBtn.frame = NSRect(x: closeBtn.frame.minX - sleepW - 6, y: totalH - 29, width: sleepW, height: 22)
         let hasDupes = !duplicateIDs.isEmpty
         closeDupesBtn.isEnabled = hasDupes
@@ -478,16 +486,16 @@ final class TabDrawerPopover: NSView {
             bridgeConnected ? "Put inactive tabs to sleep" : "Needs Chukki Chromium extension"
         let dupesRightEdge = sleepIdleBtn.isHidden ? closeBtn.frame.minX : sleepIdleBtn.frame.minX
         closeDupesBtn.frame = NSRect(x: dupesRightEdge - dupesW - 6, y: totalH - 29, width: dupesW, height: 22)
-        headerTitle.frame = NSRect(x: 10, y: totalH - 26, width: max(60, closeDupesBtn.frame.minX - 16), height: 16)
+        headerTitle.frame = NSRect(x: 10, y: totalH - 26, width: max(48, closeDupesBtn.frame.minX - 16), height: 16)
 
         divider.frame = CGRect(
-            x: 0, y: totalH - Self.headerHeight, width: Self.popoverWidth, height: highContrast ? 1 : 0.5)
+            x: 0, y: totalH - Self.headerHeight, width: w, height: highContrast ? 1 : 0.5)
 
         let listH = totalH - Self.headerHeight
-        scrollView.frame = NSRect(x: 0, y: 0, width: Self.popoverWidth, height: listH)
+        scrollView.frame = NSRect(x: 0, y: 0, width: w, height: listH)
         emptyLabel.stringValue = loading ? "Loading tabs\u{2026}" : "No open tabs found."
         emptyLabel.isHidden = !nextTabs.isEmpty
-        emptyLabel.frame = NSRect(x: 12, y: (listH - 16) / 2, width: Self.popoverWidth - 24, height: 16)
+        emptyLabel.frame = NSRect(x: 12, y: (listH - 16) / 2, width: w - 24, height: 16)
 
         rebuildRows()
         syncFocusRings()
@@ -496,15 +504,16 @@ final class TabDrawerPopover: NSView {
     private func rebuildRows() {
         rowViews.forEach { $0.removeFromSuperview() }
         rowViews = []
+        let w = bounds.width > 0 ? bounds.width : Self.popoverWidth
         let docH = max(scrollView.bounds.height, CGFloat(tabs.count) * Self.rowHeight + 12)
-        listDoc.frame = NSRect(x: 0, y: 0, width: Self.popoverWidth, height: docH)
+        listDoc.frame = NSRect(x: 0, y: 0, width: w, height: docH)
         let ink = canvas?.ink ?? .white
         let light = Settings.shared.theme.light
 
         for (i, tab) in tabs.enumerated() {
             let y = docH - 6 - CGFloat(i + 1) * Self.rowHeight
             let row = TabDrawerRowView(
-                frame: NSRect(x: 6, y: y, width: Self.popoverWidth - 12, height: Self.rowHeight),
+                frame: NSRect(x: 6, y: y, width: w - 12, height: Self.rowHeight),
                 tab: tab,
                 isDuplicate: duplicateIDs.contains(tab.id),
                 isSleeping: sleepingIDs.contains(tab.id),
@@ -691,7 +700,16 @@ private final class TabDrawerRuntime {
     weak var owner: CanvasView?
     var popover: TabDrawerPopover?
     var fetchGen = 0
+    var openCam: Camera?
+    var openBoundsSize: CGSize = .zero
+    var openFullID: CGWindowID?
+    var openSplitPair: SplitPair?
+    var openPageID: CGWindowID?
+    var spaceObserver: NSObjectProtocol?
     init(owner: CanvasView) { self.owner = owner }
+    deinit {
+        if let spaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver) }
+    }
 }
 
 private var tabDrawerRuntimes: [ObjectIdentifier: TabDrawerRuntime] = [:]
@@ -726,6 +744,21 @@ extension CanvasView {
     }
 
     func openTabDrawer(for tile: Tile, anchorViewRect: CGRect? = nil) {
+        // Never expose tab titles/URLs of concealed or closing tiles.
+        guard tiles[tile.id] === tile, !tile.closing, !isConcealed(tile), tile.paused != .concealed else { return }
+        let rawResponder = window?.firstResponder
+        let prevResponder: NSResponder? =
+            if let tv = rawResponder as? NSTextView, tv.isFieldEditor, let owner = tv.delegate as? NSResponder {
+                owner
+            } else {
+                rawResponder
+            }
+        if inside != nil { leaveTile(why: "tabDrawer") }
+        endRename(commit: true)
+        closeNewWindowPopover(animated: false)
+        dismissQuickPeek(animated: false)
+        dismissWipeCompare()
+        if isCutoutCropActive { cancelCutoutCrop() }
         closeTabDrawer(animated: false, restoreFocus: false)
         let rt = tabDrawerRuntime()
         rt.fetchGen += 1
@@ -737,7 +770,6 @@ extension CanvasView {
         let anchor = anchorViewRect ?? defaultAnchor
         let title = tileNames[String(tile.id)] ?? tile.tabTitle ?? tile.window?.title ?? "Window"
         let bundle = tile.app?.bundleIdentifier
-        let prevResponder = window?.firstResponder
 
         var initialTabs: [BrowserTab] = []
         #if HOOKS
@@ -784,7 +816,20 @@ extension CanvasView {
 
         popover.layer?.zPosition = 7
         addSubview(popover)
+        rt.openCam = cam
+        rt.openBoundsSize = bounds.size
+        rt.openFullID = full?.id
+        rt.openSplitPair = splitPair
+        rt.openPageID = page?.id
         rt.popover = popover
+        if rt.spaceObserver == nil {
+            rt.spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                guard let self, self.window?.isOnActiveSpace == false else { return }
+                self.closeTabDrawer(animated: false, restoreFocus: false)
+            }
+        }
         window?.makeFirstResponder(popover)
 
         popover.alphaValue = 0
@@ -822,11 +867,33 @@ extension CanvasView {
                     for: wid, windowTitle: rawTitle, ax: ax, pid: pid, bundleID: bundle)
                 DispatchQueue.main.async {
                     guard let self, self.tabDrawerRuntime().fetchGen == gen,
-                        let active = self.tabDrawerRuntime().popover, active.tileID == wid
+                        let active = self.tabDrawerRuntime().popover, active.tileID == wid,
+                        let t = self.tiles[wid], !t.closing, !self.isConcealed(t), t.paused != .concealed
                     else { return }
                     active.applyTabs(fetched, loading: false)
                 }
             }
+        }
+    }
+
+    /// Dismisses the Tab Drawer when its tile closes/conceals, focus/split/page mode changes, or the camera moves away.
+    func syncTabDrawer() {
+        let rt = tabDrawerRuntime()
+        guard let pop = rt.popover else { return }
+        guard let tile = tiles[pop.tileID], !tile.closing, !isConcealed(tile), tile.paused != .concealed,
+            full?.id == rt.openFullID,
+            splitPair == rt.openSplitPair,
+            page?.id == rt.openPageID
+        else {
+            closeTabDrawer(animated: false, restoreFocus: false)
+            return
+        }
+        if bounds.size != rt.openBoundsSize {
+            rt.openBoundsSize = bounds.size
+            rt.openCam = cam
+            pop.applyTabs(pop.tabs, loading: pop.isLoading)
+        } else if let openCam = rt.openCam, !cam.near(openCam) {
+            closeTabDrawer(animated: false, restoreFocus: false)
         }
     }
 
@@ -933,17 +1000,22 @@ extension CanvasView {
         let rt = tabDrawerRuntime()
         guard let pop = rt.popover else { return }
         rt.popover = nil
+        rt.openCam = nil
+        rt.openBoundsSize = .zero
+        rt.openFullID = nil
+        rt.openSplitPair = nil
+        rt.openPageID = nil
         rt.fetchGen += 1
         let prev = pop.previousResponder
         if restoreFocus {
-            if let prev, (prev as? NSView)?.window === window || prev === self {
-                window?.makeFirstResponder(prev)
+            if let prev, let v = prev as? NSView, v.window === window, !v.isHiddenOrHasHiddenAncestor {
+                window?.makeFirstResponder(v)
             } else {
                 window?.makeFirstResponder(self)
             }
         }
-        if animated {
-            if !calm, let l = pop.layer {
+        if animated, !calm {
+            if let l = pop.layer {
                 let ax = l.bounds.width
                 let ay = pop.flippedAbove ? 0 : l.bounds.height
                 let s: CGFloat = 0.96

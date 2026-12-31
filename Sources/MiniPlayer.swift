@@ -147,6 +147,51 @@ final class MiniPlayer: NSView {
     /// Video bounds in `view` coordinates (excludes the exterior halo and floating PiP header band).
     func pipPictureFrame(in view: NSView) -> CGRect { convert(pipPictureRect, to: view) }
 
+    /// Clamps a freely placed MiniPlayer/PiP origin inside `bounds`, respecting dock/notch insets and `margin`.
+    static func clampedFreeOrigin(
+        _ origin: CGPoint, size: CGSize, in bounds: CGRect,
+        topInset: CGFloat = 0, leftInset: CGFloat = 0, rightInset: CGFloat = 0, margin: CGFloat = 8
+    ) -> CGPoint {
+        guard bounds.width > 0, bounds.height > 0 else { return origin }
+        let minX = leftInset + margin
+        let maxX = max(minX, bounds.width - size.width - rightInset - margin)
+        let minY = margin
+        let maxY = max(minY, bounds.height - size.height - topInset - margin)
+        return CGPoint(x: min(max(origin.x, minX), maxX), y: min(max(origin.y, minY), maxY))
+    }
+
+    /// Maps a clamped free origin into `[0, 1] x [0, 1]` over the usable span so window resizes preserve placement.
+    static func normalizedFreeOrigin(
+        _ origin: CGPoint, size: CGSize, in bounds: CGRect,
+        topInset: CGFloat = 0, leftInset: CGFloat = 0, rightInset: CGFloat = 0, margin: CGFloat = 8
+    ) -> CGPoint {
+        let clamped = clampedFreeOrigin(
+            origin, size: size, in: bounds, topInset: topInset, leftInset: leftInset, rightInset: rightInset,
+            margin: margin)
+        let minX = leftInset + margin
+        let maxX = max(minX, bounds.width - size.width - rightInset - margin)
+        let minY = margin
+        let maxY = max(minY, bounds.height - size.height - topInset - margin)
+        let spanX = maxX - minX
+        let spanY = maxY - minY
+        return CGPoint(x: spanX > 0 ? (clamped.x - minX) / spanX : 0, y: spanY > 0 ? (clamped.y - minY) / spanY : 0)
+    }
+
+    /// Reconstructs a clamped origin inside `bounds` from a normalized `[0, 1] x [0, 1]` free position.
+    static func resolvedFreeOrigin(
+        normalized: CGPoint, size: CGSize, in bounds: CGRect,
+        topInset: CGFloat = 0, leftInset: CGFloat = 0, rightInset: CGFloat = 0, margin: CGFloat = 8
+    ) -> CGPoint {
+        guard bounds.width > 0, bounds.height > 0 else { return .zero }
+        let nx = normalized.x.isFinite ? min(max(normalized.x, 0), 1) : 0
+        let ny = normalized.y.isFinite ? min(max(normalized.y, 0), 1) : 0
+        let minX = leftInset + margin
+        let maxX = max(minX, bounds.width - size.width - rightInset - margin)
+        let minY = margin
+        let maxY = max(minY, bounds.height - size.height - topInset - margin)
+        return CGPoint(x: (minX + nx * (maxX - minX)).rounded(), y: (minY + ny * (maxY - minY)).rounded())
+    }
+
     /// True when `canvasPoint` (in `CanvasView` coordinates) falls on an interactive region of this `MiniPlayer`
     /// (video, 6 pt exterior resize halo, or visible `pipBar` + bridge), excluding transparent header wings.
     func takesPointer(at canvasPoint: CGPoint) -> Bool {
@@ -331,7 +376,8 @@ final class MiniPlayer: NSView {
         }
         actions.append(
             NSAccessibilityCustomAction(name: "Move to next corner") { [weak self] in
-                guard let self, self.canvas != nil else { return false }
+                guard let self, let c = self.canvas else { return false }
+                c.setMiniFreePosition(nil, isPip: self.isPip)
                 let cur = UserDefaults.standard.object(forKey: "miniCorner") as? Int ?? 3
                 let next = (cur + 1) % 4
                 UserDefaults.standard.set(next, forKey: "miniCorner")
@@ -1150,9 +1196,16 @@ final class MiniPlayer: NSView {
             c.miniWide = MiniPlayer.wide(of: wide, shape: picShape)
         }
         let s = c.miniFrame(self).size
-        let corner = UserDefaults.standard.object(forKey: "miniCorner") as? Int ?? 3
-        let right = corner & 1 == 1
-        let up = corner & 2 == 2
+        let right: Bool
+        let up: Bool
+        if c.miniFreePosition(isPip: isPip) != nil {
+            right = g.frame.midX > c.bounds.midX
+            up = g.frame.midY > c.bounds.midY
+        } else {
+            let corner = UserDefaults.standard.object(forKey: "miniCorner") as? Int ?? 3
+            right = corner & 1 == 1
+            up = corner & 2 == 2
+        }
         let anchorRight = g.x < 0 || (g.x == 0 && right)
         let anchorTop = g.y < 0 || (g.y == 0 && up)
         frame = NSRect(
@@ -1209,24 +1262,54 @@ final class MiniPlayer: NSView {
         log(
             "mini: \(g.x == 0 && g.y == 0 ? "dragged" : "sized") \(drawn) frames in \(Int((CACurrentMediaTime() - since) * 1000)) ms, \(lateOnes) late"
         )
-        // A flick goes on to the corner it points at (Apple's projection: 0.998 a millisecond), with the
-        // speed of the hand. Only move drags update the saved corner; resizing keeps its anchored corner.
+        // Free placement: calm drops stay right where released; flicks gently project and clamp inside bounds.
+        // Only move drags update free position (or resize drags preserve it without snapping to a corner).
         var v = CGPoint.zero
         if g.x == 0, g.y == 0 {
             if let a = trail.first(where: { timestamp - $0.t < 0.1 }), timestamp - a.t > 0.005 {
                 v = CGPoint(x: (endPt.x - a.p.x) / (timestamp - a.t), y: (endPt.y - a.p.y) / (timestamp - a.t))
             }
-            UserDefaults.standard.set(
-                (frame.midX + v.x * 0.5 > c.bounds.midX ? 1 : 0) + (frame.midY + v.y * 0.5 > c.bounds.midY ? 2 : 0),
-                forKey: "miniCorner")
+            let flicked = hypot(v.x, v.y) > 120
+            let projected =
+                flicked
+                ? CGPoint(x: frame.origin.x + v.x * 0.16, y: frame.origin.y + v.y * 0.16)
+                : frame.origin
+            let topInset = c.notchOverlap
+            let leftInset = c.leftDockClearance()
+            let rightInset = c.rightDockClearance()
+            let target = MiniPlayer.clampedFreeOrigin(
+                projected, size: frame.size, in: c.bounds,
+                topInset: topInset, leftInset: leftInset, rightInset: rightInset)
+            let norm = MiniPlayer.normalizedFreeOrigin(
+                target, size: frame.size, in: c.bounds,
+                topInset: topInset, leftInset: leftInset, rightInset: rightInset)
+            c.setMiniFreePosition(norm, isPip: isPip)
+            haptic(.land)
+            c.saveMini()
+            c.settled = false
+            settle(v)
+            log("mini: placed at \(Int(target.x)),\(Int(target.y)), \(Int(frame.width))x\(Int(frame.height))")
+        } else {
+            if c.miniFreePosition(isPip: isPip) != nil {
+                let topInset = c.notchOverlap
+                let leftInset = c.leftDockClearance()
+                let rightInset = c.rightDockClearance()
+                let target = MiniPlayer.clampedFreeOrigin(
+                    frame.origin, size: frame.size, in: c.bounds,
+                    topInset: topInset, leftInset: leftInset, rightInset: rightInset)
+                let norm = MiniPlayer.normalizedFreeOrigin(
+                    target, size: frame.size, in: c.bounds,
+                    topInset: topInset, leftInset: leftInset, rightInset: rightInset)
+                c.setMiniFreePosition(norm, isPip: isPip)
+            }
+            haptic(.snap)
+            c.saveMini()
+            c.settled = false
+            settle(v)
+            log(
+                "mini: resized at \(Int(frame.minX)),\(Int(frame.minY)), \(Int(frame.width))x\(Int(frame.height))"
+            )
         }
-        haptic(.snap)  // it lands in its corner
-        c.saveMini()
-        c.settled = false  // a new size: the pass at rest gives the picture its sharpness
-        settle(v)
-        log(
-            "mini: to corner \(UserDefaults.standard.integer(forKey: "miniCorner")), \(Int(frame.width))x\(Int(frame.height))"
-        )
     }
     /// The bars came or went: to its place beside them.
     func makeRoom() {
@@ -1550,7 +1633,27 @@ extension CanvasView {
             UserDefaults.standard.set(Double(miniWide), forKey: "miniWide")
         }
     }
-    /// In the corner you left it in (bit 0: right, bit 1: top), clear of the toolbar, the map, the playing bar,
+    static let pipFreePosKey = "pipFreePos"
+    static let miniFreePosKey = "miniFreePos"
+
+    func miniFreePosition(isPip: Bool) -> CGPoint? {
+        let key = isPip ? Self.pipFreePosKey : Self.miniFreePosKey
+        guard let arr = UserDefaults.standard.array(forKey: key) as? [Double], arr.count == 2,
+            arr[0].isFinite, arr[1].isFinite
+        else { return nil }
+        return CGPoint(x: min(max(arr[0], 0), 1), y: min(max(arr[1], 0), 1))
+    }
+
+    func setMiniFreePosition(_ norm: CGPoint?, isPip: Bool) {
+        let key = isPip ? Self.pipFreePosKey : Self.miniFreePosKey
+        if let norm, norm.x.isFinite, norm.y.isFinite {
+            UserDefaults.standard.set([Double(min(max(norm.x, 0), 1)), Double(min(max(norm.y, 0), 1))], forKey: key)
+        } else {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+    }
+
+    /// In the free spot you dragged it to, or else the corner you left it in (bit 0: right, bit 1: top), clear of
     /// the Dock, the notch, and the frame-rate box. Uses structural presence and explicit hover-expand `want`
     /// rather than bar `alphaValue` so hovering the mini player never shifts it vertically.
     func miniFrame(_ m: MiniPlayer) -> CGRect {
@@ -1572,6 +1675,13 @@ extension CanvasView {
         } else {
             picSize = MiniPlayer.size(miniWide, shape: (r.width * tw) / max(r.height * th, 1), in: bounds.size)
             s = CGSize(width: picSize.width + 2 * h, height: picSize.height + 2 * h)
+        }
+        if let norm = miniFreePosition(isPip: m.isPip) {
+            let origin = MiniPlayer.resolvedFreeOrigin(
+                normalized: norm, size: s, in: bounds,
+                topInset: notchOverlap, leftInset: leftDockClearance(), rightInset: rightDockClearance())
+            m.autoresizingMask = []
+            return CGRect(origin: origin, size: s)
         }
         let c = UserDefaults.standard.object(forKey: "miniCorner") as? Int ?? 3
         let right = c & 1 == 1

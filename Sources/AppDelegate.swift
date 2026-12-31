@@ -201,8 +201,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             RunLoop.main.perform(inModes: [.common]) { NSApp.terminate(nil) }
         }
         onTerm.resume()
-        // DESIGN.md section 8: tooltips after 500 ms, in this app only
-        UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 500])
+        // DESIGN.md section 8: tooltips after 350 ms, in this app only
+        UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 350])
         if !hooks {
             Updates.shared.start()
             ExtensionBridge.shared.syncWithSetting()
@@ -472,6 +472,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             // or Brave with no tile: their keys are theirs (BREAK-IT 2)
             // The app of a window you moved out has them too: one of them brings it back.
             let ours = self.isOurFrontApp(app)
+            let isInputMethod =
+                app.map {
+                    CanvasView.isSystemInputMethodOverlay(
+                        owner: $0.localizedName ?? "", path: $0.bundleURL?.path ?? "", bundleID: $0.bundleIdentifier)
+                } ?? false
             if let app, app.bundleIdentifier != "com.apple.loginwindow",
                 let v = self.canvas, !v.isLockedOrSaver, !v.systemAsleep
             {
@@ -480,10 +485,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             self.syncHotKeys(front: app, deferOnSwipe: true)
             let now = CACurrentMediaTime()
             if !ours {
-                self.canvas?.closeNewWindowPopover(animated: false)
-                if let v = self.canvas, let t = v.inside, let p = CGEvent(source: nil)?.location {
-                    v.noteDrag()
-                    v.leaveForAWhile(t, p) { v.leaveTile(why: "other app") }
+                if !isInputMethod {
+                    self.canvas?.closeNewWindowPopover(animated: false)
+                    if let v = self.canvas, let t = v.inside, let p = CGEvent(source: nil)?.location {
+                        v.noteDrag()
+                        v.leaveForAWhile(t, p) { v.leaveTile(why: "other app") }
+                    }
                 }
                 // The window stays yours through a visit to another app: only a click outside it or the overview ends that.
             } else if let app, isChromiumApp(app) || self.canvas?.ownsTile(app) == true,
@@ -1066,6 +1073,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         fillPolling = false
         pendingFillOnReturn = false
         DisplayGate.markFullScreenChanged(replacing: window.toggledAt)
+        canvas?.refreshFullScreenMenuReveal(animated: false)
         canvas?.onLaunchFullScreenEntered()
         canvas?.schedulePipsHome()
         if launchStagePending {
@@ -1098,6 +1106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     func windowDidExitFullScreen(_ n: Notification) {
         canvas?.enteringFullScreen = false
         canvas?.filling = false
+        canvas?.refreshFullScreenMenuReveal(animated: false)
         DisplayGate.markChanged()
         leaveTimer?.invalidate()
         leaveTimer = nil

@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.13.4
+
+### Better
+
+- Hide the top-center Command Pill (and Zen Pill) dynamically as you zoom into a window (45% enter / 42% hysteresis) and on frame 0 of Focus Mode entry, revealing smoothly as you zoom out or dwell over the top-center zone
+- Upgrade floating chrome transitions (Command Pill, Focus Bar, Zen Pill, Map, PlayBar) to a crisp, compositor-only origin-anchored scale (`0.97`), tighter vertical slide, and opacity fade with zero live CoreImage blur passes during animation (skipped under Reduce Motion)
+- Tighten interaction latency across the canvas: instant frame-0 hover-in, focus ring, snap guide, and header icon scrub (`100 ms` hover-out), snappier press (`35 ms`), popover/bar timings, and zero-bounce spatial springs/camera flights (`0.16–0.215 s`, damping `0.955`), frame-0 tile/resize/marquee drag response (`2.5 pt` threshold), `350 ms` initial tooltip delay, and early browser pre-activation at 95% of camera flight progress
+- Match Live Cutout floating hover pills to PiP styling, button sizing (`24x22` pt), and order (`crop`, `pip.exit`, `xmark`) with smooth 4 pt hover slide, resize/hand cursors, and click pass-through on transparent header wings
+
+### Fixed
+
+- Allow floating PiP and MiniPlayer windows to be dragged and kept anywhere on screen (instead of snapping back to one of the four corners), preserving relative placement across window resizes and keeping `"Move to next corner"` to return to corner snapping
+- Shift top-anchored canvas chrome (Focus Bar, Command Pill, Zen Pill, Top-Right Map, Clock, Filter Lens Bar, Recording Pill, and toasts) smoothly below macOS's revealed auto-hide menu bar and full-screen titlebar strip (`NSToolbarFullScreenWindow`), and return them cleanly when it retracts
+- Detect macOS 27 bottom-right screenshot preview thumbnails accurately (accepting real 2448-byte backed thumbnails while rejecting 0-byte ghosts and full-screen backdrops), release tile focus cleanly on screenshots without auto-reentry snapping you back onto the hidden stage, activate Chukki so the HUD and thumbnail stay on your real display, and pre-focus/raise whichever tile an external drag hovers over across Focus, Page Full, Split, Near-Full, and Overview modes
+- Rescue global shortcut overlay panels opened on the hidden display within `~30 ms` by probing on both shortcut modifier press and release (including while parked on the canvas), checking activated external apps faster (`30 ms` first probe), and holding `backIn` briefly during panel handoff so the pointer never bounces back into a tile while the panel moves onto your screen
+- Keep macOS Emoji & Symbols picker selections routed into the active browser tile by recognizing Input Method overlays alongside tiles (including `Fn+E` and adjacent popovers), avoiding pointer exit on Input Method activation, redirecting `Edit > Emoji & Symbols` to the active tile, and forwarding any emoji committed to the canvas via a transient clipboard write that restores afterward
+- Measure only `testDigestChange` after warmup using the median of 64 iterations in the Retina digest self-check so shared CI runner preemption spikes no longer cause false `< 5 ms` failures
+- Keep anchored browser toolbar dropdowns and popovers (Profile Switcher, Extensions dropdown, extension popups, and site bubbles) open on stage instead of misclassifying them as detached tab tear-offs and moving them off the hidden display, and preserve their capture while dragging or selecting inside them
+- Keep Chukki's already-visible top chrome on screen when pressing `Command-Shift-3/4/5` from the canvas (only suppressing chrome when exiting a tile or PiP), keep open tile menus captured across `Command-Shift-3/4` exits, and activate Chukki only on `Command-Shift-5` so its HUD stays on your real display
+- Avoid WindowServer deadlocks across screen lock, display sleep, and lid close by never tearing down a virtual display while displays are asleep, keeping browser hiding outside the `2.6 s` teardown quiet window, calmly removing the virtual display after `18 s` of sustained lock while displays are still awake, skipping ghost notification wakes while locked, pre-warming behind the lock screen on real human input or lid open, and waking `lidBack` on the exact quiet deadline
+- Anchor Live Cutout resizing strictly against canvas margins so resizing toward an edge never shifts the opposite edge, and bound drag-throw inertia so brief or stalled drags never launch cards into a corner
+- Return a concrete accepted `NSDragOperation` on frame 0 of external drags in `draggingEntered` / `draggingUpdated`, poll capture completion every `0.12 s`, arm the bottom-right thumbnail watcher on both fast and standard capture exits, and recognize narrow strip thumbnails (`>= 50x45`, excluding wide toolbar pills) so macOS screenshot thumbnails can be selected and dragged directly onto tiles
+- Preserve exact Live Cutout inner-picture aspect ratio (`0.2`–`8.0`) across creation, drag, anchored resize, free-to-locked snap, recrop, and restore, and map the crop-to-card spring uniformly onto the inner picture rect
+- Fix Live Cutout `Adjust Crop` and crop-overlay overlap scenarios: hide floating cutouts while cropping and restore them cleanly on cancel/commit, bring buried stack cards to the top, dismiss conflicting overlays, glide off-screen or partially clipped tiles into view before mounting with the existing crop pre-selected, and cancel active crop overlays immediately on camera zoom/glide/Focus/Overview transitions
+- Preserve exact Quick Peek picture aspect ratio on wide, tall, narrow-viewport, and cropped tiles, and dismiss stale Wipe Compare, Quick Peek, Tab Drawer, Filter Lens, Page Watch, and Canvas Zone overlays cleanly across camera jumps, Focus Mode, Split Focus, Page Full, Space changes, tile concealment, and tile closing
+- Block Tab Drawer on concealed tiles so hidden tab titles and URLs are never exposed, preserve in-flight loading state across window resizes, and clamp drawer width and top-safe placement on narrow or notched displays
+
 ## 1.13.3
 
 ### Better

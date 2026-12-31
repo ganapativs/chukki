@@ -42,7 +42,8 @@ struct WipeCompareState: Equatable {
 enum QuickPeekPolicy {
     static let maxOverviewZoom: CGFloat = 0.65
 
-    /// Strictly gates Quick Peek so it never interferes with active focus, PiP Option-drag, modals, or drags.
+    /// Strictly gates Quick Peek so it never interferes with active focus, split, page-full, Tab Drawer,
+    /// zone drags, PiP Option-drag, modals, or drags.
     static func isEligible(
         optionHeld: Bool,
         camScale: CGFloat,
@@ -54,7 +55,12 @@ enum QuickPeekPolicy {
         wipeActive: Bool,
         cutoutCropActive: Bool,
         tileExists: Bool,
-        tileConcealed: Bool
+        tileConcealed: Bool,
+        fullActive: Bool = false,
+        splitActive: Bool = false,
+        pageActive: Bool = false,
+        tabDrawerOpen: Bool = false,
+        zoneDragging: Bool = false
     ) -> Bool {
         optionHeld
             && camScale < maxOverviewZoom
@@ -65,29 +71,49 @@ enum QuickPeekPolicy {
             && !renaming
             && !wipeActive
             && !cutoutCropActive
+            && !fullActive
+            && !splitActive
+            && !pageActive
+            && !tabDrawerOpen
+            && !zoneDragging
             && tileExists
             && !tileConcealed
     }
 
-    /// Computes a clamped preview card rect centered on `tileScreenRect`, preserving aspect ratio.
+    /// True aspect ratio of the visible portion of a tile's picture (`tile.size` scaled by `contentsRect`).
+    static func pictureAspect(tileSize: CGSize, contentsRect: CGRect) -> CGFloat {
+        let rw = contentsRect.width.isFinite && contentsRect.width > 0.01 ? contentsRect.width : 1
+        let rh = contentsRect.height.isFinite && contentsRect.height > 0.01 ? contentsRect.height : 1
+        let w = max(1, tileSize.width * rw)
+        let h = max(1, tileSize.height * rh)
+        return w / h
+    }
+
+    /// Computes a clamped preview card rect centered on `tileScreenRect`, preserving exact picture aspect ratio
+    /// even when constrained by narrow or short viewports.
     static func previewFrame(
         for tileScreenRect: CGRect, tileAspect: CGFloat, in bounds: CGRect, inset: CGFloat = 24
     ) -> CGRect {
         let safeBounds = bounds.insetBy(dx: inset, dy: inset)
         guard safeBounds.width > 80, safeBounds.height > 80 else { return bounds }
-        let aspect = max(0.35, min(tileAspect.isFinite && tileAspect > 0 ? tileAspect : 1.5, 3.0))
-        var w = min(max(tileScreenRect.width * 1.85, 520), safeBounds.width * 0.62)
+        let aspect = max(0.2, min(tileAspect.isFinite && tileAspect > 0 ? tileAspect : 1.5, 8.0))
+        let maxW = safeBounds.width * 0.62
+        let maxH = max(1, safeBounds.height - 32)  // room for top micro-strip
+        var w = min(max(tileScreenRect.width * 1.85, 520), maxW)
         var h = w / aspect
-        let maxH = safeBounds.height - 32  // room for top micro-strip
         if h > maxH {
             h = maxH
-            w = min(safeBounds.width, h * aspect)
+            w = h * aspect
+        }
+        if w > safeBounds.width {
+            w = safeBounds.width
+            h = w / aspect
         }
         var x = tileScreenRect.midX - w / 2
         var y = tileScreenRect.midY - h / 2
         x = min(max(x, safeBounds.minX), max(safeBounds.minX, safeBounds.maxX - w))
         y = min(max(y, safeBounds.minY), max(safeBounds.minY, safeBounds.maxY - h - 28))
-        return CGRect(x: x.rounded(), y: y.rounded(), width: w.rounded(), height: h.rounded())
+        return CGRect(x: x.rounded(), y: y.rounded(), width: max(1, w.rounded()), height: max(1, h.rounded()))
     }
 }
 
@@ -498,7 +524,7 @@ final class QuickPeekOverlay: NSView {
         cardLayer.frame = cardFrame
         shadowLayer.frame = cardFrame.insetBy(dx: -Chrome.margin, dy: -Chrome.margin)
         strip.frame = NSRect(x: 0, y: cardFrame.maxY + 4, width: bounds.width, height: 24)
-        let hintW: CGFloat = 172
+        let hintW = min(92, max(60, bounds.width * 0.4))
         let titleW = max(40, bounds.width - hintW - 24)
         titleLabel.frame = NSRect(x: 10, y: 4, width: titleW, height: 16)
         hintLabel.frame = NSRect(x: bounds.width - hintW - 10, y: 5, width: hintW, height: 14)
@@ -536,9 +562,21 @@ final class QuickPeekOverlay: NSView {
 private final class WipePeekHost {
     var wipeOverlay: WipeCompareOverlay?
     weak var wipePriorResponder: NSResponder?
+    var wipeOpenCam: Camera?
+    var wipeOpenBoundsSize: CGSize = .zero
+    var wipeOpenFullID: CGWindowID?
+    var wipeOpenSplitPair: SplitPair?
+    var wipeOpenPageID: CGWindowID?
     var quickPeek: QuickPeekOverlay?
+    var quickPeekOpenCam: Camera?
+    var quickPeekOpenBoundsSize: CGSize = .zero
     var quickPeekPendingWork: DispatchWorkItem?
     var quickPeekPendingTileID: CGWindowID?
+    var spaceObserver: NSObjectProtocol?
+
+    deinit {
+        if let spaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver) }
+    }
 }
 
 private let wipePeekHosts = NSMapTable<CanvasView, WipePeekHost>.weakToStrongObjects()
@@ -550,10 +588,26 @@ private func wipePeekHost(for canvas: CanvasView) -> WipePeekHost {
     return h
 }
 
+private func ensureWipePeekSpaceObserver(for canvas: CanvasView, host: WipePeekHost) {
+    guard host.spaceObserver == nil else { return }
+    host.spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+        forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+    ) { [weak canvas] _ in
+        guard let canvas, canvas.window?.isOnActiveSpace == false else { return }
+        canvas.dismissWipeCompare()
+        canvas.dismissQuickPeek(animated: false)
+    }
+}
+
 extension CanvasView {
     // MARK: Live Wipe Compare
 
     func startWipeCompare(left: Tile, right: Tile) {
+        // Validate both targets before tearing down any existing overlays or popovers.
+        guard left.id != right.id, tiles[left.id] === left, tiles[right.id] === right,
+            !left.closing, !right.closing, !isConcealed(left), !isConcealed(right),
+            left.paused != .concealed, right.paused != .concealed
+        else { return }
         let rawResponder = window?.firstResponder
         let savedResponder: NSResponder? =
             if let tv = rawResponder as? NSTextView, tv.isFieldEditor, let owner = tv.delegate as? NSResponder {
@@ -561,14 +615,14 @@ extension CanvasView {
             } else {
                 rawResponder
             }
+        if inside != nil { leaveTile(why: "wipe") }
+        endRename(commit: true)
+        closeNewWindowPopover(animated: false)
+        if isCutoutCropActive { cancelCutoutCrop() }
         closeTabDrawer(animated: false, restoreFocus: false)
         hideFilterLensBar(reset: false)
         dismissWipeCompare()
-        dismissQuickPeek()
-        guard left.id != right.id, tiles[left.id] === left, tiles[right.id] === right,
-            !left.closing, !right.closing, !isConcealed(left), !isConcealed(right),
-            left.paused != .concealed, right.paused != .concealed
-        else { return }
+        dismissQuickPeek(animated: false)
         let state = WipeCompareState(leftID: left.id, rightID: right.id, ratio: 0.50)
         let overlay = WipeCompareOverlay(
             frame: bounds, state: state,
@@ -577,7 +631,13 @@ extension CanvasView {
         overlay.onSwap = { [weak self] in self?.syncWipeCompare() }
         overlay.onExit = { [weak self] in self?.dismissWipeCompare() }
         let host = wipePeekHost(for: self)
+        ensureWipePeekSpaceObserver(for: self, host: host)
         host.wipePriorResponder = savedResponder
+        host.wipeOpenCam = cam
+        host.wipeOpenBoundsSize = bounds.size
+        host.wipeOpenFullID = full?.id
+        host.wipeOpenSplitPair = splitPair
+        host.wipeOpenPageID = page?.id
         host.wipeOverlay = overlay
         addSubview(overlay)
         window?.makeFirstResponder(overlay)
@@ -592,12 +652,23 @@ extension CanvasView {
     }
 
     func syncWipeCompare() {
-        guard let overlay = wipePeekHost(for: self).wipeOverlay else { return }
+        let host = wipePeekHost(for: self)
+        guard let overlay = host.wipeOverlay else { return }
         let s = overlay.state
         guard let left = tiles[s.leftID], let right = tiles[s.rightID],
             !left.closing, !right.closing, !isConcealed(left), !isConcealed(right),
-            left.paused != .concealed, right.paused != .concealed
+            left.paused != .concealed, right.paused != .concealed,
+            full?.id == host.wipeOpenFullID,
+            splitPair == host.wipeOpenSplitPair,
+            page?.id == host.wipeOpenPageID
         else {
+            dismissWipeCompare()
+            return
+        }
+        if bounds.size != host.wipeOpenBoundsSize {
+            host.wipeOpenBoundsSize = bounds.size
+            host.wipeOpenCam = cam
+        } else if let openCam = host.wipeOpenCam, !cam.near(openCam) {
             dismissWipeCompare()
             return
         }
@@ -614,6 +685,11 @@ extension CanvasView {
         guard let overlay = host.wipeOverlay else { return }
         let restoreTo = host.wipePriorResponder
         host.wipePriorResponder = nil
+        host.wipeOpenCam = nil
+        host.wipeOpenBoundsSize = .zero
+        host.wipeOpenFullID = nil
+        host.wipeOpenSplitPair = nil
+        host.wipeOpenPageID = nil
         host.wipeOverlay = nil
         overlay.removeFromSuperview()
         guard modal == nil, newWindowPopover == nil else { return }
@@ -621,7 +697,8 @@ extension CanvasView {
             restoreTo !== overlay,
             let vResp = restoreTo as? NSView,
             vResp.window === window,
-            !vResp.isDescendant(of: overlay)
+            !vResp.isDescendant(of: overlay),
+            !vResp.isHiddenOrHasHiddenAncestor
         {
             window?.makeFirstResponder(vResp)
         } else {
@@ -657,7 +734,12 @@ extension CanvasView {
             wipeActive: host.wipeOverlay != nil,
             cutoutCropActive: isCutoutCropActive,
             tileExists: hitTile != nil,
-            tileConcealed: hitTile.map { isConcealed($0) || $0.paused == .concealed } ?? true)
+            tileConcealed: hitTile.map { isConcealed($0) || $0.paused == .concealed } ?? true,
+            fullActive: full != nil,
+            splitActive: splitPair != nil,
+            pageActive: page != nil,
+            tabDrawerOpen: isTabDrawerOpen,
+            zoneDragging: isDraggingZone)
         guard eligible, let tile = hitTile else {
             dismissQuickPeek()
             return
@@ -680,8 +762,11 @@ extension CanvasView {
             h.quickPeekPendingWork = nil
             h.quickPeekPendingTileID = nil
             guard let t = self.tiles[tileID], !t.closing, !self.isConcealed(t), t.paused != .concealed,
-                self.inside == nil, self.cam.scale < QuickPeekPolicy.maxOverviewZoom,
+                !self.isHiddenCard(t), !self.bg.isHidden,
+                self.inside == nil, self.full == nil, self.splitPair == nil, self.page == nil,
+                self.cam.scale < QuickPeekPolicy.maxOverviewZoom,
                 self.modal == nil, self.renaming == nil, self.drag == nil, self.resizing == nil,
+                !self.isDraggingZone, !self.isTabDrawerOpen,
                 h.wipeOverlay == nil, !self.isCutoutCropActive
             else { return }
             self.presentQuickPeek(for: t)
@@ -692,32 +777,37 @@ extension CanvasView {
 
     private func presentQuickPeek(for tile: Tile) {
         let host = wipePeekHost(for: self)
+        ensureWipePeekSpaceObserver(for: self, host: host)
         let tileRect = cam.toView(tile.layer.frame)
-        let aspect = tile.size.width / max(1, tile.size.height)
+        let aspect = QuickPeekPolicy.pictureAspect(tileSize: tile.size, contentsRect: tile.layer.contentsRect)
         let cardFrame = QuickPeekPolicy.previewFrame(for: tileRect, tileAspect: aspect, in: bounds)
         let peekFrame = CGRect(
             x: cardFrame.minX, y: cardFrame.minY, width: cardFrame.width, height: cardFrame.height + 28)
         if let existing = host.quickPeek, existing.tileID == tile.id {
             existing.frame = peekFrame
+            host.quickPeekOpenCam = cam
+            host.quickPeekOpenBoundsSize = bounds.size
             existing.update(
                 contents: tile.layer.contents, contentsRect: tile.layer.contentsRect,
                 title: title(tile, profile: false))
             return
         }
-        dismissQuickPeek()
+        dismissQuickPeek(animated: false)
         let peek = QuickPeekOverlay(frame: peekFrame, tileID: tile.id, title: title(tile, profile: false))
         peek.update(
             contents: tile.layer.contents, contentsRect: tile.layer.contentsRect,
             title: title(tile, profile: false))
         peek.onJump = { [weak self, weak tile] in
             guard let self, let tile else { return }
-            self.dismissQuickPeek()
+            self.dismissQuickPeek(animated: false)
             self.jump(to: tile)
         }
         peek.onScroll = { [weak self, weak tile] _ in
             guard let self, let tile, self.tiles[tile.id] === tile else { return }
             self.syncQuickPeek()
         }
+        host.quickPeekOpenCam = cam
+        host.quickPeekOpenBoundsSize = bounds.size
         host.quickPeek = peek
         addSubview(peek)
         peek.alphaValue = 0
@@ -737,16 +827,34 @@ extension CanvasView {
     }
 
     func syncQuickPeek() {
-        guard let peek = wipePeekHost(for: self).quickPeek else { return }
+        let host = wipePeekHost(for: self)
+        guard let peek = host.quickPeek else { return }
         guard cam.scale < QuickPeekPolicy.maxOverviewZoom,
             inside == nil,
+            full == nil,
+            splitPair == nil,
+            page == nil,
+            !bg.isHidden,
             modal == nil,
             renaming == nil,
-            wipeCompareOverlay == nil,
+            !isTabDrawerOpen,
+            drag == nil,
+            resizing == nil,
+            !isDraggingZone,
+            host.wipeOverlay == nil,
             !isCutoutCropActive,
-            let tile = tiles[peek.tileID], !tile.closing, !isConcealed(tile), tile.paused != .concealed
+            let tile = tiles[peek.tileID], !tile.closing, !isConcealed(tile), tile.paused != .concealed,
+            !isHiddenCard(tile),
+            cam.toView(tile.layer.frame).intersects(bounds)
         else {
-            dismissQuickPeek()
+            dismissQuickPeek(animated: false)
+            return
+        }
+        if bounds.size != host.quickPeekOpenBoundsSize {
+            host.quickPeekOpenBoundsSize = bounds.size
+            host.quickPeekOpenCam = cam
+        } else if let openCam = host.quickPeekOpenCam, !cam.near(openCam) {
+            dismissQuickPeek(animated: false)
             return
         }
         peek.update(
@@ -754,13 +862,19 @@ extension CanvasView {
             title: title(tile, profile: false))
     }
 
-    func dismissQuickPeek() {
+    func dismissQuickPeek(animated: Bool = true) {
         let host = wipePeekHost(for: self)
         host.quickPeekPendingWork?.cancel()
         host.quickPeekPendingWork = nil
         host.quickPeekPendingTileID = nil
+        host.quickPeekOpenCam = nil
+        host.quickPeekOpenBoundsSize = .zero
         guard let peek = host.quickPeek else { return }
         host.quickPeek = nil
+        guard animated, !calm else {
+            peek.removeFromSuperview()
+            return
+        }
         NSAnimationContext.runAnimationGroup({
             $0.duration = Tokens.time(0.10)
             $0.timingFunction = easeOut

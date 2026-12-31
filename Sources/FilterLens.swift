@@ -73,6 +73,23 @@ enum FilterLens: Equatable, Hashable {
         if hasPrivate { out.append(.privateOnly) }
         return out
     }
+
+    /// True when the Filter Lens Bar should hide temporarily (screenshot guard or its top anchor pill hidden)
+    /// without discarding the active Overview filter state.
+    static func shouldHideBarTemporarily(
+        hideForShot: Bool, zenMode: Bool, toolbarPlace: String, anchorBarHidden: Bool
+    ) -> Bool {
+        if hideForShot { return true }
+        if zenMode { return anchorBarHidden }
+        return toolbarPlace != "Left" && anchorBarHidden
+    }
+
+    /// True when the active filter lens must dismiss and reset cleanly (Focus Mode, Split Focus, Page Full, or solid).
+    static func shouldResetForMode(
+        fullActive: Bool, immersed: Bool, splitActive: Bool, pageFullActive: Bool, solidMode: Bool
+    ) -> Bool {
+        fullActive || immersed || splitActive || pageFullActive || solidMode
+    }
 }
 
 /// Candidate record for smart link deduplication against already-open tiles and tabs.
@@ -449,11 +466,29 @@ extension CanvasView {
     }
 
     func showFilterLensBar() {
+        guard
+            !FilterLens.shouldResetForMode(
+                fullActive: full != nil, immersed: immersed, splitActive: splitPair != nil,
+                pageFullActive: page != nil, solidMode: bg.isHidden)
+        else {
+            hideFilterLensBar(reset: true, animated: false)
+            return
+        }
+        if inside != nil { leaveTile(why: "filterLens") }
+        endRename(commit: true)
+        closeNewWindowPopover(animated: false)
+        closeTabDrawer(animated: false, restoreFocus: false)
+        dismissQuickPeek(animated: false)
+        dismissWipeCompare()
+        if isCutoutCropActive { cancelCutoutCrop() }
         let store = lensStore(for: self)
-        let items = tiles.values.map {
+        let items = tiles.values.filter { !$0.closing }.map {
             (bundleID: $0.app?.bundleIdentifier, profile: $0.profile, isPrivate: $0.incognito)
         }
         let lenses = FilterLens.availableLenses(for: items)
+        if store.lens != .all && !lenses.contains(store.lens) {
+            store.lens = .all
+        }
         let bar: FilterLensBar
         if let existing = store.bar {
             bar = existing
@@ -470,6 +505,7 @@ extension CanvasView {
         }
         bar.update(lenses: lenses, active: store.lens, maxWidth: max(220, bounds.width - 32))
         layoutFilterLensBar()
+        guard !bar.isHidden else { return }
         bar.alphaValue = 0
         bar.setGlassActiveState(true)
         if !calm, let l = bar.layer {
@@ -489,16 +525,24 @@ extension CanvasView {
         announceCurrentLens()
     }
 
-    func hideFilterLensBar(reset: Bool = true) {
+    func hideFilterLensBar(reset: Bool = true, animated: Bool = true) {
         let store = lensStore(for: self)
-        if reset { setFilterLens(.all, announce: false) }
-        guard let bar = store.bar else { return }
+        let bar = store.bar
         store.bar = nil
+        if reset {
+            store.lens = .all
+            applyLensOpacity(.all)
+        }
+        guard let bar else { return }
         bar.setGlassActiveState(false)
         if modal == nil, newWindowPopover == nil, window?.firstResponder === bar {
             window?.makeFirstResponder(self)
         }
-        if !calm, let l = bar.layer {
+        guard animated, !calm else {
+            bar.removeFromSuperview()
+            return
+        }
+        if let l = bar.layer {
             let s = CABasicAnimation(keyPath: "transform")
             s.fromValue = NSValue(caTransform3D: CATransform3DIdentity)
             s.toValue = NSValue(caTransform3D: scaled(l, 0.96))
@@ -518,23 +562,71 @@ extension CanvasView {
     }
 
     func layoutFilterLensBar() {
-        guard let bar = lensStore(for: self).bar else { return }
-        let x = ((bounds.width - bar.frame.width) / 2).rounded()
+        let store = lensStore(for: self)
+        if FilterLens.shouldResetForMode(
+            fullActive: full != nil, immersed: immersed, splitActive: splitPair != nil,
+            pageFullActive: page != nil, solidMode: bg.isHidden)
+        {
+            if store.bar != nil || store.lens != .all {
+                hideFilterLensBar(reset: true, animated: false)
+            }
+            return
+        }
+        // Reset cleanly if the user zoomed directly onto a dimmed tile via Switcher/hotkey/minimap.
+        let targetCam = fly?.to ?? cam
+        if store.lens != .all,
+            let focusedTile = focus, !focusedTile.closing, isTileDimmedByLens(focusedTile),
+            targetCam.near(tileView(focusedTile))
+        {
+            hideFilterLensBar(reset: true, animated: false)
+            return
+        }
+        guard let bar = store.bar else { return }
+        let items = tiles.values.filter { !$0.closing }.map {
+            (bundleID: $0.app?.bundleIdentifier, profile: $0.profile, isPrivate: $0.incognito)
+        }
+        let lenses = FilterLens.availableLenses(for: items)
+        if store.lens != .all && !lenses.contains(store.lens) {
+            store.lens = .all
+            applyLensOpacity(.all)
+        }
+        if lenses != bar.lenses || store.lens != bar.activeLens {
+            bar.update(lenses: lenses, active: store.lens, maxWidth: max(220, bounds.width - 32))
+        }
+        let place = Settings.shared.string(.toolbarPlace)
+        let anchorBar: NSView? = zenMode ? zenPill : (place == "Left" ? nil : toolbar)
+        let anchorHidden =
+            (anchorBar === toolbar && toolbarDeferred)
+            || ((anchorBar === toolbar || anchorBar === zenPill) && lastZoomHidToolbar && !barsNear)
+            || (anchorBar.map { $0.isHidden || $0.alphaValue < 0.05 } ?? zenMode)
+        let hideForShot = shotCornerActive || CACurrentMediaTime() < shotGuardUntil || shotKeysDown()
+        let shouldHide = FilterLens.shouldHideBarTemporarily(
+            hideForShot: hideForShot, zenMode: zenMode, toolbarPlace: place, anchorBarHidden: anchorHidden)
+        if shouldHide {
+            bar.isHidden = true
+            bar.alphaValue = 0
+            bar.setGlassActiveState(false)
+            return
+        }
+        bar.isHidden = false
+        bar.alphaValue = 1
+        bar.setGlassActiveState(!outOfSight)
+        let rawX = ((bounds.width - bar.frame.width) / 2).rounded()
+        let maxX = max(16, bounds.width - bar.frame.width - 16)
         let y: CGFloat
-        if Settings.shared.string(.toolbarPlace) == "Left" {
+        if zenMode, let zp = zenPill {
+            y = zp.frame.minY - 8 - bar.frame.height
+        } else if place == "Left" {
             y = bounds.height - topSafeInset() - bar.frame.height
         } else if let tb = toolbar {
             y = tb.frame.minY - 8 - bar.frame.height
         } else {
             y = bounds.height - topSafeInset() - 34 - 8 - bar.frame.height
         }
-        bar.frame.origin = NSPoint(x: max(16, x), y: max(16, y))
+        bar.frame.origin = NSPoint(x: min(max(16, rawX), maxX), y: max(16, y))
     }
 
-    /// Applies `lens` via pure GPU-composited `CALayer.opacity` mutation on existing tiles (0 blur, 0 streams, 0 timers).
-    func setFilterLens(_ lens: FilterLens, announce: Bool = true) {
-        let store = lensStore(for: self)
-        store.lens = lens
+    private func applyLensOpacity(_ lens: FilterLens) {
         let dur = Tokens.time(0.14)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -556,8 +648,15 @@ extension CanvasView {
             }
         }
         CATransaction.commit()
+    }
+
+    /// Applies `lens` via pure GPU-composited `CALayer.opacity` mutation on existing tiles (0 blur, 0 streams, 0 timers).
+    func setFilterLens(_ lens: FilterLens, announce: Bool = true) {
+        let store = lensStore(for: self)
+        store.lens = lens
+        applyLensOpacity(lens)
         if let bar = store.bar {
-            let items = tiles.values.map {
+            let items = tiles.values.filter { !$0.closing }.map {
                 (bundleID: $0.app?.bundleIdentifier, profile: $0.profile, isPrivate: $0.incognito)
             }
             bar.update(

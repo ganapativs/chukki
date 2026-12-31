@@ -179,10 +179,35 @@ extension CanvasView {
     /// click and no flight. The real pointer, still dragging, is then over the window on the stage, and Chrome
     /// takes the drop (an upload field, a link that opens). A drag that started here is not one. A 10 pt margin
     /// around the screen edge keeps drags aimed at the Dock, hot corners, or other Spaces on the real screen.
+    /// Picks a concrete accepted `NSDragOperation` from the drag source's mask so AppKit keeps delivering
+    /// `draggingUpdated` events across dwell timing and handoff onto the hidden display.
+    static func externalDragOperation(mask: NSDragOperation) -> NSDragOperation {
+        if mask.contains(.copy) { return .copy }
+        if mask.contains(.generic) { return .generic }
+        if mask.contains(.link) { return .link }
+        if mask.contains(.move) { return .move }
+        return mask.isEmpty ? .copy : mask
+    }
+
+    /// True when hovering `targetID` during an external drag should immediately focus and raise that tile
+    /// on frame 0 so its browser window is on top of its stage slot before the dragging pointer enters.
+    static func shouldPreFocusDragTarget(
+        currentFocusID: CGWindowID?, targetID: CGWindowID, isSharedPaused: Bool
+    ) -> Bool {
+        currentFocusID != targetID || isSharedPaused
+    }
+
     override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation {
         clearStaleShotGuardOnCanvasClick()
         dropAt = nil
-        return draggingUpdated(s)
+        if s.draggingSource == nil, inside != nil, modal == nil, newWindowPopover == nil {
+            leaveTile(why: "external drag", yours: false)
+        }
+        let op = draggingUpdated(s)
+        if s.draggingSource == nil, inside == nil, modal == nil, newWindowPopover == nil {
+            return op.isEmpty ? Self.externalDragOperation(mask: s.draggingSourceOperationMask) : op
+        }
+        return op
     }
     override func draggingExited(_ s: NSDraggingInfo?) {
         dropAt = nil
@@ -230,6 +255,7 @@ extension CanvasView {
             return []
         }
         var d: (tileID: CGWindowID, enteredAt: Double, stillAt: CGPoint, stillSince: Double)
+        let enteredNewTile = dropAt?.tileID != t.id
         if var cur = dropAt, cur.tileID == t.id {
             if hypot(p.x - cur.stillAt.x, p.y - cur.stillAt.y) >= 16 {
                 cur.stillAt = p
@@ -241,14 +267,25 @@ extension CanvasView {
         }
         dropAt = d
         showContextDropRing(on: t)
-        let isPrimary = fills(t) || t === focus || cam.near(tileView(t)) || (splitPair != nil && inSplit(t))
+        if enteredNewTile {
+            let sharedPaused = t.paused == .shared
+            if sharedPaused { t.forced = false }
+            if Self.shouldPreFocusDragTarget(
+                currentFocusID: focus?.id, targetID: t.id, isSharedPaused: sharedPaused)
+            {
+                focusOn(t, deferLOD: false, knownYours: false, verifyFocus: false)
+            }
+        }
+        let isPrimary =
+            fills(t) || page?.id == t.id || t === focus || cam.near(tileView(t)) || (splitPair != nil && inSplit(t))
         let interior = r.width > 48 && r.height > 48 ? r.insetBy(dx: 24, dy: 24) : r
         let dist = hypot(p.x - d.stillAt.x, p.y - d.stillAt.y)
+        let dragOp = Self.externalDragOperation(mask: s.draggingSourceOperationMask)
         guard
             Self.shouldEnterTileForDrag(
                 now: now, enteredAt: d.enteredAt, stillSince: d.stillSince, distanceMoved: dist,
                 isPrimaryTile: isPrimary, inInterior: interior.contains(p))
-        else { return [] }
+        else { return dragOp }
         dropAt = nil
         clearContextDropRing()
         clearStaleShotGuardOnCanvasClick()
@@ -261,7 +298,7 @@ extension CanvasView {
             wideTill = max(wideTill, now + 1.0)
             setWide(t, true, ["drag"], foreign: true)
         }
-        return []
+        return dragOp
     }
     override func performDragOperation(_ s: NSDraggingInfo) -> Bool {
         defer { clearContextDropRing() }
@@ -398,6 +435,15 @@ extension CanvasView {
             return
         }
         scrollWaits = false
+        let isExplicitScroll = e.phase == .began || (e.phase.isEmpty && e.momentumPhase.isEmpty)
+        let scrollPoint = isExplicitScroll ? liveCursorLocation() : nil
+        let clearOfThumb =
+            scrollPoint.map { sp in
+                !shotThumbnailRects.contains(where: { $0.insetBy(dx: -8, dy: -8).contains(sp) })
+            } ?? true
+        if isExplicitScroll, clearOfThumb {
+            clearStaleShotGuardOnCanvasClick()
+        }
         if !e.modifierFlags.contains(.command), starts || (e.phase.isEmpty && e.momentumPhase.isEmpty) {
             func forwardOrWait(_ entered: Bool, target: Tile, linkSplit: Bool) {
                 if entered {
@@ -429,7 +475,9 @@ extension CanvasView {
                     if underPointer(at).1 === target {
                         let f = screenRect(target)
                         if away === target {
-                            forwardOrWait(backIn(target, p, edge: true), target: target, linkSplit: true)
+                            forwardOrWait(
+                                backIn(target, p, edge: true, ignoreThumbnail: clearOfThumb),
+                                target: target, linkSplit: true)
                         } else if f.width > 0, f.height > 0, window?.isOnActiveSpace != false,
                             NSApp.isActive || familyFront
                         {
@@ -448,7 +496,7 @@ extension CanvasView {
                 // pointer to scroll
                 guard screenRect(a).contains(p) else { return }
                 if waitIfPendingStart() { return }
-                let ok = backIn(a, p, edge: true)
+                let ok = backIn(a, p, edge: true, ignoreThumbnail: clearOfThumb)
                 forwardOrWait(ok, target: a, linkSplit: splitPair != nil)
                 if !ok {
                     log("scroll: over window \(a.id), which is still yours, but the pointer cannot go in now: no pan")
@@ -736,8 +784,10 @@ extension CanvasView {
         if pressOver || openerDown != nil { return }
         if splitPair != nil || full != nil || page != nil { return }
         let p = e.locationInWindow
-        if !dragged, hypot(p.x - downAt.x, p.y - downAt.y) < 4 { return }  // a click with a shaky hand is still a click
+        // Filter tiny click tremor while starting drags immediately.
+        if !dragged, hypot(p.x - downAt.x, p.y - downAt.y) < 2.5 { return }
         if let t = dragTile, t.id == 0 { return }
+        let wasDragged = dragged
         if !dragged {
             fly = nil
             hover(nil)
@@ -756,6 +806,7 @@ extension CanvasView {
             if window == nil {
                 boxTo(convert(p, from: nil))
             } else {
+                if !wasDragged { pull(to: p) }
                 wake()
             }
             return
@@ -782,6 +833,7 @@ extension CanvasView {
         if !onMap, lockedDrag(p) { return }  // Lock.swift: a locked part keeps the press
         if resizing != nil {
             dragged = true
+            if !wasDragged { pull(to: p) }
             return wake()
         }  // pull
         if onMap {
@@ -794,7 +846,10 @@ extension CanvasView {
         }  // Guides.swift: lift, and above the others. A fan card or an Option-drag of a pile's strip can tear off
         dragged = true
         // drag a tile: anywhere on the canvas, guides snap it; Command held: no snapping (pull)
-        if dragTile != nil { return wake() }
+        if dragTile != nil {
+            if !wasDragged { pull(to: p) }
+            return wake()
+        }
         let d = CGPoint(x: p.x - lastDrag.x, y: p.y - lastDrag.y)
         lastDrag = p
         steer(e.timestamp) {
@@ -1159,6 +1214,7 @@ extension CanvasView {
         Tile.noteDirectInput(scroll: false)
         snapFocusReadingRateOnInput()
         clearSwipeFreeze()
+        if !shotKeysDown() { clearStaleShotGuardOnCanvasClick() }
         if inside == nil, Int(e.keyCode) == kVK_Escape, clearShotGuardOnEscape() {
             return
         }
@@ -1756,4 +1812,213 @@ extension CanvasView {
         }
     }
 
+    /// True when system-inserted text (for example from the macOS Emoji & Symbols picker) arrived on the canvas
+    /// with no Chukki text UI open and should be forwarded to the active browser tile.
+    static func canForwardSystemTextToTile(
+        text: String, inside: Bool, modalOpen: Bool, popoverOpen: Bool,
+        renaming: Bool, tabDrawerOpen: Bool, filterLensOpen: Bool,
+        firstResponderIsText: Bool, hasTargetTile: Bool
+    ) -> Bool {
+        !text.isEmpty && !inside && !modalOpen && !popoverOpen && !renaming
+            && !tabDrawerOpen && !filterLensOpen && !firstResponderIsText && hasTargetTile
+    }
+
+    /// True when invoking `orderFrontCharacterPalette(_:)` while Chukki is frontmost should focus the active tile
+    /// and open the picker against the browser instead of attaching it to the canvas.
+    static func shouldRedirectCharacterPaletteToTile(
+        appActive: Bool, inside: Bool, modalOpen: Bool, popoverOpen: Bool,
+        renaming: Bool, tabDrawerOpen: Bool, filterLensOpen: Bool,
+        firstResponderIsText: Bool, hasTargetTile: Bool
+    ) -> Bool {
+        appActive && !inside && !modalOpen && !popoverOpen && !renaming
+            && !tabDrawerOpen && !filterLensOpen && !firstResponderIsText && hasTargetTile
+    }
+
+    func activeTextTargetTile() -> Tile? {
+        guard let t = inside ?? away ?? focus,
+            tiles[t.id] === t, t.staged, !t.closing, t.paused == nil, !isConcealed(t),
+            t.app != nil, t.ax != nil
+        else { return nil }
+        return t
+    }
+
+    @objc func orderFrontCharacterPalette(_ sender: Any?) {
+        let target = activeTextTargetTile()
+        guard
+            Self.shouldRedirectCharacterPaletteToTile(
+                appActive: NSApp.isActive,
+                inside: inside != nil,
+                modalOpen: modal != nil,
+                popoverOpen: newWindowPopover != nil,
+                renaming: renaming != nil,
+                tabDrawerOpen: isTabDrawerOpen,
+                filterLensOpen: filterLensBar != nil,
+                firstResponderIsText: window?.firstResponder is NSText,
+                hasTargetTile: target != nil),
+            let t = target
+        else {
+            NSApp.orderFrontCharacterPalette(sender)
+            return
+        }
+        focusOn(t, deferLOD: false, knownYours: true, verifyFocus: true)
+        whenFocused(t, keys: true) { [weak self] ready in
+            guard let self else { return }
+            guard ready, self.tiles[t.id] === t else {
+                NSApp.orderFrontCharacterPalette(sender)
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+                guard let self, self.tiles[t.id] === t else { return }
+                guard let src = CGEventSource(stateID: .hidSystemState),
+                    let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_Space), keyDown: true),
+                    let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_Space), keyDown: false)
+                else {
+                    NSApp.orderFrontCharacterPalette(sender)
+                    return
+                }
+                down.flags = [.maskCommand, .maskControl]
+                up.flags = [.maskCommand, .maskControl]
+                down.post(tap: .cghidEventTap)
+                up.post(tap: .cghidEventTap)
+                self.lookSoon = max(self.lookSoon, CACurrentMediaTime() + 1.8)
+                self.wakeLookTimer(urgent: true)
+                for delay in [0.08, 0.20, 0.38] {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                        guard let self, self.inside != nil else { return }
+                        self.lookMenus()
+                    }
+                }
+            }
+        }
+    }
+
+    /// Forwards text committed to `CanvasView` (for example from the macOS Emoji & Symbols picker) into `target`
+    /// using a transient pasteboard write that clipboard managers ignore, restoring the prior clipboard afterward.
+    func forwardInsertedText(_ raw: String, to target: Tile) {
+        let pb = NSPasteboard.general
+        emojiPasteRestoreWork?.cancel()
+        if emojiPasteSnapshot == nil {
+            let items = pb.pasteboardItems ?? []
+            emojiPasteSnapshot = items.map { item in
+                var dict: [NSPasteboard.PasteboardType: Data] = [:]
+                for type in item.types {
+                    if let data = item.data(forType: type) {
+                        dict[type] = data
+                    }
+                }
+                return dict
+            }
+        }
+        let item = NSPasteboardItem()
+        item.setString(raw, forType: .string)
+        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.AutoGeneratedType"))
+        pb.clearContents()
+        pb.writeObjects([item])
+        let writtenCount = pb.changeCount
+        emojiPasteWrittenCount = writtenCount
+
+        let scheduleRestore: (Double) -> Void = { [weak self] delay in
+            guard let self else { return }
+            self.emojiPasteRestoreWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                let pb = NSPasteboard.general
+                if pb.changeCount == self.emojiPasteWrittenCount, let snapshot = self.emojiPasteSnapshot {
+                    pb.clearContents()
+                    if !snapshot.isEmpty {
+                        let restored: [NSPasteboardItem] = snapshot.compactMap { entry in
+                            guard !entry.isEmpty else { return nil }
+                            let restoredItem = NSPasteboardItem()
+                            for (type, data) in entry {
+                                restoredItem.setData(data, forType: type)
+                            }
+                            return restoredItem
+                        }
+                        if !restored.isEmpty { pb.writeObjects(restored) }
+                    }
+                }
+                self.emojiPasteSnapshot = nil
+                self.emojiPasteWrittenCount = nil
+                self.emojiPasteRestoreWork = nil
+            }
+            self.emojiPasteRestoreWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+        // Safety fallback so a timed-out or aborted focus wait never leaves the clipboard dirty.
+        scheduleRestore(2.5)
+
+        focusOn(target, deferLOD: false, knownYours: true, verifyFocus: true)
+        whenFocused(target, keys: true) { [weak self] ready in
+            guard let self, self.tiles[target.id] === target else {
+                scheduleRestore(0.05)
+                return
+            }
+            let targetFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid
+            guard ready || targetFront else {
+                scheduleRestore(0.05)
+                return
+            }
+            guard let src = CGEventSource(stateID: .hidSystemState),
+                let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
+                let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false)
+            else {
+                scheduleRestore(0.05)
+                return
+            }
+            down.flags = .maskCommand
+            up.flags = .maskCommand
+            down.post(tap: .cghidEventTap)
+            up.post(tap: .cghidEventTap)
+            scheduleRestore(0.25)
+            log("emoji: forwarded \(raw.count) char(s) to window \(target.id)")
+        }
+    }
+
+}
+
+extension CanvasView: NSTextInputClient {
+    func insertText(_ string: Any, replacementRange: NSRange) {
+        let raw = (string as? String) ?? (string as? NSAttributedString)?.string ?? ""
+        let target = activeTextTargetTile()
+        guard
+            Self.canForwardSystemTextToTile(
+                text: raw,
+                inside: inside != nil,
+                modalOpen: modal != nil,
+                popoverOpen: newWindowPopover != nil,
+                renaming: renaming != nil,
+                tabDrawerOpen: isTabDrawerOpen,
+                filterLensOpen: filterLensBar != nil,
+                firstResponderIsText: window?.firstResponder is NSText,
+                hasTargetTile: target != nil),
+            let t = target
+        else { return }
+        forwardInsertedText(raw, to: t)
+    }
+
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {}
+    func unmarkText() {}
+    func selectedRange() -> NSRange { NSRange(location: 0, length: 0) }
+    func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
+    func hasMarkedText() -> Bool { false }
+
+    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
+        nil
+    }
+
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        let mouse = NSEvent.mouseLocation
+        var x = mouse.x
+        var y = mouse.y
+        if let f = window?.frame, !f.isEmpty {
+            x = min(max(x, f.minX), max(f.minX, f.maxX - 1))
+            y = min(max(y, f.minY), max(f.minY, f.maxY - 18))
+        }
+        return NSRect(x: x, y: y, width: 1, height: 18)
+    }
+
+    func characterIndex(for point: NSPoint) -> Int { 0 }
 }

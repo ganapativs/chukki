@@ -862,12 +862,6 @@ extension CanvasView {
             CATransaction.setDisableActions(true)
             layoutRing()
             CATransaction.commit()
-            let a = CABasicAnimation(keyPath: "opacity")
-            a.fromValue = 0
-            a.toValue = 1
-            a.duration = Tokens.hoverIn
-            a.timingFunction = easeOut
-            halo.add(a, forKey: "in")
         }
     }
     /// The hover plate for this canvas under the action at the pointer: close, size or centre of t's strip; else
@@ -898,17 +892,8 @@ extension CanvasView {
         CATransaction.setAnimationTimingFunction(easeOut)
         if let t, let m {
             let at = CGPoint(x: m.frame.midX, y: m.frame.midY)
-            let sameStrip = pl.superlayer === t.strip && pl.opacity > 0.05
             if pl.superlayer !== t.strip { t.strip.insertSublayer(pl, at: 0) }
             if pl.position != at {
-                if sameStrip && !calm {
-                    let glide = CABasicAnimation(keyPath: "position.x")
-                    glide.fromValue = pl.presentation()?.position.x ?? pl.position.x
-                    glide.toValue = at.x
-                    glide.duration = Tokens.hoverOut
-                    glide.timingFunction = easeOut
-                    pl.add(glide, forKey: "glide")
-                }
                 pl.position = at
             }
             pl.backgroundColor = ink.withAlphaComponent(Tokens.keyCapFill).cgColor
@@ -935,6 +920,7 @@ extension CanvasView {
     // MARK: right-click a tile or its strip: Rename…, Colour, Close Window; several selected: what acts on them all
     // Right-click empty canvas: New Window Here, Arrange, Go to Window.
     override func rightMouseDown(with e: NSEvent) {
+        clearStaleShotGuardOnCanvasClick()
         let p = convert(e.locationInWindow, from: nil)
         if let pop = newWindowPopover, !pop.frame.contains(p) {
             closeNewWindowPopover(animated: true)

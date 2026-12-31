@@ -4343,6 +4343,23 @@ extension CanvasView {
         return cg
     }
 
+    /// Pure classifier for anchored browser toolbar popovers/dropdowns (Profile Switcher, Extensions dropdown,
+    /// extension popups, Bookmarks/Downloads/Site Info bubbles, tab hover cards). Matches `AXUnknown` non-modal
+    /// layer-0 windows that are either excluded popups or compact empty-title bubbles, while keeping titled
+    /// standard-sized detached tab windows (`1200x800`) and `AXStandardWindow` OAuth popups on their existing paths.
+    static func isAnchoredBrowserBubble(
+        subrole: String?, isModal: Bool, isFullScreen: Bool, layer: Int,
+        frame: CGRect, title: String?, documentURL: String?, isWebApp: Bool
+    ) -> Bool {
+        guard subrole == kAXUnknownSubrole as String, !isModal, !isFullScreen, layer == 0, !isPipTitle(title)
+        else { return false }
+        let trimmed = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let emptyTitle = trimmed.isEmpty
+        let excluded = isExcludedPopupWindow(
+            title: emptyTitle ? nil : trimmed, documentURL: documentURL, size: frame.size, isWebApp: isWebApp)
+        return excluded || (emptyTitle && frame.size.width < 920 && frame.size.height < 820)
+    }
+
     /// Pure settlement classifier for a detached browser tab window after mouse-up.
     /// Ensures every detached window is either merged back, retried while settling, adopted to the stage,
     /// deferred to `refresh()` when its title is still pending, or rescued off the hidden display to the real screen.
@@ -4358,6 +4375,15 @@ extension CanvasView {
         let evalTitle: String? = emptyTitle ? nil : title
         let excluded = isExcludedPopupWindow(
             title: evalTitle, documentURL: documentURL, size: frame.size, isWebApp: isWebApp)
+        let reason =
+            "role=\(role ?? "nil") subrole=\(subrole ?? "nil") layer=\(layer) size=\(Int(frame.width))x\(Int(frame.height)) emptyTitle=\(emptyTitle) excluded=\(excluded)"
+        if onHiddenStage,
+            Self.isAnchoredBrowserBubble(
+                subrole: subrole, isModal: isModal, isFullScreen: isFullScreen, layer: layer,
+                frame: frame, title: evalTitle, documentURL: documentURL, isWebApp: isWebApp)
+        {
+            return .leaveOnScreen(reason: reason, excluded: true)
+        }
         let tinyFrame = frame.size.width < 300 || frame.size.height < 200
         let nonStandardSubrole =
             subrole != kAXStandardWindowSubrole as String && (subrole?.isEmpty != false || !excluded)
@@ -4377,8 +4403,6 @@ extension CanvasView {
         {
             return .adoptFloatingPip
         }
-        let reason =
-            "role=\(role ?? "nil") subrole=\(subrole ?? "nil") layer=\(layer) size=\(Int(frame.width))x\(Int(frame.height)) emptyTitle=\(emptyTitle) excluded=\(excluded)"
         let isStandardCandidate =
             role == kAXWindowRole as String && subrole == kAXStandardWindowSubrole as String
             && !isModal && !isFullScreen && layer == 0 && !isPipTitle(title)
@@ -4961,6 +4985,24 @@ extension CanvasView {
                     finishInspect()
                     return
                 }
+            }
+
+            // Anchored browser toolbar popovers/dropdowns (Profile Switcher, Extensions dropdown, extension popups,
+            // Bookmarks/Downloads/Site Info bubbles, tab hover cards) are AXUnknown layer-0 windows anchored to the
+            // tile; leave them on stage and capture them in-place instead of tracking them as tab tear-offs.
+            if Self.isAnchoredBrowserBubble(
+                subrole: subrole, isModal: isModal, isFullScreen: isFull, layer: layer,
+                frame: frame, title: winTitle, documentURL: docURL, isWebApp: isWeb)
+            {
+                finishInspect()
+                DispatchQueue.main.async {
+                    Self.excludedPopups[id] = CACurrentMediaTime()
+                    guard let self, self.inside != nil else { return }
+                    self.lookSoon = max(self.lookSoon, CACurrentMediaTime() + 0.6)
+                    self.wakeLookTimer(urgent: true)
+                    self.lookMenus()
+                }
+                return
             }
 
             // Case C: Tab tear-off detected while dragging out of an active tile — keep drag coherent until mouse-up.

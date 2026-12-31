@@ -162,12 +162,53 @@ final class LidWatch {
     }
 }
 
-/// May the hidden display go now that the lid falls? In no other display change, and never late: a lid shut in a hurry
-/// passes 40 degrees 0.2 s before it is shut, and once it is, macOS is in a display change of its own. With another
-/// screen on too: that screen can go with the lid (its cable is pulled as the Mac is taken away), and the hidden display
-/// was then the last one on, behind a shut lid.
-func mayLeaveLid(angle: Int, shut: Bool, sinceChange: Double) -> Bool {
-    angle >= 40 && !shut && sinceChange > 0.7
+/// May the hidden display go now that the lid falls? In no other display change, never while the display/system is
+/// already asleep (tearing down a virtual display while `displayState == OFF` deadlocks WindowServer), and never late:
+/// a lid shut in a hurry passes 40 degrees 0.2 s before it is shut, and once it is, macOS is in a display change of its
+/// own. With another screen on too: that screen can go with the lid (its cable is pulled as the Mac is taken away), and
+/// the hidden display was then the last one on, behind a shut lid.
+func mayLeaveLid(angle: Int, shut: Bool, sinceChange: Double, asleep: Bool = false) -> Bool {
+    !asleep && angle >= 40 && !shut && sinceChange > 0.7
+}
+/// Hiding browsers sends synchronous AppKit/WindowServer IPCs; keep them outside the 2.6 s virtual-display
+/// teardown window and never fire them while displays are asleep or the lid is shut.
+func mayTuckAway(sinceChange: Double, asleep: Bool, shut: Bool) -> Bool {
+    !asleep && !shut && sinceChange >= DisplayGate.quietSeconds
+}
+/// Calmly removes the hidden display after sustained screen lock (~18 s, before macOS's 30 s display-off)
+/// while hardware displays are still awake, open, and quiet, so later display sleep and clamshell lid close
+/// happen with zero virtual displays alive.
+func shouldTearDownStageOnLock(
+    isLocked: Bool, systemAsleep: Bool, mainDisplayAsleep: Bool, lidAway: Bool, hasStage: Bool,
+    dyingEmpty: Bool, lidShut: Bool, displayQuiet: Bool, sinceSpaceChange: Double
+) -> Bool {
+    isLocked && !systemAsleep && !mainDisplayAsleep && !lidAway && hasStage && dyingEmpty
+        && !lidShut && displayQuiet && sinceSpaceChange >= 0.5
+}
+/// Decides whether `lidBack()` may recreate the hidden display once hardware is quiet and the lid is open.
+/// Unlocked: always true. Locked: pre-warm behind the lock screen only on genuine human wake (recent HID input
+/// or freshly opened lid), never on NotificationCenter ghost display wakes (`idleSeconds >= 4.0`).
+func mayRestoreStage(
+    locked: Bool, lockStageAway: Bool, idleSeconds: Double, lidRecentlyOpened: Bool
+) -> Bool {
+    if !locked { return true }
+    return lidRecentlyOpened || idleSeconds < 4.0
+}
+/// Computes the exact retry delay for `lidBack()`: 1.0 s backoff while shut/asleep/inactive/waiting on a human wake,
+/// else exact remaining wait across `mayComeBack` (2.0 s), `DisplayGate` (`quietSeconds`), Space change (0.5 s),
+/// and swipe (`1.5 s`) plus 0.02 s margin, clamped to `>= 0.05` s (eliminating 300 ms polling overshoot).
+func lidBackDelay(
+    shut: Bool, asleep: Bool, sessionInactive: Bool, lockedWaitingHuman: Bool,
+    sinceFall: Double, sinceRealChange: Double, sinceSpaceChange: Double, sinceFingers: Double,
+    quietSeconds: Double = DisplayGate.quietSeconds
+) -> Double {
+    if shut || asleep || sessionInactive || lockedWaitingHuman { return 1.0 }
+    let need = max(
+        2.0 - sinceFall,
+        quietSeconds - sinceRealChange,
+        0.5 - sinceSpaceChange,
+        1.5 - sinceFingers)
+    return need > 0 ? max(0.05, need + 0.02) : 0.3
 }
 /// May a new one come? Your screen is up and has stood still, at 50 degrees or more: from there a slow hand is still
 /// seen in time (LidFall). Never behind a shut lid, whatever other screen is on: macOS made one that came there the
@@ -185,6 +226,129 @@ func shouldConfirmHighAngleLidFall(seen: Int, nowAngle: Int) -> Bool {
 private var lidConfirmGenByCanvas: [ObjectIdentifier: Int] = [:]
 
 extension CanvasView {
+    /// Wait 18 s after lock before calmly removing the hidden display (12 s before macOS's 30 s display-off).
+    /// Brief locks (< 18 s) keep the virtual stage alive with zero teardown or unlock latency.
+    static let lockStageTeardownDelay: Double = 18.0
+
+    func cancelLockStageTeardown() {
+        lockStageWork?.cancel()
+        lockStageWork = nil
+    }
+
+    func scheduleLockStageTeardown(delay: Double = CanvasView.lockStageTeardownDelay) {
+        cancelLockStageTeardown()
+        guard !Tile.quitting, isScreenLocked, !systemAsleep, !lidAway, !stages.isEmpty else { return }
+        let item = DispatchWorkItem { [weak self] in
+            self?.performLockStageTeardown()
+        }
+        lockStageWork = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.05, delay), execute: item)
+    }
+
+    private func performLockStageTeardown() {
+        lockStageWork = nil
+        guard !Tile.quitting, isScreenLocked, !systemAsleep, !lidAway, let display = stages.first else { return }
+        let now = CACurrentMediaTime()
+        let mainAsleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
+        let shut = lidClosed()
+        let sinceReal = now - DisplayGate.lastReal
+        let sinceSpace = now - Tile.lastSpaceChangeAt
+        let quiet = sinceReal > DisplayGate.quietSeconds
+        guard
+            shouldTearDownStageOnLock(
+                isLocked: isScreenLocked, systemAsleep: systemAsleep, mainDisplayAsleep: mainAsleep,
+                lidAway: lidAway, hasStage: !stages.isEmpty, dyingEmpty: dying.isEmpty,
+                lidShut: shut, displayQuiet: quiet, sinceSpaceChange: sinceSpace)
+        else {
+            if isScreenLocked, !systemAsleep, !mainAsleep, !shut, !lidAway, !stages.isEmpty {
+                let wait = max(
+                    0.5, DisplayGate.remaining(at: now) + 0.1,
+                    sinceSpace < 0.5 ? 0.5 - sinceSpace + 0.1 : 0)
+                scheduleLockStageTeardown(delay: wait)
+            }
+            return
+        }
+        fellAt = now
+        lidAway = true
+        lockStageAway = true
+        syncPerfOutOfSight()
+        log("lock: calm hidden display teardown while display is on (locked \(Int(Self.lockStageTeardownDelay)) s)")
+        lidPage = page != nil
+        tuckedOnce = false
+        lidFront = Self.resolveLidFront(
+            onActiveSpace: window?.isOnActiveSpace == true,
+            appActive: NSApp.isActive,
+            familyFront: familyFront,
+            wasFrontBeforeLock: wasFrontBeforeLock,
+            isLockedOrAsleep: true)
+        let ts = Array(tiles.values) + (pip.map { [$0] } ?? [])
+        if !Tile.quitting {
+            stopWindowRecording()
+            leaveTile(why: "no stage", yours: true)
+            leavePip()
+            endDirect(keep: true)
+            tiles.values.forEach { if $0.window != nil, $0.paused != .minimized { $0.hold(nil) } }
+            picturesKept = true
+            playBar?.eq.end()
+            tiles.values.forEach { $0.rest() }
+            pip?.rest()
+        }
+        pipAt = nil
+        stages = []
+        places = []
+        stageBounds = Area()
+        Tile.stages = []
+        Tile.areas = [:]
+        var gone: CGVirtualDisplay? = display
+        let go = { [weak self] in
+            guard let self, let d = gone else { return }
+            gone = nil
+            let stillSafe =
+                !Tile.quitting && self.isScreenLocked && !self.systemAsleep && !lidClosed()
+                && CGDisplayIsAsleep(CGMainDisplayID()) == 0
+            if stillSafe {
+                log("lock: hidden display removed cleanly before display sleep")
+                self.stageLayoutNeeded = false
+                self.stageMoveDeferred = false
+                self.clearStage()
+                for t in self.tiles.values {
+                    t.staged = false
+                    t.region = nil
+                }
+                self.pip?.staged = false
+                self.pip?.region = nil
+                self.pipStageFrame = nil
+                if !Tile.quitting, let p = self.page {
+                    self.lidPageWas = (id: p.id, size: p.was)
+                    self.cleanupInterruptedPageFull(self.tiles[p.id], clearFocusFull: p.mine)
+                }
+                DisplayGate.markChanged()
+                self.stageAt = CACurrentMediaTime()
+                self.lidBack(delay: DisplayGate.quietSeconds + 0.1)
+            } else {
+                self.stages = [d]
+                self.lidAway = false
+                self.lockStageAway = false
+                self.syncPerfOutOfSight()
+                self.lidPage = false
+                self.lidPageWas = nil
+                self.lidFront = false
+                self.whereStages()
+                self.tiles.values.forEach { if $0.staged { $0.hold(0) } }
+                self.picturesKept = false
+                self.settled = false
+                self.streamsCheckDue = true
+                self.restoreFocusAnchorIfNeeded(reactivate: true)
+                self.wake()
+                log("lock: teardown aborted (unlocked or display slept mid-drain), hidden display stays")
+            }
+        }
+        let stopGroup = DispatchGroup()
+        Tile.drainAllSetups(tiles: ts, in: stopGroup)
+        stopGroup.notify(queue: .main, execute: go)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: go)
+    }
+
     /// Captures whether Chukki or one of its tiled browsers owned the active Space when locking or sleeping.
     /// If `loginwindow` already took frontmost before the distributed lock notification arrived, falls back to
     /// the last non-`loginwindow` frontmost app recorded while unlocked and awake.
@@ -279,13 +443,15 @@ extension CanvasView {
         var why = ""
         let ready = {
             let (angle, shut, now) = (lid.angle, lidClosed(), CACurrentMediaTime())
+            let asleep = self.systemAsleep || CGDisplayIsAsleep(CGMainDisplayID()) != 0
             let since = min(now - DisplayGate.lastReal, now - Tile.lastSpaceChangeAt)
             let screens = realDisplays(not: self.hiddenIDs).count
             // how late this thread was: a lid shut in a hurry leaves 0.4 s in all
             why = String(
-                format: "seen at %d degrees %.0f ms ago, now %d degrees, shut %d, %d screens, last change %.1f s ago",
-                seen, (now - seenAt) * 1000, angle, shut ? 1 : 0, screens, since)
-            return mayLeaveLid(angle: angle, shut: shut, sinceChange: since)
+                format:
+                    "seen at %d degrees %.0f ms ago, now %d degrees, shut %d, asleep %d, %d screens, last change %.1f s ago",
+                seen, (now - seenAt) * 1000, angle, shut ? 1 : 0, asleep ? 1 : 0, screens, since)
+            return mayLeaveLid(angle: angle, shut: shut, sinceChange: since, asleep: asleep)
         }
         // two at once (setLive changes them) is a risk of its own
         guard dying.isEmpty, ready() else {
@@ -295,6 +461,8 @@ extension CanvasView {
             return log(
                 "lid: it falls, the hidden display stays (\(why)\(dying.isEmpty ? "" : ", another one is ending"))")
         }
+        cancelLockStageTeardown()
+        lockStageAway = false
         lidAway = true
         syncPerfOutOfSight()
         log("lid: it falls, the hidden display goes (\(why))")
@@ -395,7 +563,7 @@ extension CanvasView {
     /// Wakes `lidBack()` immediately on system wake or display parameter changes instead of waiting for 1 s backoff.
     func nudgeLidBack() {
         // a page on its way out of full screen (outs) is a display change of its own: its end asks lidBack
-        guard lidAway, lidWatch != nil, !Tile.quitting, outs.isEmpty else { return }
+        guard lidAway, !Tile.quitting, outs.isEmpty else { return }
         lidBack(delay: 0.05)
     }
     /// The lid is open and you are back, or it never closed: a new hidden display, as at a launch. Asked until then,
@@ -404,21 +572,48 @@ extension CanvasView {
         lidBackGen &+= 1
         let gen = lidBackGen
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, self.lidAway, self.lidBackGen == gen, let lid = self.lidWatch else { return }
-            let shut = lidClosed()
-            self.lidRest(shut: shut, outside: outsideScreen(), locked: screenLocked())
-            if !self.lidRests { self.tuckAway() }
-            // behind the lock screen too: the windows are back before you are, but never while another Fast User
-            // Switch session owns the console or mid-Space/swipe transition.
+            guard let self, self.lidAway, self.lidBackGen == gen else { return }
             let now = CACurrentMediaTime()
-            guard !Tile.quitting, !self.systemAsleep, !self.sessionInactive, hasRealDisplay(not: []),
-                mayComeBack(angle: lid.angle, shut: shut, sinceFall: now - self.fellAt),
+            let shut = lidClosed()
+            let angle = self.lidWatch?.angle ?? 110
+            if shut || angle < 50 {
+                self.lidSawClosed = true
+            } else if self.lidSawClosed {
+                self.lidSawClosed = false
+                self.lidOpenedAt = now
+            }
+            let mainAsleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
+            let locked = self.isLockedOrSaver || screenLocked()
+            self.lidRest(shut: shut, outside: outsideScreen(), locked: locked)
+            if !self.lidRests,
+                mayTuckAway(
+                    sinceChange: now - DisplayGate.lastReal, asleep: self.systemAsleep || mainAsleep, shut: shut)
+            {
+                self.tuckAway()
+            }
+            let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Tile.anyInput)
+            let restoreAllowed = mayRestoreStage(
+                locked: locked, lockStageAway: self.lockStageAway, idleSeconds: idle,
+                lidRecentlyOpened: now - self.lidOpenedAt < 10.0)
+            let sinceFall = now - self.fellAt
+            let sinceReal = now - DisplayGate.lastReal
+            let sinceSpace = now - Tile.lastSpaceChangeAt
+            let sinceFingers = now - fingersAt
+            // Behind the lock screen only pre-warm on a genuine human wake (recent input or lid open), never on
+            // ghost NotificationCenter display wakes, and never while another Fast User Switch session owns the console.
+            guard !Tile.quitting, !self.systemAsleep, !mainAsleep, !self.sessionInactive, hasRealDisplay(not: []),
+                restoreAllowed,
+                mayComeBack(angle: angle, shut: shut, sinceFall: sinceFall),
                 // not isQuiet: the brightness fades and the unlock after a lid opens kept it waiting for 5 to 9 s
-                now - DisplayGate.lastReal > DisplayGate.quietSeconds,
-                now - Tile.lastSpaceChangeAt >= 0.5, now - fingersAt >= 1.5
+                sinceReal > DisplayGate.quietSeconds,
+                sinceSpace >= 0.5, sinceFingers >= 1.5
             else {
-                // Back off to 1 s while the lid stays shut or session is inactive (woken immediately by wake/session).
-                return self.lidBack(delay: shut || self.systemAsleep || self.sessionInactive ? 1.0 : 0.3)
+                let nextDelay = lidBackDelay(
+                    shut: shut, asleep: self.systemAsleep || mainAsleep, sessionInactive: self.sessionInactive,
+                    lockedWaitingHuman: locked && !restoreAllowed,
+                    sinceFall: sinceFall, sinceRealChange: sinceReal,
+                    sinceSpaceChange: sinceSpace, sinceFingers: sinceFingers)
+                return self.lidBack(delay: nextDelay)
             }
             // a page still in full screen: out first, a change of its own
             if self.lidPage {
@@ -434,14 +629,19 @@ extension CanvasView {
             }
             self.restoreLidPageWas()
             self.lidAway = false
+            self.lockStageAway = false
             self.syncPerfOutOfSight()
             let wantScale = currentStagePixelScale(slotWidth: CanvasView.tileSize.width)
             if wantScale != currentStageScale {
                 log("lid: stage scale promoted from \(currentStageScale)x to \(wantScale)x on lid open")
             }
-            log("lid: open, a new hidden display")
+            log(locked ? "lock: pre-warming hidden display for unlock" : "lid: open, a new hidden display")
             self.makeStage()
             self.untuckLater()
+            // If pre-warmed behind the lock screen and nobody unlocks, calmly tear it back down before display sleep.
+            if self.isScreenLocked {
+                self.scheduleLockStageTeardown()
+            }
         }
     }
     /// Restores a window that was in page full screen when the lid closed: resizes to `focusSize` when Focus Mode

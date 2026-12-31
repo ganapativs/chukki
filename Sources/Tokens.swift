@@ -154,10 +154,10 @@ enum Tokens {
     // A click or a key has no momentum to carry, so fan and gather barely overshoot. The 0.72 bounce is kept
     // for a drop after a drag (pileStack) and for the cards' turn as they are dealt (pileTurn). A hover
     // (pilePeek) and the badge (badgePop) have no momentum either: 0.9 and 0.8.
-    static let tileAppear: Spring = (0.24, 0.86), pileFan: Spring = (0.26, 0.9), pileGather: Spring = (0.22, 0.86),
+    static let tileAppear: Spring = (0.18, 0.92), pileFan: Spring = (0.18, 0.94), pileGather: Spring = (0.16, 0.92),
         pileStack: Spring = (0.26, 0.72), pileTurn: Spring = (0.26, 0.78),
-        snapRelease: Spring = (0.18, 0.9), pilePeek: Spring = (0.22, 0.9), arrange: Spring = (0.28, 0.9),
-        panelOpen: Spring = (0.18, 1.0), pressBack: Spring = (0.16, 1.0), badgePop: Spring = (0.2, 0.8),
+        snapRelease: Spring = (0.13, 0.95), pilePeek: Spring = (0.16, 0.95), arrange: Spring = (0.20, 0.94),
+        panelOpen: Spring = (0.15, 1.0), pressBack: Spring = (0.12, 1.0), badgePop: Spring = (0.2, 0.8),
         miniMove: Spring = (0.26, 1.0), miniThrow: Spring = (0.32, 0.8),
         tourStep: Spring = (0.28, 0.92), tourCard: Spring = (0.32, 0.86)
     /// Minimum gap between emitted haptic/foley events so rapid drags or scrubs never buzz-spam the trackpad.
@@ -180,17 +180,20 @@ enum Tokens {
     /// A length of motion. With motion off (calm) it is 1 ms, gone by the next frame: 0 would be Core
     /// Animation's own 0.25 s.
     static func time(_ s: Double) -> Double { calm ? 0.001 : s }
-    static var tileAppearFade: Double { time(0.12) }
-    static var hoverIn: Double { time(0.08) }
-    static var hoverOut: Double { time(0.15) }
+    static var tileAppearFade: Double { time(0.08) }
+    static var hoverIn: Double { time(0.001) }
+    static var hoverOut: Double { time(0.10) }
     static var tileClose: Double { time(0.12) }
-    static var focusRingFade: Double { time(0.08) }
-    static var panelClose: Double { time(0.1) }
-    static var backdropIn: Double { time(0.14) }
-    static var backdropOut: Double { time(0.1) }
-    static var press: Double { time(0.09) }
-    static var guideIn: Double { time(0.08) }
-    static var guideOut: Double { time(0.15) }
+    static var focusRingFade: Double { time(0.001) }
+    static let uiEaseOut = CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1)
+    static var panelClose: Double { time(0.09) }
+    static var barOut: Double { time(0.10) }
+    static var barIn: Double { time(0.13) }
+    static var backdropIn: Double { time(0.09) }
+    static var backdropOut: Double { time(0.08) }
+    static var press: Double { time(0.035) }
+    static var guideIn: Double { time(0.001) }
+    static var guideOut: Double { time(0.09) }
     static var themeChange: Double { time(0.18) }
     static var calmFade: Double { time(0.12) }  // the short fade: a tile off the screen, the clock's follow
     static var launchReveal: Double { time(0.16) }  // unified Frame-0 workspace restore fade-in
@@ -207,9 +210,9 @@ enum Tokens {
     /// easeOut the frost was over it in 80 ms and nobody saw it come.
     static let settle = CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0, 1)
     static var unveil: Double { time(0.18) }
-    static var stripHide: Double { time(0.08) }
-    static var lift: Double { time(0.12) }  // a tile in the hand, the tile it will stack on
-    static var stripChange: Double { time(0.16) }  // a new name or colour on the strip
+    static var stripHide: Double { time(0.05) }
+    static var lift: Double { time(0.06) }  // a tile in the hand, the tile it will stack on
+    static var stripChange: Double { time(0.10) }  // a new name or colour on the strip
     static var fanDimIn: Double { time(0.14) }  // the windows outside an open stack
     static var fanDimOut: Double { time(0.2) }
     // the pour does not run with motion off; peekWait: the stack peek, a wait and no motion
@@ -242,17 +245,17 @@ enum Tokens {
         /// the keyboard go in at the landing. A response of 0.3 to 0.36 reached 95% after 204 to 270 ms,
         /// which felt slow; 0.26 read as a cut. A neighbour jump (D about 1.07 W): 90% of the way in 107 ms
         /// (calculated).
-        static let response: CGFloat = 0.2, perDoubling: CGFloat = 0.04, responseMax: CGFloat = 0.24,
-            damping: CGFloat = 0.95
+        static let response: CGFloat = 0.16, perDoubling: CGFloat = 0.035, responseMax: CGFloat = 0.215,
+            damping: CGFloat = 0.955
         /// The arc: flights over 1.2 W with a zoom change under 2x dip their zoom by max(0.4, 1.2 W / D)
         /// mid-way, on sin(pi p), p = part of the way.
         static let arcFrom: CGFloat = 1.2, arcDepth: CGFloat = 0.4
-        /// The dim of the other tiles: to 0.72 in 140 ms, long flights only (the ones that arc or travel
-        /// over 1.2 W); back in 200 ms from 95% of the way. Cubic ease-out both ways.
-        static let dim: CGFloat = 0.28, dimIn = 0.14, dimOut = 0.2, liftAt: CGFloat = 0.95
+        /// The dim of the other tiles: to 0.72 in 90 ms, long flights only (the ones that arc or travel
+        /// over 1.2 W); back in 120 ms from 95% of the way. Cubic ease-out both ways.
+        static let dim: CGFloat = 0.28, dimIn = 0.09, dimOut = 0.12, liftAt: CGFloat = 0.95
         /// A zoom past its limit springs back with this response (critically damped). The rubber band: at
         /// most ln 1.25 past a limit, at 0.55 of your hand's speed and less.
-        static let settle: CGFloat = 0.22, band: CGFloat = log(1.25), bandGive: CGFloat = 0.55
+        static let settle: CGFloat = 0.16, band: CGFloat = log(1.25), bandGive: CGFloat = 0.55
         /// Let go of a drag above 150 points a second: the view coasts on and slows as e^(-2 t) (Apple's
         /// 0.998 per ms). A pinch let go above 0.8 ln zoom a second coasts 0.12 s of its speed further
         /// (decay rate 1 / 0.12).

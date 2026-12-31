@@ -15,8 +15,16 @@ struct PageCutout: Codable, Equatable, Identifiable {
     var keepAspect: Bool
 
     static let minCropPoints = CGSize(width: 80, height: 60)
-    static let minCardSize = CGSize(width: 120, height: 72)
-    static let maxCardSize = CGSize(width: 480, height: 360)
+    static let minPictureSize = CGSize(width: 120, height: 48)
+    static let maxPictureSize = CGSize(width: 520, height: 380)
+    static let minAspect: CGFloat = 0.2
+    static let maxAspect: CGFloat = 8.0
+    static let cardPadW: CGFloat = 2 * PageCutoutView.halo
+    static let cardPadH: CGFloat = PageCutoutView.halo + PageCutoutView.headerPad
+    static let minCardSize = CGSize(
+        width: minPictureSize.width + cardPadW, height: minPictureSize.height + cardPadH)
+    static let maxCardSize = CGSize(
+        width: maxPictureSize.width + cardPadW, height: maxPictureSize.height + cardPadH)
 
     /// Clamps a normalized crop rect into [0, 1] x [0, 1] with non-degenerate dimensions.
     static func clampNormRect(_ r: CGRect) -> CGRect {
@@ -28,6 +36,16 @@ struct PageCutout: Codable, Equatable, Identifiable {
         let w = min(max(rawW, minSide), 1 - x)
         let h = min(max(rawH, minSide), 1 - y)
         return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    /// True pixel aspect ratio of the cropped region inside a window of `tileSize`, clamped to `0.2...8.0`.
+    static func sourceAspect(normRect: CGRect, tileSize: CGSize) -> CGFloat {
+        let clamped = clampNormRect(normRect)
+        let tw = tileSize.width.isFinite && tileSize.width > 0 ? tileSize.width : 1
+        let th = tileSize.height.isFinite && tileSize.height > 0 ? tileSize.height : 1
+        let raw = (tw * clamped.width) / max(1, th * clamped.height)
+        guard raw.isFinite, raw > 0 else { return 1.5 }
+        return max(minAspect, min(raw, maxAspect))
     }
 
     /// Converts an AppKit y-up selection rect inside `container` to a y-down normalized [0, 1] crop rect.
@@ -43,6 +61,16 @@ struct PageCutout: Codable, Equatable, Identifiable {
         // AppKit origin is bottom-left (y up); normalized cutout coordinates are top-left (y down).
         let ny = (container.maxY - clipped.maxY) / container.height
         return clampNormRect(CGRect(x: nx, y: ny, width: nw, height: nh))
+    }
+
+    /// Converts a y-down normalized [0, 1] crop rect back into AppKit y-up view coordinates inside `container`.
+    static func denormalizeCropRect(_ normRect: CGRect, in container: CGRect) -> CGRect {
+        let n = clampNormRect(normRect)
+        return CGRect(
+            x: container.minX + n.minX * container.width,
+            y: container.maxY - n.maxY * container.height,
+            width: n.width * container.width,
+            height: n.height * container.height)
     }
 
     /// Composes the cutout's normalized crop (y down) into CALayer.contentsRect space (y up),
@@ -67,27 +95,29 @@ struct PageCutout: Codable, Equatable, Identifiable {
         tilePresent && !tileClosing && !tileConcealed
     }
 
-    /// Computes a clamped resting card frame preserving aspect ratio inside `bounds`.
+    /// Computes a clamped resting outer card frame whose INNER picture rect matches `aspect` (`0.2...8.0`)
+    /// inside `bounds` minus `margin`. Applying the ratio to the inner rect prevents wide/tall crops from squashing
+    /// once `halo` and `headerPad` are subtracted.
     static func clampedCardFrame(_ proposed: CGRect, aspect: CGFloat, in bounds: CGRect, margin: CGFloat = 20) -> CGRect
     {
-        let safeAspect = max(0.25, min(aspect.isFinite && aspect > 0 ? aspect : 1.5, 4.0))
-        var w = min(max(proposed.width, minCardSize.width), maxCardSize.width)
-        var h = min(max(w / safeAspect, minCardSize.height), maxCardSize.height)
-        if w / h > safeAspect { w = min(maxCardSize.width, max(minCardSize.width, h * safeAspect)) }
+        let safeAspect = max(minAspect, min(aspect.isFinite && aspect > 0 ? aspect : 1.5, maxAspect))
         let usable = bounds.insetBy(dx: margin, dy: margin)
-        let maxW = max(minCardSize.width, usable.width)
-        let maxH = max(minCardSize.height, usable.height)
-        if w > maxW {
-            w = maxW
-            h = max(minCardSize.height, min(maxH, w / safeAspect))
-        }
-        if h > maxH {
-            h = maxH
-            w = max(minCardSize.width, min(maxW, h * safeAspect))
-        }
-        let x = min(max(proposed.minX, usable.minX), max(usable.minX, usable.maxX - w))
-        let y = min(max(proposed.minY, usable.minY), max(usable.minY, usable.maxY - h))
-        return CGRect(x: x.rounded(), y: y.rounded(), width: w.rounded(), height: h.rounded())
+        let availPicW = max(1, usable.width - cardPadW)
+        let availPicH = max(1, usable.height - cardPadH)
+        let maxW = min(maxPictureSize.width, availPicW)
+        let maxH = min(maxPictureSize.height, availPicH)
+        let wMax = max(1, min(maxW, maxH * safeAspect))
+        let wMin = min(wMax, max(minPictureSize.width, minPictureSize.height * safeAspect))
+        let rawPicW = proposed.width.isFinite ? proposed.width - cardPadW : wMin
+        let picW = min(max(rawPicW, wMin), wMax)
+        let picH = picW / safeAspect
+        let w = (picW.rounded() + cardPadW)
+        let h = (picH.rounded() + cardPadH)
+        let propX = proposed.minX.isFinite ? proposed.minX : usable.minX
+        let propY = proposed.minY.isFinite ? proposed.minY : usable.minY
+        let x = min(max(propX, usable.minX), max(usable.minX, usable.maxX - w))
+        let y = min(max(propY, usable.minY), max(usable.minY, usable.maxY - h))
+        return CGRect(x: x.rounded(), y: y.rounded(), width: w, height: h)
     }
 }
 
@@ -126,6 +156,9 @@ private final class PageCutoutHost {
     var cropOverlay: CutoutCropOverlay?
     var pendingRestore: [PageCutout] = []
     var loadedFromStore = false
+    /// Generation token bumped on every crop start/cancel so deferred post-flight mounts abort cleanly.
+    var cropGen: UInt64 = 0
+    var pendingCropTileID: CGWindowID?
 }
 
 private let cutoutHosts = NSMapTable<CanvasView, PageCutoutHost>.weakToStrongObjects()
@@ -142,6 +175,8 @@ private func cutoutHost(for canvas: CanvasView) -> PageCutoutHost {
 final class CutoutCropOverlay: NSView {
     let tileID: CGWindowID
     let targetRect: CGRect
+    /// Full unclipped tile rect in view coordinates so crop normalization stays exact even if Pan/Zoom is locked.
+    let fullTileRect: CGRect
     let closeBtn = Press()
     var onCommit: ((CGRect) -> Void)?
     var onCancel: (() -> Void)?
@@ -162,9 +197,13 @@ final class CutoutCropOverlay: NSView {
         var testBadgeString: String { badgeText.string as? String ?? "" }
     #endif
 
-    init(frame: CGRect, tileID: CGWindowID, targetRect: CGRect) {
+    init(
+        frame: CGRect, tileID: CGWindowID, targetRect: CGRect, fullTileRect: CGRect? = nil,
+        initialSelection: CGRect? = nil
+    ) {
         self.tileID = tileID
         self.targetRect = targetRect
+        self.fullTileRect = fullTileRect ?? targetRect
         super.init(frame: frame)
         wantsLayer = true
         layer!.zPosition = 40
@@ -220,6 +259,9 @@ final class CutoutCropOverlay: NSView {
         closeBtn.act = { [weak self] in self?.onCancel?() }
         addSubview(closeBtn)
         positionCloseButton()
+        if let initialSelection {
+            selection = initialSelection.standardized.intersection(targetRect)
+        }
         updateShapes()
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -340,7 +382,7 @@ final class CutoutCropOverlay: NSView {
 
     func commitIfValid() {
         let hadDrag = selection.width > 1 || selection.height > 1
-        guard let norm = PageCutout.normalizeCropRect(selection, in: targetRect) else {
+        guard let norm = PageCutout.normalizeCropRect(selection, in: fullTileRect) else {
             selection = .zero
             updateShapes()
             if hadDrag { onTooSmall?() }
@@ -361,6 +403,66 @@ final class CutoutCropOverlay: NSView {
 final class PageCutoutView: NSView {
     static let halo: CGFloat = 6, edge: CGFloat = 8, cornerEdge: CGFloat = 14, radius: CGFloat = 12
     static let barGap: CGFloat = 4, barHeight: CGFloat = 26, headerPad: CGFloat = 30
+    static let buttonSymbols = ["crop", "pip.exit", "xmark"]
+
+    enum CutoutHitZone: Equatable {
+        case outside
+        case bar
+        case bridge
+        case resize(dx: CGFloat, dy: CGFloat)
+        case body
+
+        var resizeDirection: (dx: CGFloat, dy: CGFloat)? {
+            if case .resize(let dx, let dy) = self { return (dx, dy) }
+            return nil
+        }
+    }
+
+    /// Spatial hit classifier shared by `hitTest`, `takesPointer(at:)`, `mouseDown`, and `resetCursorRects`.
+    /// Covers the exterior resize halo, interior edges/corners, visible floating pill, and the 4 pt bridge below it,
+    /// while excluding transparent header wings left and right of the pill.
+    static func classifyHit(
+        local p: CGPoint, bounds: CGRect, barFrame: CGRect, barVisible: Bool,
+        inset: CGFloat = edge, corner: CGFloat = cornerEdge
+    ) -> CutoutHitZone {
+        let h = halo
+        let pic = CGRect(
+            x: h, y: h,
+            width: max(0, bounds.width - 2 * h),
+            height: max(0, bounds.height - h - headerPad))
+        guard pic.width > 0, pic.height > 0 else { return .outside }
+        if barVisible, !barFrame.isEmpty {
+            let barHit = CGRect(
+                x: barFrame.minX - 2, y: barFrame.minY,
+                width: barFrame.width + 4, height: barFrame.height + 2)
+            if barHit.contains(p) { return .bar }
+            let bridge = CGRect(
+                x: barFrame.minX - 2, y: pic.maxY,
+                width: barFrame.width + 4, height: max(0, barFrame.minY - pic.maxY))
+            if bridge.contains(p) { return .bridge }
+        }
+        let outer = pic.insetBy(dx: -h, dy: -h)
+        guard outer.contains(p) else { return .outside }
+        let leftDist = p.x - pic.minX
+        let rightDist = pic.maxX - p.x
+        let bottomDist = p.y - pic.minY
+        let topDist = pic.maxY - p.y
+        let c = min(corner, min(pic.width, pic.height) * 0.35)
+        let e = min(inset, min(pic.width, pic.height) * 0.25)
+        let nearLeftC = leftDist < c
+        let nearRightC = rightDist < c
+        let nearBottomC = bottomDist < c
+        let nearTopC = topDist < c
+        if nearLeftC && nearBottomC { return .resize(dx: -1, dy: -1) }
+        if nearRightC && nearBottomC { return .resize(dx: 1, dy: -1) }
+        if nearLeftC && nearTopC { return .resize(dx: -1, dy: 1) }
+        if nearRightC && nearTopC { return .resize(dx: 1, dy: 1) }
+        if leftDist < e { return .resize(dx: -1, dy: 0) }
+        if rightDist < e { return .resize(dx: 1, dy: 0) }
+        if bottomDist < e { return .resize(dx: 0, dy: -1) }
+        if topDist < e { return .resize(dx: 0, dy: 1) }
+        return .body
+    }
 
     var cutout: PageCutout
     private weak var canvas: CanvasView?
@@ -370,21 +472,42 @@ final class PageCutoutView: NSView {
     private let liveDot = CALayer()
     private let titleLabel = NSTextField(labelWithString: "")
     private let divider = NSView()
-    private let goBtn = Press()
     private let cropBtn = Press()
+    private let goBtn = Press()
     private let closeBtn = Press()
     private var hoverOutWork: DispatchWorkItem?
     private var barShown = false
+    private var barSlideGen: UInt64 = 0
+    private var dragCursorPushed = false
     private var grab: (start: CGPoint, originFrame: CGRect, dx: CGFloat, dy: CGFloat)?
     private var moved = false
     private var trail: [(t: Double, p: CGPoint)] = []
     private var lastShadowPic = CGRect.null
+    private var lastBarShadowSize = CGSize.zero
 
     #if HOOKS
         var testBarShown: Bool { barShown }
+        var testBarFrame: CGRect { bar.frame }
+        var testBarButtons: [Press] { [cropBtn, goBtn, closeBtn] }
+        var testBarButtonSymbols: [String] { [cropBtn, goBtn, closeBtn].map { $0.identifier?.rawValue ?? "" } }
         var testPictureRect: CGRect { picture.contentsRect }
+        var testPictureFrame: CGRect { picture.frame }
         var testHasContents: Bool { picture.contents != nil }
+        func testToggleAspect() { menuAspect() }
+        func testRecrop() { recrop() }
     #endif
+
+    /// True when `canvasPoint` falls on the cutout picture, resize halo, or visible pill (plus bridge),
+    /// excluding the transparent header wings left and right of the pill.
+    func takesPointer(at canvasPoint: CGPoint) -> Bool {
+        guard !isHidden, alphaValue > 0.01 else { return false }
+        let local =
+            superview.map { convert(canvasPoint, from: $0) }
+            ?? CGPoint(x: canvasPoint.x - frame.minX, y: canvasPoint.y - frame.minY)
+        return Self.classifyHit(
+            local: local, bounds: bounds, barFrame: bar.frame,
+            barVisible: barShown || bar.alphaValue > 0.05) != .outside
+    }
 
     init(cutout: PageCutout, canvas: CanvasView, frame: CGRect) {
         self.cutout = cutout
@@ -435,17 +558,19 @@ final class PageCutoutView: NSView {
         divider.wantsLayer = true
         bar.addSubview(divider)
 
-        let actions: [(Press, String, String, () -> Void)] = [
-            (goBtn, "arrow.up.right.square", "Go to window", { [weak self] in self?.jumpToSource() }),
-            (cropBtn, "crop", "Adjust crop", { [weak self] in self?.recrop() }),
-            (closeBtn, "xmark", "Close cutout", { [weak self] in self?.dismiss() }),
+        // Match MiniPlayer.pipBar button order, sizing (24x22), and symbol weights.
+        let actions: [(Press, String, String, CGFloat, () -> Void)] = [
+            (cropBtn, "crop", "Adjust crop", 11, { [weak self] in self?.recrop() }),
+            (goBtn, "pip.exit", "Go to window", 10.5, { [weak self] in self?.jumpToSource() }),
+            (closeBtn, "xmark", "Close cutout", 10, { [weak self] in self?.dismiss() }),
         ]
-        for (btn, sym, tip, act) in actions {
+        for (btn, sym, tip, ptSize, act) in actions {
+            btn.identifier = NSUserInterfaceItemIdentifier(sym)
             btn.isBordered = false
             btn.imagePosition = .imageOnly
             btn.press = true
             btn.wantsLayer = true
-            btn.symbolConfiguration = .init(pointSize: 10.5, weight: .semibold)
+            btn.symbolConfiguration = .init(pointSize: ptSize, weight: .semibold)
             btn.dress(sym, tip)
             btn.target = btn
             btn.action = #selector(Press.fire)
@@ -466,17 +591,122 @@ final class PageCutoutView: NSView {
     }
     deinit {
         hoverOutWork?.cancel()
+        popDragCursorIfNeeded()
     }
     required init?(coder: NSCoder) { nil }
 
+    private func popDragCursorIfNeeded() {
+        guard dragCursorPushed else { return }
+        dragCursorPushed = false
+        NSCursor.pop()
+    }
+
     override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
+
+    override func hitTest(_ p: NSPoint) -> NSView? {
+        guard !isHidden, alphaValue > 0.01 else { return nil }
+        let local =
+            superview.map { $0.convert(p, to: self) }
+            ?? CGPoint(x: p.x - frame.minX, y: p.y - frame.minY)
+        let zone = Self.classifyHit(
+            local: local, bounds: bounds, barFrame: bar.frame,
+            barVisible: barShown || bar.alphaValue > 0.05)
+        switch zone {
+        case .outside:
+            return nil
+        case .bar:
+            let h = super.hitTest(p)
+            return h is Press ? h : self
+        case .bridge, .resize, .body:
+            return self
+        }
+    }
+
+    override func resetCursorRects() {
+        guard #available(macOS 15.0, *) else { return }
+        let h = PageCutoutView.halo
+        let e = PageCutoutView.edge
+        let c = PageCutoutView.cornerEdge
+        let pic = picture.frame
+        guard pic.width > 0, pic.height > 0 else { return }
+        let outer = pic.insetBy(dx: -h, dy: -h)
+        let cw = min(h + c, pic.width * 0.45)
+        let ch = min(h + c, pic.height * 0.45)
+        let ew = h + e
+        let eEff = min(e, min(pic.width, pic.height) * 0.25)
+        addCursorRect(
+            NSRect(x: outer.minX, y: outer.minY, width: cw, height: ch),
+            cursor: .frameResize(position: .bottomLeft, directions: .all))
+        addCursorRect(
+            NSRect(x: outer.maxX - cw, y: outer.minY, width: cw, height: ch),
+            cursor: .frameResize(position: .bottomRight, directions: .all))
+        addCursorRect(
+            NSRect(x: outer.minX, y: outer.maxY - ch, width: cw, height: ch),
+            cursor: .frameResize(position: .topLeft, directions: .all))
+        addCursorRect(
+            NSRect(x: outer.maxX - cw, y: outer.maxY - ch, width: cw, height: ch),
+            cursor: .frameResize(position: .topRight, directions: .all))
+        let midW = max(0, outer.width - 2 * cw)
+        let midH = max(0, outer.height - 2 * ch)
+        if midH > 0 {
+            addCursorRect(
+                NSRect(x: outer.minX, y: outer.minY + ch, width: ew, height: midH),
+                cursor: .frameResize(position: .left, directions: .all))
+            addCursorRect(
+                NSRect(x: outer.maxX - ew, y: outer.minY + ch, width: ew, height: midH),
+                cursor: .frameResize(position: .right, directions: .all))
+        }
+        if midW > 0 {
+            addCursorRect(
+                NSRect(x: outer.minX + cw, y: outer.minY, width: midW, height: ew),
+                cursor: .frameResize(position: .bottom, directions: .all))
+            if barShown, bar.superview === self {
+                let leftSpan = max(0, bar.frame.minX - 2 - (outer.minX + cw))
+                if leftSpan > 0 {
+                    addCursorRect(
+                        NSRect(x: outer.minX + cw, y: outer.maxY - ew, width: leftSpan, height: ew),
+                        cursor: .frameResize(position: .top, directions: .all))
+                }
+                let barSpanStart = max(outer.minX + cw, bar.frame.minX - 2)
+                let barSpanEnd = min(outer.maxX - cw, bar.frame.maxX + 2)
+                if barSpanEnd > barSpanStart, eEff > 0 {
+                    addCursorRect(
+                        NSRect(x: barSpanStart, y: pic.maxY - eEff, width: barSpanEnd - barSpanStart, height: eEff),
+                        cursor: .frameResize(position: .top, directions: .all))
+                }
+                let rightStart = max(outer.minX + cw, bar.frame.maxX + 2)
+                let rightSpan = max(0, outer.maxX - cw - rightStart)
+                if rightSpan > 0 {
+                    addCursorRect(
+                        NSRect(x: rightStart, y: outer.maxY - ew, width: rightSpan, height: ew),
+                        cursor: .frameResize(position: .top, directions: .all))
+                }
+            } else {
+                addCursorRect(
+                    NSRect(x: outer.minX + cw, y: outer.maxY - ew, width: midW, height: ew),
+                    cursor: .frameResize(position: .top, directions: .all))
+            }
+        }
+        let bodyRect = pic.insetBy(dx: eEff, dy: eEff)
+        if bodyRect.width > 0, bodyRect.height > 0 {
+            addCursorRect(bodyRect, cursor: .openHand)
+        }
+        if barShown, bar.superview === self {
+            let gripW = max(0, divider.frame.minX)
+            if gripW > 0 {
+                addCursorRect(
+                    NSRect(x: bar.frame.minX, y: bar.frame.minY, width: gripW, height: bar.frame.height),
+                    cursor: .openHand)
+            }
+        }
+    }
 
     override func layout() {
         super.layout()
         layoutParts()
     }
 
-    private func layoutParts() {
+    fileprivate func layoutParts() {
         let h = PageCutoutView.halo
         let pic = CGRect(
             x: h, y: h,
@@ -488,26 +718,36 @@ final class PageCutoutView: NSView {
             shadowLayer.frame = pic.insetBy(dx: -Chrome.margin, dy: -Chrome.margin)
             updateMinificationFilter()
         }
-        let buttonsW: CGFloat = 3 * 22 + 4
-        let maxTitleW = max(24, min(140, pic.width - buttonsW - 36))
+        // Match MiniPlayer.pipBar: 24x22 buttons, 1 pt gap (25 pt pitch), 2 pt after divider, 4 pt trailing pad.
+        let buttonsW: CGFloat = 3 * 24 + 2
+        let minButtonsOnly: CGFloat = 12 + 1 + 2 + buttonsW + 4
+        let chromeRightW: CGFloat = 6 + 1 + 2 + buttonsW + 4
+        let maxTitleW = max(0, min(140, pic.width - 22 - chromeRightW))
         let measured = (titleLabel.stringValue as NSString).size(withAttributes: [.font: titleLabel.font!]).width
         let tw = min(maxTitleW, measured.rounded(.up) + 2)
-        let barW = min(max(120, 10 + 6 + 6 + tw + 8 + 1 + 4 + buttonsW + 4), max(120, pic.width))
+        let barW = min(max(120, 22 + tw + chromeRightW), max(minButtonsOnly, pic.width))
         let barX = (pic.midX - barW / 2).rounded()
         let barY = (pic.maxY + PageCutoutView.barGap).rounded()
         bar.frame = NSRect(x: barX, y: barY, width: barW, height: PageCutoutView.barHeight)
-        liveDot.position = CGPoint(x: 13, y: PageCutoutView.barHeight / 2)
-        let labelW = max(0, barW - (22 + 8 + 1 + 4 + buttonsW + 4))
-        titleLabel.frame = NSRect(x: 22, y: 6, width: labelW, height: 14)
         var x = barW - 4 - buttonsW
-        divider.frame = NSRect(x: x - 5, y: 6, width: 1, height: 14)
-        for btn in [goBtn, cropBtn, closeBtn] {
-            btn.frame = NSRect(x: x, y: 2, width: 22, height: 22)
-            x += 23
+        divider.frame = NSRect(x: x - 3, y: 6, width: 1, height: 14)
+        for btn in [cropBtn, goBtn, closeBtn] {
+            btn.frame = NSRect(x: x, y: 2, width: 24, height: 22)
+            x += 25
         }
-        bar.layer?.shadowPath = CGPath(
-            roundedRect: bar.bounds, cornerWidth: PageCutoutView.barHeight / 2,
-            cornerHeight: PageCutoutView.barHeight / 2, transform: nil)
+        let labelW = max(0, divider.frame.minX - 6 - 22)
+        titleLabel.isHidden = labelW < 12
+        titleLabel.frame = NSRect(x: 22, y: 6, width: labelW, height: 14)
+        let showDot = divider.frame.minX >= 18
+        liveDot.isHidden = !showDot
+        liveDot.position = CGPoint(x: 13, y: PageCutoutView.barHeight / 2)
+        if bar.bounds.size != lastBarShadowSize {
+            lastBarShadowSize = bar.bounds.size
+            bar.layer?.shadowPath = CGPath(
+                roundedRect: bar.bounds, cornerWidth: PageCutoutView.barHeight / 2,
+                cornerHeight: PageCutoutView.barHeight / 2, transform: nil)
+        }
+        if grab == nil { window?.invalidateCursorRects(for: self) }
     }
 
     func restyle(_ theme: Theme) {
@@ -517,15 +757,19 @@ final class PageCutoutView: NSView {
         shadowLayer.opacity = light ? 0.28 : 0.65
         picture.borderWidth = highContrast ? 1.0 : Tokens.hairline
         picture.borderColor = ink.withAlphaComponent(highContrast ? 0.5 : (light ? 0.14 : 0.18)).cgColor
-        bar.layer?.backgroundColor = Tokens.hudFill(light: light).cgColor
-        bar.layer?.borderColor = ink.withAlphaComponent(highContrast ? 0.5 : (light ? 0.14 : 0.18)).cgColor
+        // Match MiniPlayer.pipBar surface, border, divider, and button ink.
+        let alpha: CGFloat = solidMaterials || highContrast ? (light ? 0.96 : 0.94) : (light ? 0.88 : 0.80)
+        bar.layer?.backgroundColor = NSColor(white: light ? 0.98 : 0.10, alpha: alpha).cgColor
+        bar.layer?.borderColor =
+            NSColor(white: light ? 0 : 1, alpha: highContrast ? (light ? 0.36 : 0.50) : (light ? 0.14 : 0.20)).cgColor
         bar.layer?.borderWidth = highContrast ? 1.0 : Tokens.hairline
-        bar.layer?.shadowOpacity = solidMaterials ? 0 : (light ? 0.16 : 0.35)
+        bar.layer?.shadowOpacity = solidMaterials ? 0 : (light ? 0.18 : 0.35)
         liveDot.backgroundColor = (Tokens.tileColour(named: "Green") ?? Tokens.accent).cgColor
-        titleLabel.textColor = ink.withAlphaComponent(Tokens.inkPrimary)
-        divider.layer?.backgroundColor = ink.withAlphaComponent(0.16).cgColor
-        for b in [goBtn, cropBtn, closeBtn] {
-            b.contentTintColor = ink.withAlphaComponent(b === closeBtn ? Tokens.inkSecondary : Tokens.inkPrimary)
+        titleLabel.textColor = NSColor(white: light ? 0.10 : 1, alpha: Tokens.inkPrimary)
+        divider.layer?.backgroundColor = NSColor(white: light ? 0 : 1, alpha: light ? 0.14 : 0.18).cgColor
+        let tint = NSColor(white: light ? 0.10 : 1, alpha: 0.92)
+        for b in [cropBtn, goBtn, closeBtn] {
+            b.contentTintColor = tint
             b.hoverInk = ink
         }
     }
@@ -569,12 +813,39 @@ final class PageCutoutView: NSView {
         hoverOutWork = nil
         guard barShown != show else { return }
         barShown = show
-        let duration = animated ? (show ? Tokens.hoverIn : Tokens.hoverOut) : 0.001
-        NSAnimationContext.runAnimationGroup {
-            $0.duration = duration
-            $0.timingFunction = easeOut
-            bar.animator().alphaValue = show ? 1 : 0
+        barSlideGen &+= 1
+        let gen = barSlideGen
+        window?.invalidateCursorRects(for: self)
+        let dur = animated ? (show ? Tokens.hoverIn : Tokens.hoverOut) : 0.001
+        if animated, !calm, let l = bar.layer {
+            let curOffset = (l.presentation()?.position.y ?? l.position.y) - l.position.y
+            l.removeAnimation(forKey: "cutoutBarSlide")
+            let slide = CABasicAnimation(keyPath: "position.y")
+            slide.isAdditive = true
+            slide.fromValue = curOffset != 0 ? curOffset : (show ? -4.0 : 0.0)
+            slide.toValue = show ? 0.0 : -4.0
+            slide.duration = dur
+            slide.timingFunction = easeOut
+            if !show {
+                slide.fillMode = .forwards
+                slide.isRemovedOnCompletion = false
+            }
+            l.add(slide, forKey: "cutoutBarSlide")
+        } else if let l = bar.layer {
+            l.removeAnimation(forKey: "cutoutBarSlide")
         }
+        NSAnimationContext.runAnimationGroup(
+            {
+                $0.duration = dur
+                $0.timingFunction = easeOut
+                bar.animator().alphaValue = show ? 1 : 0
+            },
+            completionHandler: { [weak self] in
+                guard let self, self.barSlideGen == gen, !self.barShown else { return }
+                if self.bar.alphaValue < 0.01 {
+                    self.bar.layer?.removeAnimation(forKey: "cutoutBarSlide")
+                }
+            })
     }
 
     override func mouseEntered(with e: NSEvent) {
@@ -594,34 +865,24 @@ final class PageCutoutView: NSView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: work)
     }
 
-    private func resizeEdge(at p: CGPoint) -> (dx: CGFloat, dy: CGFloat) {
-        let h = PageCutoutView.halo
-        let pic = CGRect(
-            x: h, y: h,
-            width: max(0, bounds.width - 2 * h),
-            height: max(0, bounds.height - h - PageCutoutView.headerPad))
-        guard pic.insetBy(dx: -h, dy: -h).contains(p) else { return (0, 0) }
-        let e = PageCutoutView.edge
-        let c = PageCutoutView.cornerEdge
-        var dx: CGFloat = 0
-        var dy: CGFloat = 0
-        if p.x - pic.minX <= e { dx = -1 } else if pic.maxX - p.x <= e { dx = 1 }
-        if p.y - pic.minY <= e { dy = -1 } else if pic.maxY - p.y <= e { dy = 1 }
-        if dx == 0, dy == 0 {
-            if p.x - pic.minX <= c, p.y - pic.minY <= c { return (-1, -1) }
-            if pic.maxX - p.x <= c, p.y - pic.minY <= c { return (1, -1) }
-            if p.x - pic.minX <= c, pic.maxY - p.y <= c { return (-1, 1) }
-            if pic.maxX - p.x <= c, pic.maxY - p.y <= c { return (1, 1) }
+    private func currentAspect() -> CGFloat {
+        if cutout.keepAspect, let tile = canvas?.tiles[cutout.tileID] {
+            return PageCutout.sourceAspect(normRect: cutout.normRect, tileSize: tile.size)
         }
-        return (dx, dy)
+        let picW = max(1, frame.width - PageCutout.cardPadW)
+        let picH = max(1, frame.height - PageCutout.cardPadH)
+        return max(PageCutout.minAspect, min(picW / picH, PageCutout.maxAspect))
     }
 
     override func mouseDown(with e: NSEvent) {
         guard let sv = superview else { return }
         let local = convert(e.locationInWindow, from: nil)
-        let r = resizeEdge(at: local)
+        let zone = Self.classifyHit(
+            local: local, bounds: bounds, barFrame: bar.frame,
+            barVisible: barShown || bar.alphaValue > 0.05)
+        let dir = zone.resizeDirection ?? (0, 0)
         let sp = sv.convert(e.locationInWindow, from: nil)
-        grab = (sp, frame, r.dx, r.dy)
+        grab = (sp, frame, dir.dx, dir.dy)
         moved = false
         trail = [(CACurrentMediaTime(), sp)]
     }
@@ -631,7 +892,13 @@ final class PageCutoutView: NSView {
         let p = sv.convert(e.locationInWindow, from: nil)
         let dx = p.x - g.start.x
         let dy = p.y - g.start.y
-        if hypot(dx, dy) >= 3 { moved = true }
+        if !moved, hypot(dx, dy) >= 3 {
+            moved = true
+            if g.dx == 0, g.dy == 0, !dragCursorPushed {
+                dragCursorPushed = true
+                NSCursor.closedHand.push()
+            }
+        }
         guard moved else { return }
         let now = CACurrentMediaTime()
         trail.append((now, p))
@@ -640,8 +907,7 @@ final class PageCutoutView: NSView {
             let next = CGRect(
                 x: g.originFrame.minX + dx, y: g.originFrame.minY + dy, width: g.originFrame.width,
                 height: g.originFrame.height)
-            let picAspect = max(0.25, g.originFrame.width / max(1, g.originFrame.height))
-            frame = PageCutout.clampedCardFrame(next, aspect: picAspect, in: sv.bounds)
+            frame = PageCutout.clampedCardFrame(next, aspect: currentAspect(), in: sv.bounds)
             return
         }
         var f = g.originFrame
@@ -657,30 +923,95 @@ final class PageCutoutView: NSView {
         } else if g.dy > 0 {
             f.size.height += dy
         }
-        let aspect =
-            cutout.keepAspect ? (g.originFrame.width / max(1, g.originFrame.height)) : (f.width / max(1, f.height))
-        frame = PageCutout.clampedCardFrame(f, aspect: aspect, in: sv.bounds)
+        let clamped: CGRect
+        let usable = sv.bounds.insetBy(dx: 20, dy: 20)
+        // Bound resized dimensions to the room between the anchored opposite edge and canvas margin so
+        // resizing toward an edge never pushes the anchored edge sideways.
+        let maxAvailW: CGFloat =
+            g.dx < 0
+            ? max(PageCutout.minCardSize.width, g.originFrame.maxX - usable.minX)
+            : (g.dx > 0 ? max(PageCutout.minCardSize.width, usable.maxX - g.originFrame.minX) : usable.width)
+        let maxAvailH: CGFloat =
+            g.dy < 0
+            ? max(PageCutout.minCardSize.height, g.originFrame.maxY - usable.minY)
+            : (g.dy > 0 ? max(PageCutout.minCardSize.height, usable.maxY - g.originFrame.minY) : usable.height)
+        let availPicW = max(1, maxAvailW - PageCutout.cardPadW)
+        let availPicH = max(1, maxAvailH - PageCutout.cardPadH)
+        if cutout.keepAspect {
+            let aspect = currentAspect()
+            let propW = f.width - PageCutout.cardPadW
+            let propH = f.height - PageCutout.cardPadH
+            var drivenW: CGFloat
+            if g.dx != 0, g.dy != 0 {
+                drivenW = max(propW, propH * aspect)
+            } else if g.dx != 0 {
+                drivenW = propW
+            } else {
+                drivenW = propH * aspect
+            }
+            drivenW = min(drivenW, availPicW, availPicH * aspect)
+            let drivenH = drivenW / aspect
+            let proposed = CGRect(
+                x: f.minX, y: f.minY,
+                width: drivenW + PageCutout.cardPadW,
+                height: drivenH + PageCutout.cardPadH)
+            clamped = PageCutout.clampedCardFrame(proposed, aspect: aspect, in: sv.bounds)
+        } else {
+            let propW = min(availPicW, max(PageCutout.minPictureSize.width, f.width - PageCutout.cardPadW))
+            let propH = min(availPicH, max(PageCutout.minPictureSize.height, f.height - PageCutout.cardPadH))
+            let freeAspect = max(PageCutout.minAspect, min(propW / max(1, propH), PageCutout.maxAspect))
+            let proposed = CGRect(
+                x: f.minX, y: f.minY,
+                width: propW + PageCutout.cardPadW,
+                height: propH + PageCutout.cardPadH)
+            clamped = PageCutout.clampedCardFrame(proposed, aspect: freeAspect, in: sv.bounds)
+        }
+        // Keep the opposite edge or corner anchored when resizing from left/bottom/corners.
+        let anchoredX: CGFloat =
+            g.dx < 0
+            ? g.originFrame.maxX - clamped.width
+            : (g.dx > 0 ? g.originFrame.minX : g.originFrame.midX - clamped.width / 2)
+        let anchoredY: CGFloat =
+            g.dy < 0
+            ? g.originFrame.maxY - clamped.height
+            : (g.dy > 0 ? g.originFrame.minY : g.originFrame.midY - clamped.height / 2)
+        let finalX = min(max(anchoredX, usable.minX), max(usable.minX, usable.maxX - clamped.width))
+        let finalY = min(max(anchoredY, usable.minY), max(usable.minY, usable.maxY - clamped.height))
+        frame = CGRect(x: finalX.rounded(), y: finalY.rounded(), width: clamped.width, height: clamped.height)
         layoutParts()
     }
 
     override func mouseUp(with e: NSEvent) {
         guard let g = grab, let sv = superview else { return }
         grab = nil
+        popDragCursorIfNeeded()
         if !moved {
             jumpToSource()
             return
         }
-        if g.dx == 0, g.dy == 0, !calm, trail.count >= 2, let first = trail.first, let last = trail.last {
+        if g.dx == 0, g.dy == 0, !calm, e.timestamp > 0, trail.count >= 2, let first = trail.first,
+            let last = trail.last
+        {
             let dt = last.t - first.t
-            if dt > 0.008 {
-                let vx = (last.p.x - first.p.x) / dt
-                let vy = (last.p.y - first.p.y) / dt
-                // Exponential projection matching Apple's 0.998 deceleration rate.
+            // Require a real drag interval and clamp throw speed so brief/stalled drags never launch cards across the screen.
+            if dt >= 0.016, dt < 0.25 {
+                let rawVx = (last.p.x - first.p.x) / dt
+                let rawVy = (last.p.y - first.p.y) / dt
+                let speed = hypot(rawVx, rawVy)
+                let maxSpeed: CGFloat = 1400
+                let scale = speed > maxSpeed ? maxSpeed / speed : 1
+                // Exponential projection matching Apple's 0.998 deceleration rate, capped at 280 pt.
                 let factor: CGFloat = 0.22
-                let targetOrigin = CGPoint(x: frame.minX + vx * factor, y: frame.minY + vy * factor)
+                var dxThrow = rawVx * scale * factor
+                var dyThrow = rawVy * scale * factor
+                let throwDist = hypot(dxThrow, dyThrow)
+                if throwDist > 280 {
+                    dxThrow *= 280 / throwDist
+                    dyThrow *= 280 / throwDist
+                }
+                let targetOrigin = CGPoint(x: frame.minX + dxThrow, y: frame.minY + dyThrow)
                 let projected = CGRect(origin: targetOrigin, size: frame.size)
-                let clamped = PageCutout.clampedCardFrame(
-                    projected, aspect: frame.width / max(1, frame.height), in: sv.bounds)
+                let clamped = PageCutout.clampedCardFrame(projected, aspect: currentAspect(), in: sv.bounds)
                 if clamped.origin != frame.origin {
                     let from = frame.origin
                     frame = clamped
@@ -695,6 +1026,7 @@ final class PageCutoutView: NSView {
         }
         cutout.frame = frame
         canvas?.persistCutoutFrame(cutout)
+        window?.invalidateCursorRects(for: self)
         haptic(.land)
     }
 
@@ -717,6 +1049,13 @@ final class PageCutoutView: NSView {
     @objc private func menuCrop() { recrop() }
     @objc private func menuAspect() {
         cutout.keepAspect.toggle()
+        if cutout.keepAspect, let canvas, let tile = canvas.tiles[cutout.tileID], let sv = superview {
+            let aspect = PageCutout.sourceAspect(normRect: cutout.normRect, tileSize: tile.size)
+            let next = PageCutout.clampedCardFrame(frame, aspect: aspect, in: sv.bounds)
+            frame = next
+            cutout.frame = next
+            layoutParts()
+        }
         canvas?.persistCutoutFrame(cutout)
     }
     @objc private func menuClose() { dismiss() }
@@ -729,7 +1068,8 @@ final class PageCutoutView: NSView {
     private func recrop() {
         guard let canvas, let tile = canvas.tiles[cutout.tileID], !tile.closing else { return }
         let id = cutout.id
-        canvas.startCutoutCrop(for: tile) { [weak canvas] norm in
+        let existing = cutout.normRect
+        canvas.startCutoutCrop(for: tile, initialNormRect: existing, preferTileView: true) { [weak canvas] norm in
             canvas?.updatePageCutout(id, normRect: norm)
         }
     }
@@ -741,14 +1081,113 @@ final class PageCutoutView: NSView {
 
 extension CanvasView {
     /// Starts the drag-crop overlay over `tile`. Releasing a drag (>= 80x60 pt) pins a floating live cutout.
-    func startCutoutCrop(for tile: Tile, onCommit: ((CGRect) -> Void)? = nil) {
+    /// Exits Focus/Split/Fan when needed and glides to the source tile before mounting when off-screen, occluded,
+    /// or when `preferTileView` is requested (e.g. Adjust Crop).
+    func startCutoutCrop(
+        for tile: Tile, initialNormRect: CGRect? = nil, preferTileView: Bool = false,
+        onCommit: ((CGRect) -> Void)? = nil
+    ) {
         cancelCutoutCrop()
         guard tiles[tile.id] === tile, !tile.closing, !isConcealed(tile), tile.paused != .concealed else { return }
-        let targetRect = cam.toView(tile.layer.frame).intersection(bounds)
+        if inside != nil { leaveTile(why: "cutout") }
+        endRename(commit: true, restoreFocus: false)
+        closeNewWindowPopover(animated: false, restoreFocus: false)
+        closeTabDrawer(animated: false, restoreFocus: false)
+        dismissQuickPeek(animated: false)
+        dismissWipeCompare()
+        let inOtherFull = full != nil && full?.id != tile.id
+        let inOtherSplit = splitPair != nil && splitPair?.has(tile.id) != true
+        let inOtherFan = fan != nil && !fanned(tile.id)
+        if isUnder(tile) { bringTop(tile) }
+        let viewRect = cam.toView(tile.layer.frame)
+        let clipped = viewRect.intersection(bounds)
+        let hasEnough =
+            !clipped.isNull
+            && clipped.width >= PageCutout.minCropPoints.width
+            && clipped.height >= PageCutout.minCropPoints.height
+        // Require the tile to be unclipped so crop normalization matches full window coordinates without skew.
+        let unclipped =
+            hasEnough
+            && viewRect.width > 1 && viewRect.height > 1
+            && clipped.width >= viewRect.width - 2
+            && clipped.height >= viewRect.height - 2
+        let needsTileView = preferTileView && !cam.near(tileView(tile))
+        let needsNavigation = inOtherFull || inOtherSplit || inOtherFan || !unclipped || needsTileView
+        guard needsNavigation else {
+            mountCutoutCrop(for: tile, initialNormRect: initialNormRect, onCommit: onCommit)
+            return
+        }
+        if inOtherFull { endFull(skipNearShade: true) }
+        if inOtherSplit { endSplitPair(animated: false, stay: true) }
+        if inOtherFan { gather(follow: false) }
+        let dest = tileView(tile)
+        glide(to: dest)
+        let host = cutoutHost(for: self)
+        host.cropGen &+= 1
+        let gen = host.cropGen
+        if fly == nil && steering == nil {
+            let postClip = cam.toView(tile.layer.frame).intersection(bounds)
+            guard !postClip.isNull, postClip.width >= PageCutout.minCropPoints.width,
+                postClip.height >= PageCutout.minCropPoints.height
+            else { return }
+            mountCutoutCrop(for: tile, initialNormRect: initialNormRect, onCommit: onCommit)
+            return
+        }
+        host.pendingCropTileID = tile.id
+        pollCutoutCropLanding(
+            tile: tile, dest: dest, gen: gen, deadline: CACurrentMediaTime() + 1.5,
+            initialNormRect: initialNormRect, onCommit: onCommit)
+    }
+
+    private func pollCutoutCropLanding(
+        tile: Tile, dest: Camera, gen: UInt64, deadline: Double,
+        initialNormRect: CGRect?, onCommit: ((CGRect) -> Void)?
+    ) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self, weak tile] in
+            guard let self else { return }
+            let host = cutoutHost(for: self)
+            guard host.cropGen == gen else { return }
+            guard let tile, self.tiles[tile.id] === tile, !tile.closing,
+                !self.isConcealed(tile), tile.paused != .concealed
+            else {
+                host.pendingCropTileID = nil
+                return
+            }
+            if let f = self.fly, !f.to.near(dest) {
+                host.pendingCropTileID = nil
+                return
+            }
+            if self.fly != nil || self.steering != nil {
+                if CACurrentMediaTime() >= deadline {
+                    host.pendingCropTileID = nil
+                    return
+                }
+                self.pollCutoutCropLanding(
+                    tile: tile, dest: dest, gen: gen, deadline: deadline,
+                    initialNormRect: initialNormRect, onCommit: onCommit)
+                return
+            }
+            host.pendingCropTileID = nil
+            guard self.cam.near(dest) else { return }
+            self.mountCutoutCrop(for: tile, initialNormRect: initialNormRect, onCommit: onCommit)
+        }
+    }
+
+    private func mountCutoutCrop(for tile: Tile, initialNormRect: CGRect?, onCommit: ((CGRect) -> Void)?) {
+        let host = cutoutHost(for: self)
+        host.pendingCropTileID = nil
+        guard tiles[tile.id] === tile, !tile.closing, !isConcealed(tile), tile.paused != .concealed else { return }
+        let fullRect = cam.toView(tile.layer.frame)
+        let targetRect = fullRect.intersection(bounds)
         guard !targetRect.isNull, targetRect.width >= PageCutout.minCropPoints.width,
             targetRect.height >= PageCutout.minCropPoints.height
         else { return }
-        let overlay = CutoutCropOverlay(frame: bounds, tileID: tile.id, targetRect: targetRect)
+        // Hide all floating cutouts while cropping so none can sit over the source tile.
+        for v in host.views.values { v.isHidden = true }
+        let initialSelection = initialNormRect.map { PageCutout.denormalizeCropRect($0, in: fullRect) }
+        let overlay = CutoutCropOverlay(
+            frame: bounds, tileID: tile.id, targetRect: targetRect, fullTileRect: fullRect,
+            initialSelection: initialSelection)
         overlay.onCommit = { [weak self, weak tile] norm in
             guard let self else { return }
             let sourceRect = overlay.currentSelectionRect
@@ -767,15 +1206,21 @@ extension CanvasView {
         }
         addSubview(overlay)
         window?.makeFirstResponder(overlay)
-        cutoutHost(for: self).cropOverlay = overlay
+        host.cropOverlay = overlay
     }
 
     func cancelCutoutCrop() {
         let host = cutoutHost(for: self)
-        guard let overlay = host.cropOverlay else { return }
-        host.cropOverlay = nil
-        overlay.removeFromSuperview()
-        if modal == nil, newWindowPopover == nil { window?.makeFirstResponder(self) }
+        host.cropGen &+= 1
+        host.pendingCropTileID = nil
+        let hadOverlay = host.cropOverlay != nil
+        if let overlay = host.cropOverlay {
+            host.cropOverlay = nil
+            overlay.removeFromSuperview()
+        }
+        // Always restore floating cutouts whose source tile is still visible and unconcealed.
+        syncPageCutouts()
+        if hadOverlay, modal == nil, newWindowPopover == nil { window?.makeFirstResponder(self) }
     }
 
     var isCutoutCropActive: Bool {
@@ -794,19 +1239,18 @@ extension CanvasView {
         let label = (title?.isEmpty == false ? title! : self.title(tile, profile: false))
         let identity = PageCutout.identityKey(
             tileID: tileID, bundleID: tile.app?.bundleIdentifier, profile: tile.profile, title: label)
+        let aspect = PageCutout.sourceAspect(normRect: clampedNorm, tileSize: tile.size)
         let sourceW = max(1, tile.size.width * clampedNorm.width)
-        let sourceH = max(1, tile.size.height * clampedNorm.height)
-        let aspect = sourceW / sourceH
-        let defaultW = min(280, max(PageCutout.minCardSize.width, sourceW * 0.5))
-        let defaultH = defaultW / aspect
+        let defaultPicW = min(320, max(PageCutout.minPictureSize.width, sourceW * 0.5))
+        let defaultPicH = defaultPicW / aspect
         let offset = CGFloat(host.order.count % 5) * 18
         let rawFrame =
             frame
             ?? CGRect(
-                x: bounds.maxX - defaultW - 24 - offset,
+                x: bounds.maxX - (defaultPicW + PageCutout.cardPadW) - 24 - offset,
                 y: bounds.minY + 24 + offset,
-                width: defaultW + 2 * PageCutoutView.halo,
-                height: defaultH + PageCutoutView.halo + PageCutoutView.headerPad)
+                width: defaultPicW + PageCutout.cardPadW,
+                height: defaultPicH + PageCutout.cardPadH)
         let cardFrame = PageCutout.clampedCardFrame(rawFrame, aspect: aspect, in: bounds)
         let cutout = PageCutout(
             id: UUID(), tileID: tileID, identityKey: identity, normRect: clampedNorm, title: label,
@@ -815,18 +1259,26 @@ extension CanvasView {
         host.order.append(cutout.id)
         let view = PageCutoutView(cutout: cutout, canvas: self, frame: cardFrame)
         view.sync(from: tile, concealed: isConcealed(tile) || tile.paused == .concealed)
+        if host.cropOverlay != nil { view.isHidden = true }
         addSubview(view)
         host.views[cutout.id] = view
         if !calm, let cropRect = fromCropRect, let l = view.layer {
-            let dx = cropRect.midX - cardFrame.midX
-            let dy = cropRect.midY - cardFrame.midY
-            let sx = max(0.35, min(2.0, cropRect.width / max(1, cardFrame.width)))
-            let sy = max(0.35, min(2.0, cropRect.height / max(1, cardFrame.height)))
-            let cx = cardFrame.width / 2
-            let cy = cardFrame.height / 2
-            let start = CATransform3DTranslate(
-                CATransform3DScale(CATransform3DMakeTranslation(dx + cx, dy + cy, 0), sx, sy, 1),
-                -cx, -cy, 0)
+            // Map the dragged crop onto the inner picture rect with uniform scale so nothing stretches mid-flight.
+            let picInCanvas = CGRect(
+                x: cardFrame.minX + PageCutoutView.halo,
+                y: cardFrame.minY + PageCutoutView.halo,
+                width: max(1, cardFrame.width - PageCutout.cardPadW),
+                height: max(1, cardFrame.height - PageCutout.cardPadH))
+            let dx = cropRect.midX - picInCanvas.midX
+            let dy = cropRect.midY - picInCanvas.midY
+            let s = max(
+                0.35, min(2.0, min(cropRect.width / picInCanvas.width, cropRect.height / picInCanvas.height)))
+            let anchorX = picInCanvas.midX - cardFrame.minX
+            let anchorY = picInCanvas.midY - cardFrame.minY
+            var start = CATransform3DIdentity
+            start = CATransform3DTranslate(start, dx + anchorX, dy + anchorY, 0)
+            start = CATransform3DScale(start, s, s, 1)
+            start = CATransform3DTranslate(start, -anchorX, -anchorY, 0)
             let a = Tokens.spring("transform", Tokens.miniMove)
             a.fromValue = NSValue(caTransform3D: start)
             a.toValue = NSValue(caTransform3D: CATransform3DIdentity)
@@ -841,12 +1293,31 @@ extension CanvasView {
         let host = cutoutHost(for: self)
         guard var cutout = host.cutouts[id] else { return }
         cutout.normRect = PageCutout.clampNormRect(normRect)
-        host.cutouts[id] = cutout
         if let v = host.views[id] {
+            if let t = tiles[cutout.tileID] {
+                let aspect = PageCutout.sourceAspect(normRect: cutout.normRect, tileSize: t.size)
+                let cur = v.frame
+                let curPicW = max(PageCutout.minPictureSize.width, cur.width - PageCutout.cardPadW)
+                let curPicH = max(PageCutout.minPictureSize.height, cur.height - PageCutout.cardPadH)
+                let area = curPicW * curPicH
+                let targetPicW = sqrt(area * aspect)
+                let targetPicH = targetPicW / aspect
+                let proposed = CGRect(
+                    x: cur.midX - (targetPicW + PageCutout.cardPadW) / 2,
+                    y: cur.midY - (targetPicH + PageCutout.cardPadH) / 2,
+                    width: targetPicW + PageCutout.cardPadW,
+                    height: targetPicH + PageCutout.cardPadH)
+                let next = PageCutout.clampedCardFrame(proposed, aspect: aspect, in: bounds)
+                cutout.frame = next
+                v.frame = next
+            }
             v.cutout = cutout
+            v.layoutParts()
             let t = tiles[cutout.tileID]
             v.sync(from: t, concealed: t.map { isConcealed($0) || $0.paused == .concealed } ?? false)
+            if host.cropOverlay != nil { v.isHidden = true }
         }
+        host.cutouts[id] = cutout
         host.store.save(host.order.compactMap { host.cutouts[$0] })
     }
 
@@ -859,9 +1330,29 @@ extension CanvasView {
     }
 
     /// Updates every floating cutout from its source tile's existing IOSurface and auto-hides closed/concealed ones.
-    /// Zero timers: called whenever a source tile presents a frame or the canvas resizes.
+    /// Also cancels an active or pending crop overlay if its source tile disappears, closes, or conceals.
+    /// Zero timers: called whenever a source tile presents a frame, closes, conceals, or the canvas resizes.
     func syncPageCutouts() {
         let host = cutoutHost(for: self)
+        if let pendingID = host.pendingCropTileID {
+            let src = tiles[pendingID]
+            let srcHidden = src.map { isConcealed($0) || $0.paused == .concealed } ?? true
+            if src == nil || src?.closing == true || srcHidden {
+                host.cropGen &+= 1
+                host.pendingCropTileID = nil
+            }
+        }
+        if let overlay = host.cropOverlay {
+            let src = tiles[overlay.tileID]
+            let srcHidden = src.map { isConcealed($0) || $0.paused == .concealed } ?? true
+            if src == nil || src?.closing == true || srcHidden {
+                cancelCutoutCrop()
+                return
+            }
+            // Keep all floating cutouts hidden while cropping so none overlap the target tile.
+            for v in host.views.values where !v.isHidden { v.isHidden = true }
+            return
+        }
         guard !host.order.isEmpty else { return }
         for id in host.order {
             guard let cutout = host.cutouts[id], let v = host.views[id] else { continue }
@@ -906,17 +1397,17 @@ extension CanvasView {
             }
             var restored = saved
             restored.tileID = tile.id
+            let aspect = PageCutout.sourceAspect(normRect: restored.normRect, tileSize: tile.size)
             let frame = PageCutout.clampedCardFrame(
                 restored.frame ?? CGRect(x: bounds.maxX - 280, y: 24, width: 256, height: 180),
-                aspect: max(
-                    0.25,
-                    (tile.size.width * restored.normRect.width) / max(1, tile.size.height * restored.normRect.height)),
+                aspect: aspect,
                 in: bounds)
             restored.frame = frame
             host.cutouts[restored.id] = restored
             host.order.append(restored.id)
             let view = PageCutoutView(cutout: restored, canvas: self, frame: frame)
             view.sync(from: tile, concealed: isConcealed(tile) || tile.paused == .concealed)
+            if host.cropOverlay != nil { view.isHidden = true }
             addSubview(view)
             host.views[restored.id] = view
         }
@@ -939,7 +1430,7 @@ extension CanvasView {
             return true
         }
         guard !host.views.isEmpty else { return false }
-        for view in host.views.values where !view.isHidden && view.alphaValue > 0.01 && view.frame.contains(p) {
+        for view in host.views.values where view.takesPointer(at: p) {
             return true
         }
         return false

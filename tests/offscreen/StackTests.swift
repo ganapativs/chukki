@@ -2125,7 +2125,7 @@ func renderLayoutAndDisplayFixes() {
             let removedOK = v.pageCutoutsCount() == 0 && v.pageCutoutView(id: added.id) == nil
 
             // Crop overlay dimension badge updates and Esc/Cancel clears overlay.
-            v.cam = Camera(scale: 0.8, offset: CGPoint(x: 400, y: 400))
+            v.cam = Camera(scale: 0.8, offset: CGPoint(x: 600, y: 400))
             v.apply()
             v.startCutoutCrop(for: ta)
             let cropActive = v.isCutoutCropActive
@@ -2853,6 +2853,338 @@ func renderLayoutAndDisplayFixes() {
             ok(
                 "newWindowPopover: searchResultsWithOverflow caps at 8 and reports remaining match count",
                 nwRes.entries.count == 8 && nwRes.overflow == 2)
+
+            // 12. PageCutout exact inner picture aspect ratio across create, drag, resize, recrop, and restore.
+            do {
+                func aspectOK(_ view: PageCutoutView, _ want: CGFloat) -> Bool {
+                    let pic = view.testPictureFrame
+                    guard pic.width > 1, pic.height > 1 else { return false }
+                    let got = pic.width / pic.height
+                    return abs(got - want) / want < 0.02
+                }
+                let cutWin = NSWindow(
+                    contentRect: CGRect(x: 0, y: 0, width: 1728, height: 1117), styleMask: .borderless,
+                    backing: .buffered, defer: true)
+                cutWin.isReleasedWhenClosed = false
+                let cv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+                cv.wantsLayer = true
+                cutWin.contentView = cv
+                let ctA = cv.add(
+                    id: 9901, window: nil2(), size: CGSize(width: 1200, height: 1000),
+                    centre: CGPoint(x: 0, y: 0), appearing: false)
+                let ctB = cv.add(
+                    id: 9902, window: nil2(), size: CGSize(width: 1200, height: 1000),
+                    centre: CGPoint(x: 6000, y: 0), appearing: false)
+                ctA.tabTitle = "Cutout Source A"
+                ctB.tabTitle = "Cutout Source B"
+                ctA.layer.contents = imgA
+                ctB.layer.contents = imgB
+                ctA.staged = true
+                ctB.staged = true
+
+                // Wide (3:1), tall (1:2.5), square (1:1), and ultra-wide (6:1).
+                let cases: [(String, CGRect, CGFloat)] = [
+                    ("wide 3:1", CGRect(x: 0.1, y: 0.1, width: 0.75, height: 0.30), 3.0),
+                    ("tall 1:2.5", CGRect(x: 0.1, y: 0.1, width: 0.20, height: 0.60), 0.4),
+                    ("square 1:1", CGRect(x: 0.2, y: 0.2, width: 0.25, height: 0.30), 1.0),
+                    ("ultra-wide 6:1", CGRect(x: 0.05, y: 0.1, width: 0.90, height: 0.18), 6.0),
+                ]
+                var allAspectsOK = true
+                for (label, normRect, expected) in cases {
+                    let srcA = PageCutout.sourceAspect(normRect: normRect, tileSize: ctA.size)
+                    let clampedTiny = PageCutout.clampedCardFrame(
+                        CGRect(x: 100, y: 100, width: 100, height: 40), aspect: srcA, in: cv.bounds)
+                    let tinyPicW = clampedTiny.width - PageCutout.cardPadW
+                    let tinyPicH = clampedTiny.height - PageCutout.cardPadH
+                    let tinyOK = abs((tinyPicW / tinyPicH) - expected) / expected < 0.02
+                    let added = cv.addPageCutout(tileID: ctA.id, normRect: normRect, title: label)!
+                    let view = cv.pageCutoutView(id: added.id)!
+                    let createOK = abs(srcA - expected) < 0.001 && aspectOK(view, expected)
+                    if !(tinyOK && createOK) {
+                        allAspectsOK = false
+                        print(
+                            "  aspect fail \(label): src=\(srcA) tiny=\(tinyPicW)x\(tinyPicH) pic=\(view.testPictureFrame.size)"
+                        )
+                    }
+                    cv.removePageCutout(added.id)
+                }
+
+                // Drag move, keep-aspect resize (anchoring opposite edge/corner), free toggle + snap back, recrop, restore.
+                let wideNorm = CGRect(x: 0.1, y: 0.1, width: 0.75, height: 0.30)  // 900x300 = 3:1
+                let tallNorm = CGRect(x: 0.1, y: 0.1, width: 0.20, height: 0.60)  // 240x600 = 1:2.5
+                let wideCut = cv.addPageCutout(
+                    tileID: ctA.id, normRect: wideNorm, title: "Wide Card With Long Title",
+                    frame: CGRect(x: 400, y: 400, width: 312, height: 136),
+                    fromCropRect: CGRect(x: 100, y: 200, width: 600, height: 120))!
+                let wideView = cv.pageCutoutView(id: wideCut.id)!
+                let animOK: Bool = {
+                    guard let a = wideView.layer?.animation(forKey: "appearFromCrop") as? CABasicAnimation,
+                        let v = a.fromValue as? NSValue
+                    else { return calm }
+                    let m = v.caTransform3DValue
+                    return abs(m.m11 - m.m22) < 0.001
+                }()
+                func mouseEv(_ kind: NSEvent.EventType, _ p: CGPoint) -> NSEvent {
+                    NSEvent.mouseEvent(
+                        with: kind, location: p, modifierFlags: [], timestamp: 0,
+                        windowNumber: cutWin.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+                }
+                let startOrigin = wideView.frame
+                let bodyPt = CGPoint(x: startOrigin.midX, y: startOrigin.minY + 40)
+                wideView.mouseDown(with: mouseEv(.leftMouseDown, bodyPt))
+                wideView.mouseDragged(with: mouseEv(.leftMouseDragged, CGPoint(x: bodyPt.x - 100, y: bodyPt.y + 80)))
+                wideView.mouseUp(with: mouseEv(.leftMouseUp, CGPoint(x: bodyPt.x - 100, y: bodyPt.y + 80)))
+                let moveAspectOK = aspectOK(wideView, 3.0)
+
+                // Resize from left edge: right edge (maxX) must stay anchored.
+                let beforeLeftResize = wideView.frame
+                let leftPt = CGPoint(x: beforeLeftResize.minX + 6, y: beforeLeftResize.minY + 45)
+                wideView.mouseDown(with: mouseEv(.leftMouseDown, leftPt))
+                wideView.mouseDragged(with: mouseEv(.leftMouseDragged, CGPoint(x: leftPt.x - 90, y: leftPt.y)))
+                wideView.mouseUp(with: mouseEv(.leftMouseUp, CGPoint(x: leftPt.x - 90, y: leftPt.y)))
+                let leftResizeAnchored = abs(wideView.frame.maxX - beforeLeftResize.maxX) <= 1
+                let leftResizeAspectOK = wideView.frame.width > beforeLeftResize.width && aspectOK(wideView, 3.0)
+
+                // Resizing from left edge past the left canvas margin keeps maxX anchored and aspect locked.
+                let edgeCut = cv.addPageCutout(
+                    tileID: ctA.id, normRect: wideNorm, title: "Edge Clamp",
+                    frame: CGRect(x: 120, y: 200, width: 312, height: 136))!
+                let edgeView = cv.pageCutoutView(id: edgeCut.id)!
+                let beforeEdgeResize = edgeView.frame
+                let edgeLeftPt = CGPoint(x: beforeEdgeResize.minX + 6, y: beforeEdgeResize.minY + 45)
+                edgeView.mouseDown(with: mouseEv(.leftMouseDown, edgeLeftPt))
+                edgeView.mouseDragged(with: mouseEv(.leftMouseDragged, CGPoint(x: -500, y: edgeLeftPt.y)))
+                edgeView.mouseUp(with: mouseEv(.leftMouseUp, CGPoint(x: -500, y: edgeLeftPt.y)))
+                let edgeResizeAnchored = abs(edgeView.frame.maxX - beforeEdgeResize.maxX) <= 1
+                let edgeResizeAspectOK = edgeView.frame.minX >= 20 && aspectOK(edgeView, 3.0)
+                cv.removePageCutout(edgeCut.id)
+
+                // Toggle Keep Aspect off, drag right edge vertically-stretched, toggle back on -> snaps to 3:1.
+                wideView.testToggleAspect()
+                let freeStart = wideView.frame
+                let topRightPt = CGPoint(x: freeStart.maxX - 4, y: freeStart.maxY - PageCutoutView.headerPad - 4)
+                wideView.mouseDown(with: mouseEv(.leftMouseDown, topRightPt))
+                wideView.mouseDragged(
+                    with: mouseEv(.leftMouseDragged, CGPoint(x: topRightPt.x - 80, y: topRightPt.y + 120)))
+                wideView.mouseUp(with: mouseEv(.leftMouseUp, CGPoint(x: topRightPt.x - 80, y: topRightPt.y + 120)))
+                let freeStretched = !aspectOK(wideView, 3.0)
+                wideView.testToggleAspect()
+                let snappedBackOK = aspectOK(wideView, 3.0)
+
+                // Recrop wide 3:1 -> tall 1:2.5 updates card frame to exact tall ratio.
+                cv.updatePageCutout(wideCut.id, normRect: tallNorm)
+                let recropAspectOK = aspectOK(wideView, 0.4)
+
+                // Restore preserves exact source aspect even if stored outer frame was skewed.
+                let restoreSuite = "chukki.cutout.restore.\(UUID().uuidString)"
+                let restoreDefaults = UserDefaults(suiteName: restoreSuite)!
+                defer { restoreDefaults.removePersistentDomain(forName: restoreSuite) }
+                let restoreStore = PageCutoutStore(defaults: restoreDefaults)
+                let skewedSaved = PageCutout(
+                    id: UUID(), tileID: ctA.id, identityKey: "tile:\(ctA.id)",
+                    normRect: wideNorm, title: "Restored Wide",
+                    frame: CGRect(x: 200, y: 200, width: 250, height: 250), keepAspect: true)
+                restoreStore.save([skewedSaved])
+                let cvRestore = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+                cvRestore.wantsLayer = true
+                let rTile = cvRestore.add(
+                    id: ctA.id, window: nil2(), size: ctA.size, centre: .zero, appearing: false)
+                rTile.staged = true
+                cvRestore.restorePageCutouts(using: restoreStore)
+                let restoredView = cvRestore.pageCutoutView(id: skewedSaved.id)!
+                let restoreAspectOK = aspectOK(restoredView, 3.0)
+                let cutoutAllOK =
+                    allAspectsOK && animOK && moveAspectOK && leftResizeAnchored && leftResizeAspectOK
+                    && edgeResizeAnchored && edgeResizeAspectOK && freeStretched && snappedBackOK
+                    && recropAspectOK && restoreAspectOK
+                if !cutoutAllOK {
+                    print(
+                        "  pageCutout detail: allAspects=\(allAspectsOK) anim=\(animOK) move=\(moveAspectOK) "
+                            + "leftAnchor=\(leftResizeAnchored) leftAspect=\(leftResizeAspectOK) "
+                            + "edgeAnchor=\(edgeResizeAnchored) edgeAspect=\(edgeResizeAspectOK) "
+                            + "free=\(freeStretched) snap=\(snappedBackOK) recrop=\(recropAspectOK) restore=\(restoreAspectOK) "
+                            + "beforeLeft=\(beforeLeftResize) afterLeft=\(wideView.frame)"
+                    )
+                }
+                ok(
+                    "pageCutout: exact inner picture aspect across wide/tall/square/ultra-wide create, drag, anchored resize, free->lock snap, recrop, restore, and uniform appear spring",
+                    cutoutAllOK)
+
+                // 13. PiP pill visual parity, button order [crop, pip.exit, xmark], sizing, and wing pass-through.
+                let pillCut = cv.addPageCutout(
+                    tileID: ctA.id, normRect: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.25), title: "Tab",
+                    frame: CGRect(x: 300, y: 300, width: 420, height: 186))!
+                let pillView = cv.pageCutoutView(id: pillCut.id)!
+                pillView.setBarVisible(true, animated: false)
+                let btns = pillView.testBarButtons
+                let symsOK = pillView.testBarButtonSymbols == ["crop", "pip.exit", "xmark"]
+                let btnSizeOK = btns.allSatisfy { $0.frame.width == 24 && $0.frame.height == 22 }
+                let btnOrderOK =
+                    btns.count == 3 && btns[0].frame.maxX < btns[1].frame.minX
+                    && btns[1].frame.maxX < btns[2].frame.minX
+                let barF = pillView.testBarFrame
+                let leftWing = CGPoint(x: pillView.frame.minX + 6, y: pillView.frame.minY + barF.midY)
+                let rightWing = CGPoint(x: pillView.frame.maxX - 6, y: pillView.frame.minY + barF.midY)
+                let pillCenter = CGPoint(x: pillView.frame.minX + barF.midX, y: pillView.frame.minY + barF.midY)
+                let bridgePt = CGPoint(x: pillView.frame.minX + barF.midX, y: pillView.frame.minY + barF.minY - 2)
+                let bodyHitPt = CGPoint(x: pillView.frame.midX, y: pillView.frame.minY + 40)
+                let wingsPassThrough =
+                    !pillView.takesPointer(at: leftWing) && !cv.hitPageCutout(at: leftWing)
+                    && !pillView.takesPointer(at: rightWing) && !cv.hitPageCutout(at: rightWing)
+                let pillAndBodyHit =
+                    pillView.takesPointer(at: pillCenter) && cv.hitPageCutout(at: pillCenter)
+                    && pillView.takesPointer(at: bridgePt) && pillView.takesPointer(at: bodyHitPt)
+                pillView.setBarVisible(false, animated: false)
+                let hiddenHeaderPassesThrough = !pillView.takesPointer(at: pillCenter)
+                ok(
+                    "pageCutout: matches MiniPlayer pill buttons [crop, pip.exit, xmark] (24x22) and passes clicks through transparent header wings",
+                    symsOK && btnSizeOK && btnOrderOK && wingsPassThrough && pillAndBodyHit
+                        && hiddenHeaderPassesThrough)
+
+                // 14. Crop hides all floating cutouts, sync auto-cancels on close/conceal, and restores on cancel/commit.
+                cv.cam = cv.tileView(ctA)
+                cv.fly = nil
+                cv.apply()
+                cv.startCutoutCrop(for: ctA)
+                let hiddenDuringCrop = wideView.isHidden && pillView.isHidden
+                cv.syncPageCutouts()
+                let staysHiddenAfterSync = wideView.isHidden && pillView.isHidden
+                cv.cancelCutoutCrop()
+                let restoredAfterCancel = !wideView.isHidden && !pillView.isHidden
+
+                // Source tile concealed while cropping -> syncPageCutouts auto-cancels overlay and restores other cutouts.
+                cv.startCutoutCrop(for: ctA)
+                let otherCut = cv.addPageCutout(
+                    tileID: ctB.id, normRect: CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.4), title: "Other")!
+                let otherView = cv.pageCutoutView(id: otherCut.id)!
+                ctA.paused = .concealed
+                cv.syncPageCutouts()
+                let autoCanceledOnConceal = !cv.isCutoutCropActive && !otherView.isHidden && wideView.isHidden
+                ctA.paused = nil
+                cv.syncPageCutouts()
+                let restoredAfterUnconceal = !wideView.isHidden
+
+                // Source tile closing while cropping -> syncPageCutouts auto-cancels overlay.
+                cv.startCutoutCrop(for: ctA)
+                ctA.closing = true
+                cv.syncPageCutouts()
+                let autoCanceledOnClose = !cv.isCutoutCropActive && !otherView.isHidden
+                ctA.closing = false
+                cv.syncPageCutouts()
+                ok(
+                    "pageCutout: crop hides all floating cutouts, survives sync, auto-cancels on source close/conceal, and restores valid cutouts",
+                    hiddenDuringCrop && staysHiddenAfterSync && restoredAfterCancel
+                        && autoCanceledOnConceal && restoredAfterUnconceal && autoCanceledOnClose)
+
+                // 15. recrop from another focused tile / off-screen tile flies to source tile before mounting and pre-populates selection;
+                // redirecting or cancelling before landing aborts cleanly.
+                let prevArgDomain = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+                var motionOnDomain = prevArgDomain
+                motionOnDomain["motion"] = true
+                UserDefaults.standard.setVolatileDomain(motionOnDomain, forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+                cv.cam = cv.tileView(ctB)
+                cv.fly = nil
+                cv.apply()
+                cv.full = (id: ctB.id, was: ctB.size)
+                wideView.testRecrop()
+                let exitedFocus: Bool = cv.full == nil
+                let exitedFocusAndFlying: Bool
+                if calm {
+                    // With Reduce Motion enabled on the host Mac, glide jumps straight to ctA and mounts immediately.
+                    exitedFocusAndFlying = exitedFocus && cv.isCutoutCropActive
+                } else {
+                    exitedFocusAndFlying =
+                        exitedFocus && !cv.isCutoutCropActive && cv.fly != nil
+                        && cv.fly!.to.near(cv.tileView(ctA))
+                    // Simulate landing on ctA.
+                    cv.cam = cv.fly!.to
+                    cv.fly = nil
+                    cv.apply()
+                    let landDeadline = Date().addingTimeInterval(0.6)
+                    while !cv.isCutoutCropActive && Date() < landDeadline {
+                        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                    }
+                }
+                let mountedOnA = cv.cutoutCropOverlay()?.tileID == ctA.id
+                let prePopulatedOK = (cv.cutoutCropOverlay()?.testSelection.width ?? 0) > 10
+                cv.cancelCutoutCrop()
+
+                // Redirecting mid-flight aborts deferred crop without mounting stale overlay.
+                let abortOK: Bool
+                if calm {
+                    abortOK = true
+                } else {
+                    cv.cam = cv.tileView(ctB)
+                    cv.fly = nil
+                    cv.apply()
+                    wideView.testRecrop()
+                    let startedDeferred = cv.fly != nil && !cv.isCutoutCropActive
+                    cv.glide(to: cv.tileView(ctB))
+                    if let f = cv.fly {
+                        cv.cam = f.to
+                        cv.fly = nil
+                        cv.apply()
+                    }
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+                    abortOK = startedDeferred && !cv.isCutoutCropActive
+                }
+                UserDefaults.standard.setVolatileDomain(prevArgDomain, forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+                ok(
+                    "pageCutout: recrop from another focused/off-screen tile flies home before mounting with pre-populated selection and aborts on redirect",
+                    exitedFocusAndFlying && mountedOnA && prePopulatedOK && abortOK)
+
+                // 16. Review regressions: buried stack card brought to top, conflicting overlays dismissed,
+                // and partially clipped tile glides to tileView before mounting.
+                let stTopCut = cv.add(
+                    id: 9911, window: nil2(), size: CGSize(width: 1000, height: 700),
+                    centre: CGPoint(x: 12000, y: 0), appearing: false)
+                let stBuriedCut = cv.add(
+                    id: 9912, window: nil2(), size: CGSize(width: 1000, height: 700),
+                    centre: CGPoint(x: 12000, y: 0), appearing: false)
+                stTopCut.staged = true
+                stBuriedCut.staged = true
+                cv.piles = [[stTopCut.id, stBuriedCut.id]]
+                cv.layPiles()
+                let wasBuried = cv.isUnder(stBuriedCut)
+                cv.cam = cv.tileView(stTopCut)
+                cv.fly = nil
+                cv.apply()
+                cv.startWipeCompare(left: stTopCut, right: stBuriedCut)
+                let hadWipeBefore = cv.wipeCompareOverlay != nil
+                let renameField = NSTextField(frame: CGRect(x: 0, y: 0, width: 100, height: 24))
+                renameField.tag = Int(stTopCut.id)
+                cv.renaming = renameField
+                cv.startCutoutCrop(for: stBuriedCut)
+                let broughtToTop = !cv.isUnder(stBuriedCut) && cv.piles.first?.first == stBuriedCut.id
+                let clearedConflicts = cv.wipeCompareOverlay == nil && cv.renaming == nil
+                let mountedBuried = cv.cutoutCropOverlay()?.tileID == stBuriedCut.id
+                cv.cancelCutoutCrop()
+                cv.piles = []
+
+                // Partially clipped tile must glide to unclipped tileView first when animations are on.
+                var clipCheckOK = true
+                UserDefaults.standard.setVolatileDomain(motionOnDomain, forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+                if !calm {
+                    cv.cam = Camera(scale: 0.8, offset: CGPoint(x: 100, y: 500))  // ctA clipped on left
+                    cv.fly = nil
+                    cv.apply()
+                    cv.startCutoutCrop(for: ctA)
+                    clipCheckOK = !cv.isCutoutCropActive && cv.fly != nil && cv.fly!.to.near(cv.tileView(ctA))
+                    cv.cancelCutoutCrop()
+                    cv.fly = nil
+                }
+                UserDefaults.standard.setVolatileDomain(prevArgDomain, forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+                ok(
+                    "pageCutout: startCutoutCrop brings buried stack card to top, dismisses conflicting overlays, and glides partially clipped tiles into view",
+                    wasBuried && hadWipeBefore && broughtToTop && clearedConflicts && mountedBuried && clipCheckOK)
+
+                cutWin.contentView = nil
+                cutWin.close()
+            }
         }
     }
     Camera.maxScale = 1

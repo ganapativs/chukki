@@ -36,6 +36,26 @@ func glass(_ size: NSSize, radius: CGFloat) -> (panel: NSView, content: NSView) 
     panel.frame = NSRect(origin: .zero, size: size)
     return (panel, content)
 }
+/// Inner content view of a glass panel (or wrapper view such as `ZenPillView` / `PlayBar`) so
+/// Core Image filters soften icons and labels without disturbing `NSGlassEffectView` or
+/// `NSVisualEffectView` backdrop sampling.
+func glassContentView(of view: NSView) -> NSView? {
+    if #available(macOS 26.0, *), let g = view as? NSGlassEffectView {
+        return g.contentView
+    }
+    if let v = view as? NSVisualEffectView {
+        return v.subviews.first
+    }
+    if let first = view.subviews.first {
+        if #available(macOS 26.0, *), first is NSGlassEffectView {
+            return glassContentView(of: first)
+        }
+        if first is NSVisualEffectView {
+            return glassContentView(of: first)
+        }
+    }
+    return view
+}
 /// Pauses live backdrop blur sampling on glass bars while keeping `view.isHidden == false` so VoiceOver and keyboard
 /// shortcuts stay intact. On macOS 26+, `NSGlassEffectView` owns the bar's content sublayers, so only hide its layer
 /// when the bar is faded out or hidden (`allowHideLayer` and `alphaValue < 0.01 || isHidden`), never while visible
@@ -646,7 +666,7 @@ extension CanvasView {
         if !calm, let l = p.layer {
             let a = Tokens.spring("position.y", Tokens.panelOpen)
             a.isAdditive = true
-            a.fromValue = -8
+            a.fromValue = -4
             a.toValue = 0
             l.add(a, forKey: "rise")
         }
@@ -749,20 +769,20 @@ extension CanvasView {
         let minX = 16 + leftDockClearance()
         let rightClear = rightDockClearance()
         var baseY: CGFloat = isTop ? 16 : CanvasView.aboveBar
-        let corner = UserDefaults.standard.object(forKey: "miniCorner") as? Int ?? 3
-        if let m = mini, !m.held, corner & 1 == 0, corner & 2 == 0 {
+        if let m = mini, !m.held, m.frame.minX < minX + 320, m.frame.minY < baseY + 48 {
             baseY = max(baseY, m.frame.maxY + 8)
         }
+        let topClear = max(notchOverlap, fullScreenMenuReveal)
         if let c = coach {
             let x = max(16, min(minX, bounds.maxX - c.frame.width - 16 - rightClear))
-            let maxY = max(16, bounds.maxY - c.frame.height - 16 - notchOverlap)
+            let maxY = max(16, bounds.maxY - c.frame.height - 16 - topClear)
             let pt = NSPoint(x: x.rounded(), y: min(baseY, maxY).rounded())
             if c.frame.origin != pt { c.setFrameOrigin(pt) }
         }
         if let p = toast {
             let coachOffset = coach.map { $0.isHidden ? 0 : $0.frame.height + 8 } ?? 0
             let x = max(16, min(minX, bounds.maxX - p.frame.width - 16 - rightClear))
-            let maxY = max(16, bounds.maxY - p.frame.height - 16 - notchOverlap)
+            let maxY = max(16, bounds.maxY - p.frame.height - 16 - topClear)
             let pt = NSPoint(x: x.rounded(), y: min(baseY + coachOffset, maxY).rounded())
             if p.frame.origin != pt { p.setFrameOrigin(pt) }
         }

@@ -2615,7 +2615,7 @@ private func lidTuck(_ v: CanvasView, _ a: Tile, _ ok: (String, Bool) -> Void) {
         "a notice with every display as it was is no display change",
         DisplayGate.lastReal == real
             && DisplayGate.lastChange > any)
-    v.displaysSeen = [:]
+    v.displaysSeen = [CGDirectDisplayID.max: CGRect(x: 0, y: 0, width: 1, height: 1)]
     v.noteDisplays()
     ok("a display that came or went is one", DisplayGate.lastReal > real)
 }
@@ -5313,6 +5313,8 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
         let savedWarpTo = lastWarpTo
         let savedCorner = UserDefaults.standard.object(forKey: "miniCorner")
         let savedWide = UserDefaults.standard.object(forKey: "miniWide")
+        let savedPipFree = UserDefaults.standard.object(forKey: CanvasView.pipFreePosKey)
+        let savedMiniFree = UserDefaults.standard.object(forKey: CanvasView.miniFreePosKey)
         warpHook = { warped.append($0) }
         cursorHook = { nil }
         defer {
@@ -5330,6 +5332,16 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
                 UserDefaults.standard.set(savedWide, forKey: "miniWide")
             } else {
                 UserDefaults.standard.removeObject(forKey: "miniWide")
+            }
+            if let savedPipFree {
+                UserDefaults.standard.set(savedPipFree, forKey: CanvasView.pipFreePosKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: CanvasView.pipFreePosKey)
+            }
+            if let savedMiniFree {
+                UserDefaults.standard.set(savedMiniFree, forKey: CanvasView.miniFreePosKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: CanvasView.miniFreePosKey)
             }
             UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
             HotSettings.shared.refresh()
@@ -5803,6 +5815,7 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
         v.pip = nil
 
         // Non-PiP MiniPlayer: non-drag edge click and Option-click must not fire go() (which calls endMini()).
+        v.setMiniFreePosition(nil, isPip: false)
         let nonPipMini = MiniPlayer(f1, v)
         v.mini = nonPipMini
         nonPipMini.frame = v.miniFrame(nonPipMini)
@@ -5842,6 +5855,89 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
             "MiniPlayer single-edge resize anchors top-right corner, large Document PiP shrinks to 160 pt, and non-drag edge/Option clicks suppress pipClick/go",
             singleEdgeAnchored && largeDocShrunkTo160 && pipEdgeClickSuppressed && pipOptionClickSuppressed
                 && nonPipEdgeSafe && nonPipOptionSafe)
+
+        // (f2) Free placement: dragging PiP to an arbitrary center spot keeps it there (no corner snap),
+        // resizing while freely placed stays anchored without snapping to a corner, window resize clamps it
+        // inside bounds, and "Move to next corner" clears free placement and resumes corner cycling.
+        UserDefaults.standard.set(3, forKey: "miniCorner")
+        v.setMiniFreePosition(nil, isPip: true)
+        v.pip = docPip
+        v.pipStageFrame = CGRect(x: 2600, y: 1600, width: 800, height: 500)
+        v.pipWide = 320
+        v.updateMini()
+        var freeDropStayed = false
+        var freeResizeStayed = false
+        var freeShrunkContained = false
+        var nextCornerClearedFree = false
+        if let fmp = v.mini {
+            fmp.layoutSubtreeIfNeeded()
+            let startOrigin = fmp.frame.origin
+            let grabPt = CGPoint(x: fmp.frame.midX, y: fmp.frame.midY)
+            let dropPt = CGPoint(x: 680, y: 460)
+            let expectedOrigin = CGPoint(
+                x: startOrigin.x + (dropPt.x - grabPt.x), y: startOrigin.y + (dropPt.y - grabPt.y))
+            let ts = ProcessInfo.processInfo.systemUptime
+            fmp.mouseDown(
+                with: NSEvent.mouseEvent(
+                    with: .leftMouseDown, location: grabPt, modifierFlags: [], timestamp: ts,
+                    windowNumber: win.windowNumber, context: nil, eventNumber: 40, clickCount: 1, pressure: 1)!)
+            fmp.mouseDragged(
+                with: NSEvent.mouseEvent(
+                    with: .leftMouseDragged, location: dropPt, modifierFlags: [], timestamp: ts + 0.05,
+                    windowNumber: win.windowNumber, context: nil, eventNumber: 41, clickCount: 1, pressure: 1)!)
+            // Pause briefly at drop point so velocity is 0 (calm drop, not a flick).
+            fmp.mouseUp(
+                with: NSEvent.mouseEvent(
+                    with: .leftMouseUp, location: dropPt, modifierFlags: [], timestamp: ts + 0.30,
+                    windowNumber: win.windowNumber, context: nil, eventNumber: 42, clickCount: 1, pressure: 0)!)
+            let resolvedFrame = v.miniFrame(fmp)
+            freeDropStayed =
+                v.miniFreePosition(isPip: true) != nil
+                && abs(resolvedFrame.minX - expectedOrigin.x) <= 2
+                && abs(resolvedFrame.minY - expectedOrigin.y) <= 2
+
+            // Resize from right edge while freely placed: keeps free placement & doesn't snap to a corner.
+            let preResize = fmp.frame
+            let rStart = CGPoint(x: preResize.maxX - 2, y: preResize.minY + fmp.pipPictureRect.midY)
+            let rEnd = CGPoint(x: rStart.x + 60, y: rStart.y)
+            fmp.mouseDown(
+                with: NSEvent.mouseEvent(
+                    with: .leftMouseDown, location: rStart, modifierFlags: [], timestamp: ts + 0.2,
+                    windowNumber: win.windowNumber, context: nil, eventNumber: 43, clickCount: 1, pressure: 1)!)
+            fmp.mouseDragged(
+                with: NSEvent.mouseEvent(
+                    with: .leftMouseDragged, location: rEnd, modifierFlags: [], timestamp: ts + 0.22,
+                    windowNumber: win.windowNumber, context: nil, eventNumber: 44, clickCount: 1, pressure: 1)!)
+            fmp.follow(late: false, at: rEnd)
+            fmp.mouseUp(
+                with: NSEvent.mouseEvent(
+                    with: .leftMouseUp, location: rEnd, modifierFlags: [], timestamp: ts + 0.24,
+                    windowNumber: win.windowNumber, context: nil, eventNumber: 45, clickCount: 1, pressure: 0)!)
+            let postResize = v.miniFrame(fmp)
+            freeResizeStayed =
+                v.miniFreePosition(isPip: true) != nil
+                && abs(postResize.minX - preResize.minX) <= 30
+                && postResize.width > preResize.width + 20
+
+            // Shrinking canvas keeps free-placed PiP clamped inside bounds.
+            v.setFrameSize(CGSize(width: 700, height: 500))
+            freeShrunkContained = v.bounds.insetBy(dx: -0.5, dy: -0.5).contains(fmp.frame)
+            v.setFrameSize(CGSize(width: 1728, height: 1117))
+
+            // Accessibility action "Move to next corner" clears free placement and snaps to next corner.
+            let nextAct = fmp.accessibilityCustomActions()?.first(where: { $0.name == "Move to next corner" })
+            if let nextAct {
+                _ = nextAct.handler?()
+                nextCornerClearedFree =
+                    v.miniFreePosition(isPip: true) == nil && UserDefaults.standard.integer(forKey: "miniCorner") == 0
+            }
+        }
+        v.endMini()
+        v.pip = nil
+        v.setMiniFreePosition(nil, isPip: true)
+        ok(
+            "PiP free placement keeps exact drop spot, preserves position on resize, clamps on shrink, and clears on Move to next corner",
+            freeDropStayed && freeResizeStayed && freeShrunkContained && nextCornerClearedFree)
 
         // (g) Tall narrow PiP enforces picSize.width >= 130 so 123 pt pipBar never overflows bounds,
         // and cleanupInterruptedPageFull skips sizeLanded when lidAway is true.
@@ -6429,5 +6525,115 @@ private func renderWave2DRegressions(_ ok: (String, Bool) -> Void) {
         ok(
             "FocusRing: hidesFocusChrome hides ring on near-full active tile and keeps ring in Overview",
             hidesNearFull && showsInOverview)
+    }
+
+    // 6. Fluid chrome motion, blur filter cleanup, Reduce Motion, zoom-in pill hide, and CutoutCropOverlay cancel.
+    do {
+        let savedDomain = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        defer {
+            UserDefaults.standard.setVolatileDomain(savedDomain, forName: UserDefaults.argumentDomain)
+            HotSettings.shared.refresh()
+        }
+
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        v.wantsLayer = true
+        v.makeMap()
+        let tA = v.add(
+            id: 981, window: nil2(), size: CGSize(width: 1200, height: 800),
+            centre: CGPoint(x: 0, y: 0), appearing: false)
+        let tB = v.add(
+            id: 982, window: nil2(), size: CGSize(width: 1200, height: 800),
+            centre: CGPoint(x: 2000, y: 0), appearing: false)
+        tA.staged = true
+        tB.staged = true
+        v.cam = v.allView()!
+        v.apply()
+
+        // Zoom-in hide via apply(flying:) flips cached lastZoomHidToolbar without needing inside != nil.
+        UserDefaults.standard.setVolatileDomain(
+            ["theme": "Graphite", "toolbarPlace": "Top", "motion": true],
+            forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+        v.layoutToolbar()
+        v.lastZoomHidToolbar = false
+        v.fadeBars()
+        let shownInOverview = !v.lastZoomHidToolbar
+        v.cam = v.tileView(tA)
+        v.apply(flying: true)
+        let hidOnZoomIn = v.lastZoomHidToolbar
+        v.cam = v.allView()!
+        v.apply(flying: true)
+        let revealedOnZoomOut = !v.lastZoomHidToolbar
+        ok(
+            "Command Pill hides dynamically on zoom-in and reveals on zoom-out via apply(flying:)",
+            shownInOverview && hidOnZoomIn && revealedOnZoomOut)
+
+        // Slide blur filter cleanup at rest and finite transform when by == 0.
+        let panel = glass(NSSize(width: 220, height: 34), radius: Tokens.Radius.toolbar)
+        panel.panel.frame.origin = NSPoint(x: 610, y: 840)
+        v.addSubview(panel.panel)
+        let contentView = glassContentView(of: panel.panel)
+        let wrapper = NSView(frame: panel.panel.frame)
+        let wrappedGlass = glass(NSSize(width: 220, height: 34), radius: Tokens.Radius.toolbar)
+        wrapper.addSubview(wrappedGlass.panel)
+        ok(
+            "glassContentView returns inner content view directly and through wrapper views",
+            contentView === panel.content && glassContentView(of: wrapper) === wrappedGlass.content)
+
+        v.slide(panel.panel, in: false, by: 12)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+        let hideFiltersClean = (contentView?.layer?.filters == nil) && panel.panel.alphaValue < 0.01
+
+        v.slide(panel.panel, in: true, by: 12)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+        let showFiltersClean = (contentView?.layer?.filters == nil) && panel.panel.alphaValue > 0.99
+
+        v.slide(panel.panel, in: false, by: 0)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+        let zeroByClean =
+            (panel.panel.layer?.position.y ?? .nan).isFinite && contentView?.layer?.filters == nil
+        ok(
+            "slide clears CIGaussianBlur filters and layerUsesCoreImageFilters at rest and handles by == 0 cleanly",
+            hideFiltersClean && showFiltersClean && zeroByClean
+                && contentView?.layerUsesCoreImageFilters == false)
+
+        // Rapid reversal: hide -> reveal immediately must end visible with nil filters and identity transform.
+        v.slide(panel.panel, in: false, by: 12)
+        v.slide(panel.panel, in: true, by: 12)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+        ok(
+            "slide rapid reversal ends visible with identity transform and nil filters",
+            panel.panel.alphaValue > 0.99 && contentView?.layer?.filters == nil
+                && CATransform3DIsIdentity(panel.panel.layer?.transform ?? CATransform3DIdentity))
+
+        // Reduce Motion (calm) path skips transform and blur filter.
+        UserDefaults.standard.setVolatileDomain(
+            ["theme": "Graphite", "toolbarPlace": "Top", "motion": false],
+            forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+        let calmMatches = calm
+        v.slide(panel.panel, in: false, by: 12)
+        let calmNoTransformOrBlur =
+            panel.panel.layer?.animation(forKey: "edge") == nil && contentView?.layer?.filters == nil
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        ok(
+            "slide under calm (Reduce Motion) skips transform and blur",
+            !calmMatches || calmNoTransformOrBlur)
+
+        // Gliding/zooming or entering Focus on another tile immediately cancels an open CutoutCropOverlay.
+        v.cam = v.allView()!
+        v.apply()
+        v.startCutoutCrop(for: tA)
+        let cropStarted = v.isCutoutCropActive
+        v.glide(to: v.tileView(tB))
+        let cropCancelledOnGlide = !v.isCutoutCropActive
+        v.startCutoutCrop(for: tA)
+        let cropRestarted = v.isCutoutCropActive
+        v.enterFull(tB)
+        let cropCancelledOnFocus = !v.isCutoutCropActive
+        ok(
+            "CutoutCropOverlay cancels immediately on glide/zoom or Focus entry to another tile",
+            cropStarted && cropCancelledOnGlide && cropRestarted && cropCancelledOnFocus)
+        panel.panel.removeFromSuperview()
     }
 }

@@ -19,10 +19,10 @@ extension CanvasView {
         guard let screen = window?.screen, let win = window else { return 0 }
         return max(0, screen.visibleFrame.minX - win.frame.minX)
     }
-    /// Top padding for top-corner pills (sit beside any camera notch on full-screen MacBooks).
-    func topSafeInset() -> CGFloat { Shelf.edge }
-    /// Top padding for top-centered pills: clears the MacBook camera notch when full screen spans the display.
-    func centeredTopSafeInset() -> CGFloat { Shelf.edge + notchOverlap }
+    /// Top padding for top-corner pills: clears any revealed full-screen titlebar/menu-bar strip.
+    func topSafeInset() -> CGFloat { Shelf.edge + fullScreenMenuReveal }
+    /// Top padding for top-centered pills: clears both the camera notch and any revealed full-screen titlebar strip.
+    func centeredTopSafeInset() -> CGFloat { Shelf.edge + max(notchOverlap, fullScreenMenuReveal) }
     /// Bottom-right widget shelf: PlayBar owns bottom-right exclusively; Minimap is opt-in at Top-Right.
     var widgets: [NSView] { [playBar].compactMap { $0 }.filter { !$0.isHidden } }
     /// Places PlayBar flush in the bottom-right corner, well clear of the centered macOS Dock.

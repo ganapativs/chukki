@@ -165,6 +165,37 @@ struct PageWatchEngine {
         for (id, _, _) in fired { entries.removeValue(forKey: id) }
         return fired
     }
+
+    /// Pure visibility gate so armed watch badges never float over Focus Mode, Split Focus, Page Full,
+    /// hidden stack cards, concealed/closed tiles, or blocking overlays.
+    static func shouldShowBadge(
+        camScale: CGFloat,
+        tileViewRect: CGRect,
+        canvasBounds: CGRect,
+        badgeSize: CGSize = CGSize(width: 88, height: 22),
+        solidMode: Bool,
+        focusActive: Bool,
+        splitActive: Bool,
+        pageFullActive: Bool,
+        tileHidden: Bool,
+        hiddenInStack: Bool,
+        fanHidesTile: Bool,
+        concealed: Bool,
+        closing: Bool,
+        overlayBlocks: Bool,
+        nearFocusedTile: Bool
+    ) -> Bool {
+        guard !solidMode, !focusActive, !splitActive, !pageFullActive,
+            !tileHidden, !hiddenInStack, !fanHidesTile, !concealed, !closing,
+            !overlayBlocks, !nearFocusedTile,
+            camScale < 0.90, tileViewRect.width >= 120, tileViewRect.height >= 80,
+            tileViewRect.intersects(canvasBounds)
+        else { return false }
+        let origin = CGPoint(
+            x: (tileViewRect.maxX - badgeSize.width - 10).rounded(),
+            y: (tileViewRect.maxY - badgeSize.height - 10).rounded())
+        return CGRect(origin: origin, size: badgeSize).intersects(canvasBounds)
+    }
 }
 
 /// Subtle armed indicator badge rendered using Tokens info blue + eye symbol.
@@ -280,6 +311,10 @@ extension CanvasView {
         host.engine.disarm(tileID: tileID)
         if let tile = tiles[tileID] { updateStateMark(tile) }
         if let badge = host.badges.removeValue(forKey: tileID) {
+            guard !calm else {
+                badge.removeFromSuperview()
+                return
+            }
             NSAnimationContext.runAnimationGroup({
                 $0.duration = Tokens.time(0.12)
                 $0.timingFunction = easeOut
@@ -418,6 +453,11 @@ extension CanvasView {
     /// Places or hides static armed badges anchored at the top-right inside each watched tile.
     func syncPageWatchBadges() {
         let host = watchHost(for: self)
+        let focusActive = full != nil || immersed
+        let splitActive = splitPair != nil
+        let pageFullActive = page != nil
+        let solidMode = bg.isHidden
+        let overlayBlocks = wipeCompareOverlay != nil || isCutoutCropActive
         for (id, badge) in Array(host.badges) {
             guard host.engine.entry(for: id) != nil, let t = tiles[id], !t.closing, !isConcealed(t),
                 t.paused != .concealed
@@ -427,8 +467,22 @@ extension CanvasView {
                 continue
             }
             let r = cam.toView(t.layer.frame)
-            // Keep badge subtle: hide when zoomed in >= 90% so it never obstructs active reading.
-            let show = cam.scale < 0.90 && r.width >= 120 && r.height >= 80 && r.intersects(bounds)
+            let show = PageWatchEngine.shouldShowBadge(
+                camScale: cam.scale,
+                tileViewRect: r,
+                canvasBounds: bounds,
+                badgeSize: badge.frame.size,
+                solidMode: solidMode,
+                focusActive: focusActive,
+                splitActive: splitActive,
+                pageFullActive: pageFullActive,
+                tileHidden: t.layer.isHidden,
+                hiddenInStack: isHiddenCard(t),
+                fanHidesTile: fan != nil && !fanned(t.id),
+                concealed: false,
+                closing: false,
+                overlayBlocks: overlayBlocks,
+                nearFocusedTile: cam.near(tileView(t)))
             badge.isHidden = !show
             if show {
                 badge.setFrameOrigin(
@@ -450,11 +504,27 @@ extension CanvasView {
             addSubview(badge)
             host.badges[id] = badge
             let r = cam.toView(t.layer.frame)
-            badge.isHidden = !(cam.scale < 0.90 && r.width >= 120 && r.height >= 80 && r.intersects(bounds))
+            let show = PageWatchEngine.shouldShowBadge(
+                camScale: cam.scale,
+                tileViewRect: r,
+                canvasBounds: bounds,
+                badgeSize: badge.frame.size,
+                solidMode: solidMode,
+                focusActive: focusActive,
+                splitActive: splitActive,
+                pageFullActive: pageFullActive,
+                tileHidden: t.layer.isHidden,
+                hiddenInStack: isHiddenCard(t),
+                fanHidesTile: fan != nil && !fanned(t.id),
+                concealed: false,
+                closing: false,
+                overlayBlocks: overlayBlocks,
+                nearFocusedTile: cam.near(tileView(t)))
+            badge.isHidden = !show
             badge.setFrameOrigin(
                 NSPoint(x: (r.maxX - badge.frame.width - 10).rounded(), y: (r.maxY - badge.frame.height - 10).rounded())
             )
-            if !calm, let l = badge.layer {
+            if show, !calm, let l = badge.layer {
                 let pop = Tokens.spring("transform.scale", Tokens.badgePop)
                 pop.fromValue = 0.92
                 pop.toValue = 1.0
@@ -472,6 +542,9 @@ extension CanvasView {
     }
 
     func hitPageWatchBadge(at p: NSPoint) -> Bool {
+        guard !bg.isHidden, !immersed, full == nil, splitPair == nil, page == nil,
+            wipeCompareOverlay == nil, !isCutoutCropActive
+        else { return false }
         let badges = watchHost(for: self).badges
         guard !badges.isEmpty else { return false }
         for badge in badges.values where !badge.isHidden && badge.alphaValue > 0.01 && badge.frame.contains(p) {
