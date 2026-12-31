@@ -6702,8 +6702,12 @@ private func renderWave2DRegressions(_ ok: (String, Bool) -> Void) {
 
         // 6. Latency bounds for Hand wake, handWatch, and synthetic click spacing.
         ok(
-            "Hand wake cap, handWatch interval, and synthetic command-space tag match <= 25 ms budget",
-            Hand.maxActiveRestInterval <= 0.025 && CanvasView.handWatchIntervalMs == 16
+            "Hand active/deep-idle wake tiers, handWatch interval, and synthetic command-space tag match budget",
+            Hand.activeRestInterval(idleFor: 0.5) <= 0.025
+                && Hand.activeRestInterval(idleFor: 4.0) <= 0.05
+                && Hand.activeRestInterval(idleFor: 10.0) <= 0.08
+                && Hand.maxActiveRestInterval == 0.08
+                && CanvasView.handWatchIntervalMs == 16
                 && CanvasView.handWatchLeewayMs == 4 && syntheticCommandSpaceTag != 0)
 
         // 7. System text forwarding works while inside a tile when no Chukki text UI owns focus.

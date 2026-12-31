@@ -61,8 +61,15 @@ extension CanvasView {
         if !moving {
             let worldGap = computeNeighborWorldGap(for: t, above: above)
             if above {
+                if entry.above.count > tiles.count + 16 {
+                    entry.above = entry.above.filter { tiles[$0.key] != nil }
+                    entry.pillStyleKey = entry.pillStyleKey.filter { tiles[$0.key] != nil }
+                }
                 entry.above[t.id] = worldGap
             } else {
+                if entry.below.count > tiles.count + 16 {
+                    entry.below = entry.below.filter { tiles[$0.key] != nil }
+                }
                 entry.below[t.id] = worldGap
             }
             return worldGap.isFinite ? worldGap * s : .infinity
@@ -75,11 +82,11 @@ extension CanvasView {
         let f = above ? t.layer.frame : block(t)
         let myPile = pile(t)
         var best: CGFloat = .infinity
-        for other in tiles.values where other !== t && other.window != nil && !other.closing {
-            if other.layer.isHidden || other.layer.opacity < 0.05 || isHiddenCard(other) { continue }
-            if let myPile, myPile.contains(where: { $0 === other }) { continue }
-            if fan != nil, !fanned(other.id) { continue }
-            let o = other.layer.frame
+        for u in tiles.values where u !== t && u.window != nil && !u.closing {
+            if u.layer.isHidden || u.layer.opacity < 0.05 || isHiddenCard(u) { continue }
+            if let myPile, myPile.contains(where: { $0 === u }) { continue }
+            if fan != nil, !fanned(u.id) { continue }
+            let o = u.layer.frame
             guard min(f.maxX, o.maxX) - max(f.minX, o.minX) > 4 else { continue }
             if above {
                 if o.minY >= f.maxY - 6 {
@@ -233,14 +240,22 @@ extension CanvasView {
             height: CanvasView.header)
         if lod.floatingPill {
             let light = Settings.shared.theme.light
+            let styleKey = PillStyle(name: Settings.shared.theme.name, light: light, highContrast: highContrast)
             let pillW = max(W, t.label.position.x + (showLabel ? w : 0) + room + 8)
-            t.strip.bounds = CGRect(x: 0, y: 0, width: pillW, height: CanvasView.header)
-            t.strip.cornerRadius = 8
-            t.strip.cornerCurve = .continuous
-            t.strip.backgroundColor = Tokens.hudFill(light: light).cgColor
-            t.strip.borderWidth = highContrast ? 1 : Tokens.hairline
-            t.strip.borderColor = ink.withAlphaComponent(highContrast ? 0.50 : 0.16).cgColor
+            if abs(t.strip.bounds.width - pillW) > 0.5 || t.strip.bounds.height != CanvasView.header {
+                t.strip.bounds = CGRect(x: 0, y: 0, width: pillW, height: CanvasView.header)
+            }
+            let entry = stripGapEntry(for: self)
+            if t.strip.backgroundColor == nil || entry.pillStyleKey[t.id] != styleKey {
+                entry.pillStyleKey[t.id] = styleKey
+                t.strip.cornerRadius = 8
+                t.strip.cornerCurve = .continuous
+                t.strip.backgroundColor = Tokens.hudFill(light: light).cgColor
+                t.strip.borderWidth = highContrast ? 1 : Tokens.hairline
+                t.strip.borderColor = ink.withAlphaComponent(highContrast ? 0.50 : 0.16).cgColor
+            }
         } else if t.strip.backgroundColor != nil || t.strip.borderWidth != 0 {
+            stripGapEntry(for: self).pillStyleKey.removeValue(forKey: t.id)
             t.strip.backgroundColor = nil
             t.strip.borderWidth = 0
             t.strip.bounds = .zero
@@ -1051,10 +1066,16 @@ extension CanvasView {
 }
 
 /// Weak-keyed side table caching neighbor world-space gaps so zooming recomputes strip/opener clearance in O(1).
+private struct PillStyle: Equatable {
+    let name: String
+    let light: Bool
+    let highContrast: Bool
+}
 private final class StripGapEntry {
     weak var owner: CanvasView?
     var above: [CGWindowID: CGFloat] = [:]
     var below: [CGWindowID: CGFloat] = [:]
+    var pillStyleKey: [CGWindowID: PillStyle] = [:]
     init(owner: CanvasView) { self.owner = owner }
 }
 private var stripGapCache: [ObjectIdentifier: StripGapEntry] = [:]

@@ -1930,7 +1930,11 @@ extension CanvasView {
         let chunkSize = 20
         var idx = 0
         while idx < units.count {
-            let end = min(idx + chunkSize, units.count)
+            var end = min(idx + chunkSize, units.count)
+            // Keep UTF-16 surrogate pairs intact across chunk boundaries.
+            if end < units.count, end > idx + 1, UTF16.isLeadSurrogate(units[end - 1]) {
+                end -= 1
+            }
             var slice = Array(units[idx..<end])
             guard let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true),
                 let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false)

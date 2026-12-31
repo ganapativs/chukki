@@ -687,6 +687,7 @@ extension CanvasView {
         let initialPid = t.shown != nil ? t.pid : nil
         let initialTarget = place(t).map { spot(t, u, v, in: $0) }
         let tileOwnerPID = t.pid
+        let deferOverlapUntilRaised = sharesPlace(t)
         let lock = NSLock()
         var overlapDone = false
         var overlapResult: String?
@@ -715,7 +716,7 @@ extension CanvasView {
                 self.madeClick(at: target) { self.inside === t }
             }
         }
-        if let target = initialTarget {
+        if !deferOverlapUntilRaised, let target = initialTarget {
             DispatchQueue.global(qos: .userInteractive).async {
                 let other = foreignOver(t.id, pid: initialPid, tileOwnerPID: tileOwnerPID, at: target)
                 lock.lock()
@@ -727,7 +728,25 @@ extension CanvasView {
         } else {
             overlapDone = true
         }
-        whenFocused(t) { ready in
+        whenFocused(t) { [weak self] ready in
+            if deferOverlapUntilRaised, ready, let self, self.inside === t, let r = self.place(t) {
+                let target = self.spot(t, u, v, in: r)
+                let postPid = t.shown != nil ? t.pid : nil
+                DispatchQueue.global(qos: .userInteractive).async {
+                    let other = foreignOver(t.id, pid: postPid, tileOwnerPID: tileOwnerPID, at: target)
+                    DispatchQueue.main.async {
+                        guard self.inside === t else {
+                            return log(
+                                "in: window \(t.id) did not get the focus, or the pointer left it: no click sent")
+                        }
+                        if let other {
+                            return log("in: window \(t.id): \(other) lies over the click on the stage, no click sent")
+                        }
+                        self.madeClick(at: target) { self.inside === t }
+                    }
+                }
+                return
+            }
             lock.lock()
             focusReady = ready
             focusDone = true
@@ -2549,24 +2568,32 @@ extension CanvasView {
         return count >= 2
     }
 
-    /// Runs a self-cancelling 25 ms off-main stray probe while shortcut modifiers remain held inside a tile or
-    /// family-front window so panels opened after a long modifier hold never wait for the idle look timer.
+    /// Runs a self-cancelling off-main stray probe while shortcut modifiers remain held inside a tile or
+    /// family-front window (25 ms for the first 250 ms, then 100 ms up to 2 s; skipped during mouse drags).
     private func ensureHeldModStrayPoll() {
         guard Self.heldModStrayTimer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
+        let startedAt = CACurrentMediaTime()
+        var lastProbeAt = 0.0
         timer.schedule(deadline: .now() + .milliseconds(25), repeating: .milliseconds(25), leeway: .milliseconds(5))
         var checking = false
         timer.setEventHandler { [weak self] in
+            let tickNow = CACurrentMediaTime()
             guard let self, !Tile.quitting, !self.stages.isEmpty, !self.stageBounds.isEmpty,
                 !self.systemAsleep, !self.sessionInactive, !self.isLockedOrSaver,
                 self.inside != nil || self.away != nil || self.familyFront,
+                tickNow - startedAt <= 2.0,
                 Self.shouldRunHeldModifierStrayPoll(flags: NSEvent.modifierFlags)
             else {
                 Self.heldModStrayTimer?.cancel()
                 Self.heldModStrayTimer = nil
                 return
             }
-            guard !checking else { return }
+            if NSEvent.pressedMouseButtons != 0 { return }
+            let elapsed = tickNow - startedAt
+            let minGap = elapsed < 0.25 ? 0.0 : 0.10
+            guard !checking, tickNow - lastProbeAt >= minGap else { return }
+            lastProbeAt = tickNow
             checking = true
             let gen = self.strayBurstGen
             let hidden = self.stageBounds

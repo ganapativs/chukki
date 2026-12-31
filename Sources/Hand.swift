@@ -113,10 +113,12 @@ final class Hand: NSObject {
         if seconds < 8.0 { return 0.10 }
         return 0.25
     }
-    /// Runtime idle-poll cap (25 ms) so external mice wake within ~2 frames after resting inside a tile.
-    static let maxActiveRestInterval: Double = 0.025
+    /// Runtime idle-poll cap (80 ms = 12.5 wakeups/s deep idle); `wakeFromInput()` wakes input in < 1 ms.
+    static let maxActiveRestInterval: Double = 0.08
     static func activeRestInterval(idleFor seconds: Double) -> Double {
-        min(restInterval(idleFor: seconds), maxActiveRestInterval)
+        if seconds < 2.0 { return 0.025 }
+        if seconds < 8.0 { return 0.05 }
+        return min(restInterval(idleFor: seconds), maxActiveRestInterval)
     }
     // Dedicated serial queue for put() so usleep and CGEvent polling never block the main thread.
     private let putQueue = DispatchQueue(label: "chukki.hand.put", qos: .userInteractive)

@@ -60,7 +60,7 @@ swap_all(
 for _p in glob.glob("Sources/*.swift"):
     with open(_p) as _f:
         assert "nil2()" not in _f.read(), f"leftover nil2() in {_p}"
-swap_all(sources, r"(\bt|\$0|\bu|\bf|\blocked)\.window != nil", r"\1.id > 0", min_count=74)
+swap_all(sources, r"(\bt|\$0|\bu|\bf|\blocked)\.window != nil", r"\1.id > 0", min_count=75)
 swap("Sources/Stacks.swift", r"private func sayOpener", "func sayOpener")
 swap(
     "Sources/SettingsWindow.swift",

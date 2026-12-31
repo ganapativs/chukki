@@ -1135,6 +1135,7 @@ extension CanvasView {
             top = baseMid.y + room.height / 2
             left = baseMid.x - room.width / 2
             var sumArea = 0
+            var pendingFitted: [CGWindowID: (CGFloat, CGFloat)] = [:]
             for (group, cell) in zip(groups, superPlan) {
                 if let zone = group.zone {
                     let innerW = max(120, cell.width - CanvasZone.sidePadding * 2)
@@ -1174,7 +1175,7 @@ extension CanvasView {
                             let oy = zTop - r.minY - h
                             to[t.id] = (CGPoint(x: ox + w / 2, y: oy + h / 2), w / t.size.width)
                             memberRects.append(CGRect(x: ox, y: oy, width: w, height: h))
-                            for m in c.dropFirst() { fitted[m.id] = (own(m), m.zoom) }
+                            for m in c.dropFirst() { pendingFitted[m.id] = (own(m), m.zoom) }
                         }
                         sumArea += Int(r.width * r.height)
                     }
@@ -1196,11 +1197,12 @@ extension CanvasView {
                         let w = r.width * k
                         let h = r.height * k
                         to[t.id] = (CGPoint(x: left + r.minX + w / 2, y: top - r.minY - h / 2), w / t.size.width)
-                        for m in c.dropFirst() { fitted[m.id] = (own(m), m.zoom) }
+                        for m in c.dropFirst() { pendingFitted[m.id] = (own(m), m.zoom) }
                     }
                     sumArea += Int(r.width * r.height)
                 }
             }
+            for (id, value) in pendingFitted { fitted[id] = value }
             usedArea = sumArea
         } else {
             guard let plan = fillPlan(o.map(whole), in: room, gap: gap, header: CanvasView.header, big: big) else {

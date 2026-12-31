@@ -654,6 +654,12 @@ func escapeKeyDown() -> Bool { CGEventSource.keyState(.combinedSessionState, key
 let syntheticCommandSpaceTag: Int64 = 0x4348_4353
 private let spotlightCacheLock = NSLock()
 private var spotlightCache: (value: Bool, at: Double)?
+private var syntheticCommandSpaceUntil: Double = 0
+func isSyntheticCommandSpaceActive(now: Double = CACurrentMediaTime()) -> Bool {
+    spotlightCacheLock.lock()
+    defer { spotlightCacheLock.unlock() }
+    return now < syntheticCommandSpaceUntil
+}
 func invalidateSpotlightHasSpaceCache() {
     spotlightCacheLock.lock()
     spotlightCache = nil
@@ -683,6 +689,9 @@ func spotlightHasSpace() -> Bool {
     return val
 }
 func pressCommandSpace() {
+    spotlightCacheLock.lock()
+    syntheticCommandSpaceUntil = CACurrentMediaTime() + 0.15
+    spotlightCacheLock.unlock()
     let src = CGEventSource(stateID: .privateState)
     for down in [true, false] {
         guard let e = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_Space), keyDown: down) else {

@@ -105,6 +105,11 @@ extension CanvasView {
         pidQueueLock.lock()
         defer { pidQueueLock.unlock() }
         if let q = pidAXQueues[pid] { return q }
+        if pidAXQueues.count > 16 {
+            for k in Array(pidAXQueues.keys) where kill(k, 0) != 0 && errno == ESRCH {
+                pidAXQueues.removeValue(forKey: k)
+            }
+        }
         let q = DispatchQueue(label: "chukki.ax.pid.\(pid)", qos: .userInitiated)
         pidAXQueues[pid] = q
         return q
@@ -4213,18 +4218,18 @@ extension CanvasView {
         if sizeFirst && !sizeMatches {
             _ = axSet(e, size: r.size)
             guard !isQuittingAX() else { return false }
-            _ = axSet(e, at: r.origin)
-            return !isQuittingAX()
+            let moved = axSet(e, at: r.origin)
+            return moved && !isQuittingAX()
         }
-        _ = axSet(e, at: r.origin)
+        var moved = axSet(e, at: r.origin)
         if !sizeMatches {
             guard !isQuittingAX() else { return false }
             _ = axSet(e, size: r.size)
             // again: the size change can push it off its spot
             guard !isQuittingAX() else { return false }
-            _ = axSet(e, at: r.origin)
+            moved = axSet(e, at: r.origin)
         }
-        return !isQuittingAX()
+        return moved && !isQuittingAX()
     }
 
     /// Puts a real window at `r`. Chrome does the move on its own main thread and the order waits for it, so

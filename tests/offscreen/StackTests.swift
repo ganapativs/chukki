@@ -3226,6 +3226,17 @@ func renderLayoutAndDisplayFixes() {
 
         let uv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800))
         uv.wantsLayer = true
+        let upperTile = uv.add(
+            id: 9801, window: nil2(), size: CGSize(width: 400, height: 200), centre: CGPoint(x: 400, y: 500),
+            appearing: false)
+        let lowerTile = uv.add(
+            id: 9802, window: nil2(), size: CGSize(width: 400, height: 200), centre: CGPoint(x: 400, y: 280),
+            appearing: false)
+        _ = upperTile
+        let verticalGap = uv.stripAboveClearance(for: lowerTile, scale: 1.0)
+        ok(
+            "stripAboveClearance measures real neighbor vertical gap between tiles offscreen",
+            abs(verticalGap - 20) <= 0.5 && uv.stripAboveClearance(for: upperTile, scale: 1.0) == .infinity)
         let opCard = CGRect(x: 200, y: 300, width: 320, height: 200)
         ok(
             "openerY tucks handle inside bottom edge when lower tile is within 36 pt and keeps default otherwise",

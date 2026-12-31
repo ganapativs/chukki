@@ -1887,7 +1887,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     if e.keyCode == 53 { s.lastEscapeAt = e.timestamp }
                     if !e.modifierFlags.intersection([.command, .control, .function]).isEmpty {
                         s.checkSystemAndShotKeysNow()
-                        s.scheduleShortcutStrayBurst()
+                        if !s.launching { s.scheduleShortcutStrayBurst() }
                     }
                 }
                 if let t = s.inside {

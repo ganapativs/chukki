@@ -1025,7 +1025,10 @@ extension CanvasView {
         let hideNow = CanvasZone.shouldHideZoneLayers(
             solidMode: bg.isHidden, immersed: immersed, splitActive: splitPair != nil,
             pageFullActive: page != nil, fanActive: fan != nil)
-        guard abs(cam.scale - rt.lastLayoutScale) > 0.005 || hideNow != rt.lastZonesHidden else { return }
+        guard abs(cam.scale - rt.lastLayoutScale) > 0.005 || hideNow != rt.lastZonesHidden else {
+            if let active = rt.renaming { positionZoneRenameField(id: active.zoneID) }
+            return
+        }
         layoutZones()
     }
 

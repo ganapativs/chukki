@@ -280,6 +280,7 @@ extension CanvasView {
             deadline: .now() + .milliseconds(Self.handWatchIntervalMs),
             repeating: .milliseconds(Self.handWatchIntervalMs),
             leeway: .milliseconds(Self.handWatchLeewayMs))
+        var moveTick = 0
         t.setEventHandler { [weak self] in
             guard let self else { return }
             guard self.inside != nil, hand != nil, !self.outOfSight, !self.systemAsleep, !self.isLockedOrSaver,
@@ -291,12 +292,12 @@ extension CanvasView {
             if let p = CGEvent(source: nil)?.location {
                 if p != self.handWas {
                     self.handWatchStill = 0
+                    moveTick &+= 1
                     Tile.noteDirectInput(scroll: false)
                     self.snapFocusReadingRateOnInput()
                     self.followHand(stagePoint: p)
-                    if self.inside != nil { self.refreshCursorShape() }
+                    if self.inside != nil, moveTick & 1 == 1 { self.refreshCursorShape() }
                 } else {
-                    if self.inside != nil { self.refreshCursorShape() }
                     self.handWatchStill += 1
                     if self.handWatchStill >= Self.handWatchStillLimit { self.stopHandWatch() }
                 }
@@ -1326,7 +1327,8 @@ extension CanvasView {
         let mods = cmdCtrl || evFlags.contains(.function)
         let keysIn = inside ?? (mods ? keysTile : nil)
         let isSyntheticSpace =
-            NSApp.currentEvent?.cgEvent?.getIntegerValueField(.eventSourceUserData) == syntheticCommandSpaceTag
+            isSyntheticCommandSpaceActive(now: now)
+            || NSApp.currentEvent?.cgEvent?.getIntegerValueField(.eventSourceUserData) == syntheticCommandSpaceTag
         let snap = systemKeySnapshot()
         let chordHit =
             !isSyntheticSpace
