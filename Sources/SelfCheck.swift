@@ -4936,6 +4936,24 @@
                 && CanvasView.shouldPreFocusDragTarget(currentFocusID: 10, targetID: 10, isSharedPaused: true)
                 && !CanvasView.shouldPreFocusDragTarget(currentFocusID: 10, targetID: 10, isSharedPaused: false),
             "shouldPreFocusDragTarget focuses unfocused or shared-paused drop targets on frame 0")
+        assert(
+            CanvasView.shouldProbeStrayPanelsOnModifierChange(
+                prevHasShortcutMod: false, curHasShortcutMod: true, hasStage: true, familyFrontOrInside: true)
+                && CanvasView.shouldProbeStrayPanelsOnModifierChange(
+                    prevHasShortcutMod: true, curHasShortcutMod: false, hasStage: true, familyFrontOrInside: true)
+                && !CanvasView.shouldProbeStrayPanelsOnModifierChange(
+                    prevHasShortcutMod: false, curHasShortcutMod: false, hasStage: true, familyFrontOrInside: true)
+                && !CanvasView.shouldProbeStrayPanelsOnModifierChange(
+                    prevHasShortcutMod: true, curHasShortcutMod: false, hasStage: false, familyFrontOrInside: true)
+                && !CanvasView.shouldProbeStrayPanelsOnModifierChange(
+                    prevHasShortcutMod: false, curHasShortcutMod: true, hasStage: true, familyFrontOrInside: false)
+                && !CanvasView.mayAttemptBackIn(
+                    at: CGPoint(x: 420, y: 420), now: 10, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 0,
+                    edgeReleaseAt: 0, edgeX: nil, edgeY: nil, panelRescueActive: true)
+                && CanvasView.mayAttemptBackIn(
+                    at: CGPoint(x: 420, y: 420), now: 10, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 0,
+                    edgeReleaseAt: 0, edgeX: nil, edgeY: nil, panelRescueActive: false),
+            "shortcut modifier press/release probes stray panels and panelRescueActive prevents re-entry bounce")
         let fsWin = CGRect(x: 0, y: 0, width: 1728, height: 1084)
         assert(
             CanvasView.fullScreenTopRevealInset(

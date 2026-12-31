@@ -727,6 +727,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // logged once each
     // straysSeen: other apps' panels on the hidden display at the last look. launching: launcherHere is at work.
     var straysSeen = Set<CGWindowID>(), launching = false
+    var strayBurstGen: UInt64 = 0, lastShortcutModHeld = false, panelRescueUntil = 0.0
     var lastHand = LastHand(), screenNotices = NoticeBurst()
     var focusSuppressor = SelfFocusSuppressor()
     var pendingHandoff: PendingHandoff?
@@ -1302,7 +1303,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 if isBrowserOrTile {
                     if !self.outOfSight { self.lookDue = true }
                 } else if !self.stages.isEmpty, self.shouldRescueExternalApp(app, isBrowserOrTile: false) {
-                    self.rescueActivatedAppStrays(pid: app.processIdentifier, delays: [0.15, 0.6])
+                    self.rescueActivatedAppStrays(pid: app.processIdentifier, delays: [0.03, 0.12, 0.4])
                 }
             })
         // The pointer is watched everywhere: inside a tile it is on the hidden display, where this app has

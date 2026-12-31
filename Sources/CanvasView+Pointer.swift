@@ -885,9 +885,10 @@ extension CanvasView {
     static func mayAttemptBackIn(
         at p: CGPoint, now: Double, shotGuardUntil: Double, shotKeysHeld: Bool, pressedButtons: Int,
         edgeReleaseAt: Double, edgeX: CGFloat?, edgeY: CGFloat?, shotCornerActive: Bool = false,
-        shotThumbnailActive: Bool = false
+        shotThumbnailActive: Bool = false, panelRescueActive: Bool = false
     ) -> Bool {
-        !shotCornerActive && !shotThumbnailActive && now >= shotGuardUntil && !shotKeysHeld && pressedButtons == 0
+        !shotCornerActive && !shotThumbnailActive && !panelRescueActive && now >= shotGuardUntil && !shotKeysHeld
+            && pressedButtons == 0
             && !isInEdgeReleaseGrace(at: p, now: now, releasedAt: edgeReleaseAt, edgeX: edgeX, edgeY: edgeY)
             && !isPinnedToReleasedEdge(at: p, now: now, releasedAt: edgeReleaseAt, edgeX: edgeX, edgeY: edgeY)
     }
@@ -903,7 +904,8 @@ extension CanvasView {
                 edgeReleaseAt: edgeReleaseAt, edgeX: edgeReleaseX, edgeY: edgeReleaseY,
                 shotCornerActive: shotCornerActive,
                 shotThumbnailActive: !ignoreThumbnail
-                    && (!shotThumbnailRects.isEmpty || now < shotThumbnailGraceUntil))
+                    && (!shotThumbnailRects.isEmpty || now < shotThumbnailGraceUntil),
+                panelRescueActive: now < panelRescueUntil)
         else { return false }
         let f = screenRect(t)
         let band = pageEdgeBand(for: t)
@@ -2018,12 +2020,21 @@ extension CanvasView {
             } else if type == .flagsChanged {
                 updateQuickPeek(at: viewPoint(p), optionHeld: modifiers.contains(.option))
                 let cmdCtrl = !modifiers.intersection([.command, .control]).isEmpty
+                let curShortcutMod = !modifiers.intersection([.command, .control, .option, .function]).isEmpty
+                let prevShortcutMod = lastShortcutModHeld
+                lastShortcutModHeld = curShortcutMod
                 if !cmdCtrl {
                     keysSent = false
                     shotKeysSent = false
                 }
                 if let m = mini, m.isPip, !m.held {
                     m.updateOptionModifier(modifiers.contains(.option), atScreenPoint: p)
+                }
+                if Self.shouldProbeStrayPanelsOnModifierChange(
+                    prevHasShortcutMod: prevShortcutMod, curHasShortcutMod: curShortcutMod,
+                    hasStage: !stages.isEmpty, familyFrontOrInside: inside != nil || away != nil || familyFront)
+                {
+                    scheduleShortcutStrayBurst()
                 }
                 if cmdCtrl, (focus != nil || away != nil || modifiers.contains(.shift)), NSApp.isActive || familyFront {
                     topWindowCache = (0, .zero, -99)
@@ -2035,6 +2046,9 @@ extension CanvasView {
         }
         if type == .flagsChanged {  // a shortcut may open another app's panel: looks for it (bringHome)
             let cmdCtrl = !modifiers.intersection([.command, .control]).isEmpty
+            let curShortcutMod = !modifiers.intersection([.command, .control, .option, .function]).isEmpty
+            let prevShortcutMod = lastShortcutModHeld
+            lastShortcutModHeld = curShortcutMod
             if !cmdCtrl {
                 keysSent = false
                 shotKeysSent = false
@@ -2048,7 +2062,11 @@ extension CanvasView {
                 wake(force: true)
                 checkSystemAndShotKeysNow()
             }
-            if !modifiers.intersection([.command, .control, .option, .function]).isEmpty {
+            if Self.shouldProbeStrayPanelsOnModifierChange(
+                prevHasShortcutMod: prevShortcutMod, curHasShortcutMod: curShortcutMod,
+                hasStage: !stages.isEmpty, familyFrontOrInside: inside != nil || away != nil || familyFront)
+            {
+                scheduleShortcutStrayBurst()
                 lookSoon = max(lookSoon, t0 + 1)
                 wakeLookTimer(urgent: true)
             }
@@ -2381,7 +2399,60 @@ extension CanvasView {
     /// display, and Chrome with the keyboard makes that the hidden one; macOS lets no other app change it
     /// (CGSSetActiveMenuBarDisplayIdentifier returns 0 and does nothing). So the panel is moved to your screen,
     /// at the same place there, no wider than it.
+    /// True when a modifier press or release involving a shortcut modifier (Cmd/Ctrl/Opt/Fn, never plain Shift)
+    /// should run a short off-main stray-panel rescue burst so OS-level floating shortcut panels appear within ~30 ms.
+    static func shouldProbeStrayPanelsOnModifierChange(
+        prevHasShortcutMod: Bool, curHasShortcutMod: Bool, hasStage: Bool, familyFrontOrInside: Bool
+    ) -> Bool {
+        hasStage && familyFrontOrInside && (prevHasShortcutMod || curHasShortcutMod)
+    }
+
+    /// Runs short coalesced off-main stray-panel probes after a shortcut modifier press or release so non-activating
+    /// OS-level floating panels opened on the hidden display are rescued to the real screen immediately.
+    func scheduleShortcutStrayBurst() {
+        guard !Tile.quitting, !stages.isEmpty, !stageBounds.isEmpty, !systemAsleep,
+            !sessionInactive, !isLockedOrSaver
+        else { return }
+        strayBurstGen &+= 1
+        let gen = strayBurstGen
+        for delay in [0.03, 0.08, 0.16, 0.30] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.strayBurstGen == gen, !Tile.quitting, !self.stages.isEmpty,
+                    !self.stageBounds.isEmpty, !self.systemAsleep, !self.sessionInactive, !self.isLockedOrSaver
+                else { return }
+                let hidden = self.stageBounds
+                let pids = Set(self.tiles.values.compactMap(\.pid))
+                let insideTile = self.inside
+                let tileMap = insideTile.flatMap { t in self.place(t).map { self.handMap(t, $0) } }
+                DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                    let list = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]]) ?? []
+                    let strays = strayPanels(list, on: hidden, not: pids)
+                    guard !strays.isEmpty else { return }
+                    DispatchQueue.main.async {
+                        guard let self, self.strayBurstGen == gen, !Tile.quitting else { return }
+                        let now = CACurrentMediaTime()
+                        self.strayAt = self.strayAt.filter { $0.value > now }
+                        let hits = strays.filter { s in
+                            now > self.strayAt[s.id] ?? 0
+                                && (s.auth || self.inside !== insideTile || tileMap == nil
+                                    || !Self.canCaptureThirdPartyInTile(
+                                        frame: s.frame, layer: s.layer, tileMap: tileMap!))
+                        }
+                        guard !hits.isEmpty else { return }
+                        self.strayBurstGen &+= 1
+                        for s in hits {
+                            self.strayAt[s.id] = now + 0.5
+                            self.bringHome(s.id, s.pid, s.frame, s.name)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     func bringHome(_ id: CGWindowID, _ pid: pid_t, _ f: CGRect, _ name: String) {
+        panelRescueUntil = max(panelRescueUntil, CACurrentMediaTime() + 0.35)
+        topWindowCache = (0, .zero, -99)
         leaveTile(why: "other window", yours: true)
         let s = realScreenFrame(visible: false)
         let to = homeFrame(f, from: stageBounds.at(CGPoint(x: f.midX, y: f.midY)) ?? f, to: s)
@@ -2390,6 +2461,7 @@ extension CanvasView {
                 return log("panel: \(name)'s window \(id) on the hidden display cannot be reached")
             }
             self.move(ax, to: to) {
+                DispatchQueue.main.async { self.topWindowCache = (0, .zero, -99) }
                 log(
                     "panel: \(name)'s window \(id) came from the hidden display, \(Int(f.width))x\(Int(f.height)) to \(Int(to.minX)),\(Int(to.minY)) \(Int(to.width))x\(Int(to.height))"
                 )

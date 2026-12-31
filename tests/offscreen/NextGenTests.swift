@@ -6124,13 +6124,23 @@ func renderNextGen() {
             at: CGPoint(x: 500, y: 500), now: afterClick, shotGuardUntil: v.shotGuardUntil,
             shotKeysHeld: false, pressedButtons: 0, edgeReleaseAt: 0, edgeX: nil, edgeY: nil,
             shotCornerActive: v.shotCornerActive, shotThumbnailActive: true)
+        v.panelRescueUntil = afterClick + 0.35
+        let rescueBlocks = !CanvasView.mayAttemptBackIn(
+            at: CGPoint(x: 500, y: 500), now: afterClick, shotGuardUntil: 0,
+            shotKeysHeld: false, pressedButtons: 0, edgeReleaseAt: 0, edgeX: nil, edgeY: nil,
+            panelRescueActive: afterClick < v.panelRescueUntil)
+        let rescueUnblocks = CanvasView.mayAttemptBackIn(
+            at: CGPoint(x: 500, y: 500), now: v.panelRescueUntil + 0.01, shotGuardUntil: 0,
+            shotKeysHeld: false, pressedButtons: 0, edgeReleaseAt: 0, edgeX: nil, edgeY: nil,
+            panelRescueActive: (v.panelRescueUntil + 0.01) < v.panelRescueUntil)
+        v.panelRescueUntil = 0
         v.stopShotCornerGuard()
         v.stopShotThumbnailWatch()
         ok(
             "fullScreenMenuReveal shifts top chrome below revealed titlebar and exitTileForScreenshot releases auto-reentry",
             shiftedTop && shiftedCentered && tbShiftedDown && tbRestored
                 && holdCleared && graceArmed && backInBlocked && explicitInputUnblocked
-                && passiveThumbStillBlocks)
+                && passiveThumbStillBlocks && rescueBlocks && rescueUnblocks)
     }
 
     // Resting apply() and refill() avoid 1 ms lids 0 -> N churn while flights keep the -bounds/2 pre-wake halo;
