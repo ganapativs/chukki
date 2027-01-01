@@ -6975,16 +6975,12 @@
                         && CanvasView.computeNotchOverlap(
                             contentScreenMaxY: 1117, screenMaxY: 1117, safeAreaTop: 0) == 0
                         && CanvasView.topToolbarOriginY(
-                            boundsHeight: 1084, barHeight: 30, centeredTopInset: 16, topClear: 0,
-                            dockedInStripLane: true) == 1053
-                        && CanvasView.topToolbarOriginY(
-                            boundsHeight: 1084, barHeight: 34, centeredTopInset: 16, topClear: 0,
-                            dockedInStripLane: false) == 1034
+                            boundsHeight: 1084, barHeight: 34, centeredTopInset: 16) == 1034
                         && CanvasView.labelMaxWidthBeforeTopChrome(
                             stripViewRect: CGRect(x: 12, y: 1052, width: 1704, height: 28),
                             labelStartViewX: 70,
-                            chromeFrames: [CGRect(x: 733, y: 1053, width: 262, height: 30)], gap: 12) == 651,
-                    "Scroll reentry respects foreign overlay grace, below-notch fullscreen ignores permanent notch strip, top toolbar docks cleanly above tile, and label truncates 12 pt before top bar"
+                            chromeFrames: [CGRect(x: 733, y: 1034, width: 262, height: 34)], gap: 12) == 651,
+                    "Scroll reentry respects foreign overlay grace, below-notch fullscreen ignores permanent notch strip, top toolbar stays at 16 pt top inset, and label truncates 12 pt before top bar"
                 )
             }
 

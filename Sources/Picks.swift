@@ -140,8 +140,7 @@ extension CanvasView {
             playBar?.place()
         }  // it gives way to this bar
         let pool = workingScopeHost(for: self).pickPool
-        guard !chosen.isEmpty, !immersed, splitPair == nil, !zenMode, full == nil, page == nil,
-            inside == nil, centred == nil, !isViewingSingleTile()
+        guard !chosen.isEmpty, !isFocusedOrSingleTileView()
         else {
             if let b = pickBar {
                 pickBar = nil

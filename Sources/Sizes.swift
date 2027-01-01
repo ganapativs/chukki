@@ -1342,11 +1342,13 @@ extension CanvasView {
                 around(o)
                 ?? CGRect(
                     x: mid.x - room.width / 2, y: mid.y - room.height / 2, width: room.width, height: room.height)
+            let visibleCount = memberIDs.compactMap { tiles[$0] }.filter { !isHiddenCard($0) }.count
+            let displayCount = visibleCount > 0 ? visibleCount : o.count
             activeWorkingScope = WorkingScope(
                 kind: .selection(memberIDs),
                 camera: c,
                 worldRect: scopeRect,
-                label: "\(o.count) \(o.count == 1 ? "window" : "windows")")
+                label: "\(displayCount) \(displayCount == 1 ? "window" : "windows")")
         } else {
             clearWorkingScope(animated: true)
         }

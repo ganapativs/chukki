@@ -123,8 +123,10 @@ extension CanvasView {
                 clearWorkingScope(animated: true)
                 return
             }
-            let leaderCount = live.compactMap { tiles[$0] }.filter { !isUnder($0) }.count
-            let displayCount = leaderCount > 0 ? leaderCount : live.count
+            // Count visible (non-buried-stack) windows so both halves of a Split pair count as 2, matching PickBar
+            // and the Zone count badge.
+            let visibleCount = live.compactMap { tiles[$0] }.filter { !isHiddenCard($0) }.count
+            let displayCount = visibleCount > 0 ? visibleCount : live.count
             let newLabel = "\(displayCount) \(displayCount == 1 ? "window" : "windows")"
             if live != ids || scope.label != newLabel {
                 scope.kind = .selection(live)
@@ -224,10 +226,24 @@ extension CanvasView {
         }
     }
 
-    /// True when the camera (or active flight target) is framed on a single tile (`tileView`).
-    func isViewingSingleTile() -> Bool {
-        let now = fly?.to ?? cam
-        return tiles.values.contains { !$0.closing && !isHiddenCard($0) && now.near(tileView($0)) }
+    /// Single source of truth for hiding ALL Overview-only chrome (`map`, `clockView`, `workingScopeChipView`,
+    /// `zoneActionBarView`, `pickBar`, `filterLensBar`) across Focus, Near-Full, Fullscreen, Split, PageFull,
+    /// Zen, and any single-tile zoom covering >= 72% of the canvas.
+    func isFocusedOrSingleTileView(camera c: Camera? = nil) -> Bool {
+        if immersed || full != nil || splitPair != nil || page != nil || zenMode || centred != nil || inside != nil {
+            return true
+        }
+        let camNow = c ?? fly?.to ?? cam
+        for t in tiles.values where !t.closing && !isHiddenCard(t) {
+            if camNow.near(tileView(t)) { return true }
+            let r = camNow.toView(t.layer.frame)
+            if !bounds.isEmpty, r.width >= bounds.width * 0.72, r.height >= bounds.height * 0.72,
+                r.intersects(bounds)
+            {
+                return true
+            }
+        }
+        return false
     }
 
     /// Quiet 26 pt bottom-center glass breadcrumb chip ("4 windows · All ↗" / "Zone 1 · All ↗").
@@ -239,9 +255,7 @@ extension CanvasView {
             playBar?.place()
         }
         let host = workingScopeHost(for: self)
-        let singleFocused =
-            immersed || full != nil || splitPair != nil || fan != nil || page != nil || zenMode
-            || inside != nil || centred != nil || isViewingSingleTile()
+        let singleFocused = fan != nil || isFocusedOrSingleTileView()
         guard let scope = host.activeWorkingScope,
             !singleFocused, pickBar == nil, host.zoneActionBar == nil, !bounds.isEmpty
         else {

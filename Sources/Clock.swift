@@ -277,7 +277,7 @@ extension CanvasView {
         }
         let clockRect = CGRect(origin: at, size: l.bounds.size)
         var k =
-            !zenMode && inside == nil && modal == nil && toast == nil
+            !zenMode && inside == nil && modal == nil && toast == nil && !isFocusedOrSingleTileView()
                 && cam.scale < 0.9
                 && end
                     < (isTop

@@ -260,11 +260,13 @@ extension CanvasView {
     static func topGrabberMode(
         immersed: Bool, headUp: Bool, pageFull: Bool, splitOpen: Bool, modalOpen: Bool, hideForShot: Bool,
         isTopBar: Bool, topBarHiddenByTile: Bool, enteringFull: Bool,
-        indicatorEnabled: Bool = true, overlayBlocks: Bool = false
+        indicatorEnabled: Bool = true, overlayBlocks: Bool = false, menuRevealActive: Bool = false
     ) -> TopGrabberMode {
         guard indicatorEnabled, !pageFull, !modalOpen, !hideForShot, !overlayBlocks else { return .hidden }
         if splitOpen { return isTopBar && topBarHiddenByTile ? .commandPill : .hidden }
         if immersed { return headUp ? .hidden : .focusBar }
+        // Hide in Near-Full Focus while macOS reveals the full-screen menu bar so the grabber never pushes down over tabs.
+        if menuRevealActive { return .hidden }
         if isTopBar && !enteringFull && topBarHiddenByTile { return .commandPill }
         return .hidden
     }
@@ -1106,7 +1108,8 @@ extension CanvasView {
             modalOpen: modal != nil, hideForShot: hideForShot, isTopBar: isTopBar,
             topBarHiddenByTile: topBarHiddenByTile, enteringFull: enteringFull,
             indicatorEnabled: Settings.shared.bool(.topGrabber),
-            overlayBlocks: wipeCompareOverlay != nil || isCutoutCropActive)
+            overlayBlocks: wipeCompareOverlay != nil || isCutoutCropActive,
+            menuRevealActive: fullScreenMenuReveal > 0)
     }
     func revealTopCommandBar() {
         guard !immersed, page == nil, modal == nil,
@@ -1134,8 +1137,24 @@ extension CanvasView {
     func layoutFocusGrabber() {
         guard let g = focusGrabber else { return }
         let canvasMode = topGrabberMode == .commandPill && splitPair == nil
-        let target = Self.focusGrabberFrame(
+        var target = Self.focusGrabberFrame(
             bounds: bounds, topOffset: focusGrabberTopOffset, canvasMode: canvasMode)
+        // In Near-Full Focus (!immersed, single tile), vertically center the grabber cleanly inside the top lane
+        // above the tile body (never jammed at the top edge and never sitting over browser tabs).
+        if canvasMode, !immersed {
+            let camNow = fly?.to ?? cam
+            if let t = centred
+                ?? tiles.values.first(where: {
+                    !$0.closing && !isHiddenCard($0) && camNow.near(tileView($0))
+                })
+            {
+                let laneBottom = camNow.toView(t.layer.frame).maxY
+                let laneTop = bounds.height - max(notchOverlap, fullScreenMenuReveal)
+                if laneTop - laneBottom >= 8 {
+                    target.origin.y = ((laneTop + laneBottom - target.height) / 2).rounded()
+                }
+            }
+        }
         if g.frame != target {
             g.frame = target
             relayoutVisibleTileLabels()
@@ -1260,13 +1279,16 @@ extension CanvasView {
             .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
         btn.contentTintColor = playingNow ? Tokens.accent : ink
     }
-    /// Repositions the Focus Bar vertically so notch vs notchless menu-bar clearance stays exact across displays.
+    /// Aligns the Focus Bar at the exact same `centeredTopSafeInset()` as Overview's Command Pill (`16 pt` below
+    /// top safe area / notch / menu bar reveal) for zero muscle-memory jump across modes.
     func layoutHeadBar() {
         layoutFocusGrabber()
         guard let bar = focusBar else { return }
-        let menuBar = focusHeadBarTopOffset
         let origin = NSPoint(
-            x: ((bounds.width - bar.frame.width) / 2).rounded(), y: bounds.height - menuBar - 6 - bar.frame.height)
+            x: ((bounds.width - bar.frame.width) / 2).rounded(),
+            y: Self.topToolbarOriginY(
+                boundsHeight: bounds.height, barHeight: bar.frame.height,
+                centeredTopInset: centeredTopSafeInset()))
         if bar.frame.origin != origin { bar.setFrameOrigin(origin) }
     }
 

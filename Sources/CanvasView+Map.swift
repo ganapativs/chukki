@@ -135,68 +135,10 @@ extension CanvasView {
         setAccessibilityLabel(Copy.Canvas.label)
     }
     /// Pure vertical placement for the top-center Command Pill: sits `Shelf.edge` (`16 pt`) below the top safe area
-    /// in Overview (`34 pt` height), and docks compactly (`30 pt` height, `1 pt` below top safe area) inside the
-    /// `32 pt` header lane above the tile body in zoomed-in canvas mode so `bar.minY >= tile.maxY + 1` ALWAYS.
-    static func topToolbarOriginY(
-        boundsHeight: CGFloat, barHeight: CGFloat, centeredTopInset: CGFloat, topClear: CGFloat,
-        dockedInStripLane: Bool
-    ) -> CGFloat {
-        let inset = dockedInStripLane ? (topClear + 1) : centeredTopInset
-        return boundsHeight - inset - barHeight
-    }
-
-    /// True ONLY in single-tile Near-Full Focus (`centred` or camera matching `tileView(t)`) when that focused tile
-    /// sits near the top edge, so the top-center Command Pill / Zen Pill docks cleanly inside the strip lane above
-    /// the tile rather than over browser tabs. Never triggers in non-focus Overview when tiles pan up behind the bar.
-    func shouldDockTopToolbarInStripLane(camera c: Camera? = nil) -> Bool {
-        guard Settings.shared.string(.toolbarPlace) != "Left", !immersed, splitPair == nil,
-            let bar = toolbar, !bounds.isEmpty
-        else { return false }
-        let camNow = c ?? fly?.to ?? cam
-        let normalMinY = bounds.height - centeredTopSafeInset() - 34
-        for t in tiles.values where !t.closing && !isHiddenCard(t) && !t.layer.isHidden && t.layer.opacity > 0 {
-            guard centred === t || camNow.near(tileView(t)) else { continue }
-            let body = camNow.toView(t.layer.frame)
-            guard body.maxX > bar.frame.minX - 24 && body.minX < bar.frame.maxX + 24 else { continue }
-            if body.maxY > normalMinY - 2 && body.minY < bounds.height {
-                return true
-            }
-        }
-        return false
-    }
-
-    /// Adapts the Command Pill's capsule height (`34 pt` Overview vs `30 pt` docked inside the `32 pt` zoomed-in
-    /// tile strip lane) while keeping the `28 pt` icon targets vertically centered.
-    private func applyToolbarHeight(_ tools: NSView, docked: Bool) {
-        let wantH: CGFloat = docked ? 30 : 34
-        let radius = wantH / 2
-        if abs(tools.frame.height - wantH) > 0.5 {
-            tools.setFrameSize(NSSize(width: tools.frame.width, height: wantH))
-            if #available(macOS 26.0, *), let g = tools as? NSGlassEffectView {
-                g.cornerRadius = radius
-                g.contentView?.frame = NSRect(origin: .zero, size: tools.frame.size)
-                g.contentView?.layer?.cornerRadius = radius
-            } else {
-                tools.layer?.cornerRadius = radius
-                if let content = tools.subviews.first {
-                    content.frame = NSRect(origin: .zero, size: tools.frame.size)
-                    content.layer?.cornerRadius = radius
-                }
-            }
-            let btnY: CGFloat = docked ? 1 : 3
-            for b in toolButtons where abs(b.frame.minY - btnY) > 0.5 {
-                b.setFrameOrigin(NSPoint(x: b.frame.minX, y: btnY))
-            }
-            for sub in tools.descendants {
-                if let p = sub as? Press, !toolButtons.contains(p), p.frame.width <= 18 {
-                    let cy = ((wantH - p.frame.height) / 2).rounded()
-                    if abs(p.frame.minY - cy) > 0.5 { p.setFrameOrigin(NSPoint(x: p.frame.minX, y: cy)) }
-                } else if let box = sub as? NSBox, box.boxType == .separator {
-                    let sy = ((wantH - box.frame.height) / 2).rounded()
-                    if abs(box.frame.minY - sy) > 0.5 { box.setFrameOrigin(NSPoint(x: box.frame.minX, y: sy)) }
-                }
-            }
-        }
+    /// Top-center bar origin Y: always `centeredTopSafeInset()` (`16 pt` below the top safe area / notch / menu
+    /// bar reveal) across Overview, Near-Full Focus, Zen Mode, and Fullscreen Focus for zero muscle-memory jump.
+    static func topToolbarOriginY(boundsHeight: CGFloat, barHeight: CGFloat, centeredTopInset: CGFloat) -> CGFloat {
+        boundsHeight - centeredTopInset - barHeight
     }
 
     /// Places the Command Pill at top-center (`Top`, default) so the macOS Dock and vertical tabs stay 100% clear,
@@ -204,16 +146,13 @@ extension CanvasView {
     func layoutToolbar() {
         guard let tools = toolbar else { return }
         let isTop = Settings.shared.string(.toolbarPlace) != "Left"
-        let topClear = max(notchOverlap, fullScreenMenuReveal)
-        let docked = isTop && shouldDockTopToolbarInStripLane()
         let oldFrame = tools.frame
-        applyToolbarHeight(tools, docked: docked)
         let x: CGFloat = isTop ? ((bounds.width - tools.frame.width) / 2).rounded() : Shelf.edge
         let y: CGFloat =
             isTop
             ? Self.topToolbarOriginY(
                 boundsHeight: bounds.height, barHeight: tools.frame.height,
-                centeredTopInset: centeredTopSafeInset(), topClear: topClear, dockedInStripLane: docked)
+                centeredTopInset: centeredTopSafeInset())
             : Shelf.edge
         let at = NSPoint(x: max(Shelf.edge, x), y: max(Shelf.edge, y))
         if tools.frame.origin != at { tools.setFrameOrigin(at) }

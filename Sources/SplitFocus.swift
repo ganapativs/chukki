@@ -634,6 +634,7 @@ final class SplitSeamView: NSView {
             let desiredX = sv.convert(e.locationInWindow, from: nil).x - dragOffsetX
             onDragEnd(desiredX, vx)
             last = nil
+            setHandleOpacity(shown ? 0 : 0.56, duration: 0.14)
             look()
             return
         }

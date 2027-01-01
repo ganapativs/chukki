@@ -4686,10 +4686,10 @@ private func scenarioMatrixTests(_ ok: (String, Bool) -> Void) {
         v.cam = v.tileView(t)
         v.apply()
         v.showHead(t)
-        let barTop = v.focusBar.map { abs($0.frame.maxY - (v.bounds.height - 6)) < 1 } ?? false
+        let barTop = v.focusBar.map { abs($0.frame.maxY - (v.bounds.height - v.centeredTopSafeInset())) < 1 } ?? false
         v.hideHead()
         ok(
-            "focusSize clears notchOverlap on 4K-to-notched moves and windowed Focus Bar omits menu-bar offset",
+            "focusSize clears notchOverlap on 4K-to-notched moves and windowed Focus Bar shares exact 16 pt top inset matching Overview",
             notched == CGSize(width: 1512, height: 944) && windowed == CGSize(width: 1512, height: 900)
                 && v.focusHeadBarTopOffset == 0 && barTop)
     }

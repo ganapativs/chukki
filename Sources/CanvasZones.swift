@@ -116,9 +116,9 @@ struct CanvasZone: Codable, Equatable, Identifiable {
     /// widths `96...128 pt` so Zone container height morphs pixel-by-pixel with zero binary step jump on zoom.
     /// Strictly hover-independent so hovering a tile inside a Zone never balloons the Zone's height.
     static func stripPresence(maxScreenWidth: CGFloat, maxScreenHeight: CGFloat) -> CGFloat {
-        guard maxScreenHeight >= 48 else { return 0 }
-        let t = min(max((maxScreenWidth - 88) / 48, 0), 1)
-        return t * t * (3 - 2 * t)
+        let tw = min(max((maxScreenWidth - 88) / 48, 0), 1)
+        let th = min(max((maxScreenHeight - 40) / 16, 0), 1)
+        return (tw * tw * (3 - 2 * tw)) * (th * th * (3 - 2 * th))
     }
 
     /// Visual copy expanded upward as needed at every zoom level so the zone header keeps exact screen-space
@@ -1936,8 +1936,7 @@ extension CanvasView {
             playBar?.place()
         }
         guard let zid = host.selectedZoneID, let zone = zoneStore.zone(id: zid),
-            chosen.isEmpty, !immersed, splitPair == nil, !zenMode, full == nil, page == nil, fan == nil,
-            inside == nil, centred == nil, !isViewingSingleTile()
+            chosen.isEmpty, fan == nil, !isFocusedOrSingleTileView()
         else {
             if let bar = host.zoneActionBar {
                 host.zoneActionBar = nil

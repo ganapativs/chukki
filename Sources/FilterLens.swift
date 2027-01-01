@@ -582,6 +582,15 @@ extension CanvasView {
             return
         }
         guard let bar = store.bar else { return }
+        if isFocusedOrSingleTileView(camera: targetCam) {
+            bar.isHidden = true
+            bar.alphaValue = 0
+            return
+        }
+        if bar.isHidden {
+            bar.isHidden = false
+            bar.alphaValue = 1
+        }
         let items = tiles.values.filter { !$0.closing }.map {
             (bundleID: $0.app?.bundleIdentifier, profile: $0.profile, isPrivate: $0.incognito)
         }

@@ -1846,10 +1846,11 @@ extension CanvasView {
             return
         }
         let showMap = Settings.shared.bool(.showMap)
+        let singleFocused = isFocusedOrSingleTileView(camera: c)
         var toolbarVisChanged = false
         for v in [toolbar, map, playBar] {
             guard let v else { continue }
-            if v === map && (!showMap || tiles.isEmpty) {
+            if v === map && (!showMap || tiles.isEmpty || singleFocused) {
                 v.isHidden = true
                 v.alphaValue = 0
                 setGlassActive(v, false)
@@ -1888,6 +1889,7 @@ extension CanvasView {
         mini?.makeRoom()
         playBar?.hear()
         if filterLensBar != nil { layoutFilterLensBar() }
+        layoutClock()
         syncFocusGrabber()
         if toolbarVisChanged { relayoutVisibleTileLabels() }
     }

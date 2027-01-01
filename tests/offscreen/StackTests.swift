@@ -4337,7 +4337,21 @@ func renderLayoutAndDisplayFixes() {
                     worldRect: CGRect(x: -2400, y: -300, width: 1800, height: 600),
                     label: "3 windows")
                 zv.pruneWorkingScope()
-                let leaderCountLabelOK = zv.activeWorkingScope?.label == "2 windows"
+                let stackLabelOK = zv.activeWorkingScope?.label == "2 windows"
+                let spA = zv.add(
+                    id: 9415, window: nil2(), size: CGSize(width: 600, height: 500),
+                    centre: CGPoint(x: -3600, y: 0), appearing: false)
+                let spB = zv.add(
+                    id: 9416, window: nil2(), size: CGSize(width: 600, height: 500),
+                    centre: CGPoint(x: -2994, y: 0), appearing: false)
+                _ = zv.makeSplit(spA, spB, .even, mid: CGPoint(x: -3300, y: 0))
+                zv.activeWorkingScope = WorkingScope(
+                    kind: .selection([sTop.id, sUnder.id, sPeer.id, spA.id, spB.id]),
+                    camera: zv.cam,
+                    worldRect: CGRect(x: -4000, y: -300, width: 3200, height: 600),
+                    label: "3 windows")
+                zv.pruneWorkingScope()
+                let leaderCountLabelOK = stackLabelOK && zv.activeWorkingScope?.label == "4 windows"
 
                 // #17: Single stray AX timeout does not blacklist; 3 failures suppress until 5 s TTL expires.
                 let sk = StrayWindowKey(pid: 4242, id: 8888)
@@ -4479,12 +4493,14 @@ func renderLayoutAndDisplayFixes() {
                         tileRectView.minX + longTile.label.position.x + longTile.label.bounds.width
                     let truncatedBeforeGrabber = labelMaxXWithGrabber <= grabberPillMinX - 11.5
 
-                    // Reveal Command Pill and confirm bar stays strictly outside/above tile body + title truncates 12 pt before it.
+                    // Reveal Command Pill and confirm bar shares exact Overview 16 pt top inset / 34 pt height + title truncates 12 pt before it.
                     zTopV.revealTopCommandBar()
                     zTopV.layoutToolbar()
                     zTopV.relayoutVisibleTileLabels()
                     let barFrame = zTopV.toolbar?.frame ?? .zero
-                    let barOutsideTile = !barFrame.isEmpty && barFrame.minY >= tileRectView.maxY
+                    let barMatchesOverview =
+                        !barFrame.isEmpty && abs(barFrame.height - 34) <= 0.5
+                        && abs(barFrame.maxY - (zTopV.bounds.height - zTopV.centeredTopSafeInset())) <= 0.5
                     let labelMaxXWithBar =
                         tileRectView.minX + longTile.label.position.x + longTile.label.bounds.width
                     let truncatedBeforeBar = labelMaxXWithBar <= barFrame.minX - 11.5
@@ -4519,8 +4535,8 @@ func renderLayoutAndDisplayFixes() {
                         }
                     }
                     ok(
-                        "\(themeName): zoomed-in Command Pill & grabber sit 100% outside tile and tile name truncates cleanly before both",
-                        grabberOutsideTile && truncatedBeforeGrabber && barOutsideTile && truncatedBeforeBar)
+                        "\(themeName): zoomed-in grabber sits centered outside tile, Command Pill keeps Overview 16 pt / 34 pt position, and tile name truncates cleanly before both",
+                        grabberOutsideTile && truncatedBeforeGrabber && barMatchesOverview && truncatedBeforeBar)
                 }
                 UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
                 HotSettings.shared.refresh()
@@ -4966,13 +4982,47 @@ func renderLayoutAndDisplayFixes() {
                     ov.fadeBars()
                     let zoneBarHiddenOnTileView = ov.zoneActionBarView == nil
                     ov.selectedZoneID = nil
+                    // #200: Unified isFocusedOrSingleTileView hides Minimap (even with barsNear=true & showMap=true),
+                    // Clock, WorkingScopeChip, ZoneActionBar, PickBar, and FilterLensBar at 152% single-tile zoom,
+                    // while Overview restores Minimap cleanly.
+                    UserDefaults.standard.setVolatileDomain(
+                        ["theme": "Graphite", "motion": false, "showMap": true], forName: UserDefaults.argumentDomain)
+                    HotSettings.shared.refresh()
+                    ov.makeMap()
+                    ov.showFilterLensBar()
+                    ov.cam = Camera(
+                        scale: 1.52,
+                        offset: CGPoint(
+                            x: ov.bounds.midX - oa.layer.frame.midX * 1.52,
+                            y: ov.bounds.midY - oa.layer.frame.midY * 1.52))
+                    ov.apply()
+                    ov.barsNear = true
+                    ov.fadeBars()
+                    let zoom152HidesAll =
+                        ov.isFocusedOrSingleTileView()
+                        && (ov.map?.isHidden == true || ov.map?.alphaValue == 0)
+                        && ov.timeClock.layer.opacity == 0
+                        && ov.workingScopeChipView == nil
+                        && ov.zoneActionBarView == nil
+                        && ov.pickBar == nil
+                        && (ov.filterLensBar == nil || ov.filterLensBar?.isHidden == true)
+                    ov.barsNear = false
+                    ov.cam = ov.allView()!
+                    ov.apply()
+                    ov.fadeBars()
+                    let overviewRestoresMap = !ov.isFocusedOrSingleTileView() && ov.map?.isHidden == false
+                    ov.hideFilterLensBar(reset: true, animated: false)
+                    UserDefaults.standard.setVolatileDomain(
+                        ["theme": "Graphite", "motion": false], forName: UserDefaults.argumentDomain)
+                    HotSettings.shared.refresh()
                     ovWin.contentView = nil
                     ovWin.close()
                     ok(
                         "WorkingScopeChip, PickBar, and ZoneActionBar stay hidden on focused/near-full single-tile views and return cleanly in multi-window Working View",
                         scopeShownInMulti && scopeHiddenOnTileView && scopeReturned
                             && pickVisibleMulti && pickHiddenOnTileView
-                            && zoneBarVisibleMulti && zoneBarHiddenOnTileView)
+                            && zoneBarVisibleMulti && zoneBarHiddenOnTileView
+                            && zoom152HidesAll && overviewRestoresMap)
 
                     // #188: Zone smoothstep stripPresence eliminates the binary W == 110 pt zoom snap, and apply()
                     // updates Zone layers continuously on every zoom scale change.
@@ -5153,26 +5203,31 @@ func renderLayoutAndDisplayFixes() {
                     "Visual P1-3/P2-3: Cramped Stack insetPill keeps opener Y stable (0 pt drop) and insets pill +4 pt horizontally",
                     stackTop.opener != nil && abs(openerHoverY - openerRestY) < 0.5 && insetXShifted)
 
-                // Visual P1-4: Zen Pill docks above zoomed-in tile body and clears fullScreenMenuReveal & notchOverlap.
+                // Visual P1-4 + #195/#196: Zen Pill, Command Pill, and Focus Bar all share exact `centeredTopSafeInset()`
+                // Y parity across Overview, Near-Full Focus, and Fullscreen Focus; grabber hides on menu reveal.
                 qv.cam = qv.tileView(qTiles[3])
                 qv.apply()
                 qv.setZen(true)
                 qv.layoutZen()
-                let zenTileMaxY = qv.cam.toView(qTiles[3].layer.frame).maxY
-                let zenClearsZoomedTile = qv.zenPill.map { $0.frame.minY >= zenTileMaxY + 1 } == true
+                let expectedZenY = qv.bounds.height - qv.centeredTopSafeInset() - (qv.zenPill?.frame.height ?? 30)
+                let zenMatchesTopInset = qv.zenPill.map { abs($0.frame.origin.y - expectedZenY) <= 0.5 } == true
                 qv.fullScreenMenuReveal = 38
                 qv.layoutZen()
                 let zenClearsReveal = qv.zenPill.map { $0.frame.maxY <= qv.bounds.height - 38 } == true
+                let grabberHiddenOnReveal =
+                    CanvasView.topGrabberMode(
+                        immersed: false, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                        hideForShot: false, isTopBar: true, topBarHiddenByTile: true, enteringFull: false,
+                        menuRevealActive: true) == .hidden
                 let zenNotchTopY =
                     CanvasView.topToolbarOriginY(
-                        boundsHeight: 1117, barHeight: 30, centeredTopInset: Shelf.edge + 33,
-                        topClear: 33, dockedInStripLane: false) + 30
+                        boundsHeight: 1117, barHeight: 30, centeredTopInset: Shelf.edge + 33) + 30
                 let zenClearsNotch = zenNotchTopY <= 1117 - 33
                 qv.fullScreenMenuReveal = 0
                 qv.setZen(false)
                 ok(
-                    "Visual P1-4: Zen Pill docks above zoomed-in tile body and clears hardware notchOverlap & menu reveal",
-                    zenClearsZoomedTile && zenClearsReveal && zenClearsNotch)
+                    "Visual P1-4 & #195/#196: Zen Pill keeps exact 16 pt top inset matching Command Pill/Focus Bar, clears notch & menu reveal, and grabber hides on menu reveal",
+                    zenMatchesTopInset && zenClearsReveal && zenClearsNotch && grabberHiddenOnReveal)
 
                 // Visual P1-5: FocusGrabberView.applyDualToneStyle preserves high-contrast ink polarity under solidMaterials.
                 let lightPillLayer = CALayer()
@@ -5187,8 +5242,9 @@ func renderLayoutAndDisplayFixes() {
                     "Visual P1-5: Focus/Split grabber keeps dark-on-light and light-on-dark polarity under Reduce Transparency",
                     solidPolarityOK)
 
-                // #185: Panning tiles toward the top in non-focus Overview keeps Command Pill fixed at 34 pt and
-                // centeredTopSafeInset() (zero jump/compression); only single-tile Near-Full Focus docks it.
+                // #195/#196/#197: Overview, Near-Full Focus, and Fullscreen Focus all place top bars at exact
+                // `bounds.height - centeredTopSafeInset() - 34`; labels truncate 12 pt before BOTH resting grabber &
+                // hovered 16 pt toolbar; smooth stripPresence height ramp has zero cutoff at 48 pt.
                 let q3Top = qTiles[3].layer.frame.maxY
                 qv.cam = Camera(
                     scale: 0.45,
@@ -5196,13 +5252,28 @@ func renderLayoutAndDisplayFixes() {
                         x: qv.bounds.midX - qTiles[3].layer.frame.midX * 0.45, y: qv.bounds.height - 8 - q3Top * 0.45))
                 qv.apply()
                 qv.layoutToolbar()
+                let overviewBarY = qv.toolbar?.frame.origin.y ?? -1
+                let expectedBarY = qv.bounds.height - qv.centeredTopSafeInset() - 34
                 let overviewBarStaysFixed =
-                    !qv.shouldDockTopToolbarInStripLane()
-                    && abs((qv.toolbar?.frame.height ?? 0) - 34) <= 0.5
-                    && abs((qv.toolbar?.frame.maxY ?? 0) - (qv.bounds.height - qv.centeredTopSafeInset())) <= 0.5
+                    abs((qv.toolbar?.frame.height ?? 0) - 34) <= 0.5 && abs(overviewBarY - expectedBarY) <= 0.5
+                qv.cam = qv.tileView(qTiles[3])
+                qv.apply()
+                qv.layoutToolbar()
+                let nearFullBarY = qv.toolbar?.frame.origin.y ?? -1
+                let nearFullMatchesOverview =
+                    abs((qv.toolbar?.frame.height ?? 0) - 34) <= 0.5 && abs(nearFullBarY - overviewBarY) <= 0.5
+                let truncBefore16Bar =
+                    CanvasView.labelMaxWidthBeforeTopChrome(
+                        stripViewRect: CGRect(x: 12, y: qv.bounds.height - 32, width: 1704, height: 28),
+                        labelStartViewX: 70,
+                        chromeFrames: [CGRect(x: 733, y: expectedBarY, width: 262, height: 34)], gap: 12) == 651
+                let smoothHeightRampOK =
+                    CanvasZone.stripPresence(maxScreenWidth: 200, maxScreenHeight: 40) == 0
+                    && CanvasZone.stripPresence(maxScreenWidth: 200, maxScreenHeight: 47.9) > 0
+                    && CanvasZone.stripPresence(maxScreenWidth: 200, maxScreenHeight: 48.1) < 1
                 ok(
-                    "Overview pan-to-top keeps top Command Pill fixed at 34 pt and 16 pt top inset (zero jump/compression)",
-                    overviewBarStaysFixed)
+                    "Top bars keep exact 16 pt / 34 pt Y parity across Overview & Near-Full Focus, labels truncate 12 pt before the 16 pt bar, and Zone stripPresence ramps smoothly across 40..56 pt height",
+                    overviewBarStaysFixed && nearFullMatchesOverview && truncBefore16Bar && smoothHeightRampOK)
 
                 // Visual P1-6 & P2s: playSmall includes WorkingScopeChip; openerY tucks below 42 pt; ShortcutSheet copy fits.
                 qv.cam = qv.allView()!

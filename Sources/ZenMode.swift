@@ -413,26 +413,12 @@ extension CanvasView {
         pill.update(music: playing.contains(where: \.on), locked: !lock.isEmpty, theme: Settings.shared.theme)
         pill.relayout()
         let isTop = Settings.shared.string(.toolbarPlace) != "Left"
-        let topClear = max(notchOverlap, fullScreenMenuReveal)
         let pillMinX = ((bounds.width - pill.frame.width) / 2).rounded()
-        let pillMaxX = pillMinX + pill.frame.width
-        let docked: Bool = {
-            guard isTop, !immersed, splitPair == nil, !bounds.isEmpty else { return false }
-            if shouldDockTopToolbarInStripLane() { return true }
-            let camNow = fly?.to ?? cam
-            let normalMinY = bounds.height - centeredTopSafeInset() - pill.frame.height
-            for t in tiles.values where !t.closing && !isHiddenCard(t) && !t.layer.isHidden && t.layer.opacity > 0 {
-                let body = camNow.toView(t.layer.frame)
-                guard body.maxX > pillMinX - 24 && body.minX < pillMaxX + 24 else { continue }
-                if body.maxY > normalMinY - 2 && body.minY < bounds.height { return true }
-            }
-            return false
-        }()
         let y =
             isTop
             ? Self.topToolbarOriginY(
                 boundsHeight: bounds.height, barHeight: pill.frame.height,
-                centeredTopInset: centeredTopSafeInset(), topClear: topClear, dockedInStripLane: docked)
+                centeredTopInset: centeredTopSafeInset())
             : Shelf.edge
         let oldFrame = pill.frame
         pill.frame.origin = NSPoint(x: pillMinX, y: max(Shelf.edge, y))
