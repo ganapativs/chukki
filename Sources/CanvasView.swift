@@ -1482,7 +1482,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 }
                 if s.modal != nil, let tour = s.tour { return tour.input.send(.tap4) }
                 if s.modal != nil { return }
-                s.goPointed()
+                s.toggleFocusOverview()
             }
             // as Option-Tab. In another app the tap is that app's, and under VoiceOver it is
             // VoiceOver's (Option-Tab does the same)
@@ -2071,12 +2071,16 @@ final class CanvasView: NSView, NSTextFieldDelegate {
 
     /// Pure classifier for active external full-screen menu bar / Control Center strips from `CGWindowListCopyWindowInfo`
     /// when a browser (not Chukki) is frontmost in Focus/Split Mode and AppKit's `NSToolbarFullScreenWindow` is absent.
+    /// Measures overlap strictly against `windowFrameTopDown.minY` (falling back to `screenFrameTopDown.minY`) so the
+    /// permanent hardware notch strip (`Y = 0..33`) above a below-notch full-screen window (`Y = 33`) reports `0`.
     static func externalFullScreenMenuBarInset(
         screenFrameTopDown: CGRect,
+        windowFrameTopDown: CGRect? = nil,
         windows: [[String: Any]],
         fullScreen: Bool
     ) -> CGFloat {
         guard fullScreen, screenFrameTopDown.width > 0, screenFrameTopDown.height > 0 else { return 0 }
+        let targetTop = (windowFrameTopDown ?? screenFrameTopDown).minY
         var inset: CGFloat = 0
         for w in windows {
             guard let owner = w[kCGWindowOwnerName as String] as? String,
@@ -2089,7 +2093,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 f.maxX > screenFrameTopDown.minX, f.minX < screenFrameTopDown.maxX,
                 f.minY <= screenFrameTopDown.minY + 4
             else { continue }
-            let overlap = f.maxY - screenFrameTopDown.minY
+            let overlap = f.maxY - targetTop
             if overlap > 0, overlap <= 140 {
                 inset = max(inset, overlap)
             }
@@ -2099,6 +2103,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
 
     private func probeExternalFullScreenMenuBarIfNeeded(screen: NSScreen, animated: Bool) {
         let screenTopDown = flipY(screen.frame)
+        let windowTopDown = window.map { flipY($0.frame) }
         let pointer = liveCursorLocation()
         let pointerNearTop =
             pointer.map { screenTopDown.contains($0) && ($0.y - screenTopDown.minY) <= 120 } ?? false
@@ -2110,7 +2115,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let list = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]]) ?? []
             let extInset = Self.externalFullScreenMenuBarInset(
-                screenFrameTopDown: screenTopDown, windows: list, fullScreen: true)
+                screenFrameTopDown: screenTopDown, windowFrameTopDown: windowTopDown, windows: list, fullScreen: true)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.externalFullScreenMenuProbing = false

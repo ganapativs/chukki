@@ -1137,7 +1137,10 @@ extension CanvasView {
         let canvasMode = topGrabberMode == .commandPill && splitPair == nil
         let target = Self.focusGrabberFrame(
             bounds: bounds, topOffset: focusGrabberTopOffset, canvasMode: canvasMode)
-        if g.frame != target { g.frame = target }
+        if g.frame != target {
+            g.frame = target
+            relayoutVisibleTileLabels()
+        }
     }
     func syncFocusGrabber(breadcrumb: Bool = false) {
         let mode = topGrabberMode
@@ -1167,7 +1170,10 @@ extension CanvasView {
             if isNew { g.restyle(light: Settings.shared.theme.light) }
             g.interactive = true
             g.isHidden = false
-            if !wasInteractive || wasHidden || isNew { layoutCaptureOverlays() }
+            if !wasInteractive || wasHidden || isNew {
+                layoutCaptureOverlays()
+                relayoutVisibleTileLabels()
+            }
             if isNew || wasHidden || breadcrumb {
                 g.cancelDwell()
                 if g.alphaValue < 0.99 {
@@ -1199,7 +1205,10 @@ extension CanvasView {
             let wasInteractive = g.interactive
             g.interactive = false
             g.cancelDwell()
-            if wasInteractive { layoutCaptureOverlays() }
+            if wasInteractive {
+                layoutCaptureOverlays()
+                relayoutVisibleTileLabels()
+            }
             focusGrabberGen &+= 1
             let gen = focusGrabberGen
             let keepCached =

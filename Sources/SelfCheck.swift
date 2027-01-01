@@ -6936,6 +6936,19 @@
                     kCGWindowAlpha as String: 1.0,
                     kCGWindowBounds as String: ["X": 0.0, "Y": 0.0, "Width": 1728.0, "Height": 38.0],
                 ]
+                let belowNotchWin = CGRect(x: 0, y: 33, width: 1728, height: 1084)
+                let notchStrip: [String: Any] = [
+                    kCGWindowOwnerName as String: "Window Server",
+                    kCGWindowLayer as String: 24,
+                    kCGWindowAlpha as String: 1.0,
+                    kCGWindowBounds as String: ["X": 0.0, "Y": 0.0, "Width": 1728.0, "Height": 33.0],
+                ]
+                let slidDownMenuBar: [String: Any] = [
+                    kCGWindowOwnerName as String: "Window Server",
+                    kCGWindowLayer as String: 24,
+                    kCGWindowAlpha as String: 1.0,
+                    kCGWindowBounds as String: ["X": 0.0, "Y": 0.0, "Width": 1728.0, "Height": 65.0],
+                ]
                 assert(
                     CanvasView.shouldBlockScrollReentryForForeignOverlay(
                         inForeignGrace: true, liveTopWindow: 42, canvasWindow: 42)
@@ -6946,10 +6959,32 @@
                         && CanvasView.externalFullScreenMenuBarInset(
                             screenFrameTopDown: screen, windows: [menuBarWin], fullScreen: true) == 38
                         && CanvasView.externalFullScreenMenuBarInset(
+                            screenFrameTopDown: screen, windowFrameTopDown: belowNotchWin,
+                            windows: [notchStrip], fullScreen: true) == 0
+                        && CanvasView.externalFullScreenMenuBarInset(
+                            screenFrameTopDown: screen, windowFrameTopDown: belowNotchWin,
+                            windows: [slidDownMenuBar], fullScreen: true) == 32
+                        && CanvasView.externalFullScreenMenuBarInset(
                             screenFrameTopDown: screen, windows: [menuBarWin], fullScreen: false) == 0
                         && CanvasView.externalFullScreenMenuBarInset(
-                            screenFrameTopDown: screen, windows: [browserWin], fullScreen: true) == 0,
-                    "Scroll reentry respects foreign overlay grace/live window check and external fullscreen menu bar inset works"
+                            screenFrameTopDown: screen, windows: [browserWin], fullScreen: true) == 0
+                        && CanvasView.computeNotchOverlap(
+                            contentScreenMaxY: 1084, screenMaxY: 1117, safeAreaTop: 33) == 0
+                        && CanvasView.computeNotchOverlap(
+                            contentScreenMaxY: 1117, screenMaxY: 1117, safeAreaTop: 33) == 33
+                        && CanvasView.computeNotchOverlap(
+                            contentScreenMaxY: 1117, screenMaxY: 1117, safeAreaTop: 0) == 0
+                        && CanvasView.topToolbarOriginY(
+                            boundsHeight: 1084, barHeight: 30, centeredTopInset: 16, topClear: 0,
+                            dockedInStripLane: true) == 1053
+                        && CanvasView.topToolbarOriginY(
+                            boundsHeight: 1084, barHeight: 34, centeredTopInset: 16, topClear: 0,
+                            dockedInStripLane: false) == 1034
+                        && CanvasView.labelMaxWidthBeforeTopChrome(
+                            stripViewRect: CGRect(x: 12, y: 1052, width: 1704, height: 28),
+                            labelStartViewX: 70,
+                            chromeFrames: [CGRect(x: 733, y: 1053, width: 262, height: 30)], gap: 12) == 651,
+                    "Scroll reentry respects foreign overlay grace, below-notch fullscreen ignores permanent notch strip, top toolbar docks cleanly above tile, and label truncates 12 pt before top bar"
                 )
             }
 

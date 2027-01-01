@@ -727,11 +727,23 @@ extension CanvasView {
         return Self.capturePixelScale(
             stageScale: currentStageScale, backingScale: win.backingScaleFactor, reach: reach)
     }
-    /// Exact overlap between the canvas window's top edge and the screen's camera-notch inset (0 in windowed mode
-    /// below the menu bar or on notchless displays).
+    /// Pure overlap between `CanvasView`'s actual screen top and the screen's hardware notch band.
+    /// Returns `0` whenever macOS has already constrained the full-screen window below the notch or on notchless displays.
+    static func computeNotchOverlap(
+        contentScreenMaxY: CGFloat, screenMaxY: CGFloat, safeAreaTop: CGFloat
+    ) -> CGFloat {
+        guard safeAreaTop > 0 else { return 0 }
+        return max(0, contentScreenMaxY - (screenMaxY - safeAreaTop))
+    }
+
+    /// Exact overlap between `CanvasView`'s top edge and the screen's camera-notch inset (0 in below-notch
+    /// full-screen spaces, windowed mode below the menu bar, or notchless displays).
     var notchOverlap: CGFloat {
         guard let win = window, let scr = win.screen, scr.safeAreaInsets.top > 0 else { return 0 }
-        return max(0, win.frame.maxY - (scr.frame.maxY - scr.safeAreaInsets.top))
+        let contentTop =
+            bounds.height > 0 ? win.convertToScreen(convert(bounds, to: nil)).maxY : win.frame.maxY
+        return Self.computeNotchOverlap(
+            contentScreenMaxY: contentTop, screenMaxY: scr.frame.maxY, safeAreaTop: scr.safeAreaInsets.top)
     }
     /// Pure Focus Mode target window size: always clears `notchOverlap` (even when `reach == 1`, such as a 4K
     /// launch moved onto a notched MacBook) and clamps to `tileSize`.
@@ -772,7 +784,7 @@ extension CanvasView {
         } else {
             let room = CGRect(
                 x: m, y: m, width: bounds.width - 2 * m,
-                height: bounds.height - CanvasView.header - CanvasView.titleAir - m)
+                height: max(120, bounds.height - notchOverlap - CanvasView.header - CanvasView.titleAir - m))
             let k = min(room.width / w, room.height / h)
             // Chrome gives a window a point or two more than asked: 100%, not a soft 99.9%
             let most = nearReach / t.zoom
@@ -878,7 +890,79 @@ extension CanvasView {
         }
     }
 
-    /// Option-Tab, the four-finger tap and the two-finger double-tap, one rule: to the window with the ring, in
+    /// Four-finger tap: pure `Focus ↔ Zoomed Canvas View` toggle. Never escalates or resets zoom out to
+    /// `All Windows` (explicit `All Windows` / `all` shortcut / `"All ↗"` chip / pinch-out handle full-canvas exit).
+    func toggleFocusOverview() {
+        if isCutoutCropActive { cancelCutoutCrop() }
+        if selectedZoneID != nil { selectedZoneID = nil }
+        if pipInside { leavePip() }
+        if splitPair != nil {
+            haptic(.change)
+            hover(nil)
+            leaveTile(why: "overview")
+            fullBefore = nil
+            endSplitPair()
+            return
+        }
+        if let p = page, let pt = tiles[p.id] {
+            if pageExitToOverview { return }
+            haptic(.change)
+            hover(nil)
+            leaveTile(why: "overview")
+            fullBefore = full?.id ?? fullBefore ?? p.id
+            exitPageToOverview(pt)
+            return
+        }
+        let now = fly?.to ?? cam
+        let wasFull = full != nil
+        let activeSingleTile: Tile? =
+            full.flatMap { tiles[$0.id] }
+            ?? [inside, focus].compactMap({ $0 }).first { !$0.closing && now.near(tileView($0)) }
+            ?? tiles.values.first { !$0.closing && !isHiddenCard($0) && now.near(tileView($0)) }
+        if wasFull || activeSingleTile != nil {
+            // Leaving Focus or Near-Full: return to the user's zoomed canvas view (WorkingScope or saved lookout),
+            // preserving both so the next 4-finger tap toggles right back into the focused tile.
+            if focus == nil, let t = activeSingleTile { focus = t }
+            let was = full?.id ?? fullBefore
+            haptic(.change)
+            hover(nil)
+            leaveTile(why: "overview")
+            endFull(skipNearShade: true)
+            guard let target = overviewTargetCamera(from: now) else { return }
+            fullBefore = was
+            let keepLookout = lookout
+            glide(to: target)
+            if activeWorkingScope == nil, let keepLookout, !keepLookout.near(now) {
+                lookout = keepLookout
+            }
+            if Self.shouldDeferOverviewActivation(flying: fly != nil) {
+                enqueueOnLanded { [weak self] in
+                    guard let self, self.fly == nil, self.full == nil, self.inside == nil else { return }
+                    self.activateCanvasIfFamilyFront()
+                }
+            } else {
+                activateCanvasIfFamilyFront()
+            }
+            return
+        }
+        // Currently on the canvas (zoomed view, WorkingScope, or Overview): toggle straight into the pointed or
+        // focused tile, saving the current canvas framing so the next 4-finger tap returns to this exact view.
+        guard
+            let t = pointed()
+                ?? fan.flatMap({ f in focus.flatMap { fanned($0.id) ? $0 : nil } ?? tiles[f.pile[f.pick]] })
+                ?? focus
+                ?? tiles.values.filter({ !$0.closing }).max(by: { $0.used < $1.used })
+        else { return }
+        if activeWorkingScope == nil {
+            lookout = now
+        }
+        log("go: 4-finger tap toggle into window \(t.id)")
+        let wantFull = fullBefore != nil || HotSettings.shared.clickFocus
+        leaveTile(why: "overview")
+        if wantFull && t.staged && !places.isEmpty { focusWindow(t) } else { jump(to: t) }
+    }
+
+    /// Option-Tab and two-finger double-tap, one rule: to the window with the ring, in
     /// focus when you came out of focus to look around; with none, all windows, and again: back to the window
     /// you worked in.
     func goPointed() {

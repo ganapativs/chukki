@@ -1557,6 +1557,11 @@ extension CanvasView {
             if directTile === t { endDirect(keep: false) }
             t.layer.bounds = CGRect(origin: .zero, size: rect.size)
             t.layer.position = CGPoint(x: rect.midX, y: rect.midY)
+            t.layer.cornerRadius = Chrome.radius * t.zoom
+            for l in t.layer.sublayers ?? [] { l.frame = t.layer.bounds }
+            fitSneak(t)
+            t.frost?.fit(t.layer.bounds, zoom: t.zoom)
+            if isWaking(t) { fitWakeLine(t) }
             if let pic = pictureWhole(t.layer.contents, t) {
                 t.layer.contentsRect = part(pic.rect, fillPart(pic.size, into: rect.size))
             }

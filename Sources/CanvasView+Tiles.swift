@@ -143,6 +143,51 @@ extension CanvasView {
         return gap.isFinite ? gap * s : .infinity
     }
 
+    /// Pure horizontal truncation limit for a tile label sharing the top strip lane with a centered Command Pill or
+    /// top-center grabber: clamps the label's right edge `gap` pt (12 pt) before the chrome's left edge so tile names
+    /// cleanly truncate with `…` instead of touching or running behind the bar.
+    static func labelMaxWidthBeforeTopChrome(
+        stripViewRect: CGRect, labelStartViewX: CGFloat, chromeFrames: [CGRect], gap: CGFloat = 12
+    ) -> CGFloat? {
+        var cap: CGFloat?
+        for chrome in chromeFrames where !chrome.isEmpty {
+            let sharesTopLane = stripViewRect.maxY > chrome.minY - 10 && stripViewRect.minY < chrome.maxY + 6
+            guard sharesTopLane, labelStartViewX < chrome.minX else { continue }
+            let limit = max(0, chrome.minX - gap - labelStartViewX)
+            cap = cap.map { min($0, limit) } ?? limit
+        }
+        return cap
+    }
+
+    /// Active visible top-center chrome frames (revealed Command Pill / Zen Pill and/or top-center grabber) that
+    /// tile labels in the top strip lane must truncate cleanly before.
+    private func activeTopCenterChromeFrames() -> [CGRect] {
+        guard HotSettings.shared.toolbarPlace != "Left", !immersed, splitPair == nil else { return [] }
+        var frames: [CGRect] = []
+        if let bar = zenMode ? zenPill : toolbar, !bar.isHidden, barsNear || bar.alphaValue > 0.05 {
+            frames.append(bar.frame)
+        }
+        if let g = focusGrabber, !g.isHidden, g.interactive || g.alphaValue > 0.05 {
+            // Clamp against the visible 48 pt pill inside the 96 pt hit zone so truncation leaves clean breathing room.
+            let pillW = FocusGrabberView.pillSize.width
+            let pillRect = CGRect(
+                x: (g.frame.midX - pillW / 2).rounded(), y: g.frame.minY, width: pillW, height: g.frame.height)
+            frames.append(pillRect)
+        }
+        return frames
+    }
+
+    /// Refreshes label truncation on visible tiles when top-center bar/grabber visibility or position changes.
+    func relayoutVisibleTileLabels() {
+        guard !tiles.isEmpty else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for t in tiles.values where t.window != nil && !t.closing && !isHiddenCard(t) && !t.layer.isHidden {
+            layoutLabel(t)
+        }
+        CATransaction.commit()
+    }
+
     /// The strip above a tile (TileChrome.swift): a constant 28 points on the screen at any zoom, one layer
     /// group moved and scaled whole. `moving` is true on every frame the view moves. Redrawing the text at each
     /// change of the name's width cost ticks of 15 to 23 ms, so mid-motion the clip (the label's superlayer)
@@ -271,7 +316,18 @@ extension CanvasView {
         if let badge = t.badge, hasStackBadge { badge.blend(hidden: !showBadge) }
         let b: CGFloat = showBadge ? bw + 6 : 0
         let room = reservedActionsW + b  // a pile's badge sits left of the actions (Stacks.swift)
-        let availW = max(W - t.label.position.x - room - 4, 0)
+        let stripViewX = cam.offset.x + f.minX * s
+        let stripViewY = cam.offset.y + stripY * s
+        let stripViewRect = CGRect(x: stripViewX, y: stripViewY, width: W, height: pillH)
+        let topChromeFrames = activeTopCenterChromeFrames()
+        let topChromeCap =
+            topChromeFrames.isEmpty
+            ? nil
+            : Self.labelMaxWidthBeforeTopChrome(
+                stripViewRect: stripViewRect, labelStartViewX: stripViewX + t.label.position.x,
+                chromeFrames: topChromeFrames)
+        let baseAvailW = max(W - t.label.position.x - room - 4, 0)
+        let availW = topChromeCap.map { min(baseAvailW, $0) } ?? baseAvailW
         // Hide title on micro (< 60 pt) pills and narrow frameless strips so bare ellipsis stubs never render;
         // colliding/cramped floating pills (>= 60 pt) carry a legible title tightly clamped clear of neighbors.
         let showLabel =
@@ -302,7 +358,8 @@ extension CanvasView {
         }
         let stripW = lod.floatingPill ? pillW : W
         let stripRightEdge = stripW - reservedActionsW - 4
-        let labelMaxW = max(stripRightEdge - b - t.label.position.x, 0)
+        let rawLabelMaxW = max(stripRightEdge - b - t.label.position.x, 0)
+        let labelMaxW = topChromeCap.map { min(rawLabelMaxW, $0) } ?? rawLabelMaxW
         let w =
             showLabel
             ? (lod.floatingPill ? min(t.titleW, labelMaxW) : min(availW, t.titleW))

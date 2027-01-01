@@ -4420,6 +4420,340 @@ func renderLayoutAndDisplayFixes() {
                 zWin.undoManager?.undo()
                 let moveUndoPreservedClearedScope = zv.activeWorkingScope == nil
 
+                // User feedback #138-#140: Top-center Command Pill & grabber ALWAYS sit strictly outside/above tile
+                // body in zoomed-in tileView (both notched & notchless), and long tile names truncate cleanly 12 pt
+                // before the bar/grabber (with PNG visual check in Graphite & Paper).
+                for (themeName, pngName) in [
+                    ("Graphite", "zoomed-top-bar-graphite.png"), ("Paper", "zoomed-top-bar-paper.png"),
+                ] {
+                    UserDefaults.standard.setVolatileDomain(
+                        ["theme": themeName, "toolbarPlace": "Top", "topGrabber": true, "motion": false],
+                        forName: UserDefaults.argumentDomain)
+                    HotSettings.shared.refresh()
+                    let zTopV = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1085))
+                    zTopV.wantsLayer = true
+                    zTopV.lens.bounds = zTopV.bounds
+                    zTopV.lens.position = CGPoint(x: zTopV.bounds.midX, y: zTopV.bounds.midY)
+                    zTopV.makeMap()
+                    zTopV.paintInk(Settings.shared.theme)
+                    let longTile = zTopV.add(
+                        id: 9501, window: nil2(), size: CanvasView.workSize,
+                        centre: CGPoint(x: 0, y: 0), appearing: false)
+                    longTile.staged = true
+                    longTile.number = 1
+                    longTile.keyText.string = "1"
+                    let mockW = Int(CanvasView.workSize.width)
+                    let mockH = Int(CanvasView.workSize.height)
+                    if let mc = CGContext(
+                        data: nil, width: mockW, height: mockH, bitsPerComponent: 8, bytesPerRow: 0,
+                        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                    {
+                        mc.setFillColor(
+                            NSColor(white: Settings.shared.theme.light ? 0.98 : 0.09, alpha: 1).cgColor)
+                        mc.fill(CGRect(x: 0, y: 0, width: mockW, height: mockH))
+                        mc.setFillColor(
+                            NSColor(calibratedRed: 0.28, green: 0.18, blue: 0.10, alpha: 1).cgColor)
+                        mc.fill(CGRect(x: 0, y: mockH - 42, width: mockW, height: 42))
+                        longTile.layer.contents = mc.makeImage()
+                    }
+                    longTile.layer.backgroundColor = nil
+                    longTile.tabTitle = String(repeating: "Very Long Project Documentation Title Segment ", count: 4)
+                    zTopV.name(longTile)
+                    zTopV.focus = longTile
+                    zTopV.cam = zTopV.tileView(longTile)
+                    zTopV.apply()
+                    zTopV.barsNear = false
+                    zTopV.fadeBars()
+                    let tileRectView = zTopV.cam.toView(longTile.layer.frame)
+                    let grabberOutsideTile =
+                        zTopV.focusGrabber.map { !$0.isHidden && $0.frame.minY >= tileRectView.maxY } == true
+                    let grabberPillMinX =
+                        zTopV.focusGrabber.map { ($0.frame.midX - FocusGrabberView.pillSize.width / 2).rounded() }
+                        ?? zTopV.bounds.midX
+                    let labelMaxXWithGrabber =
+                        tileRectView.minX + longTile.label.position.x + longTile.label.bounds.width
+                    let truncatedBeforeGrabber = labelMaxXWithGrabber <= grabberPillMinX - 11.5
+
+                    // Reveal Command Pill and confirm bar stays strictly outside/above tile body + title truncates 12 pt before it.
+                    zTopV.revealTopCommandBar()
+                    zTopV.layoutToolbar()
+                    zTopV.relayoutVisibleTileLabels()
+                    let barFrame = zTopV.toolbar?.frame ?? .zero
+                    let barOutsideTile = !barFrame.isEmpty && barFrame.minY >= tileRectView.maxY
+                    let labelMaxXWithBar =
+                        tileRectView.minX + longTile.label.position.x + longTile.label.bounds.width
+                    let truncatedBeforeBar = labelMaxXWithBar <= barFrame.minX - 11.5
+                    if let outDir = ProcessInfo.processInfo.environment["STACK_OUT"],
+                        let ctx = CGContext(
+                            data: nil, width: Int(zTopV.bounds.width), height: Int(zTopV.bounds.height),
+                            bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                    {
+                        ctx.setFillColor(Settings.shared.theme.base.cgColor)
+                        ctx.fill(zTopV.bounds)
+                        zTopV.world.transform = CATransform3DMakeScale(zTopV.cam.scale, zTopV.cam.scale, 1)
+                        zTopV.world.position = zTopV.cam.offset
+                        let host = CALayer()
+                        host.frame = zTopV.bounds
+                        zTopV.world.removeFromSuperlayer()
+                        host.addSublayer(zTopV.world)
+                        host.render(in: ctx)
+                        if let bar = zTopV.toolbar {
+                            let repBar = bar.bitmapImageRepForCachingDisplay(in: bar.bounds)!
+                            bar.cacheDisplay(in: bar.bounds, to: repBar)
+                            if let barCG = repBar.cgImage {
+                                ctx.draw(barCG, in: bar.frame)
+                            }
+                        }
+                        if let img = ctx.makeImage() {
+                            let rep = NSBitmapImageRep(cgImage: img)
+                            if let png = rep.representation(using: .png, properties: [:]) {
+                                try? png.write(to: URL(fileURLWithPath: outDir).appendingPathComponent(pngName))
+                            }
+                        }
+                    }
+                    ok(
+                        "\(themeName): zoomed-in Command Pill & grabber sit 100% outside tile and tile name truncates cleanly before both",
+                        grabberOutsideTile && truncatedBeforeGrabber && barOutsideTile && truncatedBeforeBar)
+                }
+                UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+
+                // User feedback #141: 4-finger tap (toggleFocusOverview) is a pure Focus <-> Zoomed Canvas View toggle
+                // that NEVER escalates or resets zoom out to All Windows (both with & without WorkingScope).
+                do {
+                    let t4Win = NSWindow(
+                        contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
+                        styleMask: [.borderless], backing: .buffered, defer: false)
+                    t4Win.isReleasedWhenClosed = false
+                    let t4v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1440, height: 900))
+                    t4v.wantsLayer = true
+                    t4v.piles = []
+                    t4Win.contentView = t4v
+                    t4v.places = [CGRect(x: 4000, y: 4000, width: 1440, height: 900)]
+                    let tiles4 = (0..<5).map { i -> Tile in
+                        let t = t4v.add(
+                            id: CGWindowID(9601 + i), window: nil2(), size: CGSize(width: 900, height: 600),
+                            centre: CGPoint(x: CGFloat(i) * 1200, y: 0), appearing: false)
+                        t.staged = true
+                        t.used = Double(50 - i)
+                        t4v.name(t)
+                        return t
+                    }
+                    func settle4() {
+                        if let to = t4v.fly?.to {
+                            t4v.fly = nil
+                            t4v.cam = to
+                            t4v.apply()
+                        }
+                    }
+                    // Case 1: Manually zoomed canvas (NO WorkingScope) -> 4-finger tap toggles Focus <-> Zoomed View indefinitely.
+                    let manualZoom = Camera(scale: 0.45, offset: CGPoint(x: 220, y: 420))
+                    t4v.cam = manualZoom
+                    t4v.apply()
+                    t4v.focus = tiles4[0]
+                    t4v.hover(nil)
+                    t4v.toggleFocusOverview()  // tap 1: into tile 0, saves manualZoom
+                    settle4()
+                    let tap1Entered = t4v.cam.near(t4v.tileView(tiles4[0]))
+                    t4v.toggleFocusOverview()  // tap 2: back to manualZoom
+                    settle4()
+                    let tap2BackToManual = t4v.cam.near(manualZoom)
+                    t4v.hover(nil)
+                    t4v.toggleFocusOverview()  // tap 3 (pointer on empty canvas!): back INTO tile 0, NEVER All Windows!
+                    settle4()
+                    let tap3BackIntoTile = t4v.cam.near(t4v.tileView(tiles4[0]))
+                    t4v.toggleFocusOverview()  // tap 4: back to manualZoom again!
+                    settle4()
+                    let tap4BackToManual = t4v.cam.near(manualZoom)
+
+                    // Case 2: With WorkingScope (4-tile subset) -> 4-finger tap never clears scope or zooms to all 5 tiles.
+                    t4v.choose(Set(tiles4.prefix(4).map(\.id)))
+                    t4v.fillScreen()
+                    settle4()
+                    t4v.choose([])
+                    let scopeCam4 = t4v.activeWorkingScope!.camera
+                    t4v.focus = tiles4[0]
+                    t4v.toggleFocusOverview()  // into tile 0
+                    settle4()
+                    t4v.toggleFocusOverview()  // back to 4-tile scope
+                    settle4()
+                    let backToScope = t4v.cam.near(scopeCam4) && t4v.activeWorkingScope != nil
+                    t4v.hover(nil)
+                    t4v.toggleFocusOverview()  // tap again on empty canvas -> back INTO tile 0 (scope kept!)
+                    settle4()
+                    let keptScopeAndEntered = t4v.cam.near(t4v.tileView(tiles4[0])) && t4v.activeWorkingScope != nil
+                    t4v.toggleFocusOverview()  // back to 4-tile scope
+                    settle4()
+                    let backToScopeAgain = t4v.cam.near(scopeCam4) && t4v.activeWorkingScope != nil
+                    // Explicit All Windows ("All ↗" / fitAll) exits to full 5-tile canvas and clears scope.
+                    t4v.exitWorkingScopeToAllWindows()
+                    settle4()
+                    let explicitAllCleared = t4v.activeWorkingScope == nil && t4v.cam.near(t4v.allView()!)
+                    t4Win.contentView = nil
+                    t4Win.close()
+                    ok(
+                        "4-finger tap (toggleFocusOverview) is a pure Focus <-> Zoomed/WorkingScope toggle and never escalates to All Windows",
+                        tap1Entered && tap2BackToManual && tap3BackIntoTile && tap4BackToManual
+                            && backToScope && keptScopeAndEntered && backToScopeAgain && explicitAllCleared)
+                }
+
+                // User feedback #146: Both-hidden Split Focus keeps frost 1:1 with pane bounds on entry, at 65/35,
+                // during seam drag, and after endSplitPair, and click-to-show cleanly unconceals a hidden half.
+                do {
+                    UserDefaults.standard.setVolatileDomain(
+                        ["theme": "Graphite", "motion": false], forName: UserDefaults.argumentDomain)
+                    HotSettings.shared.refresh()
+                    let shWin = NSWindow(
+                        contentRect: NSRect(x: 0, y: 0, width: 1728, height: 1085),
+                        styleMask: [.borderless], backing: .buffered, defer: false)
+                    shWin.isReleasedWhenClosed = false
+                    let shv = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1085))
+                    shv.wantsLayer = true
+                    shv.lens.bounds = shv.bounds
+                    shv.lens.position = CGPoint(x: shv.bounds.midX, y: shv.bounds.midY)
+                    shv.piles = []
+                    shWin.contentView = shv
+                    shv.places = [
+                        CGRect(x: 4000, y: 4000, width: 1728, height: 1085),
+                        CGRect(x: 6000, y: 4000, width: 1728, height: 1085),
+                    ]
+                    shv.paintInk(Settings.shared.theme)
+                    let shL = shv.add(
+                        id: 9701, window: nil2(), size: CGSize(width: 700, height: 600),
+                        centre: CGPoint(x: 0, y: 0), appearing: false)
+                    let shR = shv.add(
+                        id: 9702, window: nil2(), size: CGSize(width: 700, height: 600),
+                        centre: CGPoint(x: 720, y: 0), appearing: false)
+                    shL.staged = true
+                    shR.staged = true
+                    shv.name(shL)
+                    shv.name(shR)
+                    let shPair = shv.makeSplit(shL, shR, .even, mid: CGPoint(x: 360, y: 0))!
+                    for t in [shL, shR] {
+                        shv.concealed.insert(String(t.id))
+                        shv.frost(t)
+                        shv.setPaused(t, .concealed)
+                    }
+                    shv.openSplit(shPair, on: shL)
+                    shv.fly = nil
+                    shv.layoutSplitPair(shPair, animated: false)
+                    let entryFrostOK =
+                        shL.frost?.frame == shL.layer.bounds && shR.frost?.frame == shR.layer.bounds
+                        && shL.layer.bounds.height > 900 && shR.layer.bounds.height > 900
+                    if let outDir = ProcessInfo.processInfo.environment["STACK_OUT"],
+                        let ctx = CGContext(
+                            data: nil, width: Int(shv.bounds.width), height: Int(shv.bounds.height),
+                            bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                    {
+                        ctx.setFillColor(NSColor.black.cgColor)
+                        ctx.fill(shv.bounds)
+                        shv.world.transform = CATransform3DMakeScale(shv.cam.scale, shv.cam.scale, 1)
+                        shv.world.position = shv.cam.offset
+                        let host = CALayer()
+                        host.frame = shv.bounds
+                        shv.world.removeFromSuperlayer()
+                        host.addSublayer(shv.world)
+                        host.render(in: ctx)
+                        if let img = ctx.makeImage() {
+                            let rep = NSBitmapImageRep(cgImage: img)
+                            if let png = rep.representation(using: .png, properties: [:]) {
+                                try? png.write(
+                                    to: URL(fileURLWithPath: outDir).appendingPathComponent(
+                                        "split-both-hidden-dark.png"))
+                            }
+                        }
+                        shv.world.removeFromSuperlayer()
+                        shv.lens.addSublayer(shv.world)
+                    }
+                    func drainSplitGlideCheckingFrost(_ tilesToCheck: [Tile]) -> Bool {
+                        var everyFrameOK = true
+                        for _ in 0..<120 {
+                            let done = shv.testStepSplitGlide(dt: 1.0 / 60.0)
+                            for t in tilesToCheck where shv.isConcealed(t) {
+                                if t.frost?.frame != t.layer.bounds { everyFrameOK = false }
+                            }
+                            if done { break }
+                        }
+                        return everyFrameOK
+                    }
+                    shv.setSplitRatio(.wideLeft)
+                    let ratioGlideOK = drainSplitGlideCheckingFrost([shL, shR])
+                    let ratioFrostOK =
+                        ratioGlideOK && shL.frost?.frame == shL.layer.bounds && shR.frost?.frame == shR.layer.bounds
+                        && shL.layer.bounds.width > shR.layer.bounds.width
+                    shv.dragSplitSeam(to: shv.bounds.width * 0.42)
+                    let dragFrostOK =
+                        shL.frost?.frame == shL.layer.bounds && shR.frost?.frame == shR.layer.bounds
+                    shv.endSplitSeamDrag(at: shv.bounds.width * 0.42, velocityX: 0)
+                    let dragSettleOK = drainSplitGlideCheckingFrost([shL, shR])
+                    // Click-to-show on concealed left half cleanly unconceals it -> 1-hidden + 1-live Split Focus.
+                    shv.wakeUp(shL)
+                    let clickToShowOK = dragSettleOK && !shv.isConcealed(shL) && shv.isConcealed(shR)
+                    shv.setSplitRatio(.wideRight)
+                    let oneHiddenGlideOK = drainSplitGlideCheckingFrost([shR])
+                    let oneHiddenRatioOK =
+                        oneHiddenGlideOK && shR.frost?.frame == shR.layer.bounds
+                        && shR.layer.bounds.width > shL.layer.bounds.width
+                    shv.endSplitPair(animated: false)
+                    let exitFrostOK = shR.frost?.frame == shR.layer.bounds
+
+                    // Concealed card in Stack Fan keeps frost fitted 1:1, and WipeCompare/QuickPeek reject concealed tiles.
+                    let fanTop = shv.add(
+                        id: 9703, window: nil2(), size: CGSize(width: 900, height: 600),
+                        centre: CGPoint(x: 2200, y: 0), appearing: false)
+                    let fanHidden = shv.add(
+                        id: 9704, window: nil2(), size: CGSize(width: 900, height: 600),
+                        centre: CGPoint(x: 2200, y: 0), appearing: false)
+                    fanTop.staged = true
+                    fanHidden.staged = true
+                    shv.piles = [[fanTop.id, fanHidden.id]]
+                    shv.layPiles()
+                    shv.concealed.insert(String(fanHidden.id))
+                    shv.frost(fanHidden)
+                    shv.setPaused(fanHidden, .concealed)
+                    shv.fanOut(fanTop)
+                    let fanFrostOK = fanHidden.frost?.frame == fanHidden.layer.bounds
+                    let fannedHiddenRect = shv.cam.toView(fanHidden.layer.frame)
+                    shv.updateQuickPeek(
+                        at: CGPoint(x: fannedHiddenRect.midX, y: fannedHiddenRect.midY),
+                        optionHeld: true, holdDelay: 0)
+                    let quickPeekRejectedFannedConcealed = shv.quickPeekOverlay == nil
+                    shv.gather(follow: false)
+                    shv.startWipeCompare(left: fanTop, right: fanHidden)
+                    let wipeRejectedConcealed = shv.wipeCompareOverlay == nil
+                    shv.cam = Camera(scale: 0.4, offset: CGPoint(x: 400, y: 400))
+                    shv.apply()
+                    let shRRect = shv.cam.toView(shR.layer.frame)
+                    shv.updateQuickPeek(
+                        at: CGPoint(x: shRRect.midX, y: shRRect.midY), optionHeld: true, holdDelay: 0)
+                    let quickPeekRejectedConcealed =
+                        quickPeekRejectedFannedConcealed && shv.quickPeekOverlay == nil
+
+                    // Below-notch fullscreen (0 notchOverlap, 0 fullScreenMenuReveal) across Overview/Zoomed/Focus/Zen/Split.
+                    let belowNotchFullOK =
+                        CanvasView.computeNotchOverlap(contentScreenMaxY: 1084, screenMaxY: 1117, safeAreaTop: 33) == 0
+                        && shv.fullScreenMenuReveal == 0
+                        && shv.centeredTopSafeInset() == Shelf.edge
+                        && CanvasView.focusGrabberTopOffset(fullScreen: true, notchOverlap: 0, menuReveal: 0) == 0
+                        && CanvasView.focusHeadBarTopOffset(
+                            fullScreen: true, safeAreaTop: 33, notchOverlap: 0, menuReveal: 0) == 0
+
+                    let stateModeAllOK =
+                        entryFrostOK && ratioFrostOK && dragFrostOK && clickToShowOK && oneHiddenRatioOK
+                        && exitFrostOK && fanFrostOK && wipeRejectedConcealed && quickPeekRejectedConcealed
+                        && belowNotchFullOK
+                    shWin.contentView = nil
+                    shWin.close()
+                    ok(
+                        "State x Mode: Both-hidden & 1-hidden Split Focus keep frost 1:1 across entry/65-35/35-65/drag/click-to-show/exit, Stack Fan/WipeCompare/QuickPeek guard concealed tiles, and below-notch fullscreen keeps 16 pt Overview & 0 pt Focus top spacing",
+                        stateModeAllOK)
+                }
+
                 zWin.contentView = nil
                 zWin.close()
                 ok(

@@ -1791,6 +1791,7 @@ extension CanvasView {
         let pages = (Array(tiles.values) + loaders).map { c.toView($0.layer.frame) }
         if !outOfSight, let b = playBar, b.small != playSmall { b.place() }
         let isTopBar = Settings.shared.string(.toolbarPlace) != "Left"
+        if isTopBar, toolbar != nil { layoutToolbar() }
         let zoomCovered = isTopBar && topBarHiddenByZoom(camera: c)
         lastZoomHidToolbar = zoomCovered
         if zenMode {
@@ -1835,6 +1836,7 @@ extension CanvasView {
             return
         }
         let showMap = Settings.shared.bool(.showMap)
+        var toolbarVisChanged = false
         for v in [toolbar, map, playBar] {
             guard let v else { continue }
             if v === map && (!showMap || tiles.isEmpty) {
@@ -1862,11 +1864,13 @@ extension CanvasView {
                 setGlassActive(v, to > 0.01 && !outOfSight, allowHideLayer: to <= 0.01)
                 continue
             }
+            if v === toolbar { toolbarVisChanged = true }
             if to == 1 { setGlassActive(v, !outOfSight, allowHideLayer: false) }
             let slideBy: CGFloat = (v === map || (v === toolbar && isTopBar)) ? 12 : -12
             slide(v, in: to == 1, by: slideBy) { [weak self] in
                 if to == 0, v.alphaValue < 0.01 { setGlassActive(v, false) }
                 if v === self?.playBar { self?.playBar?.hear() }
+                if v === self?.toolbar { self?.relayoutVisibleTileLabels() }
             }  // FocusMode.swift
         }
         if inside != nil { overMap(nil) }
@@ -1875,6 +1879,7 @@ extension CanvasView {
         playBar?.hear()
         if filterLensBar != nil { layoutFilterLensBar() }
         syncFocusGrabber()
+        if toolbarVisChanged { relayoutVisibleTileLabels() }
     }
 
     private func syncPointerActive() {

@@ -6846,6 +6846,7 @@ private func renderWave2DRegressions(_ ok: (String, Bool) -> Void) {
             let wv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
             wv.wantsLayer = true
             wvWin.contentView = wv
+            wv.places = [CGRect(x: 4000, y: 4000, width: 1440, height: 900)]
             wv.paintInk(Settings.shared.theme)
             let tiles5 = (0..<5).map { i -> Tile in
                 let t = wv.add(
@@ -6878,8 +6879,8 @@ private func renderWave2DRegressions(_ ok: (String, Bool) -> Void) {
                 wv.apply()
             }
             let survivedFocus = wv.activeWorkingScope != nil
-            // First 4-finger tap (performOverview) returns straight to the 4-tile Working View (NOT full 5-tile canvas!).
-            wv.performOverview()
+            // 4-finger tap (toggleFocusOverview) toggles Focus <-> 4-tile Working View indefinitely without clearing scope.
+            wv.toggleFocusOverview()
             let firstTapToScope =
                 scopeCam.map { (wv.fly?.to ?? wv.cam).near($0) } == true && wv.activeWorkingScope != nil
             if let target = wv.fly?.to {
@@ -6887,7 +6888,22 @@ private func renderWave2DRegressions(_ ok: (String, Bool) -> Void) {
                 wv.cam = target
                 wv.apply()
             }
-            // Second 4-finger tap while already at Working View steps out to full 5-tile canvas and clears scope.
+            wv.hover(nil)
+            wv.toggleFocusOverview()
+            let secondTap4ReentersFocus =
+                (wv.fly?.to ?? wv.cam).near(wv.tileView(tiles5[0])) && wv.activeWorkingScope != nil
+            if let target = wv.fly?.to {
+                wv.fly = nil
+                wv.cam = target
+                wv.apply()
+            }
+            wv.toggleFocusOverview()
+            if let target = wv.fly?.to {
+                wv.fly = nil
+                wv.cam = target
+                wv.apply()
+            }
+            // Explicit All Windows (`performOverview` while already at Working View) steps out to full 5-tile canvas and clears scope.
             wv.performOverview()
             let full5Cam = wv.allView()!
             let secondTapToAll =
@@ -6913,9 +6929,9 @@ private func renderWave2DRegressions(_ ok: (String, Bool) -> Void) {
             wvWin.contentView = nil
             wvWin.close()
             ok(
-                "Retained Working View survives deselect/focus, 1st tap returns to 4-tile scope, 2nd tap exits to full canvas, and 0.80x pinch-out clears",
-                scopeActivated && survivedDeselect && survivedFocus && firstTapToScope && secondTapToAll
-                    && pinchClearedScope)
+                "Retained Working View survives deselect/focus, 4-finger tap toggles Focus <-> Working View without resetting, explicit All Windows exits to full canvas, and 0.80x pinch-out clears",
+                scopeActivated && survivedDeselect && survivedFocus && firstTapToScope && secondTap4ReentersFocus
+                    && secondTapToAll && pinchClearedScope)
         }
     }
 }
