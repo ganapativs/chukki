@@ -76,7 +76,6 @@ extension CanvasView {
         // [ + ] [ All ] [ Magic Fit ] [ Search ] | [ Lock ▾ ] [ Zen ] [ ⋯ ]
         // Overflow `⋯` holds Fit All, Arrange submenu, Scenes, Show Minimap, Shortcuts, Settings.
         let (tools, bar) = glass(NSSize(width: 262, height: 34), radius: 17)
-        tools.layer?.zPosition = 6
         tools.frame.origin = NSPoint(x: 16, y: 16)
         let items: [(String, String, () -> Void)] = [
             (
@@ -124,6 +123,8 @@ extension CanvasView {
         divider.boxType = .separator
         bar.addSubview(divider)
         addSubview(tools)
+        tools.wantsLayer = true
+        tools.layer?.zPosition = 6
         toolbar = tools
         layoutToolbar()
         toolTips()

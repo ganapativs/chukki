@@ -2672,6 +2672,7 @@ func renderLayoutAndDisplayFixes() {
                 let spTbHitOK =
                     spView.barsNear
                     && (spTb?.alphaValue ?? 0) > 0.99
+                    && (spTb?.layer?.zPosition ?? 0) > (spView.splitSeam?.layer?.zPosition ?? 99)
                     && spTb.map({
                         spView.hitTest(NSPoint(x: $0.frame.midX, y: $0.frame.midY))?.isDescendant(of: $0) == true
                     }) == true

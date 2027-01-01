@@ -1479,13 +1479,20 @@ extension CanvasView {
         let frame = NSRect(
             x: m.x + (s.left.width + SplitSeamView.seamWidth / 2) * k - SplitSeamView.viewWidth / 2, y: m.y,
             width: SplitSeamView.viewWidth, height: s.left.height * k)
+        func insertSeam(_ v: SplitSeamView) {
+            if let above = [toolbar, zenPill, focusGrabber].compactMap({ $0 }).first(where: { $0.superview === self }) {
+                addSubview(v, positioned: .below, relativeTo: above)
+            } else {
+                addSubview(v)
+            }
+        }
         let seam: SplitSeamView
         let isNewlyShown = splitSeam == nil || splitSeam?.isHidden == true
         if let existing = splitSeam {
             seam = existing
         } else if let cached = splitState.cachedSeam {
             seam = cached
-            if seam.superview !== self { addSubview(seam) }
+            if seam.superview !== self { insertSeam(seam) }
             splitSeam = seam
         } else {
             let v = SplitSeamView(frame: frame)
@@ -1505,7 +1512,7 @@ extension CanvasView {
             v.onToggleLinkedScroll = { [weak self] in self?.toggleLinkedScroll() }
             v.onReloadBoth = { [weak self] in self?.reloadBothSplitPanes() }
             v.onMore = { [weak self] bar in self?.moreMenu(from: bar) }
-            addSubview(v)
+            insertSeam(v)
             splitState.cachedSeam = v
             splitSeam = v
             seam = v
