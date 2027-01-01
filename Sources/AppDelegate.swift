@@ -1706,7 +1706,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         return false
     }  // only the close button and Command-W ask this; a close by code does not
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool {
-        log("canvas window closed, not by you: the app stays, the Dock icon shows it again")
+        if !Tile.quitting, !gone, !leaving {
+            log("canvas window closed, not by you: the app stays, the Dock icon shows it again")
+        }
         return false
     }
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool {

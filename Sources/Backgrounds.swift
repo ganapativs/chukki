@@ -2656,6 +2656,12 @@ extension CanvasView {
         guard g.style != .off else {
             gridGen += 1
             gridPictures = [:]
+            if gridCell.contents != nil {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                gridCell.contents = nil
+                CATransaction.commit()
+            }
             return
         }
         gridGen += 1
@@ -2691,6 +2697,12 @@ extension CanvasView {
     func layoutGrid() {
         guard bounds.width > 0, !gridRows.isHidden, gridLook.style != .off else {
             if !gridPictures.isEmpty { gridPictures = [:] }
+            if gridLook.style == .off || gridRows.isHidden, gridCell.contents != nil {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                gridCell.contents = nil
+                CATransaction.commit()
+            }
             return
         }
         CATransaction.begin()

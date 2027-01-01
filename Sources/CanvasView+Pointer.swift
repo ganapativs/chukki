@@ -717,7 +717,7 @@ extension CanvasView {
         let deferLOD =
             Self.shouldDeferLODOnGoIn(hasActiveStream: t.hasActiveStream, paused: t.paused, lod: t.lod)
             || Self.shouldDeferSuspendedLODOnGoIn(paused: t.paused)
-        focusOn(t, deferLOD: deferLOD, knownYours: true, verifyFocus: !click, deferBars: true)
+        focusOn(t, deferLOD: deferLOD, knownYours: true, verifyFocus: !click, deferBars: true, reuseActiveFront: !click)
         let focusCompleted = !inGoIn
         inGoIn = false
         if !focusChangedHere || !focusCompleted { quitHeld() }
@@ -1275,6 +1275,12 @@ extension CanvasView {
         endInside(why: why, to: res.point, yours: true)
         warp(res.point)
         seenAt = res.point
+        // Warping to Y = 0 above a below-notch fullscreen window puts the pointer outside Chukki's window where
+        // local .mouseMoved stops firing; arm the reveal watch so MenuBarAgent's auto-hide bar is caught promptly.
+        if res.edgeY == screenFrame.minY, win.styleMask.contains(.fullScreen) {
+            refreshFullScreenMenuReveal(animated: true)
+            armFullScreenMenuRevealWatch(for: 2.0)
+        }
     }
 
     /// Warps a cursor that crossed onto the hidden virtual stage back to the nearest real-display point (using
@@ -2529,11 +2535,15 @@ extension CanvasView {
             let mayHaveMovedWindow =
                 grab != nil || pulled == t.id
                 || down.map { $0.at.y <= $0.frame.minY + 100 || hypot(p.x - $0.at.x, p.y - $0.at.y) > 4 } == true
-            if mayHaveMovedWindow, let ax = t.ax {
+            if mayHaveMovedWindow, popups.isEmpty, activeOverlayPopupFrames(for: t.id).isEmpty, let ax = t.ax {
                 axQueue.async {
                     if let f = axFrame(ax), !near(f, r) {
                         DispatchQueue.main.async {
-                            if self.page?.id != t.id, let q = self.place(t) { self.move(ax, to: q) { t.lookBack() } }
+                            if self.page?.id != t.id, self.popups.isEmpty,
+                                self.activeOverlayPopupFrames(for: t.id).isEmpty, let q = self.place(t)
+                            {
+                                self.move(ax, to: q) { t.lookBack() }
+                            }
                         }
                     }
                 }
@@ -2546,9 +2556,12 @@ extension CanvasView {
             }
             guard mayHaveMovedWindow else { return }
             // place(t) now, not r: the places may have changed since. At once; the look below is for a
-            // move that Chrome's own drag undid
-            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                guard let pid = t.pid else { return }
+            // move that Chrome's own drag undid. Skip while popups/menus are open so top-toolbar clicks
+            // (Extensions, Profile, Downloads, Address bar) never auto-close Chrome's popover.
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                guard let self, self.popups.isEmpty, self.activeOverlayPopupFrames(for: t.id).isEmpty,
+                    let pid = t.pid
+                else { return }
                 let known = t.ax
                 // Chrome is busy with your click, so the question waits here, not on the main
                 // thread (it cost 5.6 ms of pointer time there).
@@ -2558,7 +2571,10 @@ extension CanvasView {
                     guard let ax = axWindow(t.id, pid: pid, known: known), let f = axFrame(ax), !near(f, r),
                         axFull(ax) != true
                     else { return }
-                    DispatchQueue.main.async { self.lookAgain(t) }
+                    DispatchQueue.main.async {
+                        guard self.popups.isEmpty, self.activeOverlayPopupFrames(for: t.id).isEmpty else { return }
+                        self.lookAgain(t)
+                    }
                 }
             }
         }

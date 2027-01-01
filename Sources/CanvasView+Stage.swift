@@ -399,6 +399,7 @@ extension CanvasView {
             return log("stage: deferred until full-screen launch completes and DisplayGate is quiet")
         }
         guard stages.isEmpty else { return }
+        guard dying.isEmpty else { return log("stage: waiting for retiring hidden display") }
         guard !systemAsleep, !sessionInactive else { return log("stage: none while asleep or session inactive") }
         guard !lidAway else { return log("stage: none while the lid closes") }  // lidBack makes it
         // With another screen on too: its cable can be pulled, and this display is then alone behind the lid, where
@@ -2054,10 +2055,49 @@ extension CanvasView {
             }
         }
     }
+    /// Returns true when `focusOn` should preserve Chrome's current focus without sending `kAXRaiseAction` or
+    /// `kAXMainAttribute = true` to `t.ax`, avoiding auto-closing open Chrome popovers (Extensions, Profile
+    /// switcher, Downloads, Bookmark/Password bubbles, Address bar dropdowns).
+    static func shouldPreserveActiveBrowserPopover(
+        sameFocus: Bool, frontMatchesTilePID: Bool, hasActivePopups: Bool, reuseActiveFront: Bool,
+        focusedWindowID: CGWindowID?, mainWindowID: CGWindowID?, tileID: CGWindowID,
+        trackedTileIDs: Set<CGWindowID>
+    ) -> Bool {
+        guard sameFocus, frontMatchesTilePID else { return false }
+        if focusedWindowID == tileID {
+            return hasActivePopups || reuseActiveFront
+        }
+        if let focusedWindowID, !trackedTileIDs.contains(focusedWindowID),
+            hasActivePopups || mainWindowID == tileID || reuseActiveFront
+        {
+            return true
+        }
+        return hasActivePopups && focusedWindowID == nil
+    }
+
+    /// Returns true when the browser is frontmost and focuses either `tileID` directly or a non-tile native
+    /// child popover/bubble/sheet of `tileID`, so `whenFocused` never hammers `kAXMainAttribute` + `kAXRaiseAction`
+    /// onto the parent window and auto-closes Chrome popovers.
+    static func isFocusedOrHoldingTilePopover(
+        focusedWindowID: CGWindowID?, focusedSubrole: String?, mainWindowID: CGWindowID?, tileID: CGWindowID,
+        frontMatchesTilePID: Bool, hasActivePopups: Bool, trackedTileIDs: Set<CGWindowID>
+    ) -> Bool {
+        guard frontMatchesTilePID else { return false }
+        if focusedWindowID == tileID { return true }
+        if let focusedWindowID, !trackedTileIDs.contains(focusedWindowID),
+            hasActivePopups || mainWindowID == tileID
+                || (focusedSubrole != nil && focusedSubrole != kAXStandardWindowSubrole)
+        {
+            return true
+        }
+        return false
+    }
+
     // The tile gets the keyboard: its window becomes Chrome's front window and Chrome the active app. The
     // canvas stays on screen (measured).
     func focusOn(
-        _ t: Tile, deferLOD: Bool = false, knownYours: Bool = false, verifyFocus: Bool = true, deferBars: Bool = false
+        _ t: Tile, deferLOD: Bool = false, knownYours: Bool = false, verifyFocus: Bool = true, deferBars: Bool = false,
+        reuseActiveFront: Bool = false
     ) {
         let t0 = CACurrentMediaTime()
         defer { slow("focus", t0) }
@@ -2140,7 +2180,29 @@ extension CanvasView {
                 CACurrentMediaTime() - t0 < 0.02
                 ? frontPID : NSWorkspace.shared.frontmostApplication?.processIdentifier
             if pidNow == t.pid {
+                let hasActivePopups = !self.popups.isEmpty || !self.activeOverlayPopupFrames(for: t.id).isEmpty
+                let trackedIDs = Set(self.tiles.keys)
+                let tileID = t.id
+                let pid = t.pid
                 focusQueue.async {
+                    let focusedID = pid.flatMap(chromeFocused)
+                    let mainID: CGWindowID? = pid.flatMap { p in
+                        var m: CFTypeRef?
+                        guard
+                            AXUIElementCopyAttributeValue(
+                                AXUIElementCreateApplication(p), kAXMainWindowAttribute as CFString, &m) == .success,
+                            let elem = asAXElement(m)
+                        else { return nil }
+                        return axWindowID(elem)
+                    }
+                    if Self.shouldPreserveActiveBrowserPopover(
+                        sameFocus: sameFocus, frontMatchesTilePID: true, hasActivePopups: hasActivePopups,
+                        reuseActiveFront: reuseActiveFront, focusedWindowID: focusedID, mainWindowID: mainID,
+                        tileID: tileID, trackedTileIDs: trackedIDs)
+                    {
+                        DispatchQueue.main.async { self.raising -= 1 }
+                        return
+                    }
                     AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
                     DispatchQueue.main.async {
                         guard still() else {
@@ -2164,8 +2226,10 @@ extension CanvasView {
         }
         // Another window shares t's place: raise t's now (no activation), so a press during the flight with
         // the pointer already on the stage (goIn) is t's. Also when its app has the keyboard already: what you type in
-        // the flight is then t's, and no activation is needed.
-        if fly != nil, t.paused != .concealed, sharesPlace(t) || frontThen != nil && frontThen == t.pid {
+        // the flight is then t's, and no activation is needed. Skip while a popover is open on the same focused tile.
+        if fly != nil, t.paused != .concealed, sharesPlace(t) || frontThen != nil && frontThen == t.pid,
+            !(sameFocus && (!popups.isEmpty || !activeOverlayPopupFrames(for: t.id).isEmpty))
+        {
             focusQueue.async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) }
         }
         t.region = r
@@ -2225,7 +2289,18 @@ extension CanvasView {
             focusQueue.async { [weak self, weak t] in
                 // Chrome answers on its own main thread: the wait is here, not on this app's main
                 // thread
-                let focused = chromeFocused(pid) == id
+                let focusedElem = chromeFocusedElement(pid)
+                let focusedID = focusedElem.flatMap(axWindowID)
+                let focusedSubrole = focusedElem.flatMap { axString($0, kAXSubroleAttribute) }
+                let mainID: CGWindowID? = {
+                    var m: CFTypeRef?
+                    guard
+                        AXUIElementCopyAttributeValue(
+                            AXUIElementCreateApplication(pid), kAXMainWindowAttribute as CFString, &m) == .success,
+                        let elem = asAXElement(m)
+                    else { return nil }
+                    return axWindowID(elem)
+                }()
                 DispatchQueue.main.async {
                     guard let self, let t, !Tile.quitting, self.tiles[id] === t, t.paused != .concealed,
                         !Self.shouldAbortWhenFocused(
@@ -2236,10 +2311,13 @@ extension CanvasView {
                     else {
                         return then(false)  // hidden, left Space, or switched focus: stop polling immediately
                     }
-                    let ready =
-                        focused && (keys || self.raising == 0)
-                        // the tile's own app: Chrome, or X's own process
-                        && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+                    let frontMatches = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+                    let hasActivePopups = !self.popups.isEmpty || !self.activeOverlayPopupFrames(for: id).isEmpty
+                    let focused = Self.isFocusedOrHoldingTilePopover(
+                        focusedWindowID: focusedID, focusedSubrole: focusedSubrole, mainWindowID: mainID, tileID: id,
+                        frontMatchesTilePID: frontMatches, hasActivePopups: hasActivePopups,
+                        trackedTileIDs: Set(self.tiles.keys))
+                    let ready = focused && (keys || self.raising == 0) && frontMatches
                     if ready || CACurrentMediaTime() - t0 > 2 {  // time, not looks: a slow Chrome makes each look long
                         if n > 0 {
                             log(
@@ -2255,10 +2333,10 @@ extension CanvasView {
                         self.window?.isOnActiveSpace == true, let ax = t.ax, let app = t.app
                     {  // As give(): not after you went to another app or Space.
                         // Its app has the front but gave the keys to the window it had
-                        // before: a raise is enough. Otherwise retry bringFront at n % 6 == 5 (~60 ms)
-                        // only when no earlier raise is already in flight.
-                        if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
-                            if n % 4 == 3 {
+                        // before: a raise is enough (skip while Chrome holds an active popover). Otherwise retry
+                        // bringFront at n % 6 == 5 (~60 ms) only when no earlier raise is already in flight.
+                        if frontMatches {
+                            if n % 4 == 3, !hasActivePopups {
                                 focusQueue.async {
                                     AXUIElementSetAttributeValue(ax, kAXMainAttribute as CFString, kCFBooleanTrue)
                                     AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
@@ -3832,6 +3910,7 @@ extension CanvasView {
         syncWipeCompare()
         syncQuickPeek()
         pruneWorkingScope()
+        layoutZones()
         if selectedZoneID != nil { layoutZoneActionBar() }
         hold = holdStep(hold, .gone(t))  // not yours any more, and its last picture (about 27.6 MB) is let go
         // the metal layer's 2 drawables (54 MB) and its hold on the tile go now, not at the next report

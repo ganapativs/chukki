@@ -762,20 +762,36 @@ extension CanvasView {
                     self.lidBack()
                 }
             }
-            self.restoreLidPageWas()
-            self.lidAway = false
-            self.lockStageAway = false
-            self.syncPerfOutOfSight()
             let wantScale = currentStagePixelScale(slotWidth: CanvasView.tileSize.width)
             if wantScale != currentStageScale {
                 log("lid: stage scale promoted from \(currentStageScale)x to \(wantScale)x on lid open")
             }
-            log(locked ? "lock: pre-warming hidden display for unlock" : "lid: open, a new hidden display")
-            self.makeStage()
-            self.untuckLater()
-            // If pre-warmed behind the lock screen or screensaver and nobody unlocks, calmly tear it back down before display sleep.
-            if self.isScreenLocked || self.isScreenSaverActive {
-                self.scheduleLockStageTeardown()
+            DisplayGate.enqueue(
+                kind: .stageCreate,
+                coalesceKey: "makeStage",
+                shouldRun: { [weak self] in
+                    guard let self else { return false }
+                    return !Tile.quitting && !self.systemAsleep && !self.sessionInactive
+                        && self.lidAway && !lidClosed() && self.stages.isEmpty && self.dying.isEmpty
+                },
+                onDrop: { [weak self] in
+                    guard let self, !Tile.quitting, self.lidAway, self.stages.isEmpty else { return }
+                    self.lidBack(delay: DisplayGate.quietSeconds)
+                }
+            ) { [weak self] in
+                guard let self else { return }
+                self.restoreLidPageWas()
+                self.lidAway = false
+                self.lockStageAway = false
+                self.syncPerfOutOfSight()
+                let lockedNow = self.isLockedOrSaver || screenLocked()
+                log(lockedNow ? "lock: pre-warming hidden display for unlock" : "lid: open, a new hidden display")
+                self.makeStage()
+                self.untuckLater()
+                // If pre-warmed behind the lock screen or screensaver and nobody unlocks, calmly tear it back down before display sleep.
+                if self.isScreenLocked || self.isScreenSaverActive {
+                    self.scheduleLockStageTeardown()
+                }
             }
         }
     }

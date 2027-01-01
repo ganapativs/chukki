@@ -332,8 +332,16 @@ extension CanvasView {
         if !outOfSight {
             awayAt = 0
             awaySuspendAt = 0
+            deepSleepGen = -1
+            deepSleepDone = false
         } else {
             if awayAt == 0 || slidingIn { awayAt = CACurrentMediaTime() }
+            if slidingIn {
+                // Brief Space peeks/swipes-past can unlid tiles or trigger fresh full-res Exposé freezes without
+                // completing an in-sight updateLOD pass; reset deepSleepDone so returning off-Space schedules cleanup.
+                deepSleepGen = -1
+                deepSleepDone = false
+            }
             // Unlid with alpha 0 while sliding back in so Chrome starts painting during the Space swipe with zero stall.
             if Self.shouldUnlidForSlide(
                 slidingIn: slidingIn, hasLids: !lids.isEmpty, now: CACurrentMediaTime(), leftSpaceAt: leftSpaceAt)
@@ -529,16 +537,16 @@ extension CanvasView {
             }
             streamsCheckDue = false
             settled = true
-            if modal == nil, !deepSleepDone, deepSleepGen != hideGen {
+            let hasOversizedFreeze = tiles.values.contains { $0.hasOversizedExposeFreeze() }
+            if Self.shouldScheduleDeepSleep(
+                modalOpen: modal != nil, deepSleepDone: deepSleepDone, deepSleepGen: deepSleepGen,
+                hideGen: hideGen, hasOversizedFreeze: hasOversizedFreeze)
+            {
                 deepSleepGen = hideGen
                 let gen = hideGen
                 DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
                     guard let self, self.hideGen == gen, self.outOfSight else { return }
-                    self.deepSleepDone = true
-                    self.clearAllTileSnaps()
-                    Backgrounds.ci.clearCaches()
-                    malloc_zone_pressure_relief(nil, 0)
-                    log("energy: off-space deep sleep caches cleared")
+                    self.performDeepSleep()
                 }
             }
             return
@@ -982,6 +990,8 @@ extension CanvasView {
     /// Unlids only tiles visible in the current viewport (plus `focus` and active MiniPlayer) during a Space swipe IN
     /// so hidden offscreen Focus-Mode background windows stay lidded instead of waking Chrome and re-lidding on land.
     func unlidVisibleForSlide() {
+        deepSleepGen = -1
+        deepSleepDone = false
         guard !lids.isEmpty else { return }
         let keepCovered = Set(
             lids.keys.filter { id in
@@ -992,6 +1002,59 @@ extension CanvasView {
                 return !cam.toView(t.layer.frame).intersects(bounds)
             })
         if keepCovered.count != lids.count { lid(keepCovered) }
+    }
+
+    /// True when off-space deep sleep should be armed for the current `hideGen`: runs once per off-space visit,
+    /// and re-arms if any tile still holds an oversized full-res Exposé freeze after a brief Space peek.
+    static func shouldScheduleDeepSleep(
+        modalOpen: Bool, deepSleepDone: Bool, deepSleepGen: Int, hideGen: Int, hasOversizedFreeze: Bool
+    ) -> Bool {
+        !modalOpen && (!deepSleepDone || hasOversizedFreeze) && deepSleepGen != hideGen
+    }
+
+    /// Releases off-space caches, downscales any oversized frozen tile `CGImage`s (> 1280 px) off-main so
+    /// full-res focused/Split Exposé freezes never sit pinned at 200+ MB idle, and purges malloc free pages.
+    func performDeepSleep(shouldCommit: (() -> Bool)? = nil, completion: (() -> Void)? = nil) {
+        deepSleepDone = true
+        clearAllTileSnaps()
+        Backgrounds.ci.clearCaches()
+        let gen = hideGen
+        let commitCheck =
+            shouldCommit
+            ?? { [weak self] in
+                guard let self else { return false }
+                return self.outOfSight && self.hideGen == gen
+            }
+        let oversized = tiles.values.filter { $0.hasOversizedExposeFreeze() }
+        if oversized.isEmpty {
+            DispatchQueue.global(qos: .utility).async {
+                malloc_zone_pressure_relief(nil, 0)
+            }
+            log("energy: off-space deep sleep caches cleared")
+            completion?()
+            return
+        }
+        let group = DispatchGroup()
+        var downscaledCount = 0
+        for t in oversized {
+            group.enter()
+            let started = t.downscaleOversizedContentsForDeepSleep(
+                shouldCommit: commitCheck,
+                completion: { group.leave() })
+            if started {
+                downscaledCount += 1
+            } else {
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) { [weak self] in
+            if self != nil { CATransaction.flush() }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.1) {
+                malloc_zone_pressure_relief(nil, 0)
+            }
+            log("energy: off-space deep sleep caches cleared (\(downscaledCount) frozen tiles downscaled)")
+            completion?()
+        }
     }
 
     /// Picks the single tile to hold an active stream alive in place out of sight so `activeStreams` never drops to 0.
@@ -1163,7 +1226,14 @@ extension CanvasView {
             compactSharedPicture(t, forceLow: true)
         }
         clearAllTileSnaps()
-        malloc_zone_pressure_relief(nil, 0)
+        if outOfSight {
+            for t in tiles.values where t.hasOversizedExposeFreeze() {
+                t.downscaleOversizedContentsForDeepSleep(shouldCommit: { [weak self] in self?.outOfSight == true })
+            }
+        }
+        DispatchQueue.global(qos: .utility).async {
+            malloc_zone_pressure_relief(nil, 0)
+        }
         if fly == nil, steering == nil { updateLOD(force: true) }
     }
 

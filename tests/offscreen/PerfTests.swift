@@ -559,5 +559,125 @@ func renderPerf() {
     ok(
         "playerIn enforces 400-element / 120 ms walk budget and skips walks when media is quiet",
         playerWalkMaxElements == 400 && playerWalkMaxSeconds == 0.12 && quietWalk.asked == 0 && quietWalk.name == nil)
+
+    // Perf P1-1 regression: off-Space deepSleep downscales oversized full-res Exposé freeze CGImages to <= 1280 px,
+    // keeps active focused/Split freeze resolution sharp, and resets deepSleepDone on brief Space peeks.
+    do {
+        let dv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        let dt = dv.addTile(
+            id: 77_041, window: nil, size: CGSize(width: 1440, height: 900), zoom: 1,
+            centre: CGPoint(x: 720, y: 450), appearing: false)
+        let bigCtx = CGContext(
+            data: nil, width: 2560, height: 1600, bitsPerComponent: 8, bytesPerRow: 2560 * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+        let bigImg = bigCtx?.makeImage()
+        dt.setDisplayedContents(bigImg, sampleBuffer: nil, rect: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let startedOversized = dt.hasOversizedExposeFreeze()
+        var sleepDone = false
+        dv.hideGen = 5
+        dv.deepSleepGen = 5
+        dv.performDeepSleep(shouldCommit: { true }) { sleepDone = true }
+        wait(2.0) { sleepDone }
+        let shrunkCG = asCGImage(dt.layer.contents)
+        let shrunkOK =
+            sleepDone && shrunkCG != nil && max(shrunkCG!.width, shrunkCG!.height) <= Int(Tile.deepSleepFreezeMaxDim)
+            && !dt.hasOversizedExposeFreeze() && dv.deepSleepDone
+        // Simulate brief 1 s Space peek (`unlidVisibleForSlide` resets deepSleepDone/deepSleepGen).
+        dv.unlidVisibleForSlide()
+        let resetAfterPeek = !dv.deepSleepDone && dv.deepSleepGen == -1
+        let schedulePolicyOK =
+            CanvasView.shouldScheduleDeepSleep(
+                modalOpen: false, deepSleepDone: false, deepSleepGen: -1, hideGen: 6, hasOversizedFreeze: false)
+            && !CanvasView.shouldScheduleDeepSleep(
+                modalOpen: false, deepSleepDone: true, deepSleepGen: 6, hideGen: 6, hasOversizedFreeze: false)
+            && CanvasView.shouldScheduleDeepSleep(
+                modalOpen: false, deepSleepDone: true, deepSleepGen: 5, hideGen: 7, hasOversizedFreeze: true)
+            && !CanvasView.shouldScheduleDeepSleep(
+                modalOpen: true, deepSleepDone: false, deepSleepGen: -1, hideGen: 7, hasOversizedFreeze: true)
+        ok(
+            "deepSleep downscales oversized Exposé freeze CGImages to <= 1280 px and resets on brief Space peeks",
+            startedOversized && shrunkOK && resetAfterPeek && schedulePolicyOK)
+    }
+
+    // Perf P2 regression: gridCell.contents is released when grid style is .off.
+    do {
+        let gv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        gv.gridLook = (style: .dots, color: .white, minor: 0.2, major: 0.4)
+        gv.gridRows.isHidden = false
+        gv.layoutGrid()
+        let hadGridContents = gv.gridCell.contents != nil
+        gv.gridLook = (style: .off, color: .white, minor: 0.2, major: 0.4)
+        gv.gridRows.isHidden = true
+        gv.layoutGrid()
+        ok(
+            "layoutGrid clears gridCell.contents and gridPictures when grid style is .off",
+            hadGridContents && gv.gridCell.contents == nil && gv.gridPictures.isEmpty)
+    }
+
+    // macOS P1-1 regression: Chrome native popovers (Extensions, Profile, Downloads, Address bar) are never closed
+    // by focusOn or whenFocused hammering kAXMain/kAXRaise on the parent browser window.
+    do {
+        let tracked: Set<CGWindowID> = [101, 102]
+        let preserveOnPopover = CanvasView.shouldPreserveActiveBrowserPopover(
+            sameFocus: true, frontMatchesTilePID: true, hasActivePopups: true, reuseActiveFront: false,
+            focusedWindowID: 999, mainWindowID: 101, tileID: 101, trackedTileIDs: tracked)
+        let preserveOnBackInPopover = CanvasView.shouldPreserveActiveBrowserPopover(
+            sameFocus: true, frontMatchesTilePID: true, hasActivePopups: false, reuseActiveFront: true,
+            focusedWindowID: 999, mainWindowID: 101, tileID: 101, trackedTileIDs: tracked)
+        let raiseOtherTrackedTile = !CanvasView.shouldPreserveActiveBrowserPopover(
+            sameFocus: true, frontMatchesTilePID: true, hasActivePopups: true, reuseActiveFront: true,
+            focusedWindowID: 102, mainWindowID: 102, tileID: 101, trackedTileIDs: tracked)
+        let raiseDifferentFocus = !CanvasView.shouldPreserveActiveBrowserPopover(
+            sameFocus: false, frontMatchesTilePID: true, hasActivePopups: true, reuseActiveFront: false,
+            focusedWindowID: 999, mainWindowID: 101, tileID: 101, trackedTileIDs: tracked)
+        let whenFocusedPopoverByMain = CanvasView.isFocusedOrHoldingTilePopover(
+            focusedWindowID: 999, focusedSubrole: nil, mainWindowID: 101, tileID: 101,
+            frontMatchesTilePID: true, hasActivePopups: false, trackedTileIDs: tracked)
+        let whenFocusedPopoverBySubrole = CanvasView.isFocusedOrHoldingTilePopover(
+            focusedWindowID: 999, focusedSubrole: "AXDialog", mainWindowID: nil, tileID: 101,
+            frontMatchesTilePID: true, hasActivePopups: false, trackedTileIDs: tracked)
+        let whenFocusedRejectsOtherTile = !CanvasView.isFocusedOrHoldingTilePopover(
+            focusedWindowID: 102, focusedSubrole: kAXStandardWindowSubrole, mainWindowID: 102, tileID: 101,
+            frontMatchesTilePID: true, hasActivePopups: true, trackedTileIDs: tracked)
+        let whenFocusedRejectsOtherBrowserWin = !CanvasView.isFocusedOrHoldingTilePopover(
+            focusedWindowID: 999, focusedSubrole: kAXStandardWindowSubrole, mainWindowID: 999, tileID: 101,
+            frontMatchesTilePID: true, hasActivePopups: false, trackedTileIDs: tracked)
+        ok(
+            "focusOn and whenFocused preserve active Chrome native popovers while still raising other browser windows",
+            preserveOnPopover && preserveOnBackInPopover && raiseOtherTrackedTile && raiseDifferentFocus
+                && whenFocusedPopoverByMain && whenFocusedPopoverBySubrole && whenFocusedRejectsOtherTile
+                && whenFocusedRejectsOtherBrowserWin)
+    }
+
+    // Perf P1-2 regression: scripts/perf.py handles quiet sec rows where Perf.trimQuietTileGaps omitted `gaps`.
+    do {
+        let omittedDir = dir.appendingPathComponent("omitted-gaps", isDirectory: true)
+        let writer = Perf(dir: omittedDir)
+        writer.row(
+            "sec",
+            [
+                "tiles": [
+                    [
+                        "id": 2, "app": "com.google.Chrome", "pics": 91, "fast": true,
+                        "lag": 4.2, "lagMost": 5.0, "notSent": 0, "replaced": 0,
+                    ] as [String: Any]
+                ]
+            ])
+        writer.settle()
+        let pyOmit = Process()
+        let pipeOmit = Pipe()
+        pyOmit.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        pyOmit.arguments = ["python3", "scripts/perf.py", "--dir", omittedDir.path]
+        pyOmit.standardOutput = pipeOmit
+        pyOmit.standardError = pipeOmit
+        try? pyOmit.run()
+        pyOmit.waitUntilExit()
+        let outOmit = String(decoding: pipeOmit.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        ok(
+            "scripts/perf.py succeeds when quiet tile rows omit gaps",
+            pyOmit.terminationStatus == 0 && outOmit.contains("window 2"))
+    }
+
     try? fm.copyItem(at: dir, to: URL(fileURLWithPath: out).appendingPathComponent("perf-kept"))
 }

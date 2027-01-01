@@ -593,6 +593,47 @@ final class Tile: NSObject, SCStreamOutput {
         isFocused ? .greatestFiniteMagnitude : 1280
     }
 
+    /// Maximum pixel dimension retained for frozen tile `CGImage` contents during off-space deep sleep so
+    /// full-res focused/Split Exposé freezes (27+ MB each) do not remain pinned while idle off-Space.
+    static let deepSleepFreezeMaxDim: CGFloat = 1280
+
+    /// True when `layer.contents` holds a `CGImage` whose longest edge exceeds `maxDim` (for example a full-res
+    /// focused/Split Exposé freeze snapshot).
+    func hasOversizedExposeFreeze(maxDim: CGFloat = Tile.deepSleepFreezeMaxDim) -> Bool {
+        guard let cg = asCGImage(layer.contents) else { return false }
+        return CGFloat(max(cg.width, cg.height)) > maxDim
+    }
+
+    /// Main thread: downscales an oversized `CGImage` on `layer.contents` off-main on `Tile.exposeQueue`, replacing
+    /// it only if `layer.contents` still holds that same `CGImage` and `shouldCommit()` remains true.
+    @discardableResult
+    func downscaleOversizedContentsForDeepSleep(
+        maxDim: CGFloat = Tile.deepSleepFreezeMaxDim,
+        shouldCommit: @escaping () -> Bool,
+        completion: (() -> Void)? = nil
+    ) -> Bool {
+        guard let cg = asCGImage(layer.contents), CGFloat(max(cg.width, cg.height)) > maxDim else {
+            return false
+        }
+        let rect = layer.contentsRect
+        Tile.exposeQueue.async { [weak self] in
+            let smaller: CGImage? = autoreleasepool {
+                snapshotSurface(cg, contentsRect: rect, maxDim: maxDim)
+            }
+            DispatchQueue.main.async { [weak self] in
+                defer { completion?() }
+                guard let self, !self.closed, shouldCommit(), let smaller,
+                    (self.layer.contents as AnyObject?) === (cg as AnyObject?)
+                else { return }
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                self.setDisplayedContents(smaller, sampleBuffer: nil, rect: CGRect(x: 0, y: 0, width: 1, height: 1))
+                CATransaction.commit()
+            }
+        }
+        return true
+    }
+
     /// Silent-stream watchdog delay, doubled under memory/thermal pressure so slow replayd starts aren't churned.
     static func silentStreamTimeout(pressureActive: Bool) -> Double {
         pressureActive ? 2.0 : 1.0
@@ -612,6 +653,12 @@ final class Tile: NSObject, SCStreamOutput {
                 defer { surf.decrementUseCount() }
                 return withExtendedLifetime(sb) {
                     snapshotSurface(surf, contentsRect: rect, maxDim: maxDim)
+                }
+            }
+            if maxDim > Tile.deepSleepFreezeMaxDim {
+                // Reclaim the temporary full-res CGContext backing buffer from Malloc Large (empty) off-main.
+                DispatchQueue.global(qos: .utility).async {
+                    malloc_zone_pressure_relief(nil, 0)
                 }
             }
             guard let frozen else { return }
@@ -642,7 +689,15 @@ final class Tile: NSObject, SCStreamOutput {
         guard let surf = displayedSurface ?? (layer.contents as? IOSurface) else { return false }
         let rect = layer.contentsRect
         let maxDim = Tile.exposeFreezeMaxDim(isFocused: isPriority || isExposeFullRes)
-        guard let frozen = snapshotSurface(surf, contentsRect: rect, maxDim: maxDim) else {
+        let frozen: CGImage? = autoreleasepool {
+            snapshotSurface(surf, contentsRect: rect, maxDim: maxDim)
+        }
+        if maxDim > Tile.deepSleepFreezeMaxDim {
+            DispatchQueue.global(qos: .utility).async {
+                malloc_zone_pressure_relief(nil, 0)
+            }
+        }
+        guard let frozen else {
             return false
         }
         if heldPicture === surf { heldPicture = nil }
