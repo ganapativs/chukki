@@ -807,7 +807,7 @@ extension CanvasView {
         }
     }
     func launchWaiting() -> Set<String> {
-        if !launchIDs.isEmpty, Date().timeIntervalSince(savedAt) > 60, !screenLocked() {
+        if !launchIDs.isEmpty, Date().timeIntervalSince(savedAt) > 60, !screenLocked(), !lidAway {
             launchIDs = []
             log("launch: 60 s, the windows of the last run that did not come back are forgotten")
         }
@@ -1055,6 +1055,8 @@ extension CanvasView {
         if appearing { appear(t) }
         firstTileRing(t)  // delight 1, once ever
         stayConcealed(t)  // hidden before it left, or in the last run: covered before its first picture (Conceal.swift)
+        pruneWorkingScope()
+        if selectedZoneID != nil { layoutZoneActionBar() }
         return t
     }
 

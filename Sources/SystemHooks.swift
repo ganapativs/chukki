@@ -153,8 +153,15 @@ enum SystemPrefsCache {
             _refreshInFlight = false
             let runFollowUp = _forcePending
             _forcePending = false
-            let pending = _completions
-            _completions.removeAll(keepingCapacity: true)
+            // When a forced refresh arrived mid-flight, hold completions until the follow-up read finishes so
+            // accessibility/preference observers always apply the newest snapshot rather than the stale in-flight one.
+            let pending: [() -> Void]
+            if runFollowUp {
+                pending = []
+            } else {
+                pending = _completions
+                _completions.removeAll(keepingCapacity: true)
+            }
             lock.unlock()
             syncSwipeFingersFromCache(builtIn: next.swipeFingersBuiltIn, bluetooth: next.swipeFingersBluetooth)
             if !pending.isEmpty {
@@ -857,6 +864,8 @@ extension CanvasView {
     /// thrown out in one run). The app used to look only at launch and said nothing. It is not turned off
     /// without asking, because you turned it on.
     func watchStageManager() {
+        // Trigger a coalesced off-main refresh so Stage Manager toggles surface within 1-2 ticks rather than 30 s.
+        SystemPrefsCache.refreshAsync()
         let on = SystemPrefsCache.stageManagerOn
         if on != stageManagerCame {
             log("Stage Manager: turned \(on ? "on" : "off") while the app runs")

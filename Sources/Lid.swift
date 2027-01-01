@@ -175,39 +175,6 @@ func mayLeaveLid(angle: Int, shut: Bool, sinceChange: Double, asleep: Bool = fal
 func mayTuckAway(sinceChange: Double, asleep: Bool, shut: Bool) -> Bool {
     !asleep && !shut && sinceChange >= DisplayGate.quietSeconds
 }
-/// Pure proactive idle-teardown threshold: tears down the hidden display calmly before macOS's
-/// `delayDisplayOff` display-sleep transition (`min(displaySleepSeconds - 15, 45)` floored at 15 s).
-func idleStageTeardownThreshold(displaySleepSeconds: Double) -> Double {
-    guard displaySleepSeconds > 0 else { return 45.0 }
-    return max(15.0, min(displaySleepSeconds - 15.0, 45.0))
-}
-
-/// Calmly removes the hidden display before macOS enters `delayDisplayOff` when the user has been idle with no
-/// active media, recording, external call, or full-screen page, while hardware displays are still awake and quiet.
-func shouldTearDownStageOnIdle(
-    idleSeconds: Double,
-    displaySleepSeconds: Double = 60.0,
-    hasStage: Bool,
-    lidAway: Bool,
-    systemAsleep: Bool,
-    mainDisplayAsleep: Bool,
-    sessionInactive: Bool,
-    dyingEmpty: Bool,
-    lidShut: Bool,
-    displayQuiet: Bool,
-    sinceSpaceChange: Double,
-    mediaActive: Bool,
-    recordingActive: Bool,
-    externalCallActive: Bool,
-    pageUp: Bool,
-    quitting: Bool = false
-) -> Bool {
-    !quitting && hasStage && !lidAway && !systemAsleep && !mainDisplayAsleep && !sessionInactive
-        && dyingEmpty && !lidShut && displayQuiet && sinceSpaceChange >= 0.5
-        && !mediaActive && !recordingActive && !externalCallActive && !pageUp
-        && idleSeconds >= idleStageTeardownThreshold(displaySleepSeconds: displaySleepSeconds)
-}
-
 /// Calmly removes the hidden display after sustained screen lock (3.0 s, right past DisplayGate 2.6 s)
 /// while hardware displays are still awake, open, and quiet, so later display sleep and clamshell lid close
 /// happen with zero virtual displays alive.
@@ -219,16 +186,28 @@ func shouldTearDownStageOnLock(
         && !lidShut && displayQuiet && sinceSpaceChange >= 0.5
 }
 /// Decides whether `lidBack()` may recreate the hidden display once hardware is quiet and the lid is open.
-/// Unlocked (non-idle teardown): always true. Locked or proactive idle teardown: restore only on genuine human
-/// wake (`idleSeconds < 2.0` or freshly opened lid), never on NotificationCenter ghost display wakes.
+/// Unlocked: always true. Locked: restore only on genuine human wake (`idleSeconds < 2.0` or freshly opened lid),
+/// never on NotificationCenter ghost display wakes.
 func mayRestoreStage(
-    locked: Bool, lockStageAway: Bool, idleSeconds: Double, lidRecentlyOpened: Bool,
-    idleStageAway: Bool = false
+    locked: Bool, lockStageAway: Bool, idleSeconds: Double, lidRecentlyOpened: Bool
 ) -> Bool {
-    if locked || idleStageAway {
+    if locked {
         return lidRecentlyOpened || idleSeconds < 2.0
     }
     return true
+}
+
+enum CalmDrainOutcome: Equatable {
+    case releaseNow
+    case keepDisplay
+}
+
+/// Pure decision for finalizing a calm lock teardown when either its 1.5 s stream drain completes or a falling lid
+/// preempts the drain. When preempted by a falling lid (`urgentLid == true`), releases immediately if `lidReady`
+/// holds so the virtual display is never left behind a closing lid.
+func resolveCalmDrainOutcome(urgentLid: Bool, lidReady: Bool, stillSafe: Bool) -> CalmDrainOutcome {
+    if urgentLid { return lidReady ? .releaseNow : .keepDisplay }
+    return stillSafe ? .releaseNow : .keepDisplay
 }
 /// Computes the exact retry delay for `lidBack()`: 1.0 s backoff while shut/asleep/inactive/waiting on a human wake,
 /// else exact remaining wait across `mayComeBack` (2.0 s), `DisplayGate` (`quietSeconds`), Space change (0.5 s),
@@ -275,6 +254,7 @@ func shouldConfirmLidFallVelocity(
 }
 
 private var lidConfirmGenByCanvas: [ObjectIdentifier: Int] = [:]
+private var pendingCalmTeardownByCanvas: [ObjectIdentifier: (_ urgentLid: Bool, _ lidReady: Bool) -> Void] = [:]
 
 extension CanvasView {
     /// Wait 3.0 s after lock/screensaver before calmly removing the hidden display (past DisplayGate 2.6 s, well
@@ -309,50 +289,6 @@ extension CanvasView {
         DispatchQueue.main.asyncAfter(deadline: .now() + max(0.05, effectiveDelay), execute: item)
     }
 
-    /// Periodic proactive HID idle check: calmly removes the hidden display before macOS enters `delayDisplayOff`
-    /// when no media, recording, or external call is active.
-    func checkIdleStageTeardown() {
-        guard !Tile.quitting, !needsPreventiveTeardown, !systemAsleep, !lidAway, !stages.isEmpty else { return }
-        let now = CACurrentMediaTime()
-        let mainAsleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
-        let shut = lidClosed()
-        let sinceReal = now - DisplayGate.lastReal
-        let sinceSpace = now - Tile.lastSpaceChangeAt
-        let quiet = sinceReal > DisplayGate.quietSeconds
-        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Tile.anyInput)
-        let mediaActive =
-            mediaOn
-            || tiles.values.contains { $0.media != .quiet || $0.videoAt > 0 }
-            || appTracks.values.contains { $0.on }
-        let recordingActive = activeVideoRecorder != nil || tiles.values.contains { $0.media == .recording }
-        let externalCallActive: Bool = {
-            guard #available(macOS 14.2, *) else { return false }
-            let browserPrefixes = BrowserRegistry.shared.audioBundlePrefixes(
-                for: BrowserRegistry.shared.enabledBundleIDs)
-            return hasExternalCallInput(entries: SoundWatch.currentEntries(), browserPrefixes: browserPrefixes)
-        }()
-        guard
-            shouldTearDownStageOnIdle(
-                idleSeconds: idle,
-                displaySleepSeconds: 60.0,
-                hasStage: !stages.isEmpty,
-                lidAway: lidAway,
-                systemAsleep: systemAsleep,
-                mainDisplayAsleep: mainAsleep,
-                sessionInactive: sessionInactive,
-                dyingEmpty: dying.isEmpty,
-                lidShut: shut,
-                displayQuiet: quiet,
-                sinceSpaceChange: sinceSpace,
-                mediaActive: mediaActive,
-                recordingActive: recordingActive,
-                externalCallActive: externalCallActive,
-                pageUp: pageUp,
-                quitting: Tile.quitting)
-        else { return }
-        performCalmStageTeardown(forIdle: true, whyLabel: "idle")
-    }
-
     private func performLockStageTeardown() {
         lockStageWork = nil
         guard !Tile.quitting, needsPreventiveTeardown, !systemAsleep, !lidAway, !stages.isEmpty else {
@@ -379,16 +315,15 @@ extension CanvasView {
             return
         }
         let whyLabel = sessionInactive ? "session" : (isScreenSaverActive && !isScreenLocked ? "screensaver" : "lock")
-        performCalmStageTeardown(forIdle: false, whyLabel: whyLabel)
+        performCalmStageTeardown(whyLabel: whyLabel)
     }
 
-    private func performCalmStageTeardown(forIdle: Bool, whyLabel: String) {
+    private func performCalmStageTeardown(whyLabel: String) {
         guard !Tile.quitting, !systemAsleep, !lidAway, let display = stages.first else { return }
         let now = CACurrentMediaTime()
         fellAt = now
         lidAway = true
-        lockStageAway = !forIdle
-        idleStageAway = forIdle
+        lockStageAway = true
         syncPerfOutOfSight()
         log("\(whyLabel): calm hidden display teardown while display is on")
         lidPage = page != nil
@@ -398,7 +333,7 @@ extension CanvasView {
             appActive: NSApp.isActive,
             familyFront: familyFront,
             wasFrontBeforeLock: wasFrontBeforeLock,
-            isLockedOrAsleep: !forIdle)
+            isLockedOrAsleep: true)
         let ts = Array(tiles.values) + (pip.map { [$0] } ?? [])
         if !Tile.quitting {
             stopWindowRecording()
@@ -418,18 +353,20 @@ extension CanvasView {
         Tile.stages = []
         Tile.areas = [:]
         var gone: CGVirtualDisplay? = display
-        let go = { [weak self] in
+        let canvasKey = ObjectIdentifier(self)
+        let finish: (_ urgentLid: Bool, _ lidReady: Bool) -> Void = { [weak self] urgentLid, lidReady in
+            pendingCalmTeardownByCanvas.removeValue(forKey: canvasKey)
             guard let self, let d = gone else { return }
             gone = nil
-            let stillCondition =
-                forIdle
-                ? (CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Tile.anyInput) >= 2.0)
-                : self.needsPreventiveTeardown
             let stillSafe =
-                !Tile.quitting && stillCondition && !self.systemAsleep && !lidClosed()
+                !Tile.quitting && self.needsPreventiveTeardown && !self.systemAsleep && !lidClosed()
                 && CGDisplayIsAsleep(CGMainDisplayID()) == 0
-            if stillSafe {
-                log("\(whyLabel): hidden display removed cleanly before display sleep")
+            switch resolveCalmDrainOutcome(urgentLid: urgentLid, lidReady: lidReady, stillSafe: stillSafe) {
+            case .releaseNow:
+                log(
+                    urgentLid
+                        ? "lid: preempted \(whyLabel) calm drain, hidden display removed immediately"
+                        : "\(whyLabel): hidden display removed cleanly before display sleep")
                 self.stageLayoutNeeded = false
                 self.stageMoveDeferred = false
                 self.clearStage()
@@ -448,16 +385,16 @@ extension CanvasView {
                 self.stageAt = CACurrentMediaTime()
                 self.watchLid()
                 self.lidBack(delay: DisplayGate.quietSeconds + 0.1)
-            } else {
+            case .keepDisplay:
                 self.stages = [d]
                 self.lidAway = false
                 self.lockStageAway = false
-                self.idleStageAway = false
                 self.syncPerfOutOfSight()
                 self.lidPage = false
                 self.lidPageWas = nil
                 self.lidFront = false
                 self.whereStages()
+                self.ensureStagePlaces()
                 self.tiles.values.forEach { if $0.staged { $0.hold(0) } }
                 self.picturesKept = false
                 self.settled = false
@@ -467,6 +404,8 @@ extension CanvasView {
                 log("\(whyLabel): teardown aborted (active or display slept mid-drain), hidden display stays")
             }
         }
+        // Register so `performLidFall` can preempt the 1.5 s calm drain immediately if the lid starts closing.
+        pendingCalmTeardownByCanvas[canvasKey] = finish
         // Calm teardown drains both in-flight stream setups and async SCStream.stopCapture (`Tile.ending`)
         // up to 1.5 s off-main so `replayd` never holds a live stream on a vanishing CGDirectDisplayID.
         let stopGroup = DispatchGroup()
@@ -476,7 +415,7 @@ extension CanvasView {
             let deadline = DispatchTime.now() + drainTimeout
             _ = stopGroup.wait(timeout: deadline)
             _ = Tile.ending.wait(timeout: deadline)
-            DispatchQueue.main.async(execute: go)
+            DispatchQueue.main.async { finish(false, false) }
         }
     }
 
@@ -599,6 +538,16 @@ extension CanvasView {
 
     private func performLidFall(seen: Int, at seenAt: Double) {
         fellAt = CACurrentMediaTime()
+        if lidAway, let pendingCalm = pendingCalmTeardownByCanvas[ObjectIdentifier(self)], let lid = lidWatch {
+            let now = CACurrentMediaTime()
+            let asleep = systemAsleep || CGDisplayIsAsleep(CGMainDisplayID()) != 0
+            let since = min(now - DisplayGate.lastReal, now - Tile.lastSpaceChangeAt)
+            let lidReady = mayLeaveLid(angle: lid.angle, shut: lidClosed(), sinceChange: since, asleep: asleep)
+            if lidReady {
+                pendingCalm(true, true)
+            }
+            return
+        }
         guard !lidAway, let display = stages.first, let lid = lidWatch else { return }
         var why = ""
         let ready = {
@@ -623,7 +572,6 @@ extension CanvasView {
         }
         cancelLockStageTeardown()
         lockStageAway = false
-        idleStageAway = false
         lidAway = true
         syncPerfOutOfSight()
         log("lid: it falls, the hidden display goes (\(why))")
@@ -759,8 +707,7 @@ extension CanvasView {
             let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Tile.anyInput)
             let restoreAllowed = mayRestoreStage(
                 locked: locked, lockStageAway: self.lockStageAway, idleSeconds: idle,
-                lidRecentlyOpened: now - self.lidOpenedAt < 10.0,
-                idleStageAway: self.idleStageAway)
+                lidRecentlyOpened: now - self.lidOpenedAt < 10.0)
             let sinceFall = now - self.fellAt
             let sinceReal = now - DisplayGate.lastReal
             let sinceSpace = now - Tile.lastSpaceChangeAt
@@ -776,7 +723,7 @@ extension CanvasView {
             else {
                 let nextDelay = lidBackDelay(
                     shut: shut, asleep: self.systemAsleep || mainAsleep, sessionInactive: self.sessionInactive,
-                    lockedWaitingHuman: (locked || self.idleStageAway) && !restoreAllowed,
+                    lockedWaitingHuman: locked && !restoreAllowed,
                     sinceFall: sinceFall, sinceRealChange: sinceReal,
                     sinceSpaceChange: sinceSpace, sinceFingers: sinceFingers)
                 return self.lidBack(delay: nextDelay)
@@ -796,7 +743,6 @@ extension CanvasView {
             self.restoreLidPageWas()
             self.lidAway = false
             self.lockStageAway = false
-            self.idleStageAway = false
             self.syncPerfOutOfSight()
             let wantScale = currentStagePixelScale(slotWidth: CanvasView.tileSize.width)
             if wantScale != currentStageScale {

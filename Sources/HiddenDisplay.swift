@@ -351,26 +351,38 @@ enum DisplayGate {
     static var isAppAsleepOrInactive: () -> Bool = { false }
 
     static func isHardwareEnvironmentBlocked(
+        kind: TransactionKind = .stageCreate,
         lidShut: Bool = lidClosed(),
+        hasOutsideScreen: Bool = outsideScreen(),
         systemAsleepOrInactive: Bool = isAppAsleepOrInactive(),
         mainDisplayAsleep: Bool = CGDisplayIsAsleep(CGMainDisplayID()) != 0
     ) -> Bool {
-        lidShut || systemAsleepOrInactive || mainDisplayAsleep
+        if systemAsleepOrInactive || mainDisplayAsleep { return true }
+        switch kind {
+        case .stageCreate, .stageMove, .stageSwap, .stageDrop:
+            return lidShut
+        case .fullScreen, .keepModes, .adaptDisplay:
+            return lidShut && !hasOutsideScreen
+        }
     }
 
     /// Serializes virtual-display, stage-layout, mode-restore, and full-screen transactions through the global
     /// FIFO `StageTransactionCoordinator` (at most one transaction per `2.6 s` `DisplayGate` window, atomic
     /// pre-invocation stamp, duplicate `coalesceKey` coalescing, and sleep/lid rejection).
+    /// `onDrop` is always invoked if an entry is rejected, replaced by a duplicate key, cancelled, skipped by
+    /// `shouldRun == false`, or purged when hardware becomes blocked.
     @discardableResult
     static func enqueue(
         kind: TransactionKind,
         coalesceKey: String? = nil,
         launchWindow: Bool = false,
         shouldRun: (() -> Bool)? = nil,
+        onDrop: (() -> Void)? = nil,
         work: @escaping () -> Void
     ) -> Bool {
         StageTransactionCoordinator.shared.enqueue(
-            kind: kind, coalesceKey: coalesceKey, launchWindow: launchWindow, shouldRun: shouldRun, work: work)
+            kind: kind, coalesceKey: coalesceKey, launchWindow: launchWindow, shouldRun: shouldRun, onDrop: onDrop,
+            work: work)
     }
 }
 
@@ -386,13 +398,14 @@ final class StageTransactionCoordinator {
         let coalesceKey: String?
         let launchWindow: Bool
         let shouldRun: (() -> Bool)?
+        let onDrop: (() -> Void)?
         let work: () -> Void
     }
 
     private let now: () -> Double
     private let remainingFor: (Bool, Double) -> Double
     private let stamp: (DisplayGate.TransactionKind, Double) -> Void
-    private let isBlocked: () -> Bool
+    private let isBlockedFor: (DisplayGate.TransactionKind) -> Bool
     private let schedule: (Double, @escaping () -> Void) -> Void
 
     private var queue: [Entry] = []
@@ -413,7 +426,8 @@ final class StageTransactionCoordinator {
                 DisplayGate.markChanged(at: t, real: true)
             }
         },
-        isBlocked: @escaping () -> Bool = { DisplayGate.isHardwareEnvironmentBlocked() },
+        isBlocked: (() -> Bool)? = nil,
+        isBlockedFor: ((DisplayGate.TransactionKind) -> Bool)? = nil,
         schedule: @escaping (Double, @escaping () -> Void) -> Void = { delay, block in
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: block)
         }
@@ -421,16 +435,24 @@ final class StageTransactionCoordinator {
         self.now = now
         self.remainingFor = remainingFor
         self.stamp = stamp
-        self.isBlocked = isBlocked
+        if let isBlockedFor {
+            self.isBlockedFor = isBlockedFor
+        } else if let isBlocked {
+            self.isBlockedFor = { _ in isBlocked() }
+        } else {
+            self.isBlockedFor = { DisplayGate.isHardwareEnvironmentBlocked(kind: $0) }
+        }
         self.schedule = schedule
     }
 
     var pendingCount: Int { queue.count }
 
     func cancelAll() {
+        let dropped = queue
         queue.removeAll(keepingCapacity: true)
         pumpGen &+= 1
         pumpScheduled = false
+        for entry in dropped { entry.onDrop?() }
     }
 
     @discardableResult
@@ -439,16 +461,24 @@ final class StageTransactionCoordinator {
         coalesceKey: String? = nil,
         launchWindow: Bool = false,
         shouldRun: (() -> Bool)? = nil,
+        onDrop: (() -> Void)? = nil,
         work: @escaping () -> Void
     ) -> Bool {
-        guard !isBlocked() else { return false }
+        guard !isBlockedFor(kind) else {
+            onDrop?()
+            return false
+        }
         let entry = Entry(
-            kind: kind, coalesceKey: coalesceKey, launchWindow: launchWindow, shouldRun: shouldRun, work: work)
+            kind: kind, coalesceKey: coalesceKey, launchWindow: launchWindow, shouldRun: shouldRun, onDrop: onDrop,
+            work: work)
+        var replaced: Entry?
         if let key = coalesceKey, let idx = queue.firstIndex(where: { $0.coalesceKey == key }) {
+            replaced = queue[idx]
             queue[idx] = entry
         } else {
             queue.append(entry)
         }
+        replaced?.onDrop?()
         pump()
         return true
     }
@@ -456,15 +486,19 @@ final class StageTransactionCoordinator {
     func pump() {
         guard !running else { return }
         while !queue.isEmpty {
-            if isBlocked() {
-                queue.removeAll(keepingCapacity: true)
-                pumpGen &+= 1
-                pumpScheduled = false
-                return
-            }
             let head = queue[0]
+            if isBlockedFor(head.kind) {
+                queue.removeFirst()
+                if queue.isEmpty {
+                    pumpGen &+= 1
+                    pumpScheduled = false
+                }
+                head.onDrop?()
+                continue
+            }
             if let shouldRun = head.shouldRun, !shouldRun() {
                 queue.removeFirst()
+                head.onDrop?()
                 continue
             }
             let t = now()

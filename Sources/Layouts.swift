@@ -183,7 +183,11 @@ extension CanvasView {
             let o = targetIDs.compactMap { tiles[$0] }.filter { $0.window != nil && !$0.closing && !isUnder($0) }
             guard !o.isEmpty, let box = around(o) else { return }
             let targetAllIDs = Set(o.flatMap { (pile($0) ?? [$0]).map(\.id) })
-            let others = tiles.values.filter { !targetAllIDs.contains($0.id) }.map(\.layer.frame)
+            let targetCenters = targetAllIDs.compactMap { tiles[$0]?.layer.position }
+            let unrelatedZoneRects = canvasZones.filter { zone in
+                !targetCenters.contains { zone.worldRect.contains($0) }
+            }.map(\.worldRect)
+            let others = tiles.values.filter { !targetAllIDs.contains($0.id) }.map(\.layer.frame) + unrelatedZoneRects
             let f = o.first { $0 === (kind == .around ? aimed : focus) } ?? o.max { $0.used < $1.used }
             let near = kind == .around ? block(f!) : box
             let mid = CGPoint(x: near.midX, y: near.midY)
@@ -416,11 +420,14 @@ extension CanvasView {
 
     func registerUndo(
         _ name: String, _ before: [CGWindowID: CGPoint], zooms: [CGWindowID: CGFloat]? = nil,
-        zones: [String: CGRect]? = nil
+        zones: [String: CGRect]? = nil, scope: WorkingScope? = nil, captureScope: Bool = true
     ) {
+        let savedScope = captureScope ? activeWorkingScope : scope
         // the Edit menu reads "Undo Move" or "Undo Arrange"
         undoStep(name) {
-            $0.registerUndo(withTarget: self) { $0.putBack(before, name, zooms: zooms, zones: zones) }
+            $0.registerUndo(withTarget: self) {
+                $0.putBack(before, name, zooms: zooms, zones: zones, scope: savedScope)
+            }
         }
     }
     /// One action, one undo step. AppKit closes its automatic undo group only at the end of an event, so
@@ -447,10 +454,12 @@ extension CanvasView {
     /// Undo and redo: every tile back where it was. It registers its own way back as it runs, which is the redo.
     func putBack(
         _ c: [CGWindowID: CGPoint], _ name: String, zooms z: [CGWindowID: CGFloat]? = nil,
-        zones: [String: CGRect]? = nil
+        zones: [String: CGRect]? = nil, scope: WorkingScope? = nil
     ) {
         let curZones = zones != nil ? zoneRectSnapshot() : nil
-        registerUndo(name, centres(), zooms: z.map { _ in zooms() }, zones: curZones)
+        let curScope = activeWorkingScope
+        registerUndo(
+            name, centres(), zooms: z.map { _ in zooms() }, zones: curZones, scope: curScope, captureScope: false)
         if splitPair != nil { endSplitPair(animated: false) }
         gather(follow: false)  // an open stack closes: the places are those of the canvas
         // a card under a top goes with it (layPiles)
@@ -466,9 +475,21 @@ extension CanvasView {
         } else if !canvasZones.isEmpty {
             layoutZones()
         }
+        if let scope {
+            activeWorkingScope = scope
+            layoutWorkingScopeChip()
+        } else {
+            clearWorkingScope(animated: false)
+        }
         log("undo: \(name.lowercased()), \(c.filter { tiles[$0.key] != nil }.count) windows back where they were")
         layoutMap()
         savePlaces()
-        if name == "Arrange" { fitAll() }
+        if name == "Arrange" || name == "Fill Zone" || name == "Arrange Zone" {
+            if let cam = adaptedWorkingScopeCamera() {
+                glide(to: cam)
+            } else {
+                fitAll()
+            }
+        }
     }
 }

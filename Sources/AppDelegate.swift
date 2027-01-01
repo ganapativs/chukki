@@ -587,16 +587,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             case .fullScreen:
                 // A full-screen change serializes through StageTransactionCoordinator (the 2.6 s rule).
                 // The setting is read again when the wait ends, so two quick flips make at most one change.
+                // Always route through `toggleFullScreen` when any page full-screen state is active or unverified.
                 DisplayGate.enqueue(
                     kind: .fullScreen,
-                    coalesceKey: "toggleFullScreen",
+                    coalesceKey: "toggleFullScreenSetting",
                     shouldRun: { [weak self] in
                         guard let self, !self.leaving else { return false }
                         return self.window.styleMask.contains(.fullScreen) != Settings.shared.bool(.fullScreen)
                     }
                 ) { [weak self] in
                     guard let self else { return }
-                    if self.canvas?.pageUp == true {
+                    if self.canvas?.needsPageOutCheck == true {
                         self.window.toggleFullScreen(nil)
                     } else {
                         self.window.toggleNow(nil)
@@ -683,7 +684,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             || NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.loginwindow"
         log("quit: asked by \(why)\(macEnds ? ", the Mac ends the session" : "")")
         if !gone, quitAt == 0 { quitAt = CACurrentMediaTime() }
-        let pageUp = canvas?.pageUp == true
+        let pageUp = canvas?.needsPageOutCheck == true
         let fullScreen = window.styleMask.contains(.fullScreen)
         let step = quitStep(quitPhase, .askQuit(macEnds: macEnds, pageUp: pageUp, fullScreen: fullScreen))
         quitPhase = step.phase
@@ -774,34 +775,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     /// Pure hardware & DisplayGate guard for `leaveFullScreenWhenQuiet()`.
+    /// Clamshell use (shut lid with an active external monitor) is allowed to leave full screen cleanly.
     static func canLeaveFullScreenNow(
-        lidClosed: Bool, systemAsleep: Bool, mainDisplayAsleep: Bool, dyingEmpty: Bool,
-        displayRemaining: Double, stageRemaining: Double
+        lidClosed: Bool, hasOutsideScreen: Bool = false, systemAsleep: Bool, mainDisplayAsleep: Bool,
+        dyingEmpty: Bool, displayRemaining: Double, stageRemaining: Double
     ) -> Bool {
-        !lidClosed && !systemAsleep && !mainDisplayAsleep && dyingEmpty
+        !(lidClosed && !hasOutsideScreen) && !systemAsleep && !mainDisplayAsleep && dyingEmpty
             && max(displayRemaining, stageRemaining) <= 0.01
     }
 
-    /// Waits for both `DisplayGate.remaining()` and recent `stageAt`, and gates on open lid, awake main display,
-    /// and empty `dying` queue so a hardware sleep/lid transition never overlaps `toggleFullScreen(nil)` on quit.
-    private func leaveFullScreenWhenQuiet() {
+    /// Waits for both `DisplayGate.remaining()` and recent `stageAt`, and gates on awake display, non-clamshell-alone
+    /// lid, and empty `dying` queue so a hardware sleep/lid transition never overlaps `toggleFullScreen(nil)` on quit.
+    private func leaveFullScreenWhenQuiet(retries: Int = 0) {
         guard leaving else { return }
         let shut = lidClosed()
+        let hasOutside = outsideScreen()
         let asleep = canvas?.systemAsleep == true
         let mainAsleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
         let dyingEmpty = canvas?.dying.isEmpty != false
-        if shut || asleep || mainAsleep {
-            if quitPhase.macWaits {
-                log("quit: display asleep or lid closed on OS shutdown, ordering out without toggleFullScreen")
+        if (shut && !hasOutside) || asleep || mainAsleep {
+            if quitPhase.macWaits || retries >= 15 {
+                log("quit: display asleep or lid closed without external screen, ordering out without toggleFullScreen")
                 let step = quitStep(quitPhase, .pageOutFinished(ok: false, fullScreen: true))
-                quitPhase = step.phase
-                runQuit(step.actions)
+                if quitPhase.macWaits {
+                    quitPhase = step.phase
+                    runQuit(step.actions)
+                } else {
+                    window.orderOut(nil)
+                    let exitStep = quitStep(quitPhase, .fullScreenExited)
+                    quitPhase = exitStep.phase
+                    runQuit(exitStep.actions)
+                }
                 return
             }
             log("quit: deferring full-screen exit while lid is closed or display is asleep")
             RunLoop.main.add(
                 Timer(timeInterval: 1.0, repeats: false) { [weak self] _ in
-                    self?.leaveFullScreenWhenQuiet()
+                    self?.leaveFullScreenWhenQuiet(retries: retries + 1)
                 }, forMode: .common)
             return
         }
@@ -809,14 +819,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let stageWait = DisplayGate.quietSeconds - (CACurrentMediaTime() - (canvas?.stageAt ?? -99))
         let rawWait = max(gateWait, stageWait)
         if !Self.canLeaveFullScreenNow(
-            lidClosed: shut, systemAsleep: asleep, mainDisplayAsleep: mainAsleep, dyingEmpty: dyingEmpty,
-            displayRemaining: gateWait, stageRemaining: stageWait)
+            lidClosed: shut, hasOutsideScreen: hasOutside, systemAsleep: asleep, mainDisplayAsleep: mainAsleep,
+            dyingEmpty: dyingEmpty, displayRemaining: gateWait, stageRemaining: stageWait)
         {
             let wait = dyingEmpty ? min(DisplayGate.quietSeconds + 0.05, rawWait + 0.05) : max(0.5, rawWait + 0.05)
             log("quit: waits \(Int(wait * 1000)) ms for the hidden display's change")
             RunLoop.main.add(
                 Timer(timeInterval: wait, repeats: false) { [weak self] _ in
-                    self?.leaveFullScreenWhenQuiet()
+                    self?.leaveFullScreenWhenQuiet(retries: retries + 1)
                 }, forMode: .common)
             return
         }

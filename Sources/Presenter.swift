@@ -709,7 +709,11 @@ extension CanvasView {
         syncSteadyLightForDirectScanout()
         if keep { syncPageCutouts() }
         CATransaction.commit()
-        if hadPresenter { malloc_zone_pressure_relief(nil, 0) }
+        if hadPresenter {
+            DispatchQueue.global(qos: .utility).async {
+                malloc_zone_pressure_relief(nil, 0)
+            }
+        }
     }
     /// Only promotes video tiles to fast Metal entry when scrolling or delivering >66 fps; 24/30/60 fps video
     /// stays on zero-copy CALayer.contents.
@@ -718,19 +722,12 @@ extension CanvasView {
         return videoAt > 0 && hasAudio && fps > 66
     }
 
-    /// Shorter teardown grace used by `restDirect()` so Metal drawables release promptly after scroll stops,
-    /// without altering `CanvasView.directIdleLimit` invariants.
+    /// Teardown grace used by `restDirect()` so Metal drawables release promptly after scroll stops.
     static func presenterTeardownLimit(isPageFull: Bool, typing: Bool, recentScroll: Bool, onBattery: Bool) -> Int {
         if isPageFull { return 4 }
         if typing { return 1 }
         if recentScroll { return onBattery ? 1 : 2 }
         return 1
-    }
-    static func directIdleLimit(isPageFull: Bool, typing: Bool, recentScroll: Bool, onBattery: Bool) -> Int {
-        if isPageFull { return 8 }
-        if typing { return 1 }
-        if recentScroll { return onBattery ? 3 : 6 }
-        return onBattery ? 2 : 4
     }
     /// Once a second: a new pass when the pressure on the Mac changed, the direct fast-path counters, and tears
     /// down idle Metal drawables without writing `t.layer.contents` every second underneath the opaque Metal layer.

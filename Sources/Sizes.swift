@@ -1139,9 +1139,11 @@ extension CanvasView {
             for t in remaining {
                 groups.append((nil, [t], whole(t)))
             }
-            // Single Zone covering all canvas windows: use fillZone directly so we don't waste an extra header strip.
+            // Single Zone covering all canvas windows: use fillZone directly so we don't waste an extra header strip,
+            // then clear working scope because filling the entire canvas is global rather than scoped.
             if groups.count == 1, let onlyZone = groups[0].zone {
                 fillZone(id: onlyZone.id)
+                clearWorkingScope(animated: true)
                 return
             }
             guard
@@ -1234,7 +1236,12 @@ extension CanvasView {
             var mPt = CGPoint(x: box.midX.rounded(), y: box.midY.rounded())
             if few {
                 let targetAllIDs = Set(o.flatMap { (pile($0) ?? [$0]).map(\.id) })
-                let others = tiles.values.filter { !targetAllIDs.contains($0.id) }.map(\.layer.frame)
+                let targetCenters = targetAllIDs.compactMap { tiles[$0]?.layer.position }
+                let unrelatedZoneRects = canvasZones.filter { zone in
+                    !targetCenters.contains { zone.worldRect.contains($0) }
+                }.map(\.worldRect)
+                let others =
+                    tiles.values.filter { !targetAllIDs.contains($0.id) }.map(\.layer.frame) + unrelatedZoneRects
                 let d = clearBy(
                     CGRect(
                         x: mPt.x - room.width / 2, y: mPt.y - room.height / 2, width: room.width, height: room.height),

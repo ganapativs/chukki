@@ -373,6 +373,28 @@ func renderPerf() {
         ok(
             "zoomed-out playing video keeps maxHz on AC and 60 fps on battery while static tiles stay idle-capped",
             movingAt60 && acVideoSmooth && batVideoSmooth)
+
+        // Hidden lower stacked card with playing video must stay at 1 fps instead of streaming at up to 120 fps.
+        let sv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        let topCard = sv.addTile(
+            id: 77_031, window: nil, size: CGSize(width: 1200, height: 800), zoom: 1.0,
+            centre: CGPoint(x: 700, y: 450), appearing: false)
+        let buriedVid = sv.addTile(
+            id: 77_032, window: nil, size: CGSize(width: 1200, height: 800), zoom: 1.0,
+            centre: CGPoint(x: 700, y: 450), appearing: false)
+        sv.piles = [[topCard.id, buriedVid.id]]
+        sv.cam = Camera(scale: 0.45, offset: .zero)
+        sv.lastMove = CACurrentMediaTime() - 1.0
+        buriedVid.lod = LOD(res: 1.0, fps: 60)
+        buriedVid.rate = 24
+        buriedVid.media = .audio
+        buriedVid.videoAt = CACurrentMediaTime()
+        sv.testOnBatteryOverride = false
+        sv.updateLOD(force: true)
+        sv.testOnBatteryOverride = nil
+        ok(
+            "hidden stacked card with playing video stays at 1 fps",
+            buriedVid.wanted.fps == 1)
     }
     ok(
         "shouldStampDirectInput stamps touch-down and motion but ignores stationary resting fingers and swipes",
@@ -489,8 +511,9 @@ func renderPerf() {
     // Pillar 1 regressions: Exposé freeze cap, silent-stream timeout, Presenter drawables/video/teardown,
     // soft mesh backdrop cap, single-bucket grid eviction, and bounded playerIn AX walk.
     ok(
-        "Tile caps Exposé freeze CGImages and scales silent-stream timeout under pressure",
-        Tile.exposeFreezeMaxDim(isFocused: true) == 2048 && Tile.exposeFreezeMaxDim(isFocused: false) == 1280
+        "Tile keeps full Retina resolution on focused/Split Exposé freeze while capping background tiles at 1280 px",
+        Tile.exposeFreezeMaxDim(isFocused: true) == .greatestFiniteMagnitude
+            && Tile.exposeFreezeMaxDim(isFocused: false) == 1280
             && Tile.silentStreamTimeout(pressureActive: false) == 1.0
             && Tile.silentStreamTimeout(pressureActive: true) == 2.0)
     ok(

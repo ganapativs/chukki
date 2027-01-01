@@ -474,11 +474,7 @@ final class CanvasZoneLayer: CALayer {
             zone.concealed ? [NSNumber(value: Double(4 / safeScale)), NSNumber(value: Double(4 / safeScale))] : nil
 
         // Smooth header zoom-fade across screenW 180 -> 120 pt (and screenH 120 -> 80 pt) instead of binary snap.
-        let screenW = bounds.width * camScale
-        let screenH = bounds.height * camScale
-        let wFade = min(max((screenW - 120) / 60, 0), 1)
-        let hFade = min(max((screenH - 80) / 40, 0), 1)
-        let headerAlpha = Float(min(wFade, hFade))
+        let headerAlpha = CanvasZoneRuntime.headerAlpha(for: bounds, camScale: camScale)
         headerLayer.opacity = headerAlpha
         headerLayer.isHidden = headerAlpha <= 0.01
 
@@ -670,10 +666,19 @@ private final class CanvasZoneRuntime {
     weak var owner: CanvasView?
     var store: CanvasZoneStore = .shared
     var layers: [String: CanvasZoneLayer] = [:]
+    /// Shared header fade-out alpha so hit-testing skips invisible headers/buttons when zoomed out or tiny.
+    static func headerAlpha(for worldRect: CGRect, camScale: CGFloat) -> Float {
+        let screenW = worldRect.width * camScale
+        let screenH = worldRect.height * camScale
+        let wFade = min(max((screenW - 120) / 60, 0), 1)
+        let hFade = min(max((screenH - 80) / 40, 0), 1)
+        return Float(min(wFade, hFade))
+    }
+
     var dragging:
         (
-            zoneID: String, startWorld: CGPoint, lastWorld: CGPoint,
-            startZoneRect: CGRect, tileStartPositions: [CGWindowID: CGPoint]
+            zoneID: String, downViewPoint: CGPoint, startWorld: CGPoint, lastWorld: CGPoint,
+            startZoneRect: CGRect, tileStartPositions: [CGWindowID: CGPoint], activated: Bool
         )?
     /// Defers empty-interior zone selection until mouseUp so dragging inside a zone starts a marquee box.
     /// Stores the pointer-down location so tiny trackpad tremors (< 2.5 pt) still select the zone on mouseUp.
@@ -1257,6 +1262,8 @@ extension CanvasView {
         let wp = cam.toWorld(viewPoint)
         for zone in rt.store.zones.reversed() {
             let dz = displayZone(for: zone)
+            // Never accept clicks on invisible/faded-out zone headers or buttons when zoomed out or tiny.
+            guard CanvasZoneRuntime.headerAlpha(for: dz.worldRect, camScale: cam.scale) > 0.01 else { continue }
             if dz.hideButtonRect(camScale: cam.scale).contains(wp) {
                 toggleZoneConceal(id: zone.id, at: viewPoint)
                 if selectedZoneID == zone.id { layoutZoneActionBar() }
@@ -1273,7 +1280,7 @@ extension CanvasView {
                 }
                 let leaders = zoneLeaderTiles(zone.id)
                 let starts = Dictionary(uniqueKeysWithValues: leaders.map { ($0.id, $0.layer.position) })
-                rt.dragging = (zone.id, wp, wp, zone.worldRect, starts)
+                rt.dragging = (zone.id, viewPoint, wp, wp, zone.worldRect, starts, false)
                 rt.layers[zone.id]?.setHighlighted(true, zone: zone, light: Settings.shared.theme.light, ink: ink)
                 return true
             }
@@ -1315,9 +1322,20 @@ extension CanvasView {
             }
             return false
         }
+        // Don't nudge windows or the zone rect until pointer movement crosses the 4 pt click-vs-drag dead zone.
+        if !drag.activated {
+            guard hypot(viewPoint.x - drag.downViewPoint.x, viewPoint.y - drag.downViewPoint.y) > 4 else {
+                return true
+            }
+            drag.activated = true
+            drag.lastWorld = drag.startWorld
+        }
         let wp = cam.toWorld(viewPoint)
         let step = CGPoint(x: wp.x - drag.lastWorld.x, y: wp.y - drag.lastWorld.y)
-        guard abs(step.x) > 0.01 || abs(step.y) > 0.01 else { return true }
+        guard abs(step.x) > 0.01 || abs(step.y) > 0.01 else {
+            rt.dragging = drag
+            return true
+        }
         drag.lastWorld = wp
         rt.dragging = drag
         zone = zone.moved(by: step)

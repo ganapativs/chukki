@@ -185,6 +185,8 @@ final class Tile: NSObject, SCStreamOutput {
             Tile.lock.unlock()
         }
     }
+    /// Main thread: focused, PageFull, or Split half tiles keep native Retina resolution on Exposé/Space freezes.
+    var isExposeFullRes = false
     private var streamFps = 0  // under Tile.lock: target fps of the active stream for cadence-aware diffing
     var pointerActive = false  // under Tile.lock: true while pointer is inside or hovering this tile
     // Main-thread hover dwell (130 ms) and cooldown (300 ms) timestamps for warmth(_:), plus 1.2 s focus inside-loss grace.
@@ -585,9 +587,10 @@ final class Tile: NSObject, SCStreamOutput {
         }
     }
 
-    /// Caps Exposé freeze CGImages so a 3408x2082 surface never pins 54+ MB of CG Raster + CoreAnimation copies.
+    /// Keeps full native resolution for focused tiles and both Split halves during Mission Control/Space freezes;
+    /// background tiles cap at 1280 px so they never pin 54+ MB of CG Raster + CoreAnimation copies.
     static func exposeFreezeMaxDim(isFocused: Bool) -> CGFloat {
-        isFocused ? 2048 : 1280
+        isFocused ? .greatestFiniteMagnitude : 1280
     }
 
     /// Silent-stream watchdog delay, doubled under memory/thermal pressure so slow replayd starts aren't churned.
@@ -602,7 +605,7 @@ final class Tile: NSObject, SCStreamOutput {
         guard let surf = displayedSurface ?? (layer.contents as? IOSurface) else { return }
         let sb = displayedSampleBuffer
         let rect = layer.contentsRect
-        let maxDim = Tile.exposeFreezeMaxDim(isFocused: isPriority)
+        let maxDim = Tile.exposeFreezeMaxDim(isFocused: isPriority || isExposeFullRes)
         surf.incrementUseCount()
         Tile.exposeQueue.async { [weak self, sb] in
             let frozen: CGImage? = autoreleasepool {
@@ -638,7 +641,7 @@ final class Tile: NSObject, SCStreamOutput {
         Tile.onExposeBeforeFreeze?(self)
         guard let surf = displayedSurface ?? (layer.contents as? IOSurface) else { return false }
         let rect = layer.contentsRect
-        let maxDim = Tile.exposeFreezeMaxDim(isFocused: isPriority)
+        let maxDim = Tile.exposeFreezeMaxDim(isFocused: isPriority || isExposeFullRes)
         guard let frozen = snapshotSurface(surf, contentsRect: rect, maxDim: maxDim) else {
             return false
         }

@@ -6171,18 +6171,18 @@
                         baseFps: 30, onBattery: true, inputIdle: 10.0, hasLiveVideo: true, isRecording: false) == 30
                     && CanvasView.overviewIdleFPS(
                         baseFps: 60, onBattery: true, inputIdle: 10.0, hasLiveVideo: false, isRecording: true) == 60
-                    && CanvasView.directIdleLimit(isPageFull: true, typing: false, recentScroll: false, onBattery: true)
-                        == 8
-                    && CanvasView.directIdleLimit(isPageFull: false, typing: true, recentScroll: true, onBattery: false)
-                        == 1
-                    && CanvasView.directIdleLimit(isPageFull: false, typing: false, recentScroll: true, onBattery: true)
-                        == 3
-                    && CanvasView.directIdleLimit(
-                        isPageFull: false, typing: false, recentScroll: true, onBattery: false) == 6
-                    && CanvasView.directIdleLimit(
-                        isPageFull: false, typing: false, recentScroll: false, onBattery: true) == 2
-                    && CanvasView.directIdleLimit(
-                        isPageFull: false, typing: false, recentScroll: false, onBattery: false) == 4
+                    && CanvasView.presenterTeardownLimit(
+                        isPageFull: true, typing: false, recentScroll: false, onBattery: true) == 4
+                    && CanvasView.presenterTeardownLimit(
+                        isPageFull: false, typing: true, recentScroll: true, onBattery: false) == 1
+                    && CanvasView.presenterTeardownLimit(
+                        isPageFull: false, typing: false, recentScroll: true, onBattery: true) == 1
+                    && CanvasView.presenterTeardownLimit(
+                        isPageFull: false, typing: false, recentScroll: true, onBattery: false) == 2
+                    && CanvasView.presenterTeardownLimit(
+                        isPageFull: false, typing: false, recentScroll: false, onBattery: true) == 1
+                    && CanvasView.presenterTeardownLimit(
+                        isPageFull: false, typing: false, recentScroll: false, onBattery: false) == 1
                     && CanvasView.backInBand(edgeBand: 2) == 4
                     && CanvasView.backInBand(edgeBand: 4) == 6
                     && CanvasView.resizeLivenessTimeout(isLargeReflow: true) >= 0.55
@@ -6522,17 +6522,24 @@
                     isBlocked: { blocked },
                     schedule: { delay, block in scheduled.append((fakeNow + delay, block)) })
                 var logOps: [(name: String, at: Double, stampedBeforeWork: Bool)] = []
+                var droppedKeys: [String] = []
                 assert(
                     coord.enqueue(kind: .adaptDisplay, coalesceKey: "adaptDisplay") {
                         logOps.append(("adapt1", fakeNow, lastStamp == fakeNow))
                     }
-                        && coord.enqueue(kind: .stageMove, coalesceKey: "layoutStage") {
+                        && coord.enqueue(
+                            kind: .stageMove, coalesceKey: "layoutStage",
+                            onDrop: { droppedKeys.append("layout-old") }
+                        ) {
                             logOps.append(("layout-old", fakeNow, lastStamp == fakeNow))
                         }
                         && coord.enqueue(kind: .stageMove, coalesceKey: "layoutStage") {
                             logOps.append(("layout-new", fakeNow, lastStamp == fakeNow))
                         }
-                        && coord.enqueue(kind: .keepModes, coalesceKey: "keepModes") {
+                        && coord.enqueue(
+                            kind: .keepModes, coalesceKey: "keepModes",
+                            onDrop: { droppedKeys.append("keepModes-old") }
+                        ) {
                             logOps.append(("keepModes-old", fakeNow, lastStamp == fakeNow))
                         }
                         && coord.enqueue(kind: .keepModes, coalesceKey: "keepModes") {
@@ -6541,7 +6548,11 @@
                         && coord.enqueue(kind: .fullScreen, coalesceKey: "toggleFullScreen") {
                             logOps.append(("fullScreen", fakeNow, lastStamp == fakeNow))
                         }
-                        && coord.enqueue(kind: .stageDrop, coalesceKey: "dropStage", shouldRun: { false }) {
+                        && coord.enqueue(
+                            kind: .stageDrop, coalesceKey: "dropStage",
+                            shouldRun: { false },
+                            onDrop: { droppedKeys.append("skipped") }
+                        ) {
                             logOps.append(("skipped", fakeNow, lastStamp == fakeNow))
                         }
                         && coord.enqueue(kind: .stageDrop, coalesceKey: "dropStageReal") {
@@ -6556,74 +6567,92 @@
                 }
                 assert(
                     logOps.map(\.name) == ["adapt1", "layout-new", "keepModes-new", "fullScreen", "dropStage"]
-                        && logOps.allSatisfy(\.stampedBeforeWork),
-                    "StageTransactionCoordinator enforces FIFO order, coalescing, shouldRun skip, and atomic pre-stamp")
+                        && logOps.allSatisfy(\.stampedBeforeWork)
+                        && droppedKeys == ["layout-old", "keepModes-old", "skipped"],
+                    "StageTransactionCoordinator enforces FIFO order, coalescing, shouldRun skip, onDrop callbacks, and atomic pre-stamp"
+                )
                 for i in 1..<logOps.count {
                     assert(
                         logOps[i].at - logOps[i - 1].at >= DisplayGate.quietSeconds,
                         "StageTransactionCoordinator spaces consecutive transactions by >= 2.6 s")
                 }
+                // Verify pump() invokes onDrop when hardware becomes blocked while an entry waits, so flags reset cleanly.
+                var flagStuck = true
+                _ = coord.enqueue(
+                    kind: .stageCreate, coalesceKey: "makeStage",
+                    onDrop: { flagStuck = false }
+                ) { flagStuck = false }
+                blocked = true
+                coord.pump()
+                assert(!flagStuck, "StageTransactionCoordinator invokes onDrop when pump() purges a blocked entry")
+                blocked = false
+                var rebuiltAfterUnblock = false
+                _ = coord.enqueue(kind: .stageCreate, coalesceKey: "makeStage") { rebuiltAfterUnblock = true }
+                while !scheduled.isEmpty {
+                    scheduled.sort { $0.at < $1.at }
+                    let next = scheduled.removeFirst()
+                    fakeNow = max(fakeNow, next.at)
+                    next.work()
+                }
+                assert(rebuiltAfterUnblock, "Re-enqueue after onDrop reset runs cleanly once unblocked")
                 blocked = true
                 var ranWhileBlocked = false
+                var droppedOnBlockedEnqueue = false
                 assert(
-                    !coord.enqueue(kind: .stageMove, coalesceKey: "blocked") { ranWhileBlocked = true }
-                        && !ranWhileBlocked
+                    !coord.enqueue(
+                        kind: .stageMove, coalesceKey: "blocked",
+                        onDrop: { droppedOnBlockedEnqueue = true }
+                    ) { ranWhileBlocked = true }
+                        && !ranWhileBlocked && droppedOnBlockedEnqueue
                         && DisplayGate.isHardwareEnvironmentBlocked(
-                            lidShut: true, systemAsleepOrInactive: false, mainDisplayAsleep: false)
-                        && DisplayGate.isHardwareEnvironmentBlocked(
-                            lidShut: false, systemAsleepOrInactive: true, mainDisplayAsleep: false)
-                        && DisplayGate.isHardwareEnvironmentBlocked(
-                            lidShut: false, systemAsleepOrInactive: false, mainDisplayAsleep: true)
+                            kind: .stageCreate, lidShut: true, hasOutsideScreen: true,
+                            systemAsleepOrInactive: false, mainDisplayAsleep: false)
                         && !DisplayGate.isHardwareEnvironmentBlocked(
-                            lidShut: false, systemAsleepOrInactive: false, mainDisplayAsleep: false),
-                    "StageTransactionCoordinator rejects execution when lid is closed or system/display is asleep")
+                            kind: .fullScreen, lidShut: true, hasOutsideScreen: true,
+                            systemAsleepOrInactive: false, mainDisplayAsleep: false)
+                        && !DisplayGate.isHardwareEnvironmentBlocked(
+                            kind: .keepModes, lidShut: true, hasOutsideScreen: true,
+                            systemAsleepOrInactive: false, mainDisplayAsleep: false)
+                        && DisplayGate.isHardwareEnvironmentBlocked(
+                            kind: .fullScreen, lidShut: true, hasOutsideScreen: false,
+                            systemAsleepOrInactive: false, mainDisplayAsleep: false)
+                        && DisplayGate.isHardwareEnvironmentBlocked(
+                            kind: .stageCreate, lidShut: false, hasOutsideScreen: false,
+                            systemAsleepOrInactive: true, mainDisplayAsleep: false)
+                        && DisplayGate.isHardwareEnvironmentBlocked(
+                            kind: .fullScreen, lidShut: false, hasOutsideScreen: true,
+                            systemAsleepOrInactive: false, mainDisplayAsleep: true)
+                        && !DisplayGate.isHardwareEnvironmentBlocked(
+                            kind: .stageCreate, lidShut: false, hasOutsideScreen: false,
+                            systemAsleepOrInactive: false, mainDisplayAsleep: false),
+                    "StageTransactionCoordinator blocks virtual displays behind any shut lid while allowing clamshell fullScreen/keepModes on an external monitor"
+                )
             }
 
-            // P0-1: Calm 3.0 s lock teardown, proactive HID idle teardown, 1.5 s calm drain vs 60 ms lid slam, ghost wake latch.
+            // P0-1: Calm 3.0 s lock teardown, 1.5 s calm drain vs 60 ms lid slam, falling-lid drain preemption, ghost wake latch.
             do {
                 assert(
                     CanvasView.lockStageTeardownDelay == 3.0
                         && CanvasView.calmStageDrainTimeout == 1.5
                         && CanvasView.urgentLidDrainTimeout == 0.06
-                        && idleStageTeardownThreshold(displaySleepSeconds: 60) == 45.0
-                        && idleStageTeardownThreshold(displaySleepSeconds: 180) == 45.0
-                        && idleStageTeardownThreshold(displaySleepSeconds: 30) == 15.0
-                        && idleStageTeardownThreshold(displaySleepSeconds: 20) == 15.0,
-                    "Calm teardown uses 3.0 s lock delay, 1.5 s stream drain, 60 ms urgent slam, and bounded idle threshold"
+                        && resolveCalmDrainOutcome(urgentLid: true, lidReady: true, stillSafe: false) == .releaseNow
+                        && resolveCalmDrainOutcome(urgentLid: true, lidReady: false, stillSafe: true) == .keepDisplay
+                        && resolveCalmDrainOutcome(urgentLid: false, lidReady: false, stillSafe: true) == .releaseNow
+                        && resolveCalmDrainOutcome(urgentLid: false, lidReady: false, stillSafe: false) == .keepDisplay,
+                    "Calm teardown uses 3.0 s lock delay, 1.5 s stream drain, 60 ms urgent slam, and immediate lid-fall preemption"
                 )
                 assert(
-                    shouldTearDownStageOnIdle(
-                        idleSeconds: 46, displaySleepSeconds: 60, hasStage: true, lidAway: false,
-                        systemAsleep: false, mainDisplayAsleep: false, sessionInactive: false,
-                        dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 2.0,
-                        mediaActive: false, recordingActive: false, externalCallActive: false, pageUp: false)
-                        && !shouldTearDownStageOnIdle(
-                            idleSeconds: 30, displaySleepSeconds: 60, hasStage: true, lidAway: false,
-                            systemAsleep: false, mainDisplayAsleep: false, sessionInactive: false,
-                            dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 2.0,
-                            mediaActive: false, recordingActive: false, externalCallActive: false, pageUp: false)
-                        && !shouldTearDownStageOnIdle(
-                            idleSeconds: 50, displaySleepSeconds: 60, hasStage: true, lidAway: false,
-                            systemAsleep: false, mainDisplayAsleep: false, sessionInactive: false,
-                            dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 2.0,
-                            mediaActive: true, recordingActive: false, externalCallActive: false, pageUp: false)
-                        && !shouldTearDownStageOnIdle(
-                            idleSeconds: 50, displaySleepSeconds: 60, hasStage: true, lidAway: false,
-                            systemAsleep: false, mainDisplayAsleep: false, sessionInactive: false,
-                            dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 2.0,
-                            mediaActive: false, recordingActive: true, externalCallActive: false, pageUp: false)
-                        && !shouldTearDownStageOnIdle(
-                            idleSeconds: 50, displaySleepSeconds: 60, hasStage: true, lidAway: false,
-                            systemAsleep: false, mainDisplayAsleep: false, sessionInactive: false,
-                            dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 2.0,
-                            mediaActive: false, recordingActive: false, externalCallActive: true, pageUp: false)
+                    shouldTearDownStageOnLock(
+                        isLocked: true, systemAsleep: false, mainDisplayAsleep: false, lidAway: false, hasStage: true,
+                        dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 2.0)
+                        && !shouldTearDownStageOnLock(
+                            isLocked: false, systemAsleep: false, mainDisplayAsleep: false, lidAway: false,
+                            hasStage: true, dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 2.0)
                         && !mayRestoreStage(
-                            locked: false, lockStageAway: false, idleSeconds: 50, lidRecentlyOpened: false,
-                            idleStageAway: true)
+                            locked: true, lockStageAway: true, idleSeconds: 50, lidRecentlyOpened: false)
                         && mayRestoreStage(
-                            locked: false, lockStageAway: false, idleSeconds: 0.5, lidRecentlyOpened: false,
-                            idleStageAway: true),
-                    "Proactive idle teardown fires only when quiet and media/recording/call-free, and stays down until human input"
+                            locked: true, lockStageAway: true, idleSeconds: 0.5, lidRecentlyOpened: false),
+                    "Lock teardown fires only when locked and quiet, and never tears down during normal awake reading"
                 )
                 assert(
                     CanvasView.isGhostWakeWhileLocked(
@@ -6641,12 +6670,15 @@
                     "Locked ghost screensDidWake keeps systemAsleep latched until unlock or genuine HID wake")
             }
 
-            // P0-4: Non-blocking pageUp, safe toggleFullScreen on pagesOut failure, hardware-gated quit exit & endStage.
+            // P0-4: Non-blocking pageUp, conservative needsPageOutVerification, safe toggleFullScreen on pagesOut failure, hardware-gated quit exit & endStage.
             do {
                 assert(
                     CanvasView.isPageUpState(
                         waited: false, trackedPageID: 10, picturesKept: false,
                         tiles: [(id: 10, held: false, hasAXAndApp: true, isFocus: true, cachedAXFull: nil)])
+                        && CanvasView.isPageUpState(
+                            waited: true, trackedPageID: 10, picturesKept: false,
+                            tiles: [(id: 10, held: true, hasAXAndApp: true, isFocus: true, cachedAXFull: nil)])
                         && CanvasView.isPageUpState(
                             waited: true, trackedPageID: 10, picturesKept: false,
                             tiles: [(id: 10, held: true, hasAXAndApp: true, isFocus: true, cachedAXFull: true)])
@@ -6658,8 +6690,15 @@
                             tiles: [(id: 11, held: false, hasAXAndApp: true, isFocus: true, cachedAXFull: true)])
                         && !CanvasView.isPageUpState(
                             waited: false, trackedPageID: nil, picturesKept: false,
-                            tiles: [(id: 11, held: false, hasAXAndApp: true, isFocus: true, cachedAXFull: nil)]),
-                    "isPageUpState evaluates tracked state and AXObserver cache without synchronous main-thread AX IPC")
+                            tiles: [(id: 11, held: false, hasAXAndApp: true, isFocus: true, cachedAXFull: nil)])
+                        && CanvasView.needsPageOutVerification(
+                            waited: false, trackedPageID: nil, picturesKept: false,
+                            tiles: [(id: 11, held: false, hasAXAndApp: true, isFocus: true, cachedAXFull: false)])
+                        && !CanvasView.needsPageOutVerification(
+                            waited: true, trackedPageID: nil, picturesKept: false,
+                            tiles: [(id: 11, held: false, hasAXAndApp: true, isFocus: true, cachedAXFull: false)]),
+                    "isPageUpState never clears tracked pages on unanswered AX and needsPageOutVerification requires fresh pagesOut before display/full-screen changes"
+                )
                 let macFail = quitStep(
                     .leavingFullScreen(macWaits: true, openedAgain: false),
                     .pageOutFinished(ok: false, fullScreen: true))
@@ -6676,22 +6715,69 @@
                         && CanvasWindow.resolveFailedPageOutOnToggle(leaving: true, macEnds: false) == .abortUserQuit
                         && CanvasWindow.resolveFailedPageOutOnToggle(leaving: false, macEnds: false) == .toastOnly
                         && AppDelegate.canLeaveFullScreenNow(
-                            lidClosed: false, systemAsleep: false, mainDisplayAsleep: false, dyingEmpty: true,
-                            displayRemaining: 0, stageRemaining: 0)
+                            lidClosed: false, hasOutsideScreen: false, systemAsleep: false, mainDisplayAsleep: false,
+                            dyingEmpty: true, displayRemaining: 0, stageRemaining: 0)
+                        && AppDelegate.canLeaveFullScreenNow(
+                            lidClosed: true, hasOutsideScreen: true, systemAsleep: false, mainDisplayAsleep: false,
+                            dyingEmpty: true, displayRemaining: 0, stageRemaining: 0)
                         && !AppDelegate.canLeaveFullScreenNow(
-                            lidClosed: true, systemAsleep: false, mainDisplayAsleep: false, dyingEmpty: true,
-                            displayRemaining: 0, stageRemaining: 0)
+                            lidClosed: true, hasOutsideScreen: false, systemAsleep: false, mainDisplayAsleep: false,
+                            dyingEmpty: true, displayRemaining: 0, stageRemaining: 0)
                         && !AppDelegate.canLeaveFullScreenNow(
-                            lidClosed: false, systemAsleep: false, mainDisplayAsleep: true, dyingEmpty: true,
-                            displayRemaining: 0, stageRemaining: 0)
+                            lidClosed: false, hasOutsideScreen: false, systemAsleep: false, mainDisplayAsleep: true,
+                            dyingEmpty: true, displayRemaining: 0, stageRemaining: 0)
                         && !AppDelegate.canLeaveFullScreenNow(
-                            lidClosed: false, systemAsleep: false, mainDisplayAsleep: false, dyingEmpty: false,
-                            displayRemaining: 0, stageRemaining: 0)
+                            lidClosed: false, hasOutsideScreen: false, systemAsleep: false, mainDisplayAsleep: false,
+                            dyingEmpty: false, displayRemaining: 0, stageRemaining: 0)
                         && canRunBlockingEndStage(lidClosed: false, systemAsleep: false, mainDisplayAsleep: false)
                         && !canRunBlockingEndStage(lidClosed: true, systemAsleep: false, mainDisplayAsleep: false)
                         && !canRunBlockingEndStage(lidClosed: false, systemAsleep: false, mainDisplayAsleep: true),
-                    "Quit/fullscreen exit never bypasses DisplayGate on pagesOut failure and gates on open awake display"
+                    "Quit/fullscreen exit allows clamshell external screen, never bypasses DisplayGate on pagesOut failure, and gates on awake display"
                 )
+            }
+
+            // P2-21: SystemPrefsCache holds completions across _forcePending follow-up read so observers see newest snapshot.
+            do {
+                let prevReader = SystemPrefsCache.readerForTesting
+                let prevSnap = SystemPrefsCache.snapshot
+                defer {
+                    SystemPrefsCache.readerForTesting = prevReader
+                    SystemPrefsCache.setForTesting(prevSnap)
+                }
+                let firstStarted = DispatchSemaphore(value: 0)
+                let releaseFirst = DispatchSemaphore(value: 0)
+                let readLock = NSLock()
+                var readCount = 0
+                SystemPrefsCache.readerForTesting = {
+                    readLock.lock()
+                    readCount += 1
+                    let n = readCount
+                    readLock.unlock()
+                    if n == 1 {
+                        firstStarted.signal()
+                        _ = releaseFirst.wait(timeout: .now() + 2.0)
+                        var s = SystemPrefsCache.Snapshot()
+                        s.increaseContrast = false
+                        return s
+                    }
+                    var s = SystemPrefsCache.Snapshot()
+                    s.increaseContrast = true
+                    return s
+                }
+                var sawContrastInCompletion: Bool?
+                SystemPrefsCache.refreshAsync(force: true)
+                _ = firstStarted.wait(timeout: .now() + 2.0)
+                SystemPrefsCache.refreshAsync(force: true) {
+                    sawContrastInCompletion = SystemPrefsCache.increaseContrast
+                }
+                releaseFirst.signal()
+                let waitEnd = Date().addingTimeInterval(2.0)
+                while sawContrastInCompletion == nil && Date() < waitEnd {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                }
+                assert(
+                    sawContrastInCompletion == true && readCount >= 2,
+                    "SystemPrefsCache holds forced refresh completions until follow-up read finishes")
             }
 
             // P0-5: Lid-fall 70-95 deg confirmation (ergonomic tilt stop vs slow close vs 400 ms slam).

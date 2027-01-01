@@ -1322,6 +1322,10 @@ extension CanvasView {
             if Int(e.keyCode) == kVK_Escape { return choose([]) }
             if Int(e.keyCode) == kVK_Delete, e.modifierFlags.contains(.command) { return requestClose(picks) }
         }
+        if selectedZoneID != nil, fan == nil, Int(e.keyCode) == kVK_Escape {
+            selectedZoneID = nil
+            return
+        }
         if fanKey(Int(e.keyCode)) { return }  // Stacks.swift: arrows, Return and Escape while a fan is open, only
         if splitPair != nil, Int(e.keyCode) == kVK_Escape {
             endSplitPair()

@@ -293,9 +293,13 @@ func renderStacks() {
                 defer: true)
         }
         v.lidPool.forEach { $0.isReleasedWhenClosed = false }
+        // Clear the 30 s memory-pressure cooldown after verifying relieve() so later test groups
+        // (e.g. ONLY=Stacks,Perf) never inherit simulated memory pressure.
+        defer { SystemPressure.resetForTesting() }
         v.relieve()
         print(
-            v.lidPool.isEmpty ? "PASS" : "FAIL", "a memory warning closes the waiting covers: \(v.lidPool.count) left")
+            v.lidPool.isEmpty && SystemPressure.isActive(thermal: .nominal) ? "PASS" : "FAIL",
+            "a memory warning closes the waiting covers and arms SystemPressure: \(v.lidPool.count) left")
         weak var gone: NSWindow?
         autoreleasepool {
             let w = SettingsWindow.make()
@@ -4185,6 +4189,223 @@ func renderLayoutAndDisplayFixes() {
                 "Concealed standalone & Split tiles are marquee-selectable inside Zones (PickMark above Frost) and arrange safely (swallow=\(interiorDidNotSwallow) dragClear=\(dragClearedPending) click=\(clickSelectedZone) sel=\(allConcealedSelected) still=\(allStillConcealed) moved=\(concealedMoved))",
                 interiorDidNotSwallow && dragClearedPending && clickSelectedZone
                     && allConcealedSelected && allStillConcealed && concealedMoved)
+
+            // Round 3 Opus Audit Regressions (#9, #10, #11, #14, #15, #17, #18, #19, #20, #24).
+            // #9: Tilted lid (lidAway) preserves launchWaiting() past 60 s so saved layout is never wiped.
+            do {
+                let lvLid = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+                lvLid.launchIDs = ["1", "2"]
+                lvLid.savedAt = Date().addingTimeInterval(-70)
+                lvLid.lidAway = true
+                let keptWhileTilted = lvLid.launchWaiting().count == 2
+                lvLid.lidAway = false
+                let expiredWhenOpen = lvLid.launchWaiting().isEmpty
+                ok(
+                    "tilted lid (lidAway) preserves saved launchWaiting places past 60 s until lid opens",
+                    keptWhileTilted && expiredWhenOpen)
+            }
+
+            // #10: Undo of Fill Zone clears activeWorkingScope and refits camera; #20: single covering zone Fill clears scope.
+            do {
+                let zWin = NSWindow(
+                    contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
+                    styleMask: [.borderless], backing: .buffered, defer: false)
+                zWin.isReleasedWhenClosed = false
+                let zv = CanvasView(frame: NSRect(x: 0, y: 0, width: 1440, height: 900))
+                zv.wantsLayer = true
+                zv.piles = []
+                zWin.contentView = zv
+                zv.paintInk(Settings.shared.theme)
+                zv.setZoneStore(CanvasZoneStore(defaults: MemoryDefaults()))
+                let za = zv.add(
+                    id: 9401, window: nil2(), size: CGSize(width: 900, height: 600),
+                    centre: CGPoint(x: 0, y: 0), appearing: false)
+                let zb = zv.add(
+                    id: 9402, window: nil2(), size: CGSize(width: 900, height: 600),
+                    centre: CGPoint(x: 1000, y: 0), appearing: false)
+                za.staged = true
+                zb.staged = true
+                let singleZone = zv.createZone(named: "All", colorIndex: 0, around: [za, zb])
+                // #20: Filling all windows via single covering zone clears working scope.
+                zv.choose([])
+                zv.selectedZoneID = nil
+                zv.fillScreen()
+                if let f = zv.fly?.to {
+                    zv.fly = nil
+                    zv.cam = f
+                }
+                let singleZoneFillClearsScope = zv.activeWorkingScope == nil
+
+                // #10: fillZone sets scope; Undo clears scope and triggers camera refit.
+                let zc = zv.add(
+                    id: 9403, window: nil2(), size: CGSize(width: 900, height: 600),
+                    centre: CGPoint(x: 4000, y: 0), appearing: false)
+                zc.staged = true
+                zv.fillZone(id: singleZone.id)
+                if let f = zv.fly?.to {
+                    zv.fly = nil
+                    zv.cam = f
+                }
+                let scopeActiveAfterFillZone = zv.activeWorkingScope?.kind == .zone(singleZone.id)
+                zWin.undoManager?.undo()
+                let undoClearedScopeAndRefit =
+                    zv.activeWorkingScope == nil
+                    && (zv.fly != nil || zv.cam.toView(zc.layer.frame).intersects(zv.bounds))
+
+                // #19: Escape clears selectedZoneID and hides zoneActionBarView.
+                zv.selectedZoneID = singleZone.id
+                let hadZoneBar = zv.zoneActionBarView != nil
+                if let esc = NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                    context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}",
+                    isARepeat: false, keyCode: UInt16(kVK_Escape))
+                {
+                    zv.keyDown(with: esc)
+                }
+                let escClearedZone = zv.selectedZoneID == nil && zv.zoneActionBarView == nil
+
+                // #14: <= 4 pt zone header drag at 0.25x zoom never nudges window positions.
+                zv.cam = Camera(scale: 0.25, offset: CGPoint(x: 500, y: 400))
+                zv.apply()
+                zv.layoutZones()
+                let zNow14 = zv.zoneStore.zone(id: singleZone.id)!
+                let dzNow = zNow14.visualZone(
+                    memberMaxY: max(za.layer.frame.maxY, zb.layer.frame.maxY), camScale: zv.cam.scale,
+                    memberStripsVisible: true)
+                let hdrWorld = dzNow.headerRect(camScale: zv.cam.scale)
+                let hdrPt = zv.cam.toView(CGRect(x: hdrWorld.midX, y: hdrWorld.midY, width: 1, height: 1)).origin
+                let posBeforeSmallDrag = za.layer.position
+                let rectBeforeSmallDrag = zNow14.worldRect
+                _ = zv.handleZoneMouseDown(at: hdrPt)
+                _ = zv.handleZoneMouseDragged(at: CGPoint(x: hdrPt.x + 3, y: hdrPt.y))
+                _ = zv.handleZoneMouseUp(at: CGPoint(x: hdrPt.x + 3, y: hdrPt.y))
+                let smallDragZeroNudge =
+                    za.layer.position == posBeforeSmallDrag
+                    && zv.zoneStore.zone(id: singleZone.id)!.worldRect == rectBeforeSmallDrag
+
+                // #15: Invisible/tiny zone header buttons (screenW <= 120 pt) ignore clicks.
+                zv.cam = Camera(scale: 0.04, offset: CGPoint(x: 500, y: 400))
+                zv.apply()
+                zv.layoutZones()
+                let zNow15 = zv.zoneStore.zone(id: singleZone.id)!
+                let tinyDZ = zNow15.visualZone(
+                    memberMaxY: max(za.layer.frame.maxY, zb.layer.frame.maxY), camScale: zv.cam.scale,
+                    memberStripsVisible: true)
+                let hideWorld = tinyDZ.hideButtonRect(camScale: zv.cam.scale)
+                let hidePt = zv.cam.toView(CGRect(x: hideWorld.midX, y: hideWorld.midY, width: 1, height: 1)).origin
+                let concealedBeforeTiny = zNow15.concealed
+                let tinyHandled = zv.handleZoneMouseDown(at: hidePt)
+                let tinyIgnored = !tinyHandled && zv.zoneStore.zone(id: singleZone.id)!.concealed == concealedBeforeTiny
+
+                // #11: Arranging & Filling a selection beside an unrelated empty zone never drops members inside it.
+                let emptyZone = CanvasZone(
+                    name: "Empty", colorIndex: 2,
+                    worldRect: CGRect(x: 4550, y: -400, width: 1400, height: 900))
+                zv.zoneStore.upsert(emptyZone)
+                zv.layoutZones()
+                let zd = zv.add(
+                    id: 9404, window: nil2(), size: CGSize(width: 900, height: 600),
+                    centre: CGPoint(x: 3100, y: 0), appearing: false)
+                zd.staged = true
+                zv.selectedZoneID = nil
+                zv.clearWorkingScope(animated: false)
+                zv.choose([zc.id, zd.id])
+                zv.arrange(.grid)
+                let gridKeptEmptyZoneEmpty = zv.tilesInZone(emptyZone.id).isEmpty
+                zv.choose([zc.id, zd.id])
+                zv.fillScreen()
+                let fillKeptEmptyZoneEmpty = zv.tilesInZone(emptyZone.id).isEmpty
+
+                // #18: WorkingScope selection chip uses leaderCount for stacked cards and updates on close.
+                let sTop = zv.add(
+                    id: 9405, window: nil2(), size: CGSize(width: 800, height: 500),
+                    centre: CGPoint(x: -2000, y: 0), appearing: false)
+                let sUnder = zv.add(
+                    id: 9406, window: nil2(), size: CGSize(width: 800, height: 500),
+                    centre: CGPoint(x: -2000, y: 0), appearing: false)
+                let sPeer = zv.add(
+                    id: 9407, window: nil2(), size: CGSize(width: 800, height: 500),
+                    centre: CGPoint(x: -1000, y: 0), appearing: false)
+                zv.piles = [[sTop.id, sUnder.id]]
+                zv.activeWorkingScope = WorkingScope(
+                    kind: .selection([sTop.id, sUnder.id, sPeer.id]),
+                    camera: zv.cam,
+                    worldRect: CGRect(x: -2400, y: -300, width: 1800, height: 600),
+                    label: "3 windows")
+                zv.pruneWorkingScope()
+                let leaderCountLabelOK = zv.activeWorkingScope?.label == "2 windows"
+
+                // #17: Single stray AX timeout does not blacklist; 3 failures suppress until 5 s TTL expires.
+                let sk = StrayWindowKey(pid: 4242, id: 8888)
+                zv.recordStrayFailure(sk, now: 100)
+                let notSuppressedAfter1 = !zv.isStraySuppressed(sk, now: 100.1)
+                zv.recordStrayFailure(sk, now: 100.2)
+                let notSuppressedAfter2 = !zv.isStraySuppressed(sk, now: 100.3)
+                zv.recordStrayFailure(sk, now: 100.4)
+                let suppressedAfter3 = zv.isStraySuppressed(sk, now: 101.0)
+                let expiredAfterTTL = !zv.isStraySuppressed(sk, now: 106.0)
+
+                // #24: Unpausing a .shared tile during Wipe Compare clears its still screenshot and switches to the live surface.
+                func tinyCG(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> CGImage {
+                    let ctx = CGContext(
+                        data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 0,
+                        space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                    ctx.setFillColor(red: r, green: g, blue: b, alpha: 1)
+                    ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+                    return ctx.makeImage()!
+                }
+                let stillPic = tinyCG(1, 0, 0)
+                let livePic = tinyCG(0, 0, 1)
+                za.paused = .shared
+                za.layer.contents = livePic
+                zv.startWipeCompare(left: za, right: zb)
+                zv.testSetWipeSharedImage(stillPic, for: za.id)
+                zv.syncWipeCompare()
+                let showedStillWhileShared =
+                    (zv.wipeCompareOverlay?.testLeftContents as AnyObject?) === (stillPic as AnyObject)
+                za.paused = nil
+                zv.syncWipeCompare()
+                let wipeUnpauseOK =
+                    showedStillWhileShared && zv.testWipeSharedImage(for: za.id) == nil
+                    && (zv.wipeCompareOverlay?.testLeftContents as AnyObject?) === (livePic as AnyObject)
+                zv.dismissWipeCompare()
+
+                // #22: watchStageManager triggers off-main SystemPrefsCache refresh so Stage Manager flips surface within 2 ticks.
+                let prevSMReader = SystemPrefsCache.readerForTesting
+                let prevSMSnap = SystemPrefsCache.snapshot
+                var smVal = false
+                SystemPrefsCache.readerForTesting = {
+                    var s = SystemPrefsCache.Snapshot()
+                    s.stageManagerOn = smVal
+                    return s
+                }
+                var initSnap = SystemPrefsCache.Snapshot()
+                initSnap.stageManagerOn = false
+                SystemPrefsCache.setForTesting(initSnap, refreshedAt: CACurrentMediaTime() - 1.0)
+                zv.stageManagerCame = false
+                smVal = true
+                zv.watchStageManager()
+                let smDeadline = Date().addingTimeInterval(1.0)
+                while !SystemPrefsCache.stageManagerOn && Date() < smDeadline {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                }
+                zv.watchStageManager()
+                let smNoticedQuickly = zv.stageManagerCame == true
+                zv.hideToast()
+                SystemPrefsCache.readerForTesting = prevSMReader
+                SystemPrefsCache.setForTesting(prevSMSnap)
+
+                zWin.contentView = nil
+                zWin.close()
+                ok(
+                    "Round 3 Opus regressions: single-zone Fill clears scope, Undo Fill Zone clears scope+refits, Escape clears zone, <=4pt drag zero-nudge, tiny zone buttons ignored, selection avoids empty zones, scope leaderCount, stray 3-fail TTL, Wipe unpause, and fast Stage Manager detection",
+                    singleZoneFillClearsScope && scopeActiveAfterFillZone && undoClearedScopeAndRefit
+                        && hadZoneBar && escClearedZone && smallDragZeroNudge && tinyIgnored
+                        && gridKeptEmptyZoneEmpty && fillKeptEmptyZoneEmpty && leaderCountLabelOK
+                        && notSuppressedAfter1 && notSuppressedAfter2 && suppressedAfter3 && expiredAfterTTL
+                        && wipeUnpauseOK && smNoticedQuickly)
+            }
 
             lWin.contentView = nil
             lWin.close()

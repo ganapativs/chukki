@@ -124,7 +124,8 @@ extension CanvasView {
                 return
             }
             let leaderCount = live.compactMap { tiles[$0] }.filter { !isUnder($0) }.count
-            let newLabel = "\(max(leaderCount, live.count)) windows"
+            let displayCount = leaderCount > 0 ? leaderCount : live.count
+            let newLabel = "\(displayCount) windows"
             if live != ids || scope.label != newLabel {
                 scope.kind = .selection(live)
                 scope.label = newLabel

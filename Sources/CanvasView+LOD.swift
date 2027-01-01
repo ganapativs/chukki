@@ -607,6 +607,7 @@ extension CanvasView {
             focus.map { !$0.rests && ($0.hasActiveStream || ($0.window == nil && $0.lod.fps > 0)) } ?? false
         for t in tiles.values {
             t.isPriority = t === focus || page?.id == t.id
+            t.isExposeFullRes = t.isPriority || inSplit(t)
             t.setPointerActive(t === inside || t === hovered)
             t.setSkipVideoLook(page?.id == t.id)
             // Keep staged non-occluded tiles consistently on stageRect capture so FPS/res changes stay in-place
@@ -703,10 +704,11 @@ extension CanvasView {
             if saver, t !== focus { best.fps = max(1, best.fps / 2) }
             // behind an open stack, or a hidden card of a pile (Stacks.swift): 1 picture a second, at
             // the size it has. At rest only: the flight pass above only raises
-            if page?.id != t.id && (isHiddenCard(t) || fan != nil && !fanned(t.id)) { best.fps = 1 }
+            let hiddenBehindStack = page?.id != t.id && (isHiddenCard(t) || (fan != nil && !fanned(t.id)))
+            if hiddenBehindStack { best.fps = 1 }
             let tileMoving = moving(t)
             let overviewPlayingVideo =
-                part >= 0.25 && !saver && !underPressure && t.videoAt > 0 && t.media == .audio
+                part >= 0.25 && !saver && !underPressure && t.videoAt > 0 && t.media == .audio && !hiddenBehindStack
             // The tile with the keyboard gets full/live rate while active (inside, away, Focus, Split, PageFull,
             // or zoom >= 0.60); in true Overview at rest (< 0.60x), focused tiles follow LOD.pickCrisp (10 fps at
             // 0.2-0.5x, 5 fps < 0.2x) so small animating pages don't burn 230+ MP/s. Quiet moving secondary tiles
@@ -766,7 +768,7 @@ extension CanvasView {
                     best.fps = maxHz
                 } else if overviewPlayingVideo {
                     best.fps = max(best.fps, Self.overviewVideoFPS(maxHz: maxHz, onBattery: unplugged))
-                } else if part >= 0.5, !saver,
+                } else if !hiddenBehindStack, part >= 0.5, !saver,
                     (t.media == .audio && effZoom >= 0.30) || (tileMoving && effZoom >= 0.50)
                 {
                     best.fps = Self.secondaryLiveFPS(

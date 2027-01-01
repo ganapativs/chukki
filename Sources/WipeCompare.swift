@@ -164,6 +164,7 @@ final class WipeCompareOverlay: NSView {
         }
         var testLeftTitle: String { leftLabel.stringValue }
         var testRightTitle: String { rightLabel.stringValue }
+        var testLeftContents: Any? { leftLayer.contents }
     #endif
 
     init(frame: CGRect, state: WipeCompareState, leftTitle: String, rightTitle: String) {
@@ -656,6 +657,15 @@ private func ensureWipePeekSpaceObserver(for canvas: CanvasView, host: WipePeekH
 extension CanvasView {
     // MARK: Live Wipe Compare
 
+    #if HOOKS
+        func testSetWipeSharedImage(_ img: CGImage, for id: CGWindowID) {
+            wipePeekHost(for: self).wipeSharedImages[id] = img
+        }
+        func testWipeSharedImage(for id: CGWindowID) -> CGImage? {
+            wipePeekHost(for: self).wipeSharedImages[id]
+        }
+    #endif
+
     func startWipeCompare(left: Tile, right: Tile) {
         // Validate both targets before tearing down any existing overlays or popovers.
         guard left.id != right.id, tiles[left.id] === left, tiles[right.id] === right,
@@ -748,12 +758,16 @@ extension CanvasView {
             return
         }
         let fullRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        if left.paused != .shared { host.wipeSharedImages.removeValue(forKey: left.id) }
+        if right.paused != .shared { host.wipeSharedImages.removeValue(forKey: right.id) }
         let (rawLeftSrc, rawLeftRect) = latestSurface(for: left)
         let (rawRightSrc, rawRightRect) = latestSurface(for: right)
-        let leftSrc: Any? = host.wipeSharedImages[left.id] ?? rawLeftSrc
-        let leftRect: CGRect = host.wipeSharedImages[left.id] != nil ? fullRect : rawLeftRect
-        let rightSrc: Any? = host.wipeSharedImages[right.id] ?? rawRightSrc
-        let rightRect: CGRect = host.wipeSharedImages[right.id] != nil ? fullRect : rawRightRect
+        let leftSharedImg: CGImage? = left.paused == .shared ? host.wipeSharedImages[left.id] : nil
+        let rightSharedImg: CGImage? = right.paused == .shared ? host.wipeSharedImages[right.id] : nil
+        let leftSrc: Any? = leftSharedImg ?? rawLeftSrc
+        let leftRect: CGRect = leftSharedImg != nil ? fullRect : rawLeftRect
+        let rightSrc: Any? = rightSharedImg ?? rawRightSrc
+        let rightRect: CGRect = rightSharedImg != nil ? fullRect : rawRightRect
         overlay.frame = bounds
         overlay.updateSources(
             leftContents: leftSrc, leftContentsRect: leftRect,

@@ -2868,12 +2868,12 @@ extension CanvasView {
                     let liveStageKeys = Set(strays.map { StrayWindowKey(pid: $0.pid, id: $0.id) })
                     DispatchQueue.main.async {
                         guard let self, self.strayBurstGen == gen, !Tile.quitting else { return }
-                        self.unreachableStrays.formIntersection(liveStageKeys)
-                        guard !strays.isEmpty else { return }
                         let now = CACurrentMediaTime()
+                        self.pruneUnreachableStrays(liveKeys: liveStageKeys, now: now)
+                        guard !strays.isEmpty else { return }
                         self.strayAt = self.strayAt.filter { $0.value > now }
                         let hits = strays.filter { s in
-                            !self.unreachableStrays.contains(StrayWindowKey(pid: s.pid, id: s.id))
+                            !self.isStraySuppressed(StrayWindowKey(pid: s.pid, id: s.id), now: now)
                                 && now > self.strayAt[s.id] ?? 0
                                 && (s.auth || self.inside !== insideTile || tileMap == nil
                                     || !Self.canCaptureThirdPartyInTile(
@@ -2896,13 +2896,37 @@ extension CanvasView {
     /// `strayAXQueue` confirms a movable AX window exists so unreachable menu-bar helpers never kick the user out.
     static func shouldLeaveTileBeforeStrayAX(auth: Bool) -> Bool { auth }
 
+    /// Suppresses retrying a stray panel only after 3 consecutive AX failures, expiring after 5 s so a single
+    /// transient AX timeout never strands a launcher or clipboard panel on the hidden display.
+    static let strayFailureThreshold = 3
+    static let strayBlacklistTTL: Double = 5.0
+
+    func isStraySuppressed(_ key: StrayWindowKey, now: Double = CACurrentMediaTime()) -> Bool {
+        guard let rec = unreachableStrays[key] else { return false }
+        if now >= rec.until {
+            unreachableStrays.removeValue(forKey: key)
+            return false
+        }
+        return rec.failures >= Self.strayFailureThreshold
+    }
+
+    func recordStrayFailure(_ key: StrayWindowKey, now: Double = CACurrentMediaTime()) {
+        let prev = unreachableStrays[key]
+        let count = (prev.map { now < $0.until ? $0.failures : 0 } ?? 0) + 1
+        unreachableStrays[key] = (failures: count, until: now + Self.strayBlacklistTTL)
+    }
+
+    func pruneUnreachableStrays(liveKeys: Set<StrayWindowKey>, now: Double = CACurrentMediaTime()) {
+        unreachableStrays = unreachableStrays.filter { liveKeys.contains($0.key) && now < $0.value.until }
+    }
+
     func bringHome(
         _ id: CGWindowID, _ pid: pid_t, _ f: CGRect, _ name: String,
         auth: Bool = false,
         then: ((Bool) -> Void)? = nil
     ) {
         let key = StrayWindowKey(pid: pid, id: id)
-        if !auth, unreachableStrays.contains(key) {
+        if !auth, isStraySuppressed(key) {
             then?(false)
             return
         }
@@ -2921,7 +2945,7 @@ extension CanvasView {
             guard let ax else {
                 log("panel: \(name)'s window \(id) on the hidden display cannot be reached")
                 DispatchQueue.main.async {
-                    if !auth { self?.unreachableStrays.insert(key) }
+                    if !auth { self?.recordStrayFailure(key) }
                     then?(false)
                 }
                 return
@@ -2931,14 +2955,14 @@ extension CanvasView {
             let ok = Self.applyMoveSync(ax, to: to, sizeMatches: sizeMatches, sizeFirst: !sizeMatches)
             DispatchQueue.main.async {
                 if ok {
-                    self?.unreachableStrays.remove(key)
+                    self?.unreachableStrays.removeValue(forKey: key)
                     if !Self.shouldLeaveTileBeforeStrayAX(auth: auth) {
                         self?.panelRescueUntil = max(self?.panelRescueUntil ?? 0, CACurrentMediaTime() + 0.35)
                         self?.leaveTile(why: "other window", yours: true)
                     }
                     self?.topWindowCache = (0, .zero, -99)
                 } else if !auth {
-                    self?.unreachableStrays.insert(key)
+                    self?.recordStrayFailure(key)
                 }
                 then?(ok)
             }
@@ -3460,7 +3484,8 @@ extension CanvasView {
                 }
                 self.straysSeen = Set(strays.map(\.id))
                 let liveStageKeys = Set(strays.map { StrayWindowKey(pid: $0.pid, id: $0.id) })
-                self.unreachableStrays.formIntersection(liveStageKeys)
+                let strayNow = CACurrentMediaTime()
+                self.pruneUnreachableStrays(liveKeys: liveStageKeys, now: strayNow)
                 let newNCBanner = !ncOnStage.subtracting(self.ncBannersSeen).isEmpty
                 self.ncBannersSeen = ncOnStage
                 if hasSystemSheet {
@@ -3503,10 +3528,11 @@ extension CanvasView {
                     seenIDs: &self.capSeenIDs, baselinePending: &self.capBaselinePending, capWas: self.capWas)
                 self.capWas = cap
                 self.keysWas = keys
-                self.strayAt = self.strayAt.filter { $0.value > CACurrentMediaTime() }
+                let checkNow = CACurrentMediaTime()
+                self.strayAt = self.strayAt.filter { $0.value > checkNow }
                 for s in strays
-                where !self.unreachableStrays.contains(StrayWindowKey(pid: s.pid, id: s.id))
-                    && CACurrentMediaTime() > self.strayAt[s.id] ?? 0
+                where !self.isStraySuppressed(StrayWindowKey(pid: s.pid, id: s.id), now: checkNow)
+                    && checkNow > self.strayAt[s.id] ?? 0
                     && (s.auth || self.inside !== t
                         || !Self.canCaptureThirdPartyInTile(
                             frame: s.frame, layer: s.layer, tileMap: self.handMap(t, r)))

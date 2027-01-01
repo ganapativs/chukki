@@ -363,12 +363,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         lidPageWas: (id: CGWindowID, size: CGSize)?,
         lidBackGen = 0,
         lockStageAway = false,
-        idleStageAway = false,
         lidSawClosed = false,
         lidOpenedAt = -99.0,
         lockStageWork: DispatchWorkItem?
     var axFullScreenCache: [CGWindowID: Bool] = [:]
-    var unreachableStrays: Set<StrayWindowKey> = []
+    // Transient AX timeouts expire after 5 s and require 3 consecutive failures before suppressing retries.
+    var unreachableStrays: [StrayWindowKey: (failures: Int, until: Double)] = [:]
     var externalFullScreenMenuReveal: CGFloat = 0
     var externalFullScreenMenuProbeAt = 0.0
     var externalFullScreenMenuProbing = false
@@ -1743,7 +1743,6 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 if !Tile.quitting {
                     self?.lookWindows()
                     self?.peekSaver()
-                    self?.checkIdleStageTeardown()
                 }
             }
             t.tolerance = 0.4
@@ -1909,7 +1908,6 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 Tile.noteDirectInput(scroll: isScroll, key: !isScroll)
                 self?.clearSwipeFreeze()
                 guard let s = self else { return }
-                if s.lidAway && s.idleStageAway { s.nudgeLidBack() }
                 s.snapFocusReadingRateOnInput()
                 if !isScroll {
                     if isReturnKeyCode(e.keyCode) { s.lastHand.noteReturn(e.timestamp) }

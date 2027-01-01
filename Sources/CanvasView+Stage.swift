@@ -528,16 +528,19 @@ extension CanvasView {
                             mayComeBack(
                                 angle: $0.angle, shut: lidClosed(), sinceFall: CACurrentMediaTime() - self.fellAt)
                         } ?? !lidClosed())
-                    guard ready else {
-                        self.keepScreenModes(before, with: id, switched: switched)
-                        return false
-                    }
+                    guard ready else { return false }
                     let screens = realScreens()
                     let want = screensBack(before: before, now: screens, switched: switched)
                     guard !want.isEmpty else { return false }
                     screensCached = screens
                     wantCached = want
                     return true
+                },
+                onDrop: { [weak self] in
+                    guard let self, !Tile.quitting, self.stageIDs.first == id else { return }
+                    let want = screensBack(before: before, now: realScreens(), switched: switched)
+                    guard !want.isEmpty else { return }
+                    self.keepScreenModes(before, with: id, switched: switched)
                 }
             ) { [weak self] in
                 guard let self, !Tile.quitting, self.stageIDs.first == id, !wantCached.isEmpty else { return }
@@ -716,6 +719,9 @@ extension CanvasView {
                     shouldRun: { [weak self] in
                         guard let self, self.deferredSetLive, !Tile.quitting else { return false }
                         return !self.systemAsleep && !self.sessionInactive && !lidClosed() && !self.lidAway
+                    },
+                    onDrop: { [weak self] in
+                        self?.deferredSetLive = false
                     }
                 ) { [weak self] in
                     guard let self, self.deferredSetLive, !Tile.quitting else { return }
@@ -905,6 +911,7 @@ extension CanvasView {
         ) { [weak self, weak t] in
             guard let self, let t, self.page?.id == t.id, let ax = t.ax else { return }
             let tid = t.id
+            let lastRealBeforeAX = DisplayGate.lastReal
             // Chrome says so now: an Escape a moment ago is a change of its own
             axQueue.async { [weak self, weak t] in
                 let on = axFull(ax)
@@ -916,9 +923,10 @@ extension CanvasView {
                     if on == false { return self.pageCheck(t) }
                     // nothing is removed, so not mayDropMainStage: its 12 s after a wake were a frozen video
                     let now = CACurrentMediaTime()
+                    let noRealChangeDuringAX = DisplayGate.lastReal == lastRealBeforeAX
                     guard on == true,
                         Self.mayNarrowStage(
-                            displayQuiet: true, outsEmpty: self.outs.isEmpty,
+                            displayQuiet: noRealChangeDuringAX, outsEmpty: self.outs.isEmpty,
                             dyingEmpty: self.dying.isEmpty, systemAsleep: self.systemAsleep,
                             sessionInactive: self.sessionInactive, outOfSight: self.outOfSight,
                             lidClosed: lidClosed(), screenLocked: self.isLockedOrSaver || screenLocked(),
@@ -1144,15 +1152,14 @@ extension CanvasView {
                             launchWindow: isInitial,
                             shouldRun: { [weak self] in
                                 guard let self else { return false }
-                                let ok =
-                                    !Tile.quitting && !self.stages.isEmpty && !self.systemAsleep
+                                return !Tile.quitting && !self.stages.isEmpty && !self.systemAsleep
                                     && !self.sessionInactive && !lidClosed() && !self.lidAway
                                     && !self.isLockedOrSaver && !screenLocked()
-                                if !ok {
-                                    self.stageMoveDeferred = false
-                                    self.stageLayoutNeeded = true
-                                }
-                                return ok
+                            },
+                            onDrop: { [weak self] in
+                                guard let self else { return }
+                                self.stageMoveDeferred = false
+                                self.stageLayoutNeeded = true
                             }
                         ) { [weak self] in
                             guard let self else { return }
@@ -1300,8 +1307,8 @@ extension CanvasView {
             Self.dropPageRetries[key] = nil
             return
         }  // a quit ends them itself
-        // Exit full screen for a focused page without blocking the main thread on AX; retry at most once.
-        if pageUp, (Self.dropPageRetries[key] ?? 0) < 1 {
+        // Exit full screen for any focused/tracked page without blocking main on AX; retry at most once.
+        if needsPageOutCheck, (Self.dropPageRetries[key] ?? 0) < 1 {
             Self.dropPageRetries[key] = (Self.dropPageRetries[key] ?? 0) + 1
             return pagesOut { [weak self] _ in self?.dropStage() }
         }
@@ -1328,6 +1335,10 @@ extension CanvasView {
                         && Self.lidAngleSafeForStage(
                             lidWatchReady: self.lidWatchReady, angle: self.lidWatch?.angle, lidAway: self.lidAway)
                         && CACurrentMediaTime() - Tile.lastSpaceChangeAt >= 0.5
+                },
+                onDrop: { [weak self] in
+                    guard let self, !Tile.quitting, !self.dying.isEmpty else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.dropStage() }
                 }
             ) { [weak self] in
                 guard let self, !self.dying.isEmpty else { return }
@@ -1375,13 +1386,13 @@ extension CanvasView {
             coalesceKey: "makeStage",
             shouldRun: { [weak self] in
                 guard let self else { return false }
-                let ok =
-                    !Tile.quitting && !self.systemAsleep && !self.sessionInactive && !self.lidAway
+                return !Tile.quitting && !self.systemAsleep && !self.sessionInactive && !self.lidAway
                     && !lidClosed() && !self.isLockedOrSaver && !screenLocked()
                     && !AppDelegate.deferStageForFullScreenLaunch && self.stages.isEmpty
                     && self.dying.isEmpty && !isChukkiStage(CGMainDisplayID())
-                if !ok { self.stageMakePending = false }
-                return ok
+            },
+            onDrop: { [weak self] in
+                self?.stageMakePending = false
             }
         ) { [weak self] in
             guard let self else { return }
@@ -3809,6 +3820,8 @@ extension CanvasView {
         syncPageCutouts()
         syncWipeCompare()
         syncQuickPeek()
+        pruneWorkingScope()
+        if selectedZoneID != nil { layoutZoneActionBar() }
         hold = holdStep(hold, .gone(t))  // not yours any more, and its last picture (about 27.6 MB) is let go
         // the metal layer's 2 drawables (54 MB) and its hold on the tile go now, not at the next report
         if directTile === t { endDirect(keep: false) }
@@ -4183,11 +4196,14 @@ extension CanvasView {
     func chromeResized(_ e: AXUIElement) {
         axQueue.async { [weak self] in
             guard let self, let id = axWindowID(e) else { return }
-            let isFull = axBool(e, "AXFullScreen")
+            // Use `axFull` so an AX timeout (`nil`) is never stored as `false` in `axFullScreenCache`.
+            let isFull = axFull(e)
             let f = axFrame(e)
-            DispatchQueue.main.async { [weak self] in self?.axFullScreenCache[id] = isFull }
+            if let isFull {
+                DispatchQueue.main.async { [weak self] in self?.axFullScreenCache[id] = isFull }
+            }
             // Chrome sized the window itself (a double-click on its tab strip zooms it, Window > Zoom).
-            guard isFull else {
+            guard isFull == true else {
                 // Freeze immediately on sudden full-screen enter/exit size jumps before AXFullScreen flips so SCStream
                 // never overwrites the tile with stretched 2-slot or Space-transition frames.
                 DispatchQueue.main.async { [weak self] in
