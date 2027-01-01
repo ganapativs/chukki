@@ -1091,7 +1091,7 @@ extension CanvasView {
         let topBarHiddenByTile: Bool
         if !immersed && !enteringFull && isTopBar, let bar = activeTopBar {
             if splitPair != nil {
-                topBarHiddenByTile = !barsNear
+                topBarHiddenByTile = splitSeam != nil && !barsNear
             } else {
                 let tile = inside.map { c.toView(spillOf === $0 ? $0.layer.frame.union(spill.frame) : $0.layer.frame) }
                 topBarHiddenByTile = Self.shouldHideCenterToolbar(

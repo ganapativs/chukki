@@ -458,13 +458,18 @@ extension CanvasView {
     /// stay just above their tiles.
     func raise(_ t: Tile) {
         let cards = (pile(t) ?? [t]).reversed()
-        // the halves of a split lie on one level: neither one's shadow falls on the other
-        if split(of: t) != nil { for c in cards where c.shadow.superlayer === world { world.addSublayer(c.shadow) } }
-        for c in cards {
-            for l in (split(of: t) == nil ? [c.shadow] : []) + [c.layer, c.strip] where l.superlayer === world {
-                world.addSublayer(l)
+        let isSplit = split(of: t) != nil
+        // The halves of a split lie on one level so neither shadow falls on the other; every card's strip
+        // (including the pile's opener on top) sits strictly above every card layer in the pile.
+        if isSplit {
+            for c in cards where c.shadow.superlayer === world { world.addSublayer(c.shadow) }
+            for c in cards where c.layer.superlayer === world { world.addSublayer(c.layer) }
+        } else {
+            for c in cards {
+                for l in [c.shadow, c.layer] where l.superlayer === world { world.addSublayer(l) }
             }
         }
+        for c in cards where c.strip.superlayer === world { world.addSublayer(c.strip) }
         if let f = focus, ring.superlayer != nil { world.insertSublayer(ring, above: f.layer) }
         if let p = picked, pickRing.superlayer != nil { world.insertSublayer(pickRing, above: p.layer) }
         invalidateZOrder()
@@ -756,6 +761,14 @@ extension CanvasView {
             case "mono": return t.profile
             default:
                 if isConcealed(t) { return baseName(t) }
+                // Avoid double-labeling the tile with a native tooltip when the full title already fits in the strip.
+                let labelTruncated = !t.label.isHidden && t.label.bounds.width + 1 < t.titleW
+                let hasCustomAlias = tileNames[String(t.id)] != nil
+                if t.label.isHidden {
+                    let visibleTitle = t.label.string as? String ?? ""
+                    return visibleTitle.isEmpty ? nil : visibleTitle
+                }
+                guard labelTruncated || hasCustomAlias else { return nil }
                 return [tileNames[String(t.id)], t.tabTitle ?? t.window?.title].compactMap { $0 }.joined(
                     separator: "\n")
             }

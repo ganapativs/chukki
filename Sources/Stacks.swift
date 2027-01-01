@@ -168,6 +168,47 @@ extension CanvasView {
         moveSerial += 1
         for l in [t.layer, t.shadow] { l.add(a, forKey: "turn\(moveSerial)") }
     }
+    /// Keeps a pile's strips (and top opener) strictly above all card layers in that pile without changing its
+    /// z-order relative to unrelated foreground windows.
+    func ensurePileStripsAboveLayers(_ c: [Tile]) {
+        guard c.count > 1, let subs = world.sublayers else { return }
+        var topLayer: CALayer?
+        var topLayerIdx = -1
+        for (i, l) in subs.enumerated() where c.contains(where: { $0.layer === l }) && i > topLayerIdx {
+            topLayerIdx = i
+            topLayer = l
+        }
+        guard var anchor = topLayer else { return }
+        // Advance past any contiguous ring immediately above the pile's frontmost card layer so strips and
+        // openers always render above the ring border too.
+        var scan = topLayerIdx + 1
+        while scan < subs.count {
+            let l = subs[scan]
+            if l === ring || l === pickRing || l === halo || l === overviewRing {
+                topLayerIdx = scan
+                anchor = l
+                scan += 1
+            } else {
+                break
+            }
+        }
+        var needsFix = false
+        var lastStripIdx = topLayerIdx
+        for card in c.reversed() where card.strip.superlayer === world {
+            guard let si = subs.firstIndex(where: { $0 === card.strip }) else { continue }
+            if si <= lastStripIdx {
+                needsFix = true
+                break
+            }
+            lastStripIdx = si
+        }
+        guard needsFix else { return }
+        for card in c.reversed() where card.strip.superlayer === world {
+            world.insertSublayer(card.strip, above: anchor)
+            anchor = card.strip
+        }
+        invalidateZOrder()
+    }
     /// Card c just under card t in the world's order (its strip, tile, shadow below t's shadow).
     func tuck(_ c: Tile, under t: Tile) {
         world.insertSublayer(c.strip, below: t.shadow)
@@ -253,11 +294,12 @@ extension CanvasView {
                 }
                 fitted[m.id] = halves || own == m.zoom ? nil : (own, m.zoom)
                 turn(m, degrees, s, delay: delay)
-                if halves { raise(m) } else { tuck(m, under: c[d - 1]) }
+                if halves { raise(c[0]) } else { tuck(m, under: c[d - 1]) }
                 let hide = d > 3
                 m.layer.blend(hidden: hide, s.response)
                 m.shadow.blend(hidden: hide, s.response)  // under the pile by the time it is gone
             }
+            ensurePileStripsAboveLayers(c)
         }
         for t in tiles.values where t.window != nil {
             let under = isHiddenCard(t)

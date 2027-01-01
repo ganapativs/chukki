@@ -238,34 +238,46 @@ extension CanvasView {
             lod.floatingPill
             ? (W >= 60 && t.titleW > 0)
             : availW >= (W < 110 ? 32 : 44)
+        let actionsRoom: CGFloat = (actionsShown && showClose) || showRecBadge ? reservedActionsW : 0
+        let badgeRoom: CGFloat = showBadge ? b : 0
+        let pillW: CGFloat
+        if lod.floatingPill {
+            let maxExpandTitleW = max(availW, 110)
+            let wantLabelW = showLabel ? min(t.titleW, min(180, maxExpandTitleW)) : 0
+            if !showLabel {
+                let compactBase = max(t.label.position.x + badgeRoom + (actionsRoom > 0 ? 4 : 2), 30)
+                pillW = compactBase + actionsRoom
+            } else {
+                let contentRight = t.label.position.x + wantLabelW + badgeRoom + actionsRoom
+                // Cap floating pill expansion so hovering a cramped colliding tile never sprawls over neighbors.
+                let maxPillW = max(W + 64, min(t.label.position.x + 120 + badgeRoom + actionsRoom + 8, 260))
+                pillW = min(max(t.label.position.x + 8, contentRight + 8), maxPillW)
+            }
+        } else {
+            pillW = W
+        }
+        let stripW = lod.floatingPill ? pillW : W
+        let stripRightEdge = stripW - reservedActionsW - 4
+        let labelMaxW = max(stripRightEdge - b - t.label.position.x, 0)
         let w =
             showLabel
-            ? (lod.floatingPill ? min(max(availW, 96), min(t.titleW, 180)) : min(availW, t.titleW))
+            ? (lod.floatingPill ? min(t.titleW, labelMaxW) : min(availW, t.titleW))
             : 0
         t.label.isHidden = !showLabel
         let have = t.label.bounds.width
         // Mid-motion the clip cuts the text and no text draws; the exact width and its ellipsis come at
-        // rest.
-        if !moving, showLabel, abs(have - w) > 4 { t.label.bounds.size.width = w }
+        // rest (also expanding whenever `have` sits 1-4 pt short of the full title width).
+        if !moving, showLabel, abs(have - w) > 4 || have > w || (have < t.titleW && w >= t.titleW) {
+            t.label.bounds.size.width = w
+        }
+        let clipRight = t.label.position.x + (showLabel ? (moving ? w : t.label.bounds.width) : 0)
         t.label.superlayer?.bounds.size = CGSize(
-            // a bounds change on the clip draws nothing; at rest it holds the whole label, as before
-            width: t.label.position.x + (showLabel ? (moving ? w : t.label.bounds.width) : 0),
+            // a bounds change on the clip draws nothing; at rest it holds the whole label, clamped clear of actions
+            width: min(clipRight, max(t.label.position.x, stripRightEdge - b)),
             height: CanvasView.header)
         if lod.floatingPill {
             let light = Settings.shared.theme.light
             let styleKey = PillStyle(name: Settings.shared.theme.name, light: light, highContrast: highContrast)
-            let pillW: CGFloat
-            if !showLabel {
-                let compactW = max(t.label.position.x + 2, 30)
-                pillW = actionsShown && showClose ? max(W, compactW) : compactW
-            } else {
-                let pillContentRight =
-                    t.label.position.x + w + (actionsShown || showRecBadge ? room : b + 4)
-                pillW =
-                    actionsShown && showClose
-                    ? max(W, pillContentRight + 8)
-                    : max(t.label.position.x + 8, pillContentRight + 8)
-            }
             if abs(t.strip.bounds.width - pillW) > 0.5 || t.strip.bounds.height != CanvasView.header {
                 t.strip.bounds = CGRect(x: 0, y: 0, width: pillW, height: CanvasView.header)
             }
@@ -296,7 +308,7 @@ extension CanvasView {
                 t.strip.add(a, forKey: "lod")
             }  // Strips below minW fade over 120 ms; a drag (Guides) and a close keep their own fades.
         }
-        var rx = W - 24
+        var rx = stripW - 24
         t.closer.position.x = rx
         if showMore {
             rx -= 22
@@ -315,7 +327,7 @@ extension CanvasView {
             t.backMark.position.x = rx
         }
         if showRecBadge || capVis.rec || capVis.shot {
-            var cx = W - reservedBaseActionsW - 4
+            var cx = stripW - reservedBaseActionsW - 4
             if showRecBadge {
                 cx -= badgeW
                 t.recBadge.bounds.size.width = badgeW
@@ -343,7 +355,7 @@ extension CanvasView {
         // Dock the stack count capsule cleanly right after the visible title text (clamped clear of actions).
         if showBadge, let badge = t.badge {
             let titleEnd = t.label.position.x + min(w, t.titleW) + 8
-            let bx = max(t.label.position.x + 4, min(titleEnd, rightEdge - bw))
+            let bx = max(t.label.position.x + 4, min(titleEnd, stripRightEdge - bw))
             badge.position.x = bx + bw / 2
         }
         if let o = t.opener {
@@ -551,7 +563,8 @@ extension CanvasView {
             && t.strip.opacity > 0 && !t.strip.isHidden && (fan == nil || fanned(t.id))
         {
             let f = t.layer.frame
-            if wp.x >= f.minX && wp.x <= f.maxX && wp.y >= f.maxY && wp.y <= f.maxY + h { return t }
+            let stripWorldW = t.strip.bounds.width > 0 ? t.strip.bounds.width / cam.scale : f.width
+            if wp.x >= f.minX && wp.x <= f.minX + stripWorldW && wp.y >= f.maxY && wp.y <= f.maxY + h { return t }
         }
         if !loaders.isEmpty {
             for t in loaders.reversed()

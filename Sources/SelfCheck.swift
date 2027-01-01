@@ -4453,6 +4453,22 @@
                 && !CanvasView.mayStir(solidActive: true, directActive: true),
             "CanvasView.mayStir skips stir() during solid(true) or active Metal direct scanout")
         assert(
+            !CanvasView.shouldEnableSolid(
+                pageActive: false, fullAtRest: false, splitActive: true, splitReady: false, focusFilled: false)
+                && !CanvasView.shouldEnableSolid(
+                    pageActive: false, fullAtRest: false, splitActive: true, splitReady: true, focusFilled: false)
+                && !CanvasView.shouldEnableSolid(
+                    pageActive: false, fullAtRest: true, splitActive: true, splitReady: false, focusFilled: false)
+                && CanvasView.shouldEnableSolid(
+                    pageActive: false, fullAtRest: true, splitActive: true, splitReady: true, focusFilled: false)
+                && CanvasView.shouldEnableSolid(
+                    pageActive: true, fullAtRest: false, splitActive: false, splitReady: false, focusFilled: false)
+                && CanvasView.shouldEnableSolid(
+                    pageActive: false, fullAtRest: true, splitActive: false, splitReady: false, focusFilled: true)
+                && !CanvasView.shouldEnableSolid(
+                    pageActive: false, fullAtRest: true, splitActive: false, splitReady: false, focusFilled: false),
+            "CanvasView.shouldEnableSolid defers solid black backdrop until Split Focus lands with seam mounted")
+        assert(
             !CanvasView.needsMainLinkForPointer(
                 inside: true, pipInside: false, hasHand: true, handStill: 0, sinceEnter: 0.2)
                 && CanvasView.needsMainLinkForPointer(

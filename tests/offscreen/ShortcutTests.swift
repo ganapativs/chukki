@@ -591,6 +591,9 @@ func renderKeys() {
     ok("focusGrabber hides while a modal is open", v.focusGrabber?.isHidden ?? true)
     v.closeModal(animated: false)
     v.endFull()
+    // Zoom explicitly past the top Command Pill so this check does not depend on a physical camera notch.
+    v.cam.scale = 1.2
+    v.cam.look(at: t[0].layer.position, in: v.bounds.size)
     RunLoop.main.run(until: Date().addingTimeInterval(0.25))
     // In normal zoomed-in canvas mode, the top-center grabber stays mounted above tile labels to reveal the Command Pill.
     v.fadeBars()

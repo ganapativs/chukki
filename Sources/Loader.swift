@@ -1039,8 +1039,9 @@ extension CanvasView {
                 r.layer.transform = CATransform3DIdentity
                 r.shadow.transform = CATransform3DIdentity
                 for card in [l, r] where card.shadow.superlayer === world { world.addSublayer(card.shadow) }
-                for card in [l, r] {
-                    if card.layer.superlayer === world { world.addSublayer(card.layer) }
+                // Keep all card layers below all strips so l.opener (inside l.strip) clears the right half.
+                for card in [r, l] where card.layer.superlayer === world { world.addSublayer(card.layer) }
+                for card in [r, l] {
                     if card.strip.superlayer === world { world.addSublayer(card.strip) }
                     card.strip.isHidden = false
                     card.layer.isHidden = false

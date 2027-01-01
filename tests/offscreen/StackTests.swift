@@ -3455,6 +3455,209 @@ func renderLayoutAndDisplayFixes() {
             "zoomed-out split half strip stays frameless and colliding floating pill wraps title tightly",
             framelessOK && tightPillOK)
 
+        // Bug 1: hovered non-active colliding floating pill keeps close mark strictly right of label & clip,
+        // caps horizontal overflow, and remains clickable past tile maxX.
+        let winPill = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800), styleMask: .borderless, backing: .buffered,
+            defer: true)
+        winPill.isReleasedWhenClosed = false
+        let pv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800))
+        pv.wantsLayer = true
+        winPill.contentView = pv
+        let collUpper = pv.add(
+            id: 9851, window: nil2(), size: CGSize(width: 400, height: 260), centre: CGPoint(x: 400, y: 500),
+            appearing: false)
+        let collLower = pv.add(
+            id: 9852, window: nil2(), size: CGSize(width: 400, height: 260), centre: CGPoint(x: 400, y: 210),
+            appearing: false)
+        collUpper.staged = true
+        collLower.staged = true
+        collLower.number = 3
+        collLower.tabTitle = "Inbox (4) - long subject line that would otherwise overflow across neighbors"
+        pv.name(collLower)
+        pv.cam = Camera(scale: 0.4, offset: .zero)  // W = 160 pt, gap = 30 * 0.4 = 12 pt (< 30 pt)
+        pv.apply()
+        pv.focus = collUpper
+        pv.hover(collLower)
+        pv.layoutStrip(collLower)
+        pv.layoutLabel(collLower)
+        let lowerW = collLower.layer.bounds.width * pv.cam.scale
+        let labelRight = collLower.label.position.x + collLower.label.bounds.width
+        let clipRight = collLower.label.superlayer?.bounds.width ?? 999
+        let pillWidth = collLower.strip.bounds.width
+        let closerClearOK =
+            !collLower.label.isHidden && !collLower.closer.isHidden
+            && collLower.closer.frame.minX >= labelRight + 4
+            && clipRight <= collLower.closer.frame.minX
+            && collLower.closer.frame.maxX <= pillWidth
+            && pillWidth <= max(lowerW + 64, 260)
+        let lowerViewRect = pv.cam.toView(collLower.layer.frame)
+        let closeClickPt = CGPoint(
+            x: lowerViewRect.minX + collLower.closer.frame.midX, y: lowerViewRect.maxY + 14)
+        let closeHitOK = pv.headerTile(at: closeClickPt) === collLower && pv.onCloseMark(collLower, closeClickPt)
+        ok(
+            "hovered non-active floating pill keeps close mark right of label, caps width, and stays clickable",
+            closerClearOK && closeHitOK)
+
+        // Bug 2: empty-title cramped focused pill wraps tightly (no wide dark box) and untruncated floating
+        // pill suppresses redundant native title tooltips.
+        collLower.tabTitle = ""
+        collLower.titleW = 0
+        collLower.label.string = ""
+        pv.hover(nil)
+        pv.focus = collLower
+        pv.layoutStrip(collLower)
+        pv.layoutLabel(collLower)
+        let emptyTightOK = collLower.label.isHidden && collLower.strip.bounds.width <= 40
+        collLower.tabTitle = "Music App"
+        pv.name(collLower)
+        pv.hover(collLower)
+        pv.layoutStrip(collLower)
+        pv.layoutLabel(collLower)
+        let musicRect = pv.cam.toView(collLower.layer.frame)
+        let titleHoverPt = CGPoint(x: musicRect.minX + collLower.label.position.x + 8, y: musicRect.maxY + 14)
+        let hoverTitleEv = NSEvent.mouseEvent(
+            with: .mouseMoved, location: titleHoverPt, modifierFlags: [], timestamp: 0,
+            windowNumber: winPill.windowNumber, context: nil, eventNumber: 1, clickCount: 0, pressure: 0)!
+        pv.mouseMoved(with: hoverTitleEv)
+        let noRedundantTip = !collLower.label.isHidden && pv.toolTip == nil
+        // Expanding 2 pt short of full title width must snap to titleW rather than keeping a bogus ellipsis.
+        collLower.label.bounds.size.width = max(collLower.titleW - 2, 0)
+        pv.layoutLabel(collLower)
+        pv.mouseMoved(with: hoverTitleEv)
+        let snapExpandTipOK = collLower.label.bounds.width >= collLower.titleW && pv.toolTip == nil
+        collLower.tabTitle = "Very Long Window Title That Definitely Truncates Inside The Floating Pill"
+        pv.name(collLower)
+        pv.layoutStrip(collLower)
+        pv.layoutLabel(collLower)
+        pv.mouseMoved(with: hoverTitleEv)
+        let truncatedTipOK = pv.toolTip == collLower.tabTitle
+        winPill.contentView = nil
+        winPill.close()
+        ok(
+            "cramped empty-title pill wraps tightly and tooltips show only when title is truncated",
+            emptyTightOK && noRedundantTip && snapExpandTipOK && truncatedTipOK)
+
+        // Bug 3: Split AND Stack openers/strips always stay above every card layer in the pile (including
+        // after inverted layer order like launch restore) without jumping over unrelated foreground tiles.
+        let zv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800))
+        zv.wantsLayer = true
+        let zl = zv.add(
+            id: 9861, window: nil2(), size: CGSize(width: 600, height: 500), centre: CGPoint(x: 0, y: 0),
+            appearing: false)
+        let zr = zv.add(
+            id: 9862, window: nil2(), size: CGSize(width: 600, height: 500), centre: CGPoint(x: 610, y: 0),
+            appearing: false)
+        let zFg = zv.add(
+            id: 9863, window: nil2(), size: CGSize(width: 400, height: 300), centre: CGPoint(x: 2000, y: 0),
+            appearing: false)
+        let zSp = SplitPair(
+            left: zl.id, right: zr.id, leftWas: zl.size, rightWas: zr.size, leftZoom: 1, rightZoom: 1,
+            ratio: .even)
+        zv.piles = [zSp.pile]
+        zv.splits = [zSp]
+        zv.layPiles()
+        zv.dressStrips()
+        zv.raise(zl)
+        func zIdx(_ l: CALayer) -> Int { zv.world.sublayers?.firstIndex(where: { $0 === l }) ?? -1 }
+        let splitRaiseOK =
+            zl.opener?.superlayer === zl.strip && zIdx(zl.strip) > zIdx(zr.layer) && zIdx(zl.strip) > zIdx(zl.layer)
+        zv.raise(zr)
+        let splitRaiseRightOK = zIdx(zl.strip) > zIdx(zr.layer) && zIdx(zl.strip) > zIdx(zl.layer)
+        // Simulate Loader.swift's old inverted order (r.layer above l.strip) with halo directly above r.layer
+        // while zFg sits in front.
+        zv.raise(zFg)
+        zv.world.insertSublayer(zr.layer, above: zl.strip)
+        zv.world.insertSublayer(zv.halo, above: zr.layer)
+        let wasInverted = zIdx(zr.layer) > zIdx(zl.strip)
+        zv.layPiles()
+        let splitRecoveredOK =
+            wasInverted && zIdx(zl.strip) > zIdx(zr.layer) && zIdx(zl.strip) > zIdx(zl.layer)
+            && zIdx(zl.strip) > zIdx(zv.halo) && zIdx(zFg.layer) > zIdx(zl.strip)
+        zv.halo.removeFromSuperlayer()
+        let zs1 = zv.add(
+            id: 9864, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: -1200, y: 0),
+            appearing: false)
+        let zs2 = zv.add(
+            id: 9865, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: -1200, y: 0),
+            appearing: false)
+        let zs3 = zv.add(
+            id: 9866, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: -1200, y: 0),
+            appearing: false)
+        zv.piles = [zSp.pile, [zs1.id, zs2.id, zs3.id]]
+        zv.layPiles()
+        zv.dressStrips()
+        zv.raise(zs1)
+        let stackRaiseOK =
+            zs1.opener?.superlayer === zs1.strip && zIdx(zs1.strip) > zIdx(zs1.layer)
+            && zIdx(zs1.strip) > zIdx(zs2.layer) && zIdx(zs1.strip) > zIdx(zs3.layer)
+        zv.raise(zFg)
+        zv.world.insertSublayer(zs2.layer, above: zs1.strip)
+        zv.layPiles()
+        let stackRecoveredOK =
+            zIdx(zs1.strip) > zIdx(zs1.layer) && zIdx(zs1.strip) > zIdx(zs2.layer)
+            && zIdx(zs1.strip) > zIdx(zs3.layer) && zIdx(zFg.layer) > zIdx(zs1.strip)
+        ok(
+            "split and stack strips/openers stay above all pile card layers without jumping foreground tiles",
+            splitRaiseOK && splitRaiseRightOK && splitRecoveredOK && stackRaiseOK && stackRecoveredOK)
+
+        // Bug 4: entering Split Focus from zoomed-out canvas keeps theme backdrop, non-split tiles, and
+        // toolbar state intact during the entry flight (no premature solid(true) black void or grabber pop).
+        let prevSolidDomain = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        UserDefaults.standard.setVolatileDomain(
+            ["theme": "Graphite", "toolbarPlace": "Top", "topGrabber": true, "motion": true],
+            forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+        let sv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+        sv.wantsLayer = true
+        sv.makeMap()
+        sv.piles = []
+        sv.places = [
+            CGRect(x: 4000, y: 4000, width: 1728, height: 1085),
+            CGRect(x: 6000, y: 4000, width: 1728, height: 1085),
+        ]
+        let sl = sv.add(
+            id: 9871, window: nil2(), size: CGSize(width: 1400, height: 900), centre: CGPoint(x: 0, y: 0),
+            appearing: false)
+        let sr = sv.add(
+            id: 9872, window: nil2(), size: CGSize(width: 1400, height: 900), centre: CGPoint(x: 1500, y: 0),
+            appearing: false)
+        let sSolo = sv.add(
+            id: 9873, window: nil2(), size: CGSize(width: 1400, height: 900), centre: CGPoint(x: 0, y: 1200),
+            appearing: false)
+        for u in [sl, sr, sSolo] {
+            u.staged = true
+            sv.name(u)
+        }
+        if let sPair = sv.makeSplit(sl, sr, .even, mid: sl.layer.position) {
+            sv.cam = sv.allView()!
+            sv.apply()
+            sv.openSplit(sPair, on: sl)
+            let midFlightSolid = CanvasView.shouldEnableSolid(
+                pageActive: false, fullAtRest: sv.fly == nil, splitActive: sv.splitPair != nil,
+                splitReady: sv.splitPair != nil && sv.splitSeam != nil, focusFilled: false)
+            let midFlightOK =
+                sv.fly != nil && sv.splitSeam == nil && !midFlightSolid
+                && !sv.bg.isHidden && !sSolo.layer.isHidden && sv.topGrabberMode == .hidden
+            sv.fly = nil
+            sv.layoutSplitPair(sPair, animated: false)
+            sv.solid(true)
+            let landedSolid = CanvasView.shouldEnableSolid(
+                pageActive: false, fullAtRest: true, splitActive: sv.splitPair != nil,
+                splitReady: sv.splitPair != nil && sv.splitSeam != nil, focusFilled: false)
+            let landedOK =
+                landedSolid && sv.bg.isHidden && sSolo.layer.isHidden && sv.topGrabberMode == .commandPill
+            sv.endSplitPair(animated: true)
+            let exitOK = !sv.bg.isHidden && !sSolo.layer.isHidden
+            ok(
+                "split focus entry defers solid black backdrop and top grabber until landing",
+                midFlightOK && landedOK && exitOK)
+        } else {
+            ok("split focus entry defers solid black backdrop and top grabber until landing", false)
+        }
+        UserDefaults.standard.setVolatileDomain(prevSolidDomain, forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+
         // Multi-select right-click menu consistency: Split & Wipe Compare for 2 selected tiles only.
         let mv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800))
         mv.wantsLayer = true

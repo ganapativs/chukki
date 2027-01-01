@@ -1115,6 +1115,13 @@ extension CanvasView {
         frameDue = true
         frameTimer.schedule(deadline: .now() + early, leeway: .nanoseconds(0))
     }
+    /// Pure gate for opaque black `solid(true)` backdrop: never hide the canvas or other tiles mid-flight
+    /// into Split Focus (wait until landed with `splitSeam` mounted) or standalone Focus.
+    static func shouldEnableSolid(
+        pageActive: Bool, fullAtRest: Bool, splitActive: Bool, splitReady: Bool, focusFilled: Bool
+    ) -> Bool {
+        pageActive || (fullAtRest && (splitActive ? splitReady : focusFilled))
+    }
     /// Pure gate for `stir()`: never draw a `zPosition = 9999` translucent layer over `solid(true)` (`bg.isHidden`)
     /// or active Metal `Presenter` direct scanout (`directTile != nil`).
     static func mayStir(solidActive: Bool, directActive: Bool) -> Bool {
@@ -1572,8 +1579,12 @@ extension CanvasView {
         let full =
             fly == nil && steering == nil && drag == nil && (immersed || splitPair != nil)
             && (now >= lastMove || bg.isHidden)
-        // not before the window has its focus size: the theme, not a black rim, shows until then
-        solid(splitPair != nil || page != nil || (full && focus.map(focusFilled) == true))
+        // not before the window has its focus size or Split Focus has landed: the theme, not a black void, shows until then
+        solid(
+            Self.shouldEnableSolid(
+                pageActive: page != nil, fullAtRest: full,
+                splitActive: splitPair != nil, splitReady: splitPair != nil && splitSeam != nil,
+                focusFilled: focus.map(focusFilled) == true))
         if !Self.mayStir(solidActive: bg.isHidden, directActive: directTile != nil), !awake.isHidden {
             awake.isHidden = true
         }
