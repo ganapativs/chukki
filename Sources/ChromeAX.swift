@@ -455,9 +455,11 @@ func audioEntryMatchesOurs(_ entry: AudioProcessEntry, ours: Set<String>) -> (
 /// Share. Generic microphone apps (dictation, Siri, Voice Memos) must NEVER re-hide a Zone when a browser call ends.
 let conferencingAppBundlePrefixes: [String] = [
     "us.zoom.", "com.microsoft.teams", "com.tinyspeck.slackmacgap", "com.hnc.Discord", "com.apple.FaceTime",
-    "com.cisco.webex", "com.loom.desktop", "com.obsproject.obs-studio", "com.apple.ScreenSharing", "app.tuple.",
-    "com.pop.pop", "com.gather.Gather", "com.skype.", "com.gotomeeting.", "com.ringcentral.", "com.bluejeans.",
-    "com.around.", "so.screen.studio", "com.telestream.screenflow", "com.techsmith.camtasia",
+    "com.cisco.webex", "Cisco-Systems.Spark", "com.loom.desktop", "com.obsproject.obs-studio",
+    "com.apple.ScreenSharing", "app.tuple.", "com.pop.pop", "com.gather.Gather", "com.skype.",
+    "com.gotomeeting.", "com.logmein.GoToMeeting", "com.ringcentral.", "com.bluejeans.", "com.around.",
+    "so.screen.studio", "com.timpler.screenstudio", "com.telestream.screenflow", "net.telestream.screenflow",
+    "com.techsmith.camtasia",
 ]
 
 /// True when a known non-browser conferencing or screen-sharing desktop app is actively capturing audio input.

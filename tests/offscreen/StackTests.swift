@@ -5123,11 +5123,25 @@ func renderLayoutAndDisplayFixes() {
                     let manualRevealCleared =
                         ov.zoneStore.zone(id: oz.id)?.concealed == false
                         && ov.zoneStore.zone(id: oz.id)?.autoHiddenByShare == false
+                    // Re-sync while share is STILL active: manually revealed Zone stays open until share ends.
+                    let stayOpenDuringShare = ov.syncZonesWithScreenShare(isSharing: true, desktopSharing: false)
+                    let stillOpenDuringShare =
+                        ov.zoneStore.zone(id: oz.id)?.concealed == false && stayOpenDuringShare.hidden.isEmpty
                     let shareEndNoOp = ov.syncZonesWithScreenShare(isSharing: false, desktopSharing: false)
+                    // Next share after share ended auto-hides the Zone cleanly again.
+                    let nextShareHides = ov.syncZonesWithScreenShare(isSharing: true, desktopSharing: false)
+                    _ = ov.syncZonesWithScreenShare(isSharing: false, desktopSharing: false)
+                    let extraConferencingOK = hasExternalCallInput(
+                        entries: [
+                            AudioProcessEntry(
+                                objectID: 3, pid: 9003, hostPID: 9003, bundleID: "Cisco-Systems.Spark",
+                                hostBundleID: "Cisco-Systems.Spark", output: false, input: true)
+                        ], ownBundleID: "app.chukki.mac", browserPrefixes: ["com.google.Chrome"])
                     ok(
-                        "Auto-hide on share ignores generic mic/dictation apps, fires on conferencing apps, and clears ownership on manual reveal",
-                        genericMicIgnored && zoomTriggersShare && hidForShare && manualRevealCleared
-                            && shareEndNoOp.shown.isEmpty)
+                        "Auto-hide on share ignores generic mic/dictation apps, fires on conferencing apps (incl. Webex Spark), stays open after manual reveal while still sharing, and re-arms on next share",
+                        genericMicIgnored && zoomTriggersShare && extraConferencingOK && hidForShare
+                            && manualRevealCleared && stillOpenDuringShare && shareEndNoOp.shown.isEmpty
+                            && nextShareHides.hidden.contains(oz.id))
 
                     // #204: 1 Zone ([1] + Split [2|5]) + 2 outside tiles ([3], [4]) -> Fill Screen keeps Fill Screen
                     // layout (does NOT abort to sparse 25% grid), preserves zero overlap, and keeps high fill ratio.
@@ -5171,8 +5185,9 @@ func renderLayoutAndDisplayFixes() {
                         && z204After.contains(CGPoint(x: z204.block(t2).midX, y: z204.block(t2).midY))
                     let outsideClearOfZone =
                         !z204After.intersects(z204.block(t3)) && !z204After.intersects(z204.block(t4))
+                    let allZoomsReadable = [t1, t2, t3, t4].allSatisfy { $0.zoom >= 0.19 }
                     let highDensity =
-                        fillRatio204 >= 0.55 && union204.width <= z204Clear.width * 1.15
+                        fillRatio204 >= 0.48 && allZoomsReadable && union204.width <= z204Clear.width * 1.15
                     z204Win.contentView = nil
                     z204Win.close()
                     ok(

@@ -582,9 +582,10 @@ extension CanvasView {
             return
         }
         guard let bar = store.bar else { return }
-        if isFocusedOrSingleTileView(camera: targetCam) {
+        if isFocusedOrSingleTileView(camera: targetCam, includeZen: false) {
             bar.isHidden = true
             bar.alphaValue = 0
+            bar.setGlassActiveState(false)
             return
         }
         if bar.isHidden {

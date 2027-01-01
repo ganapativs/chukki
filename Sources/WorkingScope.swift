@@ -228,19 +228,23 @@ extension CanvasView {
 
     /// Single source of truth for hiding ALL Overview-only chrome (`map`, `clockView`, `workingScopeChipView`,
     /// `zoneActionBarView`, `pickBar`, `filterLensBar`) across Focus, Near-Full, Fullscreen, Split, PageFull,
-    /// Zen, and any single-tile zoom covering >= 72% of the canvas.
-    func isFocusedOrSingleTileView(camera c: Camera? = nil) -> Bool {
-        if immersed || full != nil || splitPair != nil || page != nil || zenMode || centred != nil || inside != nil {
+    /// Zen (exempt when `includeZen == false` so the Filter Lens bar stays usable in Zen), and any single-tile zoom
+    /// whose visible intersection covers a major share of the viewport.
+    func isFocusedOrSingleTileView(camera c: Camera? = nil, includeZen: Bool = true) -> Bool {
+        if immersed || full != nil || splitPair != nil || page != nil || (includeZen && zenMode) || centred != nil
+            || inside != nil
+        {
             return true
         }
         let camNow = c ?? fly?.to ?? cam
         for t in tiles.values where !t.closing && !isHiddenCard(t) {
             if camNow.near(tileView(t)) { return true }
             let r = camNow.toView(t.layer.frame)
-            if !bounds.isEmpty, r.width >= bounds.width * 0.72, r.height >= bounds.height * 0.72,
-                r.intersects(bounds)
-            {
-                return true
+            if !bounds.isEmpty, r.width >= bounds.width * 0.72, r.height >= bounds.height * 0.72 {
+                let vis = r.intersection(bounds)
+                if !vis.isNull, vis.width >= bounds.width * 0.50, vis.height >= bounds.height * 0.50 {
+                    return true
+                }
             }
         }
         return false

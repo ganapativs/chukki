@@ -1102,8 +1102,6 @@ extension CanvasView {
     }
 
     // MARK: Fill Screen
-    /// The windows fill the screen at 100% zoom, each scaled (never past its real size). Too many for that:
-    /// Grid, sizes as they are.
     /// Aspect-preserving compact packing fallback when a Zone's Fill Screen sub-cell is tighter than `fillPlan`'s
     /// full-screen minimum tile floor. Picks the column count maximizing filled area inside `room` with zero overlap.
     static func packCompactInZone(
@@ -1131,7 +1129,9 @@ extension CanvasView {
             let k = min(1, room.width / maxW, max(1, room.height - header) / sumH)
             let scaledH = rowHeights.reduce(0) { $0 + $1 * k } + CGFloat(max(0, rows - 1)) * (gap + header)
             let k2 = min(k, room.height / max(1, scaledH + header))
-            let finalK = max(0.05, min(1, k2))
+            let finalK = min(1, k2)
+            // Respect fillPlan's 20% minimum readability floor rather than shrinking Zone windows to ~10%.
+            guard finalK >= 0.20 else { continue }
             let area = sizes.reduce(CGFloat(0)) { $0 + ($1.width * finalK) * ($1.height * finalK) }
             guard area > bestArea else { continue }
             bestArea = area
@@ -1162,6 +1162,8 @@ extension CanvasView {
         return bestRects
     }
 
+    /// The windows fill the screen at 100% zoom, each scaled (never past its real size). Too many for that:
+    /// Grid, sizes as they are.
     func fillScreen() {
         guard free(.arrange) else { return }
         let target = arrangeTargetScope()
@@ -1236,13 +1238,97 @@ extension CanvasView {
                 clearWorkingScope(animated: true)
                 return
             }
-            guard
-                let superPlan = fillPlan(
-                    groups.map(\.naturalSize), in: room, gap: gap, header: CanvasView.header, big: nil)
-            else {
+            let largestZoneIdx =
+                groups.enumerated()
+                .filter { $0.element.zone != nil }
+                .max { $0.element.leaders.count < $1.element.leaders.count }?.offset
+            var candidateSuperPlans: [[CGRect]] = []
+            if let p = fillPlan(groups.map(\.naturalSize), in: room, gap: gap, header: CanvasView.header, big: nil) {
+                candidateSuperPlans.append(p)
+            }
+            if let bigIdx = largestZoneIdx,
+                let p = fillPlan(
+                    groups.map(\.naturalSize), in: room, gap: gap, header: CanvasView.header, big: bigIdx)
+            {
+                candidateSuperPlans.append(p)
+            }
+            // Also try placing the largest Zone alone on the top row with remaining items side-by-side below:
+            // wide Zones (e.g. a tile + Split pair) beside 2 standalone tiles jump from ~22% to ~40-49% zoom.
+            if let bigIdx = largestZoneIdx, groups.count >= 3 {
+                let nat = groups.map(\.naturalSize)
+                let rest = (0..<groups.count).filter { $0 != bigIdx }
+                let row0H = min(
+                    nat[bigIdx].height, room.width / max(0.1, nat[bigIdx].width / max(1, nat[bigIdx].height)))
+                let restAspect = rest.reduce(CGFloat(0)) { $0 + nat[$1].width / max(1, nat[$1].height) }
+                let row1H = min(
+                    rest.map { nat[$0].height }.min() ?? 1,
+                    (room.width - gap * CGFloat(max(0, rest.count - 1))) / max(0.1, restAspect))
+                let free = room.height - 2 * CanvasView.header - gap
+                let scale = (row0H + row1H) > free ? free / max(1, row0H + row1H) : 1
+                let h0 = (row0H * scale).rounded()
+                let h1 = (row1H * scale).rounded()
+                let w0 = (h0 * nat[bigIdx].width / max(1, nat[bigIdx].height)).rounded()
+                let ws1 = rest.map { (h1 * nat[$0].width / max(1, nat[$0].height)).rounded() }
+                let totalH = h0 + h1 + 2 * CanvasView.header + gap
+                var rects = [CGRect](repeating: .zero, count: groups.count)
+                let y0 = ((room.height - totalH) / 2 + CanvasView.header).rounded()
+                rects[bigIdx] = CGRect(x: ((room.width - w0) / 2).rounded(), y: y0, width: w0, height: h0)
+                let rw1 = ws1.reduce(0, +) + gap * CGFloat(max(0, rest.count - 1))
+                var x1 = ((room.width - rw1) / 2).rounded()
+                let y1 = y0 + h0 + gap + CanvasView.header
+                for (j, w) in zip(rest, ws1) {
+                    rects[j] = CGRect(x: x1, y: y1, width: w, height: h1)
+                    x1 += w + gap
+                }
+                if w0 / max(1, nat[bigIdx].width) >= 0.20,
+                    zip(rest, ws1).allSatisfy({ $1 / max(1, nat[$0].width) >= 0.20 })
+                {
+                    candidateSuperPlans.append(rects)
+                }
+            }
+            var bestChoice: (superPlan: [CGRect], subPlans: [Int: [CGRect]], area: CGFloat)?
+            for candidate in candidateSuperPlans {
+                var subPlans: [Int: [CGRect]] = [:]
+                var totalArea: CGFloat = 0
+                var allFit = true
+                for (gi, (group, cell)) in zip(groups, candidate).enumerated() {
+                    if group.zone != nil {
+                        let innerW = max(120, cell.width - CanvasZone.sidePadding * 2)
+                        let innerH = max(80, cell.height - CanvasZone.bottomPadding - CanvasZone.topPadding)
+                        let localBig = (group.leaders.first { $0 === focus }).flatMap { f in
+                            group.leaders.firstIndex { $0 === f }
+                        }
+                        let sp: [CGRect]
+                        if let exact = fillPlan(
+                            group.leaders.map(whole), in: CGSize(width: innerW, height: innerH),
+                            gap: gap, header: CanvasView.header, big: localBig)
+                        {
+                            sp = exact
+                        } else {
+                            sp = Self.packCompactInZone(
+                                group.leaders.map(whole), in: CGSize(width: innerW, height: innerH),
+                                gap: gap, header: CanvasView.header)
+                        }
+                        guard sp.count == group.leaders.count else {
+                            allFit = false
+                            break
+                        }
+                        subPlans[gi] = sp
+                        totalArea += sp.reduce(CGFloat(0)) { $0 + $1.width * $1.height }
+                    } else {
+                        totalArea += cell.width * cell.height
+                    }
+                }
+                guard allFit else { continue }
+                if bestChoice == nil || totalArea > bestChoice!.area {
+                    bestChoice = (candidate, subPlans, totalArea)
+                }
+            }
+            guard let chosenPlan = bestChoice else {
                 log("arrange: fill screen, \(o.count) windows cannot fill one screen with zones, placed as a grid")
                 return arrange(.grid)
             }
+            let superPlan = chosenPlan.superPlan
             var baseMid = CGPoint(x: box.midX.rounded(), y: box.midY.rounded())
             if few {
                 let targetAllIDs = Set(o.flatMap { (pile($0) ?? [$0]).map(\.id) })
@@ -1264,25 +1350,9 @@ extension CanvasView {
             left = baseMid.x - room.width / 2
             var sumArea = 0
             var pendingFitted: [CGWindowID: (CGFloat, CGFloat)] = [:]
-            for (group, cell) in zip(groups, superPlan) {
+            for (gi, (group, cell)) in zip(groups, superPlan).enumerated() {
                 if let zone = group.zone {
-                    let innerW = max(120, cell.width - CanvasZone.sidePadding * 2)
-                    let innerH = max(80, cell.height - CanvasZone.bottomPadding - CanvasZone.topPadding)
-                    let localBig = (group.leaders.first { $0 === focus }).flatMap { f in
-                        group.leaders.firstIndex { $0 === f }
-                    }
-                    let subPlan: [CGRect]
-                    if let exact = fillPlan(
-                        group.leaders.map(whole), in: CGSize(width: innerW, height: innerH),
-                        gap: gap, header: CanvasView.header, big: localBig)
-                    {
-                        subPlan = exact
-                    } else {
-                        subPlan = Self.packCompactInZone(
-                            group.leaders.map(whole), in: CGSize(width: innerW, height: innerH),
-                            gap: gap, header: CanvasView.header)
-                    }
-                    guard subPlan.count == group.leaders.count else {
+                    guard let subPlan = chosenPlan.subPlans[gi], subPlan.count == group.leaders.count else {
                         log("arrange: fill screen, zone members did not fit, placed as a grid")
                         return arrange(.grid)
                     }

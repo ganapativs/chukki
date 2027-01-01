@@ -246,14 +246,14 @@ func zoneHeaderGeometry(zone: CanvasZone, camScale: CGFloat) -> ZoneHeaderGeomet
 /// Pure reconciliation for Auto-Hide on Screen Share: hides unmarked-concealed protected zones when sharing starts
 /// and restores ONLY the zones that were auto-hidden when sharing stops (never unmasking manually hidden zones).
 func reconcileZonesForScreenShare(
-    zones: [CanvasZone], isSharing: Bool
+    zones: [CanvasZone], isSharing: Bool, skipHideIDs: Set<String> = []
 ) -> (zones: [CanvasZone], toHideIDs: [String], toShowIDs: [String]) {
     var updated = zones
     var toHide: [String] = []
     var toShow: [String] = []
     for i in updated.indices {
         if isSharing {
-            if updated[i].autoHideOnShare, !updated[i].concealed {
+            if updated[i].autoHideOnShare, !updated[i].concealed, !skipHideIDs.contains(updated[i].id) {
                 updated[i].concealed = true
                 updated[i].autoHiddenByShare = true
                 toHide.append(updated[i].id)
@@ -708,6 +708,9 @@ private final class CanvasZoneRuntime {
     var desktopSharing = false
     /// Per-zone set of tile IDs hidden specifically by screen-share auto-hide (never includes manually hidden tiles).
     var autoHiddenTiles: [String: Set<CGWindowID>] = [:]
+    /// Zones manually revealed (via header eye or revealing their last auto-hidden tile) during the current share,
+    /// so subsequent share polls keep them open until the share ends.
+    var manuallyRevealedDuringShare: Set<String> = []
     var renaming: (zoneID: String, field: NSTextField, delegate: ZoneRenameDelegate)?
     var lastLayoutScale: CGFloat = -1
     var lastZonesHidden = false
@@ -1052,6 +1055,9 @@ extension CanvasView {
         if !wantHide {
             zone.autoHiddenByShare = false
             rt.autoHiddenTiles[id] = nil
+            if rt.lastShareState { rt.manuallyRevealedDuringShare.insert(id) }
+        } else {
+            rt.manuallyRevealedDuringShare.remove(id)
         }
         rt.store.upsert(zone)
         applyZoneConcealState(zoneID: id, hide: wantHide, onlyIDs: nil, at: viewPoint)
@@ -1097,7 +1103,9 @@ extension CanvasView {
         let browserShare = tiles.values.contains { $0.media == .recording }
         let activeShare = isSharing ?? (browserShare || rt.desktopSharing)
         rt.lastShareState = activeShare
-        let result = reconcileZonesForScreenShare(zones: rt.store.zones, isSharing: activeShare)
+        if !activeShare { rt.manuallyRevealedDuringShare.removeAll() }
+        let result = reconcileZonesForScreenShare(
+            zones: rt.store.zones, isSharing: activeShare, skipHideIDs: rt.manuallyRevealedDuringShare)
         guard !result.toHideIDs.isEmpty || !result.toShowIDs.isEmpty else {
             return ([], [])
         }
@@ -1145,6 +1153,7 @@ extension CanvasView {
             let members = tilesInZone(key)
             if remaining.isEmpty || members.allSatisfy({ !isConcealed($0) }) {
                 rt.autoHiddenTiles[key] = nil
+                if rt.lastShareState { rt.manuallyRevealedDuringShare.insert(key) }
                 if var zone = rt.store.zone(id: key), zone.concealed || zone.autoHiddenByShare {
                     zone.concealed = false
                     zone.autoHiddenByShare = false
