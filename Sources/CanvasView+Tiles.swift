@@ -52,7 +52,8 @@ extension CanvasView {
     ) -> (show: Bool, floatingPill: Bool) {
         if closing || draggedHidden { return (false, false) }
         let cramped = W < 110 || H < 64 || aboveClearance < 30
-        if hovered || focused { return (true, cramped) }
+        let needsBackdrop = aboveClearance < 30 || W < 60 || H < 64
+        if hovered || focused { return (true, needsBackdrop) }
         return (!cramped, false)
     }
 
@@ -215,20 +216,32 @@ extension CanvasView {
             capGap
             + (showRecBadge ? badgeW : (capVis.rec ? 22 : 0))
             + (capVis.shot ? 22 : 0)
-        let actionsW = baseActionsW + capW
+        let actionsShown = hovered === t
+        let reclaimHiddenActions = !actionsShown && (W < 110 || lod.floatingPill)
+        let reservedBaseActionsW: CGFloat = reclaimHiddenActions ? 4 : baseActionsW
+        let reservedCapW: CGFloat =
+            reclaimHiddenActions ? (showRecBadge ? (capGap + badgeW) : 0) : capW
+        let reservedActionsW = reservedBaseActionsW + reservedCapW
         let hasStackBadge =
             t.badge != nil && fan == nil && !half && page?.id != t.id
             && (pile(t).map { $0.first === t && $0.count > 1 } ?? false)
         let bw = t.badge?.bounds.width ?? 0
-        let rightEdge = W - actionsW - 4
+        let rightEdge = W - reservedActionsW - 4
         let showBadge = hasStackBadge && bw > 0 && rightEdge - bw >= t.label.position.x + 4
         if let badge = t.badge, hasStackBadge { badge.blend(hidden: !showBadge) }
         let b: CGFloat = showBadge ? bw + 6 : 0
-        let room = actionsW + b  // a pile's badge sits left of the actions (Stacks.swift)
+        let room = reservedActionsW + b  // a pile's badge sits left of the actions (Stacks.swift)
         let availW = max(W - t.label.position.x - room - 4, 0)
-        // Hide title completely below 44 pt so narrow tiles never render "..." or "D..." stubs.
-        let showLabel = availW >= 44
-        let w = showLabel ? min(availW, t.titleW) : 0
+        // Hide title on micro (< 60 pt) pills and narrow frameless strips so bare ellipsis stubs never render;
+        // colliding/cramped floating pills (>= 60 pt) always carry a legible title instead of an empty dark slab.
+        let showLabel =
+            lod.floatingPill
+            ? (W >= 60 && t.titleW > 0)
+            : availW >= (W < 110 ? 32 : 44)
+        let w =
+            showLabel
+            ? (lod.floatingPill ? min(max(availW, 96), min(t.titleW, 180)) : min(availW, t.titleW))
+            : 0
         t.label.isHidden = !showLabel
         let have = t.label.bounds.width
         // Mid-motion the clip cuts the text and no text draws; the exact width and its ellipsis come at
@@ -241,7 +254,18 @@ extension CanvasView {
         if lod.floatingPill {
             let light = Settings.shared.theme.light
             let styleKey = PillStyle(name: Settings.shared.theme.name, light: light, highContrast: highContrast)
-            let pillW = max(W, t.label.position.x + (showLabel ? w : 0) + room + 8)
+            let pillW: CGFloat
+            if !showLabel {
+                let compactW = max(t.label.position.x + 2, 30)
+                pillW = actionsShown && showClose ? max(W, compactW) : compactW
+            } else {
+                let pillContentRight =
+                    t.label.position.x + w + (actionsShown || showRecBadge ? room : b + 4)
+                pillW =
+                    actionsShown && showClose
+                    ? max(W, pillContentRight + 8)
+                    : max(t.label.position.x + 8, pillContentRight + 8)
+            }
             if abs(t.strip.bounds.width - pillW) > 0.5 || t.strip.bounds.height != CanvasView.header {
                 t.strip.bounds = CGRect(x: 0, y: 0, width: pillW, height: CanvasView.header)
             }
@@ -291,7 +315,7 @@ extension CanvasView {
             t.backMark.position.x = rx
         }
         if showRecBadge || capVis.rec || capVis.shot {
-            var cx = W - baseActionsW - 4
+            var cx = W - reservedBaseActionsW - 4
             if showRecBadge {
                 cx -= badgeW
                 t.recBadge.bounds.size.width = badgeW
@@ -854,13 +878,17 @@ extension CanvasView {
                     x: rect.minX + r.minX * rect.width, y: rect.minY + (1 - r.maxY) * rect.height,
                     width: r.width * rect.width, height: r.height * rect.height)
             }  // MiniPlayer.swift: compose partKey with video crop so popups never bleed in
+            let displayRect =
+                (splitPair != nil && inSplit(t))
+                ? (pictureWhole(surface, t).map { part($0.rect, fillPart($0.size, into: t.layer.bounds.size)) } ?? rect)
+                : rect
             if let s,
                 direct(
                     t, s, crop: cut.map { $0.integral } ?? CGRect(x: 0, y: 0, width: s.width, height: s.height),
-                    rect: rect, sampleBuffer: sampleBuffer)
+                    rect: displayRect, sampleBuffer: sampleBuffer)
             {
             } else {
-                t.setDisplayedContents(surface, sampleBuffer: sampleBuffer, rect: rect)
+                t.setDisplayedContents(surface, sampleBuffer: sampleBuffer, rect: displayRect)
             }
             // the window alone again: the spill goes in the same frame as the tile's new picture comes,
             // so nothing flickers

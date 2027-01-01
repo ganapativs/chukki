@@ -81,6 +81,8 @@ final class SplitSeamView: NSView {
     var onToggleLinkedScroll: (() -> Void)?
     var onReloadBoth: (() -> Void)?
     var onMore: ((NSView) -> Void)?
+    var onDragMove: ((CGFloat) -> Void)?
+    var onDragEnd: ((CGFloat, CGFloat) -> Void)?
 
     private let bar = CALayer()
     private let grip = CALayer()
@@ -102,6 +104,9 @@ final class SplitSeamView: NSView {
     private(set) var shown = false
     private(set) var linkedScrollOn = false
     private var dragging = false
+    private var dragOffsetX: CGFloat = 0
+    private var dragMoved = false
+    private var dragSamples: [(x: CGFloat, t: Double)] = []
     private var last: NSPoint?, movedAt = 0.0, hideWork: DispatchWorkItem?, breadcrumbWork: DispatchWorkItem?
     private var dragStartX: CGFloat = 0
     private var ratio: SplitRatio = .even
@@ -401,6 +406,8 @@ final class SplitSeamView: NSView {
         breadcrumbWork = nil
         shown = false
         dragging = false
+        dragMoved = false
+        dragSamples.removeAll(keepingCapacity: true)
         last = nil
         movedAt = 0
         for v in [pill, leftTitlePill, rightTitlePill] {
@@ -489,11 +496,25 @@ final class SplitSeamView: NSView {
     override func mouseDown(with e: NSEvent) {
         dragging = true
         dragStartX = e.locationInWindow.x
+        dragOffsetX = convert(e.locationInWindow, from: nil).x - bounds.midX
+        dragMoved = false
+        dragSamples = [(e.locationInWindow.x, e.timestamp)]
         haptic(.press)
     }
     override func mouseDragged(with e: NSEvent) {
         guard dragging, let sv = superview, sv.bounds.width > 1 else { return }
         let x = e.locationInWindow.x
+        let t = e.timestamp
+        dragSamples.append((x, t))
+        if dragSamples.count > 5 { dragSamples.removeFirst(dragSamples.count - 5) }
+        dragSamples.removeAll { t - $0.t > 0.08 && dragSamples.count > 1 }
+        if let onDragMove {
+            if !dragMoved && abs(x - dragStartX) >= 3 { dragMoved = true }
+            guard dragMoved else { return }
+            let desiredX = sv.convert(e.locationInWindow, from: nil).x - dragOffsetX
+            onDragMove(desiredX)
+            return
+        }
         let frac = (x - rim) / (sv.bounds.width - 2 * rim)
         let snapped: SplitRatio = frac < 0.425 ? .wideRight : frac > 0.575 ? .wideLeft : .even
         if snapped != ratio {
@@ -506,6 +527,28 @@ final class SplitSeamView: NSView {
         let moved = abs(e.locationInWindow.x - dragStartX)
         let local = convert(e.locationInWindow, from: nil)
         dragging = false
+        if dragMoved, let onDragEnd, let sv = superview {
+            dragMoved = false
+            let t = e.timestamp
+            let x = e.locationInWindow.x
+            dragSamples.append((x, t))
+            dragSamples.removeAll { t - $0.t > 0.08 && dragSamples.count > 1 }
+            let rawVX: CGFloat = {
+                guard let first = dragSamples.first, let last = dragSamples.last, last.t - first.t > 0.004 else {
+                    return 0
+                }
+                return (last.x - first.x) / CGFloat(last.t - first.t)
+            }()
+            let vx = min(max(rawVX, -3500), 3500)
+            dragSamples.removeAll(keepingCapacity: true)
+            let desiredX = sv.convert(e.locationInWindow, from: nil).x - dragOffsetX
+            onDragEnd(desiredX, vx)
+            last = nil
+            look()
+            return
+        }
+        dragMoved = false
+        dragSamples.removeAll(keepingCapacity: true)
         if moved < 4, abs(local.y - bounds.midY) <= 22 {
             let next = ratio.next()
             ratio = next
@@ -537,6 +580,7 @@ final class SplitSeamView: NSView {
         let next = ratio.next()
         ratio = next
         haptic(.snap)
+        if shown { scheduleAutoHide(on: true, delay: 5.0) }
         onRatioChange?(next)
     }
     @objc private func swapTapped() {
@@ -601,7 +645,26 @@ final class SplitSeamView: NSView {
                 .foregroundColor: Settings.shared.theme.ink.withAlphaComponent(Tokens.inkPrimary),
             ])
         ratioBtn.setAccessibilityValue(r.label)
+        if !same && !force && !calm, let l = ratioBtn.layer {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0.45
+            fade.toValue = 1.0
+            fade.duration = Tokens.time(0.11)
+            fade.timingFunction = Tokens.uiEaseOut
+            l.add(fade, forKey: "ratioFade")
+            let nudge = CABasicAnimation(keyPath: "transform.translation.y")
+            nudge.fromValue = -2.0
+            nudge.toValue = 0.0
+            nudge.duration = Tokens.time(0.11)
+            nudge.timingFunction = Tokens.uiEaseOut
+            l.add(nudge, forKey: "ratioNudge")
+        }
         relayout()
+    }
+
+    func setOriginX(_ x: CGFloat) {
+        guard frame.origin.x != x else { return }
+        frame.origin.x = x
     }
 
     override func layout() {
@@ -1303,6 +1366,231 @@ extension CanvasView {
         let (k, s) = (reach, focusSize)
         return k == 1 ? .zero : CGPoint(x: (bounds.width - s.width * k) / 2, y: (bounds.height - s.height * k) / 2)
     }
+    /// Analytical spring driving both split panes and the center seam on a single 120 Hz clock with zero gap.
+    struct SplitGlide {
+        var x: CGFloat
+        var velocity: CGFloat
+        var targetX: CGFloat
+        var leftOrigin: CGPoint
+        var totalW: CGFloat
+        var height: CGFloat
+        var k: CGFloat
+        var rimX: CGFloat
+        var leftID: CGWindowID
+        var rightID: CGWindowID
+        var response: Double
+        var damping: Double
+        var lastAt: Double
+
+        mutating func step(dt rawDT: Double) -> Bool {
+            let dt = min(max(rawDT, 1.0 / 240.0), 1.0 / 20.0)
+            let w = 2 * Double.pi / max(response, 0.05)
+            let dx = Double(x - targetX)
+            let v0 = Double(velocity)
+            let nextX: Double
+            let nextV: Double
+            if damping >= 0.999 {
+                let e = exp(-w * dt)
+                let b = v0 + w * dx
+                nextX = Double(targetX) + (dx + b * dt) * e
+                nextV = (v0 - w * b * dt) * e
+            } else {
+                let wd = w * sqrt(max(1 - damping * damping, 1e-6))
+                let e = exp(-damping * w * dt)
+                let c = (v0 + damping * w * dx) / wd
+                nextX = Double(targetX) + e * (dx * cos(wd * dt) + c * sin(wd * dt))
+                nextV = e * (v0 * cos(wd * dt) - (damping * w * c + wd * dx) * sin(wd * dt))
+            }
+            if abs(nextX - Double(targetX)) < 0.25 && abs(nextV) < 4.0 {
+                x = targetX
+                velocity = 0
+                return true
+            }
+            x = CGFloat(nextX)
+            velocity = CGFloat(nextV)
+            return false
+        }
+
+        static func paneRects(
+            x: CGFloat, leftOrigin: CGPoint, totalW: CGFloat, height: CGFloat,
+            seamWidth: CGFloat = SplitSeamView.seamWidth
+        ) -> (left: CGRect, right: CGRect, seamCenterX: CGFloat) {
+            let leftW = min(max(1, (x - seamWidth / 2).rounded()), max(1, totalW - seamWidth - 1))
+            let rightW = max(1, totalW - seamWidth - leftW)
+            let left = CGRect(x: leftOrigin.x, y: leftOrigin.y, width: leftW, height: height)
+            let right = CGRect(x: leftOrigin.x + leftW + seamWidth, y: leftOrigin.y, width: rightW, height: height)
+            return (left, right, leftW + seamWidth / 2)
+        }
+
+        static func rubberBand(
+            _ value: CGFloat, min lo: CGFloat, max hi: CGFloat, span: CGFloat, constant: CGFloat = 0.35
+        ) -> CGFloat {
+            let safeSpan = max(span, 1)
+            if value < lo {
+                let over = lo - value
+                return lo - (over * safeSpan * constant) / (safeSpan + constant * over)
+            }
+            if value > hi {
+                let over = value - hi
+                return hi + (over * safeSpan * constant) / (safeSpan + constant * over)
+            }
+            return value
+        }
+
+        static func project(x: CGFloat, velocity: CGFloat, decelerationRate: CGFloat = 0.992) -> CGFloat {
+            x + (velocity / 1000) * decelerationRate / (1 - decelerationRate)
+        }
+
+        static func nearestRatio(
+            forX x: CGFloat, wideRightX: CGFloat, evenX: CGFloat, wideLeftX: CGFloat
+        ) -> SplitRatio {
+            let candidates: [(SplitRatio, CGFloat)] = [
+                (.wideRight, abs(x - wideRightX)),
+                (.even, abs(x - evenX)),
+                (.wideLeft, abs(x - wideLeftX)),
+            ]
+            return candidates.min(by: { $0.1 < $1.1 })?.0 ?? .even
+        }
+    }
+
+    private func splitRatioCenterX(_ ratio: SplitRatio) -> CGFloat {
+        halves(ratio).left.width + SplitSeamView.seamWidth / 2
+    }
+
+    func isSplitGliding(_ t: Tile) -> Bool {
+        (splitState.glide != nil || splitState.draggingSeam) && inSplit(t)
+    }
+
+    /// Applies exact coupled geometry to both split panes and the center seam inside a single disabled-action commit.
+    func applySplitGeometry(
+        x: CGFloat, left lt: Tile, right rt: Tile, leftOrigin: CGPoint, totalW: CGFloat, height: CGFloat,
+        k: CGFloat, rimX: CGFloat, updateSeamTracking: Bool
+    ) {
+        let g = SplitGlide.paneRects(x: x, leftOrigin: leftOrigin, totalW: totalW, height: height)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (t, rect) in [(lt, g.left), (rt, g.right)] {
+            t.layer.removeAnimation(forKey: "morphSize")
+            t.layer.removeAnimation(forKey: "morphIn")
+            t.layer.removeAnimation(forKey: "position")
+            t.layer.removeAnimation(forKey: "bounds.size")
+            t.shadow.removeAnimation(forKey: "morphSize")
+            if !CATransform3DEqualToTransform(t.layer.transform, CATransform3DIdentity) {
+                t.layer.transform = CATransform3DIdentity
+            }
+            if directTile === t { endDirect(keep: false) }
+            t.layer.bounds = CGRect(origin: .zero, size: rect.size)
+            t.layer.position = CGPoint(x: rect.midX, y: rect.midY)
+            if let pic = pictureWhole(t.layer.contents, t) {
+                t.layer.contentsRect = part(pic.rect, fillPart(pic.size, into: rect.size))
+            }
+        }
+        if let seam = splitSeam {
+            seam.setOriginX((rimX + g.seamCenterX * k - SplitSeamView.viewWidth / 2).rounded())
+            if updateSeamTracking { seam.updateTrackingAreas() }
+        }
+        layoutRing()
+        CATransaction.commit()
+    }
+
+    func stepSplitGlide(now: Double) {
+        guard var g = splitState.glide else { return }
+        guard let p = splitPair, let lt = tiles[p.left], let rt = tiles[p.right],
+            p.left == g.leftID, p.right == g.rightID
+        else {
+            splitState.glide = nil
+            return
+        }
+        let dt = now - g.lastAt
+        g.lastAt = now
+        let done = g.step(dt: dt)
+        splitState.glide = done ? nil : g
+        applySplitGeometry(
+            x: g.x, left: lt, right: rt, leftOrigin: g.leftOrigin, totalW: g.totalW, height: g.height,
+            k: g.k, rimX: g.rimX, updateSeamTracking: done)
+    }
+
+    func dragSplitSeam(to viewX: CGFloat) {
+        guard let p = splitPair, let lt = tiles[p.left], let rt = tiles[p.right] else { return }
+        splitState.draggingSeam = true
+        splitState.glide = nil
+        let s = halves(p.ratio)
+        let w = s.left.width + SplitSeamView.seamWidth + s.right.width
+        let left = CGPoint(x: (splitState.mid.x - w / 2).rounded(), y: (splitState.mid.y - s.left.height / 2).rounded())
+        let k = reach
+        let m = splitRim
+        let rawX = (viewX - m.x) / max(k, 0.001)
+        let wrX = splitRatioCenterX(.wideRight)
+        let evX = splitRatioCenterX(.even)
+        let wlX = splitRatioCenterX(.wideLeft)
+        let dampedX = SplitGlide.rubberBand(rawX, min: wrX, max: wlX, span: w * 0.25)
+        applySplitGeometry(
+            x: dampedX, left: lt, right: rt, leftOrigin: left, totalW: w, height: s.left.height,
+            k: k, rimX: m.x, updateSeamTracking: false)
+        let preview = SplitGlide.nearestRatio(forX: dampedX, wideRightX: wrX, evenX: evX, wideLeftX: wlX)
+        if preview != p.ratio {
+            var updated = p
+            updated.ratio = preview
+            splitPair = updated
+            splitSeam?.setRatio(preview)
+            haptic(.snap)
+        }
+    }
+
+    func endSplitSeamDrag(at viewX: CGFloat, velocityX: CGFloat) {
+        splitState.draggingSeam = false
+        guard let p = splitPair, let lt = tiles[p.left], let rt = tiles[p.right] else { return }
+        let s = halves(p.ratio)
+        let w = s.left.width + SplitSeamView.seamWidth + s.right.width
+        let left = CGPoint(x: (splitState.mid.x - w / 2).rounded(), y: (splitState.mid.y - s.left.height / 2).rounded())
+        let k = reach
+        let m = splitRim
+        let wrX = splitRatioCenterX(.wideRight)
+        let evX = splitRatioCenterX(.even)
+        let wlX = splitRatioCenterX(.wideLeft)
+        let rawX = (viewX - m.x) / max(k, 0.001)
+        let currentX = SplitGlide.rubberBand(rawX, min: wrX, max: wlX, span: w * 0.25)
+        let worldVX = velocityX / max(k, 0.001)
+        let projectedX = SplitGlide.project(x: currentX, velocity: worldVX)
+        let targetRatio = SplitGlide.nearestRatio(forX: projectedX, wideRightX: wrX, evenX: evX, wideLeftX: wlX)
+        let targetX = splitRatioCenterX(targetRatio)
+        var updated = p
+        updated.ratio = targetRatio
+        piles = piles.map { $0 == p.pile ? updated.pile : $0 }
+        splits = splits.map { $0.same(p) ? updated : $0 }
+        splitPair = updated
+        splitSeam?.setRatio(targetRatio)
+        if !inLiveResize { askHalves(updated) }
+        if !inLiveResize, places.count == 1 { liveHalves(lt, rt) }
+        if calm {
+            splitState.glide = nil
+            applySplitGeometry(
+                x: targetX, left: lt, right: rt, leftOrigin: left, totalW: w, height: s.left.height,
+                k: k, rimX: m.x, updateSeamTracking: true)
+        } else {
+            splitState.glide = SplitGlide(
+                x: currentX, velocity: worldVX, targetX: targetX, leftOrigin: left, totalW: w, height: s.left.height,
+                k: k, rimX: m.x, leftID: lt.id, rightID: rt.id, response: 0.22, damping: 0.90,
+                lastAt: CACurrentMediaTime())
+            wake(force: true)
+        }
+        savePlaces()
+    }
+
+    #if HOOKS
+        func testStepSplitGlide(dt: Double) -> Bool {
+            guard var g = splitState.glide, let p = splitPair, let lt = tiles[p.left], let rt = tiles[p.right] else {
+                return true
+            }
+            let done = g.step(dt: dt)
+            splitState.glide = done ? nil : g
+            applySplitGeometry(
+                x: g.x, left: lt, right: rt, leftOrigin: g.leftOrigin, totalW: g.totalW, height: g.height,
+                k: g.k, rimX: g.rimX, updateSeamTracking: done)
+            return done
+        }
+    #endif
+
     /// Another ratio, or the halves the other way round: the open split and the one on the canvas are the same.
     private func change(_ p: SplitPair) {
         guard let was = splitPair else { return }
@@ -1310,9 +1598,7 @@ extension CanvasView {
         splits = splits.map { $0.same(was) ? p : $0 }
         splitPair = p
         guard splitSeam != nil else { return }  // still on the way in: the landing lays it out
-        // Layout before liveHalves so `l.want` reflects the new ratio/swap before `place(r)` computes the right origin.
         layoutSplitPair(p, animated: true)
-        if places.count == 1, let l = tiles[p.left], let r = tiles[p.right] { liveHalves(l, r) }
         savePlaces()
     }
     func setSplitRatio(_ ratio: SplitRatio) {
@@ -1366,6 +1652,8 @@ extension CanvasView {
         }
         let open = splitSeam != nil
         splitPair = nil
+        splitState.glide = nil
+        splitState.draggingSeam = false
         linkedScrollEnabled = false
         splitState.gen += 1
         detachSplitSeam()
@@ -1380,6 +1668,8 @@ extension CanvasView {
                 setSize(l, zoom: splitState.zoom, centre: leftSpot(p, mid: splitState.mid, zoom: splitState.zoom))
                 fitted[r.id] = nil
                 if let b = besideLeft(p) { setSize(r, zoom: b.zoom, centre: b.at) }
+                fitPicture(l)
+                fitPicture(r)
                 // the same picture on the screen as a moment ago: the way out starts from it
                 cam = splitView(l)
                 fly = nil
@@ -1435,12 +1725,32 @@ extension CanvasView {
             return
         }
         let s = halves(p.ratio)
-        dropHold(lt)
-        dropHold(rt)
+        let w = s.left.width + SplitSeamView.seamWidth + s.right.width
+        let left = CGPoint(x: (splitState.mid.x - w / 2).rounded(), y: (splitState.mid.y - s.left.height / 2).rounded())
+        let k = reach
+        let m = splitRim
+        let targetX = s.left.width + SplitSeamView.seamWidth / 2
+        let existingSeam = splitSeam
+        let isSameSides =
+            existingSeam != nil && existingSeam?.isHidden == false && lt.layer.frame.midX < rt.layer.frame.midX
+        let prevX =
+            splitState.glide?.x
+            ?? (existingSeam.map { ($0.frame.midX - m.x) / max(k, 0.001) } ?? targetX)
+        let canGlide = animated && !calm && isSameSides && abs(prevX - targetX) > 0.5
+        if canGlide {
+            lt.morphHold = nil
+            rt.morphHold = nil
+        } else {
+            dropHold(lt)
+            dropHold(rt)
+        }
         // The window's size comes with the first picture of that size (takeSize). Until then each half shows the old
-        // picture cut to fit, not stretched (holdPart). Defer AX resizes while the canvas window is in live resize.
+        // picture cut to fit, not stretched. Defer AX resizes while the canvas window is in live resize.
         if !inLiveResize { askHalves(p) }
         if !inLiveResize, places.count == 1 { liveHalves(lt, rt) }
+        let isSwap = animated && !calm && existingSeam != nil && !isSameSides
+        let wasLeftPos = lt.layer.position
+        let wasRightPos = rt.layer.position
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for t in [lt, rt] {
@@ -1452,19 +1762,8 @@ extension CanvasView {
             t.tilt = 0
             t.layer.transform = CATransform3DIdentity
             t.shadow.transform = CATransform3DIdentity
+            t.zoom = 1
         }
-        let w = s.left.width + SplitSeamView.seamWidth + s.right.width
-        let left = CGPoint(x: (splitState.mid.x - w / 2).rounded(), y: (splitState.mid.y - s.left.height / 2).rounded())
-        for (t, x, size) in [(lt, left.x, s.left), (rt, left.x + s.left.width + SplitSeamView.seamWidth, s.right)] {
-            let was = t.layer.position
-            setSize(t, zoom: 1, centre: CGPoint(x: x + size.width / 2, y: left.y + size.height / 2), moving: animated)
-            holdPart(t, size)
-            if animated {
-                springMove(t, by: CGPoint(x: was.x - t.layer.position.x, y: was.y - t.layer.position.y), Tokens.arrange)
-            }
-        }
-        let k = reach
-        let m = splitRim
         let nextCam = Camera(scale: k, offset: CGPoint(x: m.x - left.x * k, y: m.y - left.y * k))
         let wantMaxScale = max(nearReach, k / (focus?.zoom ?? 1))
         let needsApply =
@@ -1477,7 +1776,7 @@ extension CanvasView {
         CATransaction.commit()
 
         let frame = NSRect(
-            x: m.x + (s.left.width + SplitSeamView.seamWidth / 2) * k - SplitSeamView.viewWidth / 2, y: m.y,
+            x: m.x + targetX * k - SplitSeamView.viewWidth / 2, y: m.y,
             width: SplitSeamView.viewWidth, height: s.left.height * k)
         func insertSeam(_ v: SplitSeamView) {
             if let above = [toolbar, zenPill, focusGrabber].compactMap({ $0 }).first(where: { $0.superview === self }) {
@@ -1512,12 +1811,22 @@ extension CanvasView {
             v.onToggleLinkedScroll = { [weak self] in self?.toggleLinkedScroll() }
             v.onReloadBoth = { [weak self] in self?.reloadBothSplitPanes() }
             v.onMore = { [weak self] bar in self?.moreMenu(from: bar) }
+            v.onDragMove = { [weak self] x in self?.dragSplitSeam(to: x) }
+            v.onDragEnd = { [weak self] x, vx in self?.endSplitSeamDrag(at: x, velocityX: vx) }
             insertSeam(v)
             splitState.cachedSeam = v
             splitSeam = v
             seam = v
         }
-        if seam.frame != frame { seam.frame = frame }
+        if seam.onDragMove == nil { seam.onDragMove = { [weak self] x in self?.dragSplitSeam(to: x) } }
+        if seam.onDragEnd == nil {
+            seam.onDragEnd = { [weak self] x, vx in self?.endSplitSeamDrag(at: x, velocityX: vx) }
+        }
+        if !canGlide {
+            if seam.frame != frame { seam.frame = frame }
+        } else if seam.frame.size != frame.size || seam.frame.origin.y != frame.origin.y {
+            seam.frame = NSRect(x: seam.frame.origin.x, y: frame.origin.y, width: frame.width, height: frame.height)
+        }
         seam.scale = k
         seam.rim = m.x
         seam.setRatio(p.ratio)
@@ -1530,6 +1839,30 @@ extension CanvasView {
         seam.setTitles(left: titleFor(lt), right: titleFor(rt))
         paintSeamEyes()
         if seam.isHidden { seam.isHidden = false }
+        if canGlide {
+            let v0 = splitState.glide?.velocity ?? 0
+            splitState.glide = SplitGlide(
+                x: prevX, velocity: v0, targetX: targetX, leftOrigin: left, totalW: w, height: s.left.height,
+                k: k, rimX: m.x, leftID: lt.id, rightID: rt.id, response: 0.24, damping: 1.0,
+                lastAt: CACurrentMediaTime())
+            applySplitGeometry(
+                x: prevX, left: lt, right: rt, leftOrigin: left, totalW: w, height: s.left.height,
+                k: k, rimX: m.x, updateSeamTracking: false)
+            wake(force: true)
+        } else {
+            splitState.glide = nil
+            applySplitGeometry(
+                x: targetX, left: lt, right: rt, leftOrigin: left, totalW: w, height: s.left.height,
+                k: k, rimX: m.x, updateSeamTracking: true)
+            if isSwap {
+                springMove(
+                    lt, by: CGPoint(x: wasLeftPos.x - lt.layer.position.x, y: wasLeftPos.y - lt.layer.position.y),
+                    Tokens.arrange)
+                springMove(
+                    rt, by: CGPoint(x: wasRightPos.x - rt.layer.position.x, y: wasRightPos.y - rt.layer.position.y),
+                    Tokens.arrange)
+            }
+        }
         if isNewlyShown {
             seam.showBreadcrumb()
             syncFocusGrabber(breadcrumb: true)

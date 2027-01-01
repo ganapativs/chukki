@@ -6,10 +6,16 @@
 
 - Add a top-center dual-tone indicator (`48 x 3.5 pt` pill) in Focus Mode, normal zoomed-in canvas mode, Stack cards, Zen Mode, and Split Focus (with a `1.8 s` entry breadcrumb, proximity nudge, `0.22 s` hover dwell, `0 ms` click reveal, immediate fade-out click pass-through, VoiceOver button semantics, Reduce Motion / Increase Contrast / solid-material support, and collision guards for Recording Pill, Wipe Compare, and Cutout Crop)
 - Upgrade the Split Focus center seam grip (`3.5 x 48 pt` dual-tone handle) with immediate tile-exit hover handoff, a `⋯` More menu button on the Split Bar, and top-edge exclusion so the top-center indicator never wakes the center Split popover
+- Animate Split Focus ratio transitions (`50/50`, `65/35`, `35/65`) and seam dragging on a coupled 120 Hz spring (`SplitGlide`) with live 1:1 rubber-banded dragging, momentum projection snap, zero black gap, and aspect-locked surfaces so switching ratios never jumps or flashes
+- Keep zoomed-out playing video (standalone and Split halves) smooth at full display rate on AC (`60 fps` on battery) without `24/30 fps` cadence oscillation or Overview idle throttling, while keeping static tiles idle-capped
+- Show `Split` / `Open Split` and `Wipe Compare…` in the multi-select right-click menu when 2 windows are selected, and align the View menu Split title with the selection bar
 - Add a `Top menu indicator` toggle (default on) in Settings → Canvas to show or hide the top-center and Split seam indicators
 - Keep pinned Live Cutouts updating live in Focus Mode (including when Live Windows is set to `1`) by protecting cutout source tiles from suspension, lidding, and Power Saver, temporarily expanding stage live slots (`1 -> 2`, `<= 2 -> 4`) while cutouts are active, throttling offscreen cutout sources to a calm battery-friendly rate (`0.75x`, `12 fps` battery / `24 fps` AC), and showing an honest orange paused indicator if the 4-slot hardware cap is exceeded
 
 ### Fixed
+
+- Stop Split Focus and Stack `PageFull` video from dropping to `1 fps` by ensuring a hidden `SplitSeamView` or stack card rule never marks the active `PageFull` window occluded
+- Keep zoomed-out Split tile headers frameless when there is open space above and size colliding floating header pills tightly around visible titles instead of showing wide empty dark blocks
 
 - Pass hover, clicks, and trackpad gestures (including two-finger swipe to dismiss) through to macOS Notification Center banners, screenshot thumbnails, Control Center, and other floating overlays generically via pixel-exact WindowServer hit-testing with scroll-gesture probes, hover-gap hysteresis, and visibility/`pageExiting` guards so hidden or transitioning windows never falsely release focus
 - Keep `--selfcheck` and offscreen test defaults in memory (`MemoryDefaults`) and clean up offscreen plists on exit so builds and tests never leave orphaned `.plist` files in `~/Library/Preferences/`

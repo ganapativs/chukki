@@ -1487,7 +1487,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         case #selector(takeOutItem): return canvas.map { v in v.aimed.flatMap(v.pile)?.count ?? 0 > 2 } ?? false
         case #selector(swapSplitItem): return canvas?.aimedSplit != nil
         case #selector(splitFocusItem):
-            i.title = canvas?.splitPair != nil ? Copy.Strip.leaveSplit : Copy.key("splitFocus").title
+            if canvas?.splitPair != nil {
+                i.title = Copy.Strip.leaveSplit
+            } else if canvas?.chosen.count == 2 {
+                i.title =
+                    canvas?.pickedStack.map { canvas?.split(of: $0) != nil } == true
+                    ? Copy.Strip.openSplit : Copy.Strip.split
+            } else {
+                i.title = Copy.key("splitFocus").title
+            }
         case #selector(splitLastItem):
             return canvas.map { $0.splitPair != nil || $0.ordered.count >= 2 } ?? false
         case #selector(toggleLinkedScrollItem):

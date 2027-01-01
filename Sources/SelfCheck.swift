@@ -4416,6 +4416,19 @@
                 && CanvasView.secondaryLiveFPS(zoom: 1.0, maxHz: 60, media: .audio, videoAt: 0) == 30,
             "secondaryLiveFPS caps non-focus audio-only tiles at 30 fps and non-focus video at 60 fps")
         assert(
+            CanvasView.overviewVideoFPS(maxHz: 120, onBattery: false) == 120
+                && CanvasView.overviewVideoFPS(maxHz: 120, onBattery: true) == 60
+                && CanvasView.overviewVideoFPS(maxHz: 60, onBattery: false) == 60
+                && !CanvasView.isOccludedByOpenSplit(
+                    isPageFull: true, splitPairActive: false, seamVisible: true, inSplit: false)
+                && !CanvasView.isOccludedByOpenSplit(
+                    isPageFull: false, splitPairActive: true, seamVisible: false, inSplit: false)
+                && !CanvasView.isOccludedByOpenSplit(
+                    isPageFull: false, splitPairActive: true, seamVisible: true, inSplit: true)
+                && CanvasView.isOccludedByOpenSplit(
+                    isPageFull: false, splitPairActive: true, seamVisible: true, inSplit: false),
+            "overviewVideoFPS keeps full AC/60 battery video rate and isOccludedByOpenSplit never hides PageFull")
+        assert(
             CanvasView.resWithHysteresis(
                 bestRes: 0.5, currentRes: 1.0, bestFps: 5, part: 1, underPressure: false, saver: false) == 1.0
                 && CanvasView.resWithHysteresis(
@@ -5429,6 +5442,37 @@
                 && cmdLeaveCancel == (action: .cancel, onGrabber: false),
             "focusTopDwellStep arms only on the centered grabber in commandPill mode"
         )
+        // SplitGlide: critically damped zero-overshoot settle, velocity-preserving retarget, 0 px gap,
+        // rubber-band resistance, and momentum projection snap.
+        var sg = CanvasView.SplitGlide(
+            x: 864, velocity: 0, targetX: 1123, leftOrigin: .zero, totalW: 1728, height: 1080,
+            k: 1, rimX: 0, leftID: 1, rightID: 2, response: 0.24, damping: 1.0, lastAt: 0)
+        var sgMaxX = sg.x
+        var sgMidV: CGFloat = 0
+        var sgSettled = false
+        for step in 0..<120 {
+            sgSettled = sg.step(dt: 1.0 / 120.0)
+            sgMaxX = max(sgMaxX, sg.x)
+            if step == 4 { sgMidV = sg.velocity }
+            let rects = CanvasView.SplitGlide.paneRects(
+                x: sg.x, leftOrigin: sg.leftOrigin, totalW: sg.totalW, height: sg.height)
+            assert(
+                rects.left.maxX + SplitSeamView.seamWidth == rects.right.minX
+                    && rects.seamCenterX == rects.left.maxX + SplitSeamView.seamWidth / 2,
+                "SplitGlide.paneRects keeps 0 px gap across every frame")
+            if sgSettled { break }
+        }
+        assert(
+            sgSettled && sg.x == sg.targetX && sg.velocity == 0 && sgMaxX <= 1123.5 && sgMidV > 0,
+            "SplitGlide critically damped spring settles monotonically with zero overshoot")
+        let rbLow = CanvasView.SplitGlide.rubberBand(500, min: 605, max: 1123, span: 432)
+        let rbHigh = CanvasView.SplitGlide.rubberBand(1250, min: 605, max: 1123, span: 432)
+        let projRatio = CanvasView.SplitGlide.nearestRatio(
+            forX: CanvasView.SplitGlide.project(x: 900, velocity: 2200),
+            wideRightX: 605, evenX: 864, wideLeftX: 1123)
+        assert(
+            rbLow < 605 && rbLow > 500 && rbHigh > 1123 && rbHigh < 1250 && projRatio == .wideLeft,
+            "SplitGlide rubberBand resists boundaries and project snaps flicks forward")
         assert(
             CanvasView.effectiveStageLiveWanted(baseLiveWanted: 1, activeCutoutSourceCount: 0) == 1
                 && CanvasView.effectiveStageLiveWanted(baseLiveWanted: 1, activeCutoutSourceCount: 1) == 2

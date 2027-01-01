@@ -133,6 +133,20 @@ extension CanvasView {
         LOD(res: 0.75, fps: min(maxHz, onBattery ? 12 : 24))
     }
 
+    /// True only when an open, visible Split Focus covers non-split tiles behind it.
+    /// Never treats the active `PageFull` tile as occluded (even while `PageFull` keeps a hidden `SplitSeamView` attached).
+    static func isOccludedByOpenSplit(
+        isPageFull: Bool, splitPairActive: Bool, seamVisible: Bool, inSplit: Bool
+    ) -> Bool {
+        !isPageFull && splitPairActive && seamVisible && !inSplit
+    }
+
+    /// Target capture cadence for a visible zoomed-out tile actively playing video in Overview:
+    /// full display rate (`maxHz`, e.g. 120 fps) on AC power and smooth 60 fps on battery.
+    static func overviewVideoFPS(maxHz: Int, onBattery: Bool) -> Int {
+        onBattery ? min(maxHz, 60) : maxHz
+    }
+
     /// Caps quiet Overview tiles after 3 s without direct input (10 fps on battery, 15 fps on AC) while leaving
     /// live-video, recording, and actively used tiles untouched.
     static func overviewIdleFPS(
@@ -675,7 +689,11 @@ extension CanvasView {
                 let r = c.toView(t.layer.frame)
                 let seen = r.intersection(bounds)
                 // behind an open split you see none of the others
-                let away = splitSeam != nil && !inSplit(t)
+                let away = Self.isOccludedByOpenSplit(
+                    isPageFull: page?.id == t.id,
+                    splitPairActive: splitPair != nil,
+                    seamVisible: splitSeam.map { !$0.isHidden } ?? false,
+                    inSplit: inSplit(t))
                 let p = seen.isNull || away ? 0 : seen.width * seen.height / (r.width * r.height)
                 // sharp for a pan to it: set at rest, never in a flight
                 let l = LOD.pickCrisp(zoom: c.scale * t.zoom, visible: p, near: fly == nil && r.intersects(around))
@@ -685,11 +703,15 @@ extension CanvasView {
             if saver, t !== focus { best.fps = max(1, best.fps / 2) }
             // behind an open stack, or a hidden card of a pile (Stacks.swift): 1 picture a second, at
             // the size it has. At rest only: the flight pass above only raises
-            if isHiddenCard(t) || fan != nil && !fanned(t.id) { best.fps = 1 }
+            if page?.id != t.id && (isHiddenCard(t) || fan != nil && !fanned(t.id)) { best.fps = 1 }
+            let tileMoving = moving(t)
+            let overviewPlayingVideo =
+                part >= 0.25 && !saver && !underPressure && t.videoAt > 0 && t.media == .audio
             // The tile with the keyboard gets full/live rate while active (inside, away, Focus, Split, PageFull,
             // or zoom >= 0.60); in true Overview at rest (< 0.60x), focused tiles follow LOD.pickCrisp (10 fps at
             // 0.2-0.5x, 5 fps < 0.2x) so small animating pages don't burn 230+ MP/s. Quiet moving secondary tiles
-            // boost only at zoom >= 0.50, while audio tiles keep >= 0.30.
+            // boost only at zoom >= 0.50, while audio tiles keep >= 0.30. Visible tiles playing video keep smooth
+            // overviewVideoFPS (120 fps AC / 60 fps battery) even when zoomed out.
             let effZoom = cam.scale * t.zoom
             let focusActive =
                 page?.id == t.id || inside === t || away === t || fills(t) || inSplit(t) || effZoom >= 0.60
@@ -728,19 +750,24 @@ extension CanvasView {
                         t.batteryReadingCapped = false
                     }
                 } else {
-                    let hasLiveVideo = t.videoAt > 0 && t.media == .audio
+                    let hasLiveVideo = (t.videoAt > 0 && t.media == .audio) || overviewPlayingVideo
                     best.fps = Self.batteryPassiveFocusFPS(
                         maxHz: maxHz, rateForZoom: LOD.rate(zoom: effZoom),
                         activeTier: away === t || fills(t) || inSplit(t) || hasLiveVideo,
                         onBattery: unplugged, isRecording: t.isRecording)
+                    if overviewPlayingVideo {
+                        best.fps = max(best.fps, Self.overviewVideoFPS(maxHz: maxHz, onBattery: unplugged))
+                    }
                     t.batteryReadingCapped = false
                 }
             } else {
                 t.batteryReadingCapped = false
                 if t === inside, part > 0 {
                     best.fps = maxHz
+                } else if overviewPlayingVideo {
+                    best.fps = max(best.fps, Self.overviewVideoFPS(maxHz: maxHz, onBattery: unplugged))
                 } else if part >= 0.5, !saver,
-                    (t.media == .audio && effZoom >= 0.30) || (moving(t) && effZoom >= 0.50)
+                    (t.media == .audio && effZoom >= 0.30) || (tileMoving && effZoom >= 0.50)
                 {
                     best.fps = Self.secondaryLiveFPS(
                         zoom: effZoom, maxHz: maxHz, media: t.media, videoAt: t.videoAt)
@@ -758,7 +785,7 @@ extension CanvasView {
             if inside == nil, self.full == nil, splitPair == nil, page == nil, t !== hovered, part > 0, !isMini,
                 !hasCutout, !inFocusGrace
             {
-                let hasLiveVideo = t.videoAt > 0 && t.media == .audio
+                let hasLiveVideo = (t.videoAt > 0 && t.media == .audio) || overviewPlayingVideo
                 best.fps = Self.overviewIdleFPS(
                     baseFps: best.fps, onBattery: unplugged,
                     inputIdle: Tile.secondsSinceDirectInput(now: now), hasLiveVideo: hasLiveVideo,
@@ -798,7 +825,6 @@ extension CanvasView {
             // Require 3 quiet report ticks before re-promoting an animating tile that lowered to < 1.0x so 7-8 fps
             // animations near the moving(t) threshold never oscillate 0.5x <-> 1.0x every second, while focusing a
             // previously static unfocused tile promotes immediately.
-            let tileMoving = moving(t)
             if tileMoving {
                 t.overviewMovedRecently = true
                 t.overviewQuietTicks = 0
@@ -1155,10 +1181,10 @@ extension CanvasView {
         lidTrim = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.trimLids() }
     }
-    /// The page in t moves: at the stage's rate it still sends 12 or more pictures a second; below it, 80% of
-    /// what it is asked for.
+    /// The page in t moves: at >= 20 fps capture rates, >= 12 fps means live video/animation (so 24/30 fps
+    /// video captured at 60 fps never oscillates back down); at lower rates (5-19 fps), 80% of the requested rate.
     func moving(_ t: Tile) -> Bool {
-        t.lod.fps >= effectiveMaxHz ? t.rate >= 12 : t.lod.fps >= 5 && t.rate * 5 >= t.lod.fps * 4
+        t.lod.fps >= 20 ? t.rate >= 12 : t.lod.fps >= 5 && t.rate * 5 >= t.lod.fps * 4
     }
     /// Flights in from 45% had commits of 4.4 to 40.3 ms because the stream went to the landing's size in the
     /// first frame. Now the tile under the pointer gets the landing's size and every picture at rest after a

@@ -984,6 +984,12 @@ extension CanvasView {
         colourItems(for: t).forEach(colours.addItem)
         if n > 1 {  // several selected: what acts on them all
             m.addItem(.sectionHeader(title: Copy.Strip.selected(n)))
+            let isPairedSplit = pickedStack.map { split(of: $0) != nil } == true
+            if n == 2 {
+                item(
+                    isPairedSplit ? Copy.Strip.openSplit : Copy.Strip.split, "splitFocus",
+                    #selector(splitPicksItem(_:)), keyId: "splitFocus")
+            }
             item(Copy.Canvas.arrange, "arrange", nil, layoutItems())
             if pickedStack != nil {
                 item(apart(t), "unstack", #selector(unstackItem(_:)), keyId: "unstack")
@@ -991,6 +997,14 @@ extension CanvasView {
                 item(Copy.Strip.stack, "stack", #selector(stackPicks), keyId: "stackPicks")
             }
             item(Copy.Strip.colour, "colour", nil, colours)
+            if n == 2, targets(t).allSatisfy({ !isConcealed($0) }) {
+                let wipeItem = m.addItem(
+                    withTitle: "Wipe Compare\u{2026}", action: #selector(wipeCompareSelectionItem(_:)),
+                    keyEquivalent: "")
+                wipeItem.image = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: nil)
+                wipeItem.target = self
+                wipeItem.tag = Int(t.id)
+            }
             let newZone = m.addItem(
                 withTitle: "New Zone from Selection\u{2026}", action: #selector(newZoneFromSelectionItem(_:)),
                 keyEquivalent: "")
@@ -1103,7 +1117,7 @@ extension CanvasView {
         item(
             hidden ? Copy.Strip.reveal : Copy.Strip.conceal, hidden ? "reveal" : "conceal", #selector(concealItem(_:)),
             keyId: "conceal")
-        let isCompanion = n == 1 && isCompanionTile(t)
+        let isCompanion = targets(t).allSatisfy(isCompanionTile)
         let isPulledOnly = n == 1 && isPulledCompanionTile(t)
         if !isCompanion {
             m.addItem(.separator())
@@ -1294,6 +1308,13 @@ extension CanvasView {
         togglePageWatch(for: t, mode: mode)
     }
     @objc func stopWatchItem(_ i: NSMenuItem) { clearPageWatch(for: CGWindowID(i.tag)) }
+    @objc func splitPicksItem(_ i: NSMenuItem) { focusSplitPair() }
+    @objc func wipeCompareSelectionItem(_ i: NSMenuItem) {
+        guard let t = tiles[CGWindowID(i.tag)] else { return }
+        let pair = targets(t)
+        guard pair.count == 2 else { return }
+        startWipeCompare(left: pair[0], right: pair[1])
+    }
     @objc func wipeCompareItem(_ i: NSMenuItem) {
         if splitPair != nil {
             startWipeCompareFromSplit()

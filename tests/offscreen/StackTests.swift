@@ -2680,6 +2680,91 @@ func renderLayoutAndDisplayFixes() {
                 spView.fadeBars()
                 RunLoop.main.run(until: Date().addingTimeInterval(0.25))
                 let spRestoredOK = spView.focusGrabber != nil && spView.focusGrabber?.isHidden == false
+
+                // Smooth 120 Hz coupled SplitGlide: zero gap on every intermediate frame, mid-flight retarget,
+                // exact settle, and instant snap under calm (motion: false).
+                spView.setSplitRatio(.wideLeft)
+                var glideGapOK = spView.splitState.glide != nil
+                var glideSawMid = false
+                let evenX = spView.halves(.even).left.width + SplitSeamView.seamWidth / 2
+                let wideLeftX = spView.halves(.wideLeft).left.width + SplitSeamView.seamWidth / 2
+                var lastX: CGFloat = evenX
+                for step in 0..<8 {
+                    _ = spView.testStepSplitGlide(dt: 1.0 / 120.0)
+                    let lf = spLeft.layer.frame
+                    let rf = spRight.layer.frame
+                    let relX = lf.width + SplitSeamView.seamWidth / 2
+                    let seamMid = spView.splitSeam?.frame.midX ?? -1
+                    let wantSeamMid = spView.splitState.glide.map { ($0.rimX + relX * $0.k).rounded() } ?? seamMid
+                    if abs((lf.maxX + SplitSeamView.seamWidth) - rf.minX) > 1 || abs(seamMid - wantSeamMid) > 1.5 {
+                        glideGapOK = false
+                    }
+                    lastX = relX
+                    if step == 4 {
+                        glideSawMid = relX > evenX && relX < wideLeftX
+                    }
+                }
+                spView.setSplitRatio(.wideRight)
+                let retargetNoJump =
+                    spView.splitState.glide.map { abs($0.x - lastX) <= 1.5 } == true
+                var retargetDone = false
+                for _ in 0..<180 {
+                    if spView.testStepSplitGlide(dt: 1.0 / 120.0) {
+                        retargetDone = true
+                        break
+                    }
+                }
+                let finalTarget = spView.halves(.wideRight).left.width
+                let settledOK =
+                    retargetDone && spView.splitState.glide == nil
+                    && abs(spLeft.layer.frame.width - finalTarget) <= 1
+                UserDefaults.standard.setVolatileDomain(
+                    ["theme": "Graphite", "toolbarPlace": "Top", "topGrabber": true, "motion": false],
+                    forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+                spView.setSplitRatio(.even)
+                let calmSnapOK =
+                    spView.splitState.glide == nil
+                    && abs(spLeft.layer.frame.width - spView.halves(.even).left.width) <= 1
+                UserDefaults.standard.setVolatileDomain(
+                    ["theme": "Graphite", "toolbarPlace": "Top", "topGrabber": true, "motion": true],
+                    forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+                ok(
+                    "Split Focus ratio changes glide smoothly on coupled spring with 0 px gap, velocity-safe retarget, and calm snap",
+                    glideGapOK && glideSawMid && retargetNoJump && settledOK && calmSnapOK)
+
+                // PageFull originating from Split keeps its capture rate even while a hidden SplitSeamView remains
+                // attached and splitPair is temporarily nil.
+                spView.focus = spLeft
+                spView.page = (spLeft.id, spLeft.size, true)
+                spView.splitPair = nil
+                spView.splitSeam?.isHidden = true
+                spView.cam = spView.tileView(spLeft)
+                spView.updateLOD(force: true)
+                let splitPageFullRateOK = spLeft.wanted.fps >= min(spView.effectiveMaxHz, 60)
+                spView.page = nil
+
+                // PageFull originating from a stacked hidden card also keeps >= 60 fps.
+                let stView = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+                stView.wantsLayer = true
+                stView.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1085)]
+                let stTop = stView.add(
+                    id: 9811, window: nil2(), size: CGSize(width: 1400, height: 900),
+                    centre: CGPoint(x: 0, y: 0), appearing: false)
+                let stCard = stView.add(
+                    id: 9812, window: nil2(), size: CGSize(width: 1400, height: 900),
+                    centre: CGPoint(x: 0, y: 0), appearing: false)
+                stView.piles = [[stTop.id, stCard.id]]
+                stView.focus = stCard
+                stView.page = (stCard.id, stCard.size, true)
+                stView.cam = stView.tileView(stCard)
+                stView.updateLOD(force: true)
+                let stackPageFullRateOK = stCard.wanted.fps >= min(stView.effectiveMaxHz, 60)
+                ok(
+                    "PageFull from Split or Stack never drops capture rate to 1 fps",
+                    splitPageFullRateOK && stackPageFullRateOK)
+
                 spView.endSplitPair(animated: false)
                 ok(
                     "Split Focus mounts unified top-center grabber above seam and reveals Command Pill on activation",
@@ -3330,10 +3415,79 @@ func renderLayoutAndDisplayFixes() {
         let collideFocus = CanvasView.shouldShowStrip(
             width: 240, height: 150, aboveClearance: 12, hovered: false, focused: true, closing: false,
             draggedHidden: false)
+        let splitHalfRest = CanvasView.shouldShowStrip(
+            width: 105, height: 140, aboveClearance: .infinity, hovered: false, focused: true, closing: false,
+            draggedHidden: false)
         ok(
             "strip LOD hides micro-zoom and colliding strips at rest and reveals floating pill on hover/focus",
             normal.show && !normal.floatingPill && !microRest.show && microHover.show && microHover.floatingPill
-                && !collideRest.show && collideFocus.show && collideFocus.floatingPill)
+                && !collideRest.show && collideFocus.show && collideFocus.floatingPill
+                && splitHalfRest.show && !splitHalfRest.floatingPill)
+
+        let lv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800))
+        lv.wantsLayer = true
+        let wideTitle = lv.add(
+            id: 9831, window: nil2(), size: CGSize(width: 260, height: 350), centre: CGPoint(x: 300, y: 200),
+            appearing: false)
+        let blocker = lv.add(
+            id: 9832, window: nil2(), size: CGSize(width: 260, height: 200), centre: CGPoint(x: 300, y: 490),
+            appearing: false)
+        lv.cam = Camera(scale: 0.4, offset: .zero)
+        wideTitle.titleW = 110
+        wideTitle.label.string = "YouTube Music"
+        wideTitle.keyText.string = "4"
+        blocker.layer.position = CGPoint(x: 300, y: 490)
+        // Frameless zoomed-out split half (104 x 140 pt, open space above) renders with no dark pill box.
+        lv.focus = blocker
+        blocker.titleW = 90
+        blocker.label.string = "Split Half"
+        lv.layoutStrip(blocker)
+        lv.layoutLabel(blocker)
+        let framelessOK = blocker.strip.backgroundColor == nil && !blocker.label.isHidden
+        // Colliding focused strip uses a tight floating pill with a visible title (never an empty wide box).
+        lv.focus = wideTitle
+        lv.layoutStrip(wideTitle)
+        lv.layoutLabel(wideTitle)
+        let tightPillOK =
+            wideTitle.strip.backgroundColor != nil && !wideTitle.label.isHidden
+            && wideTitle.strip.bounds.width >= 100 && wideTitle.strip.bounds.width <= 190
+        ok(
+            "zoomed-out split half strip stays frameless and colliding floating pill wraps title tightly",
+            framelessOK && tightPillOK)
+
+        // Multi-select right-click menu consistency: Split & Wipe Compare for 2 selected tiles only.
+        let mv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800))
+        mv.wantsLayer = true
+        let mt1 = mv.add(
+            id: 9841, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: 0, y: 0),
+            appearing: false)
+        let mt2 = mv.add(
+            id: 9842, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: 700, y: 0),
+            appearing: false)
+        let mt3 = mv.add(
+            id: 9843, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: 1400, y: 0),
+            appearing: false)
+        mv.chosen = [mt1.id, mt2.id]
+        let twoTitles = mv.tileMenu(mt1).items.map(\.title)
+        let twoHasSplit = twoTitles.contains(Copy.Strip.split) && twoTitles.contains("Wipe Compare\u{2026}")
+        mv.piles = [[mt1.id, mt2.id]]
+        mv.splits = [
+            SplitPair(
+                left: mt1.id, right: mt2.id, leftWas: mt1.size, rightWas: mt2.size, leftZoom: 1, rightZoom: 1,
+                ratio: .even)
+        ]
+        let pairedTitles = mv.tileMenu(mt1).items.map(\.title)
+        let pairedHasOpen = pairedTitles.contains(Copy.Strip.openSplit)
+        mv.splits = []
+        mv.piles = []
+        mv.chosen = [mt1.id, mt2.id, mt3.id]
+        let threeTitles = mv.tileMenu(mt1).items.map(\.title)
+        let threeOmitsPair =
+            !threeTitles.contains(Copy.Strip.split) && !threeTitles.contains(Copy.Strip.openSplit)
+            && !threeTitles.contains("Wipe Compare\u{2026}")
+        ok(
+            "multi-select right-click menu offers Split and Wipe Compare for 2 windows only and Open Split when paired",
+            twoHasSplit && pairedHasOpen && threeOmitsPair)
 
         let uv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800))
         uv.wantsLayer = true

@@ -634,6 +634,10 @@ extension CanvasView {
         guard let w = t.sizing else { return }
         let keepSeen = currentScreenPointerForReanchor(t)
         t.sizing = nil
+        if isSplitGliding(t) {
+            t.sizePin = nil
+            return
+        }
         // Test pre-resize framing against `w.oldSize` because `takeSize` already updated `t.size`.
         let seen =
             focus === t && fly == nil && steering == nil

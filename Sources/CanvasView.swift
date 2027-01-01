@@ -126,6 +126,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         var cachedSeam: SplitSeamView?
         // the view you came from; the split's middle and its scale on the canvas; the newest way in
         var from = Camera(), mid = CGPoint.zero, zoom: CGFloat = 1, gen = 0
+        var glide: SplitGlide?
+        var draggingSeam = false
     }
     // the window you drag by its browser's header (followFrame), and where you pressed it (grabHeader)
     var pulled = CGWindowID(0), grab: (id: CGWindowID, at: CGPoint)?

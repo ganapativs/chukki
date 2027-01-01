@@ -313,6 +313,7 @@ extension CanvasView {
     /// so pointer movement can stay on the lightweight 20 Hz edge/bar watcher instead of spinning 120 CA commits/s.
     func shouldDeferLinkToHand(now: Double) -> Bool {
         guard inside != nil, hand?.isAimed == true, !pipInside, fly == nil, steering == nil, !landingLODDue,
+            splitState.glide == nil, !splitState.draggingSeam,
             !streamsCheckDue, drag == nil, mini?.held != true, mapPart == mapWant, playBar?.moving != true,
             now - lastMove > 0.15, !Backgrounds.isParallaxSpringRunning, afterFlight == nil, !afterFlightPending,
             !dipped, cursorHasArtwork, !cursor.isHidden, now - inAt >= 0.05,
@@ -423,11 +424,17 @@ extension CanvasView {
         if !tick, !Self.onesSwap.isEmpty || more {
             let now = CACurrentMediaTime()
             let recentInput = Tile.recentDirectInput(within: 0.5, now: now)
+            let liveVideoPaced =
+                ((focus?.videoAt ?? 0) > 0 && focus?.media == .audio)
+                || Self.onesSwap.keys.contains { id in
+                    tiles[id].map { ($0.videoAt > 0 && $0.media == .audio) || ($0.lod.fps >= 60 && moving($0)) }
+                        ?? false
+                }
             if Self.shouldWakePacedLink(
                 more: more, sinceLastPaced: now - lastPacedWakeAt, recentInput: recentInput),
                 Self.allowPacedLinkWake(
                     inside: inside != nil, activeStage: immersed || splitPair != nil,
-                    hasLiveVideo: (focus?.videoAt ?? 0) > 0 && focus?.media == .audio,
+                    hasLiveVideo: liveVideoPaced,
                     moving: fly != nil || steering != nil || drag != nil,
                     onBattery: lastBatteryOn == true, more: more, recentInput: recentInput)
             {
@@ -1180,6 +1187,7 @@ extension CanvasView {
         let budget = stepStreams(now: now, most: most)
         let (keysIn, mods) = stepPointerOverlay(stageCursor: stageCursor)
         stepCamera(now: now, shown: shown)
+        stepSplitGlide(now: shown)
         let parallaxActive = Backgrounds.stepParallax(dt: min(frameDur, 1.0 / 30))
         stepIdle(
             now: now, budget: budget, most: most, keysIn: keysIn, mods: mods, pacing: pacing,
@@ -1685,7 +1693,7 @@ extension CanvasView {
             sinceEnter: now - inAt)
         return fly != nil || steering != nil || landingLODDue || budget < most || keys || pacing || mini?.held == true
             || mapPart != mapWant || playBar?.moving == true || lastMove > now || Backgrounds.isParallaxSpringRunning
-            || mainPointerActive
+            || splitState.glide != nil || splitState.draggingSeam || mainPointerActive
     }
 
     func report() {

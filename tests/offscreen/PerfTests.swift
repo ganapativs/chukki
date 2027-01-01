@@ -318,6 +318,50 @@ func renderPerf() {
             "battery Overview focus caps to 30 fps at 1.0x (10 fps after 3 s idle), idle report() does not deadlock, and inside-mode peripheral quiet neighbors cap to <= 0.5x",
             overviewFocusCapped && overviewIdleCapped && reportReturned && peripheralCappedOnBattery && pinnedExempt
                 && pluggedInRestores)
+
+        // Zoomed-out playing video (standalone and Split half) keeps smooth overviewVideoFPS even after 10 s idle,
+        // while static Overview tiles remain capped at 10/15 fps.
+        let ov = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        let standaloneVid = ov.addTile(
+            id: 77_021, window: nil, size: CGSize(width: 1200, height: 800), zoom: 1.0,
+            centre: CGPoint(x: 700, y: 450), appearing: false)
+        let splitVid = ov.addTile(
+            id: 77_022, window: nil, size: CGSize(width: 800, height: 800), zoom: 0.5,
+            centre: CGPoint(x: 1650, y: 450), appearing: false)
+        let staticTile = ov.addTile(
+            id: 77_023, window: nil, size: CGSize(width: 1000, height: 800), zoom: 1.0,
+            centre: CGPoint(x: 2500, y: 450), appearing: false)
+        ov.cam = Camera(scale: 0.39, offset: .zero)
+        ov.lastMove = CACurrentMediaTime() - 1.0
+        standaloneVid.lod = LOD(res: 1.0, fps: 60)
+        standaloneVid.rate = 24
+        standaloneVid.media = .audio
+        standaloneVid.videoAt = CACurrentMediaTime()
+        splitVid.lod = LOD(res: 1.0, fps: 10)
+        splitVid.rate = 10
+        splitVid.media = .audio
+        splitVid.videoAt = CACurrentMediaTime()
+        staticTile.lod = LOD(res: 1.0, fps: 15)
+        staticTile.rate = 0
+        staticTile.media = .quiet
+        Tile.resetDirectInputForTest()
+        let movingAt60 = ov.moving(standaloneVid)
+        ov.testOnBatteryOverride = false
+        ov.updateLOD(force: true)
+        let acVideoSmooth =
+            standaloneVid.wanted.fps == ov.effectiveMaxHz
+            && splitVid.wanted.fps == ov.effectiveMaxHz
+            && staticTile.wanted.fps <= 15
+        ov.testOnBatteryOverride = true
+        ov.updateLOD(force: true)
+        let batVideoSmooth =
+            standaloneVid.wanted.fps == min(ov.effectiveMaxHz, 60)
+            && splitVid.wanted.fps == min(ov.effectiveMaxHz, 60)
+            && staticTile.wanted.fps <= 10
+        ov.testOnBatteryOverride = nil
+        ok(
+            "zoomed-out playing video keeps maxHz on AC and 60 fps on battery while static tiles stay idle-capped",
+            movingAt60 && acVideoSmooth && batVideoSmooth)
     }
     ok(
         "shouldStampDirectInput stamps touch-down and motion but ignores stationary resting fingers and swipes",

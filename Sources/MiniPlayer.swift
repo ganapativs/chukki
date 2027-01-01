@@ -1504,7 +1504,11 @@ extension CanvasView {
                 if !busy { lookProtected(t) }
             }
             if frontVideoEligible, v.rounds > 1 || (v.rounds >= 1 && !v.part.isNull) {
-                if t.videoAt == 0 { log("mini: window \(t.id) plays a video") }
+                if t.videoAt == 0 {
+                    log("mini: window \(t.id) plays a video")
+                    settled = false
+                    wake()
+                }
                 t.videoAt = now
             } else if t.media == .audio && !frontVideoEligible {
                 if t.videoAt > 0 || !t.videoPart.isNull {
