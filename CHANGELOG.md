@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.15.0
+
+### Better
+
+- Add a subtle top-center dual-tone grabber indicator in Focus Mode (`48 x 3.5 pt` capsule tucked in the top seam with a `1.8 s` entry breadcrumb, proximity nudge, `0.22 s` hover dwell, `0 ms` click reveal, VoiceOver button semantics, and Reduce Motion / Increase Contrast / solid-material support) so you always know where to reveal the Focus Bar
+- Keep pinned Live Cutouts updating live in Focus Mode (including when Live Windows is set to `1`) by protecting cutout source tiles from suspension, lidding, and Power Saver, temporarily expanding stage live slots (`1 -> 2`, `<= 2 -> 4`) while cutouts are active, throttling offscreen cutout sources to a calm battery-friendly rate (`0.75x`, `12 fps` battery / `24 fps` AC), and showing an honest orange paused indicator if the 4-slot hardware cap is exceeded
+
+### Fixed
+
+- Pass hover, clicks, and trackpad gestures (including two-finger swipe to dismiss) through to macOS Notification Center banners, screenshot thumbnails, Control Center, and other floating overlays generically via pixel-exact WindowServer hit-testing with scroll-gesture probes, hover-gap hysteresis, and visibility/`pageExiting` guards so hidden or transitioning windows never falsely release focus
+
 ## 1.14.0
 
 ### Better
