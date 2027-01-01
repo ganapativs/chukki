@@ -230,14 +230,32 @@ func snapshotSurface(
     let scale = min(1, maxDim / CGFloat(max(cropped.width, cropped.height)))
     let dw = max(1, Int((CGFloat(cropped.width) * scale).rounded()))
     let dh = max(1, Int((CGFloat(cropped.height) * scale).rounded()))
+    let bprOut = dw * 4
+    let byteCount = bprOut * dh
+    guard byteCount > 0, let rawBuf = calloc(1, byteCount) else { return nil }
     guard
         let dst = CGContext(
-            data: nil, width: dw, height: dh, bitsPerComponent: 8, bytesPerRow: dw * 4,
+            data: rawBuf, width: dw, height: dh, bitsPerComponent: 8, bytesPerRow: bprOut,
             space: space, bitmapInfo: snapBGRA)
-    else { return nil }
+    else {
+        free(rawBuf)
+        return nil
+    }
     dst.interpolationQuality = .medium
     dst.draw(cropped, in: CGRect(x: 0, y: 0, width: dw, height: dh))
-    return dst.makeImage()
+    guard
+        let outProvider = CGDataProvider(
+            dataInfo: nil, data: rawBuf, size: byteCount,
+            releaseData: { _, data, _ in free(UnsafeMutableRawPointer(mutating: data)) })
+    else {
+        free(rawBuf)
+        return nil
+    }
+    // Zero-copy ownership transfer: CGImage owns rawBuf via outProvider instead of copying out of CGContext.
+    return CGImage(
+        width: dw, height: dh, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bprOut, space: space,
+        bitmapInfo: CGBitmapInfo(rawValue: snapBGRA),
+        provider: outProvider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
 }
 
 /// Pure thread-safe IOSurface reflow probes callable from both capture queues (`Tile.swift`) and main thread.
@@ -915,11 +933,19 @@ extension CanvasView {
         let id = t.id
         undoStep("Resize") {
             $0.registerUndo(withTarget: self) { v in
-                guard let t = v.tiles[id], v.free(.sizes) else { return }
+                guard let t = v.tiles[id] else { return }
                 v.sideUndo(t, t.size, t.layer.position)
                 t.sizePin = (c, 0, 0)
                 log("undo: resize, window \(id) back to \(Int(s.width))x\(Int(s.height))")
-                v.yourSize(t, s)
+                if v.full?.id == t.id {
+                    v.full?.was = CGSize(
+                        width: min(s.width, CanvasView.workSize.width),
+                        height: min(s.height, CanvasView.workSize.height))
+                    v.endFull()
+                    v.jump(to: t)
+                } else {
+                    v.resizeWindow(t, to: s)
+                }
             }
         }
     }
@@ -1115,12 +1141,18 @@ extension CanvasView {
         let left: CGFloat
         let top: CGFloat
         let usedArea: Int
-        if !few, !canvasZones.isEmpty {
+        let targetLeaderIDs = Set(o.map(\.id))
+        let completeZoneIDs = Set(
+            canvasZones.filter { z in
+                let zl = zoneLeaderTiles(z.id)
+                return !zl.isEmpty && zl.allSatisfy { targetLeaderIDs.contains($0.id) }
+            }.map(\.id))
+        if (!few && !canvasZones.isEmpty) || (few && !completeZoneIDs.isEmpty) {
             // Partition leaders into non-empty zones + unzoned tiles so Magic Fit preserves Zone membership
-            // and refits each Zone cleanly around its final scaled members.
+            // and refits each Zone cleanly around its final scaled members (both full canvas and multi-zone selections).
             var remaining = o
             var groups: [(zone: CanvasZone?, leaders: [Tile], naturalSize: CGSize)] = []
-            for zone in canvasZones {
+            for zone in canvasZones where !few || completeZoneIDs.contains(zone.id) {
                 let members = remaining.filter { zone.containsTileFrame(block($0)) }
                 guard !members.isEmpty else { continue }
                 let mIDs = Set(members.map(\.id))
@@ -1141,7 +1173,7 @@ extension CanvasView {
             }
             // Single Zone covering all canvas windows: use fillZone directly so we don't waste an extra header strip,
             // then clear working scope because filling the entire canvas is global rather than scoped.
-            if groups.count == 1, let onlyZone = groups[0].zone {
+            if !few, groups.count == 1, let onlyZone = groups[0].zone {
                 fillZone(id: onlyZone.id)
                 clearWorkingScope(animated: true)
                 return
@@ -1153,7 +1185,22 @@ extension CanvasView {
                 log("arrange: fill screen, \(o.count) windows cannot fill one screen with zones, placed as a grid")
                 return arrange(.grid)
             }
-            let baseMid = CGPoint(x: box.midX.rounded(), y: box.midY.rounded())
+            var baseMid = CGPoint(x: box.midX.rounded(), y: box.midY.rounded())
+            if few {
+                let targetAllIDs = Set(o.flatMap { (pile($0) ?? [$0]).map(\.id) })
+                let targetCenters = targetAllIDs.compactMap { tiles[$0]?.layer.position }
+                let unrelatedZoneRects = canvasZones.filter { zone in
+                    !completeZoneIDs.contains(zone.id) && !targetCenters.contains { zone.worldRect.contains($0) }
+                }.map(\.worldRect)
+                let others =
+                    tiles.values.filter { !targetAllIDs.contains($0.id) }.map(\.layer.frame) + unrelatedZoneRects
+                let d = clearBy(
+                    CGRect(
+                        x: baseMid.x - room.width / 2, y: baseMid.y - room.height / 2,
+                        width: room.width, height: room.height),
+                    others)
+                baseMid = CGPoint(x: (baseMid.x + d.x).rounded(), y: (baseMid.y + d.y).rounded())
+            }
             mid = baseMid
             top = baseMid.y + room.height / 2
             left = baseMid.x - room.width / 2
@@ -1299,7 +1346,7 @@ extension CanvasView {
                 kind: .selection(memberIDs),
                 camera: c,
                 worldRect: scopeRect,
-                label: "\(o.count) windows")
+                label: "\(o.count) \(o.count == 1 ? "window" : "windows")")
         } else {
             clearWorkingScope(animated: true)
         }

@@ -310,7 +310,7 @@ final class CutoutCropOverlay: NSView {
         closeBtn.frame = NSRect(x: box.maxX - 38, y: box.maxY - 38, width: 26, height: 26)
         let cw: CGFloat = 204
         let ch: CGFloat = 24
-        let topSafe = (superview as? CanvasView)?.topSafeInset() ?? 16
+        let topSafe = (superview as? CanvasView)?.centeredTopSafeInset() ?? 16
         let cy = min(box.maxY - ch - 12, bounds.height - topSafe - ch - 4)
         cuePill.frame = NSRect(x: ((bounds.width - cw) / 2).rounded(), y: max(12, cy.rounded()), width: cw, height: ch)
         cueLabel.frame = NSRect(x: 10, y: 4, width: cw - 20, height: 16)
@@ -605,7 +605,7 @@ final class PageCutoutView: NSView {
 
         liveDot.bounds = CGRect(x: 0, y: 0, width: 6, height: 6)
         liveDot.cornerRadius = 3
-        liveDot.actions = Chrome.still("backgroundColor")
+        liveDot.actions = Chrome.still("backgroundColor", "position", "hidden")
         bar.layer!.addSublayer(liveDot)
 
         titleLabel.font = Tokens.font((11, .medium, 0))
@@ -765,6 +765,9 @@ final class PageCutoutView: NSView {
     }
 
     fileprivate func layoutParts() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
         let h = PageCutoutView.halo
         let pic = CGRect(
             x: h, y: h,
@@ -966,6 +969,7 @@ final class PageCutoutView: NSView {
 
     override func mouseDown(with e: NSEvent) {
         guard let sv = superview else { return }
+        layer?.removeAnimation(forKey: "throw")
         let local = convert(e.locationInWindow, from: nil)
         let zone = Self.classifyHit(
             local: local, bounds: bounds, barFrame: bar.frame,
@@ -1118,6 +1122,20 @@ final class PageCutoutView: NSView {
         canvas?.persistCutoutFrame(cutout)
         window?.invalidateCursorRects(for: self)
         haptic(.land)
+    }
+
+    func cancelDrag() {
+        guard grab != nil || dragCursorPushed else { return }
+        grab = nil
+        moved = false
+        trail.removeAll(keepingCapacity: true)
+        popDragCursorIfNeeded()
+        if let sv = superview {
+            frame = PageCutout.clampedCardFrame(frame, aspect: currentAspect(), in: sv.bounds)
+            cutout.frame = frame
+            canvas?.persistCutoutFrame(cutout)
+            window?.invalidateCursorRects(for: self)
+        }
     }
 
     override func rightMouseDown(with e: NSEvent) {
@@ -1580,4 +1598,9 @@ extension CanvasView {
         return false
     }
     func cutoutCropOverlay() -> CutoutCropOverlay? { cutoutHost(for: self).cropOverlay }
+
+    func cancelPageCutoutDrags() {
+        let host = cutoutHost(for: self)
+        for v in host.views.values { v.cancelDrag() }
+    }
 }

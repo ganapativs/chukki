@@ -566,6 +566,7 @@ extension CanvasView {
         guard free(.zoom) else { return }  // Lock.swift: the menu's Zoom In and Zoom Out
         var c = fly?.to ?? steering?.to ?? cam
         c.zoom(about: CGPoint(x: bounds.midX, y: bounds.midY), by: f)
+        checkWorkingScopeRelease(for: c)
         glide(to: c)
     }  // Two Command-= in a row give 1.96x
     func fitFocus() {
@@ -929,6 +930,9 @@ extension CanvasView {
             leaveTile(why: "overview")
             endFull(skipNearShade: true)
             guard let target = overviewTargetCamera(from: now) else { return }
+            if let sc = adaptedWorkingScopeCamera(), now.near(sc), !target.near(sc) {
+                clearWorkingScope(animated: true)
+            }
             fullBefore = was
             let keepLookout = lookout
             glide(to: target)
@@ -1170,7 +1174,7 @@ extension CanvasView {
         let topBarClear: CGFloat =
             (isTop
                 ? max(
-                    centeredTopSafeInset() + (toolbar?.frame.height ?? 34) + 14,
+                    centeredTopSafeInset() + max(toolbar?.frame.height ?? 34, 34) + 14,
                     toolbar.map { !$0.isHidden ? bounds.height - $0.frame.minY + 14 : 0 } ?? 0)
                 : 48) + filterH
         let topClear = topBarClear + notchFallback
@@ -1191,6 +1195,19 @@ extension CanvasView {
     }
     func fitAll() {
         guard free(.view) else { return }
+        if isCutoutCropActive { cancelCutoutCrop() }
+        if pipInside { leavePip() }
+        if let p = page, let pt = tiles[p.id] {
+            clearWorkingScope(animated: true)
+            selectedZoneID = nil
+            leaveTile(why: "overview")
+            exitPageToOverview(pt)
+            return
+        }
+        if splitPair != nil { endSplitPair(animated: false, stay: true) }
+        leaveTile(why: "overview")
+        endFull(skipNearShade: true)
+        gather(follow: false)
         if activeWorkingScope != nil { clearWorkingScope(animated: true) }
         if selectedZoneID != nil { selectedZoneID = nil }
         if let c = allView() { glide(to: c) }

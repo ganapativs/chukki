@@ -404,9 +404,18 @@ final class WipeCompareOverlay: NSView {
             return
         }
         guard abs(p.x - curtainX) <= 28 || handle.frame.insetBy(dx: -8, dy: -8).contains(p) else { return }
+        leftMask.removeAnimation(forKey: "snapW")
+        leftMask.removeAnimation(forKey: "snapX")
+        dividerLine.removeAnimation(forKey: "snapX")
+        edgeShadow.removeAnimation(forKey: "snapX")
+        handle.layer?.removeAnimation(forKey: "snapX")
         dragging = true
         lastSnapped = abs(state.ratio - 0.50) < 0.001
         updateRatio(forX: p.x, snap: !e.modifierFlags.contains(.command))
+    }
+
+    func cancelDrag() {
+        dragging = false
     }
 
     override func mouseDragged(with e: NSEvent) {
@@ -810,6 +819,10 @@ extension CanvasView {
         wipePeekHost(for: self).wipeOverlay?.handleKey(event) ?? false
     }
 
+    func cancelWipeCompareDrag() {
+        wipePeekHost(for: self).wipeOverlay?.cancelDrag()
+    }
+
     var wipeCompareOverlay: WipeCompareOverlay? {
         wipePeekHost(for: self).wipeOverlay
     }
@@ -899,6 +912,7 @@ extension CanvasView {
         }
         dismissQuickPeek(animated: false)
         let peek = QuickPeekOverlay(frame: peekFrame, tileID: tile.id, title: title(tile, profile: false))
+        if tile.paused != .shared { host.quickPeekSharedImage = nil }
         if let shared = host.quickPeekSharedImage, shared.tileID == tile.id {
             peek.update(
                 contents: shared.image, contentsRect: CGRect(x: 0, y: 0, width: 1, height: 1),
@@ -985,6 +999,7 @@ extension CanvasView {
             dismissQuickPeek(animated: false)
             return
         }
+        if tile.paused != .shared { host.quickPeekSharedImage = nil }
         if let shared = host.quickPeekSharedImage, shared.tileID == tile.id {
             peek.update(
                 contents: shared.image, contentsRect: CGRect(x: 0, y: 0, width: 1, height: 1),

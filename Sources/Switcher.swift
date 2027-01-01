@@ -888,7 +888,7 @@ private final class SwitcherField: NSTextField {
 final class Switcher: NSObject, NSTextFieldDelegate {
     private static let searchIconImage = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
         .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
-    private static let commandIconImage = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+    private static let commandIconImage = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: nil)?
         .withSymbolConfiguration(.init(pointSize: 13.5, weight: .bold))
     #if HOOKS
         static var testTabsProvider: ((Tile) -> [BrowserTab])?

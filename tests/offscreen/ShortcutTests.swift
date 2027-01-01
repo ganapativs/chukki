@@ -6926,12 +6926,60 @@ private func renderWave2DRegressions(_ ok: (String, Bool) -> Void) {
             let beforePinchScale = wv.activeWorkingScope?.camera.scale ?? 1
             wv.steer(CACurrentMediaTime()) { $0.scale = beforePinchScale * 0.72 }
             let pinchClearedScope = wv.activeWorkingScope == nil
+
+            // Interactions P1-6 & P2-14/P2-15: Escape hits modal BEFORE Wipe Compare overlay, Cmd - releases WorkingScope,
+            // and Escape exits activeWorkingScope cleanly.
+            wv.choose(Set(tiles5.prefix(4).map(\.id)))
+            wv.fillScreen()
+            if let target = wv.fly?.to {
+                wv.fly = nil
+                wv.cam = target
+                wv.apply()
+            }
+            wv.choose([])
+            wv.zoom(by: 0.5)
+            let cmdMinusClearedScope = wv.activeWorkingScope == nil
+            if let target = wv.fly?.to {
+                wv.fly = nil
+                wv.cam = target
+                wv.apply()
+            }
+            wv.choose(Set(tiles5.prefix(4).map(\.id)))
+            wv.fillScreen()
+            if let target = wv.fly?.to {
+                wv.fly = nil
+                wv.cam = target
+                wv.apply()
+            }
+            wv.choose([])
+            let escKey = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: wvWin.windowNumber, context: nil, characters: "\u{1b}",
+                charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: UInt16(kVK_Escape))!
+            wv.keyDown(with: escKey)
+            let escClearedWorkingScope = wv.activeWorkingScope == nil
+            if let target = wv.fly?.to {
+                wv.fly = nil
+                wv.cam = target
+                wv.apply()
+            }
+            wv.startWipeCompare(left: tiles5[0], right: tiles5[1])
+            wv.openShortcuts()
+            let modalAndWipeOpen = wv.modal != nil && wv.wipeCompareOverlay != nil
+            wv.keyDown(with: escKey)
+            let escClosedModalFirst = wv.modal == nil && wv.wipeCompareOverlay != nil
+            wv.keyDown(with: escKey)
+            let secondEscClosedWipe = wv.wipeCompareOverlay == nil
             wvWin.contentView = nil
             wvWin.close()
             ok(
                 "Retained Working View survives deselect/focus, 4-finger tap toggles Focus <-> Working View without resetting, explicit All Windows exits to full canvas, and 0.80x pinch-out clears",
                 scopeActivated && survivedDeselect && survivedFocus && firstTapToScope && secondTap4ReentersFocus
                     && secondTapToAll && pinchClearedScope)
+            ok(
+                "Interactions P1-6 & WorkingScope keyboard exits: Escape closes modal before Wipe Compare overlay, Cmd - releases WorkingScope, and Escape exits WorkingScope",
+                cmdMinusClearedScope && escClearedWorkingScope && modalAndWipeOpen && escClosedModalFirst
+                    && secondEscClosedWipe)
         }
     }
 }

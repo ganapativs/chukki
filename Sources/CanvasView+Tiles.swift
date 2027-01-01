@@ -263,8 +263,9 @@ extension CanvasView {
         let wantStripZ: CGFloat = hovered === t ? 5 : 0
         if t.strip.zPosition != wantStripZ { t.strip.zPosition = wantStripZ }
         let pillH: CGFloat = lod.floatingPill ? (W < 110 ? 22 : 24) : CanvasView.header
+        let stripX = insetPill ? (f.minX + 4 / s) : f.minX
         let stripY = insetPill ? (f.maxY - (pillH + 4) / s) : f.maxY
-        t.strip.position = CGPoint(x: f.minX, y: stripY)
+        t.strip.position = CGPoint(x: stripX, y: stripY)
         t.strip.setAffineTransform(CGAffineTransform(scaleX: 1 / s, y: 1 / s))
         // Its colour's edge (2 points on the screen) or the theme's hairline (1). While moving, set only
         // when 10% off; exact at rest (updateLOD's pass). A border width is a redraw.
@@ -316,7 +317,7 @@ extension CanvasView {
         if let badge = t.badge, hasStackBadge { badge.blend(hidden: !showBadge) }
         let b: CGFloat = showBadge ? bw + 6 : 0
         let room = reservedActionsW + b  // a pile's badge sits left of the actions (Stacks.swift)
-        let stripViewX = cam.offset.x + f.minX * s
+        let stripViewX = cam.offset.x + stripX * s
         let stripViewY = cam.offset.y + stripY * s
         let stripViewRect = CGRect(x: stripViewX, y: stripViewY, width: W, height: pillH)
         let topChromeFrames = activeTopCenterChromeFrames()
@@ -326,8 +327,10 @@ extension CanvasView {
             : Self.labelMaxWidthBeforeTopChrome(
                 stripViewRect: stripViewRect, labelStartViewX: stripViewX + t.label.position.x,
                 chromeFrames: topChromeFrames)
+        let badgeChromeReserve: CGFloat = showBadge ? bw + 8 : 0
+        let labelTopChromeCap = topChromeCap.map { max(0, $0 - badgeChromeReserve) }
         let baseAvailW = max(W - t.label.position.x - room - 4, 0)
-        let availW = topChromeCap.map { min(baseAvailW, $0) } ?? baseAvailW
+        let availW = labelTopChromeCap.map { min(baseAvailW, $0) } ?? baseAvailW
         // Hide title on micro (< 60 pt) pills and narrow frameless strips so bare ellipsis stubs never render;
         // colliding/cramped floating pills (>= 60 pt) carry a legible title tightly clamped clear of neighbors.
         let showLabel =
@@ -339,7 +342,8 @@ extension CanvasView {
         let pillW: CGFloat
         if lod.floatingPill {
             let rightClear = cachedRightGap(for: t, scale: s, moving: moving)
-            let neighborCap = rightClear.isFinite ? max(W, W + max(0, rightClear - 6)) : .infinity
+            let rawNeighborCap = rightClear.isFinite ? max(W, W + max(0, rightClear - 6)) : .infinity
+            let neighborCap = insetPill && rawNeighborCap.isFinite ? max(30, rawNeighborCap - 4) : rawNeighborCap
             let maxExpandTitleW = max(availW, 110)
             let wantLabelW = showLabel ? min(t.titleW, min(180, maxExpandTitleW)) : 0
             if !showLabel {
@@ -359,7 +363,7 @@ extension CanvasView {
         let stripW = lod.floatingPill ? pillW : W
         let stripRightEdge = stripW - reservedActionsW - 4
         let rawLabelMaxW = max(stripRightEdge - b - t.label.position.x, 0)
-        let labelMaxW = topChromeCap.map { min(rawLabelMaxW, $0) } ?? rawLabelMaxW
+        let labelMaxW = labelTopChromeCap.map { min(rawLabelMaxW, $0) } ?? rawLabelMaxW
         let w =
             showLabel
             ? (lod.floatingPill ? min(t.titleW, labelMaxW) : min(availW, t.titleW))
@@ -472,17 +476,23 @@ extension CanvasView {
         t.recMark.blend(hidden: !capVis.rec)
         t.recBadge.blend(hidden: !showRecBadge)
         if !moving, isWaking(t) { fitWakeLine(t) }
-        // Dock the stack count capsule cleanly right after the visible title text (clamped clear of actions).
+        // Dock the stack count capsule cleanly right after the visible title text (clamped clear of actions and top chrome).
         if showBadge, let badge = t.badge {
-            let titleEnd = t.label.position.x + min(w, t.titleW) + 8
-            let bx = max(t.label.position.x + 4, min(titleEnd, stripRightEdge - bw))
-            badge.position.x = bx + bw / 2
+            let badgeMaxRight =
+                topChromeCap.map { min(stripRightEdge, t.label.position.x + $0) } ?? stripRightEdge
+            if badgeMaxRight - bw < t.label.position.x + 4 {
+                badge.blend(hidden: true)
+            } else {
+                let titleEnd = t.label.position.x + (showLabel ? min(w, t.titleW) + 8 : 4)
+                let bx = max(t.label.position.x + 4, min(titleEnd, badgeMaxRight - bw))
+                badge.position.x = bx + bw / 2
+            }
         }
         if let o = t.opener {
             let v = cam.toView(f)
             let below = cachedNeighborGap(for: t, above: false, scale: s, moving: moving)
             o.position = CGPoint(
-                x: (block(t).midX - f.minX) * s, y: openerY(v, o.bounds.width, belowClearance: below) - v.maxY)
+                x: (block(t).midX - stripX) * s, y: openerY(v, o.bounds.width, belowClearance: below) - stripViewY)
         }  // the middle of the page's bottom edge (Stacks.swift)
     }
     /// The tile's own name: yours, else page title, then profile, as the switcher has it (a cut takes the end,

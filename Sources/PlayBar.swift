@@ -950,6 +950,15 @@ final class PlayBar: NSView {
         guard let was, was == at(convert(e.locationInWindow, from: nil)) else { return }  // let go elsewhere: nothing
         if was == .cover { canvas?.go(to: track) } else { fold() }
     }
+    func cancelDrag() {
+        guard drag != nil || zone != nil else { return }
+        drag = nil
+        zone = nil
+        art.opacity = 1
+        if let i = canvas?.ink { tint(back, i, over ? 0.06 : 0, Tokens.hoverOut) }
+        tellTime()
+        eq.tell()
+    }
     override func scrollWheel(with e: NSEvent) {}
 }
 
@@ -2029,7 +2038,7 @@ extension CanvasView {
     /// when a bottom selection/zone bar is shown, or when ANY visible overview tile intersects the bottom-right
     /// expanded PlayBar footprint (zero tile overlap!).
     var playSmall: Bool {
-        guard centred == nil, chosen.isEmpty, selectedZoneID == nil else { return true }
+        guard centred == nil, chosen.isEmpty, selectedZoneID == nil, workingScopeChipView == nil else { return true }
         let c = fly?.to ?? cam
         let right = bounds.maxX - Shelf.edge - rightDockClearance()
         let expandedW: CGFloat = 266

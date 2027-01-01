@@ -858,15 +858,7 @@ extension CanvasView {
 
     /// Removes a zone frame (never closes the windows inside it), with Undo support via toast and Command-Z.
     func removeZone(id: String) {
-        let rt = zoneRuntime()
-        if rt.renaming?.zoneID == id { endZoneRename(commit: false) }
-        if selectedZoneID == id { selectedZoneID = nil }
-        if case .zone(let zid) = activeWorkingScope?.kind, zid == id { clearWorkingScope(animated: true) }
-        guard let removed = rt.store.zone(id: id) else { return }
-        rt.autoHiddenTiles[id] = nil
-        rt.store.remove(id: id)
-        rt.layers[id]?.removeFromSuperlayer()
-        rt.layers[id] = nil
+        guard let removed = tearDownZone(id: id) else { return }
         haptic(.press)
         showToast("Removed zone \"\(removed.name)\"", action: "Undo") { [weak self] in
             self?.restoreZone(removed)
@@ -875,7 +867,22 @@ extension CanvasView {
         postZoneAnnouncement("Removed zone \(removed.name)")
     }
 
+    @discardableResult
+    private func tearDownZone(id: String) -> CanvasZone? {
+        let rt = zoneRuntime()
+        if rt.renaming?.zoneID == id { endZoneRename(commit: false) }
+        if selectedZoneID == id { selectedZoneID = nil }
+        if case .zone(let zid) = activeWorkingScope?.kind, zid == id { clearWorkingScope(animated: true) }
+        guard let removed = rt.store.zone(id: id) else { return nil }
+        rt.autoHiddenTiles[id] = nil
+        rt.store.remove(id: id)
+        rt.layers[id]?.removeFromSuperlayer()
+        rt.layers[id] = nil
+        return removed
+    }
+
     private func restoreZone(_ zone: CanvasZone) {
+        guard zoneStore.zone(id: zone.id) == nil else { return }
         zoneStore.upsert(zone)
         layoutZones()
         haptic(.snap)
@@ -888,10 +895,7 @@ extension CanvasView {
                 v.restoreZone(zone)
                 v.undoStep("Remove Zone") {
                     $0.registerUndo(withTarget: v) { v2 in
-                        let rt = v2.zoneRuntime()
-                        rt.store.remove(id: zone.id)
-                        rt.layers[zone.id]?.removeFromSuperlayer()
-                        rt.layers[zone.id] = nil
+                        _ = v2.tearDownZone(id: zone.id)
                         v2.registerZoneRemoveUndo(zone)
                     }
                 }
@@ -930,6 +934,7 @@ extension CanvasView {
         }
         rt.store.upsert(zone)
         layoutZones()
+        if selectedZoneID == id { layoutZoneActionBar() }
         haptic(.change)
         postZoneAnnouncement(
             enabled
@@ -937,10 +942,18 @@ extension CanvasView {
                 : "Auto-hide on screen share disabled for \(zone.name)")
     }
 
+    private func updateWorkingScopeAfterZoneMove(zoneID: String, delta: CGPoint) {
+        guard delta != .zero, var scope = activeWorkingScope, scope.kind == .zone(zoneID) else { return }
+        scope.worldRect = scope.worldRect.offsetBy(dx: delta.x, dy: delta.y)
+        scope.camera.offset.x -= delta.x * scope.camera.scale
+        scope.camera.offset.y -= delta.y * scope.camera.scale
+        activeWorkingScope = scope
+    }
+
     /// Moves a zone and every enclosed group leader together by `worldDelta`, registering a single `"Move Zone"` undo step.
     /// `layPiles()` carries stacked cards and split halves cleanly with their leaders.
     @discardableResult func moveZone(id: String, by worldDelta: CGPoint, undoable: Bool = true) -> [CGWindowID] {
-        guard var zone = zoneStore.zone(id: id) else { return [] }
+        guard free(.positions), var zone = zoneStore.zone(id: id) else { return [] }
         let beforeRect = zone.worldRect
         let leaders = zoneLeaderTiles(id)
         let members = tilesInZone(id)
@@ -957,6 +970,7 @@ extension CanvasView {
         CATransaction.commit()
         layPiles()
         layoutZones()
+        updateWorkingScopeAfterZoneMove(zoneID: id, delta: worldDelta)
         savePlaces()
         layoutMap()
 
@@ -973,6 +987,8 @@ extension CanvasView {
     ) {
         undoStep("Move Zone") {
             $0.registerUndo(withTarget: self) { v in
+                if v.splitPair != nil { v.endSplitPair(animated: false) }
+                v.gather(follow: false)
                 if var z = v.zoneStore.zone(id: zoneID) {
                     z.worldRect = fromRect
                     v.zoneStore.upsert(z)
@@ -989,6 +1005,9 @@ extension CanvasView {
                 CATransaction.commit()
                 v.layPiles()
                 v.layoutZones()
+                v.updateWorkingScopeAfterZoneMove(
+                    zoneID: zoneID,
+                    delta: CGPoint(x: fromRect.origin.x - toRect.origin.x, y: fromRect.origin.y - toRect.origin.y))
                 v.savePlaces()
                 v.layoutMap()
                 v.registerZoneMoveUndo(
@@ -1016,6 +1035,7 @@ extension CanvasView {
         rt.store.upsert(zone)
         applyZoneConcealState(zoneID: id, hide: wantHide, onlyIDs: nil, at: viewPoint)
         layoutZones()
+        if selectedZoneID == id { layoutZoneActionBar() }
         haptic(.change)
         postZoneAnnouncement("\(zone.name) \(wantHide ? "hidden" : "shown")")
     }
@@ -1255,8 +1275,9 @@ extension CanvasView {
         }
         let rt = zoneRuntime()
         guard !rt.store.zones.isEmpty else { return false }
-        guard underPointer(viewPoint).1 == nil, headerTile(at: viewPoint) == nil else {
-            if selectedZoneID != nil { selectedZoneID = nil }
+        let hit = underPointer(viewPoint)
+        guard hit.0 != .bar, hit.1 == nil, headerTile(at: viewPoint) == nil else {
+            if hit.0 != .bar, selectedZoneID != nil { selectedZoneID = nil }
             return false
         }
         let wp = cam.toWorld(viewPoint)
@@ -1287,10 +1308,14 @@ extension CanvasView {
         }
         // Single-click inside a zone's empty frame selects that zone on mouseUp; dragging starts a marquee box
         // instead so users can drag-select windows (including hidden/concealed ones) inside a Zone.
+        // Never arm pending selection over minimap, stack openers, resize corners, moved-out marks, or double-clicks.
         rt.pendingSelectZone = nil
         let addsSelection =
             NSApp.currentEvent.map { !$0.modifierFlags.isDisjoint(with: [.shift, .command]) } ?? false
-        if !addsSelection {
+        let isDoubleClick = NSApp.currentEvent?.clickCount == 2
+        if !addsSelection, !isDoubleClick,
+            mapPoint(at: viewPoint) == nil, opener(at: viewPoint) == nil, outMark(at: viewPoint) == nil
+        {
             for zone in rt.store.zones.reversed() {
                 let dz = displayZone(for: zone)
                 if dz.worldRect.contains(wp) {
@@ -1301,6 +1326,49 @@ extension CanvasView {
         }
         if selectedZoneID != nil { selectedZoneID = nil }
         return false
+    }
+
+    func clearPendingZoneSelect() {
+        zoneRuntime().pendingSelectZone = nil
+    }
+
+    func cancelZoneDrag(restore: Bool = false) {
+        let rt = zoneRuntime()
+        rt.pendingSelectZone = nil
+        guard let drag = rt.dragging else { return }
+        rt.dragging = nil
+        guard var zone = rt.store.zone(id: drag.zoneID) else { return }
+        rt.layers[zone.id]?.setHighlighted(false, zone: zone, light: Settings.shared.theme.light, ink: ink)
+        let movedScreen = hypot(
+            (zone.worldRect.origin.x - drag.startZoneRect.origin.x) * cam.scale,
+            (zone.worldRect.origin.y - drag.startZoneRect.origin.y) * cam.scale)
+        if restore || movedScreen <= 4 || zone.worldRect == drag.startZoneRect {
+            if drag.activated {
+                zone.worldRect = drag.startZoneRect
+                rt.store.upsert(zone, persist: false)
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                for (tid, pos) in drag.tileStartPositions {
+                    if let t = tiles[tid] { put(t, pos) }
+                }
+                CATransaction.commit()
+                layPiles()
+                layoutZones()
+                layoutMap()
+            }
+        } else {
+            rt.store.save()
+            registerZoneMoveUndo(
+                zoneID: zone.id, fromRect: drag.startZoneRect, toRect: zone.worldRect,
+                tileBefore: drag.tileStartPositions)
+            updateWorkingScopeAfterZoneMove(
+                zoneID: zone.id,
+                delta: CGPoint(
+                    x: zone.worldRect.origin.x - drag.startZoneRect.origin.x,
+                    y: zone.worldRect.origin.y - drag.startZoneRect.origin.y))
+            savePlaces()
+            layoutMap()
+        }
     }
 
     /// Handles pointer-drag while dragging a zone header, moving the zone and all enclosed tiles together 1:1.
@@ -1325,6 +1393,12 @@ extension CanvasView {
         // Don't nudge windows or the zone rect until pointer movement crosses the 4 pt click-vs-drag dead zone.
         if !drag.activated {
             guard hypot(viewPoint.x - drag.downViewPoint.x, viewPoint.y - drag.downViewPoint.y) > 4 else {
+                return true
+            }
+            guard free(.positions) else {
+                rt.dragging = nil
+                rt.layers[zone.id]?.setHighlighted(false, zone: zone, light: Settings.shared.theme.light, ink: ink)
+                pressOver = true
                 return true
             }
             drag.activated = true
@@ -1369,7 +1443,7 @@ extension CanvasView {
         }
         guard let drag = rt.dragging else { return false }
         rt.dragging = nil
-        if let zone = rt.store.zone(id: drag.zoneID) {
+        if var zone = rt.store.zone(id: drag.zoneID) {
             rt.layers[zone.id]?.setHighlighted(false, zone: zone, light: Settings.shared.theme.light, ink: ink)
             let movedScreen = hypot(
                 (zone.worldRect.origin.x - drag.startZoneRect.origin.x) * cam.scale,
@@ -1379,10 +1453,28 @@ extension CanvasView {
                 registerZoneMoveUndo(
                     zoneID: zone.id, fromRect: drag.startZoneRect, toRect: zone.worldRect,
                     tileBefore: drag.tileStartPositions)
+                updateWorkingScopeAfterZoneMove(
+                    zoneID: zone.id,
+                    delta: CGPoint(
+                        x: zone.worldRect.origin.x - drag.startZoneRect.origin.x,
+                        y: zone.worldRect.origin.y - drag.startZoneRect.origin.y))
                 savePlaces()
                 layoutMap()
                 haptic(.snap)
             } else {
+                if drag.activated, zone.worldRect != drag.startZoneRect {
+                    zone.worldRect = drag.startZoneRect
+                    rt.store.upsert(zone, persist: false)
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    for (tid, pos) in drag.tileStartPositions {
+                        if let t = tiles[tid] { put(t, pos) }
+                    }
+                    CATransaction.commit()
+                    layPiles()
+                    layoutZones()
+                    layoutMap()
+                }
                 selectedZoneID = zone.id
                 haptic(.press)
             }
@@ -1420,13 +1512,41 @@ extension CanvasView {
             return nil
         }
         let menu = NSMenu(title: zone.name)
+        let n = tilesInZone(zone.id).count
+        let th = Settings.shared.theme
         let fillItem = NSMenuItem(
             title: "Fill Screen", action: #selector(zoneFillScreenItem(_:)), keyEquivalent: "")
         fillItem.target = self
         fillItem.representedObject = zone.id
+        fillItem.isEnabled = n > 0
         fillItem.image = NSImage(
             systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: nil)
         menu.addItem(fillItem)
+
+        let arrangeMenu = NSMenu(title: "Arrange")
+        for k in [Layout.grid, .profile, .around, .recent, .fill] {
+            let item = arrangeMenu.addItem(
+                withTitle: k.title, action: #selector(zoneArrangeBarItem(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = k.index
+            item.representedObject = zone.id
+            item.isEnabled = n > 0
+        }
+        arrangeMenu.addItem(.separator())
+        let fitCam = arrangeMenu.addItem(
+            withTitle: "Fit Camera Only", action: #selector(zoneFitCameraItem(_:)), keyEquivalent: "")
+        fitCam.target = self
+        fitCam.representedObject = zone.id
+        let arrangeRoot = NSMenuItem(title: "Arrange", action: nil, keyEquivalent: "")
+        arrangeRoot.submenu = arrangeMenu
+        menu.addItem(arrangeRoot)
+
+        let selectAll = NSMenuItem(
+            title: "Select All Windows (\(n))", action: #selector(zoneSelectAllWindowsItem(_:)), keyEquivalent: "")
+        selectAll.target = self
+        selectAll.representedObject = zone.id
+        selectAll.isEnabled = n > 0
+        menu.addItem(selectAll)
         menu.addItem(.separator())
 
         let toggle = NSMenuItem(
@@ -1457,8 +1577,16 @@ extension CanvasView {
             item.tag = idx
             item.representedObject = zone.id
             item.state = zone.colorIndex == idx ? .on : .off
+            item.image = Chrome.swatch(CanvasZone.paletteColor(index: idx, light: th.light), key: "z-\(idx)")
             colourMenu.addItem(item)
         }
+        let neutral = NSMenuItem(title: "Neutral", action: #selector(zonePickColorItem(_:)), keyEquivalent: "")
+        neutral.target = self
+        neutral.tag = -1
+        neutral.representedObject = zone.id
+        neutral.state = zone.colorIndex == -1 ? .on : .off
+        neutral.image = Chrome.swatch(nil, key: "z-none")
+        colourMenu.addItem(neutral)
         let colourRoot = NSMenuItem(title: "Colour", action: nil, keyEquivalent: "")
         colourRoot.submenu = colourMenu
         menu.addItem(colourRoot)
@@ -1759,6 +1887,8 @@ extension CanvasView {
         defer {
             layoutClock()
             layoutWorkingScopeChip()
+            layoutToastAndCoach()
+            playBar?.place()
         }
         guard let zid = host.selectedZoneID, let zone = zoneStore.zone(id: zid),
             chosen.isEmpty, !immersed, splitPair == nil, !zenMode, full == nil, page == nil, fan == nil
@@ -1824,7 +1954,7 @@ extension CanvasView {
         leadBtn.press = true
         leadBtn.wantsLayer = true
         leadBtn.toolTip = "Click to rename zone"
-        leadBtn.setAccessibilityLabel("Zone \(zone.name), \(n) windows")
+        leadBtn.setAccessibilityLabel("Zone \(zone.name), \(n) \(n == 1 ? "window" : "windows")")
         let leadW = min(max(leadBtn.fittingSize.width.rounded(.up) + 22, 64), 160)
         leadBtn.frame = NSRect(x: 10, y: 4, width: leadW, height: 28)
 
@@ -1837,6 +1967,7 @@ extension CanvasView {
             let fill = makeBtn("arrow.up.left.and.arrow.down.right", "Fill Screen", words: words) { [weak self] _ in
                 self?.fillZone(id: zid)
             }
+            fill.isEnabled = n > 0
             let arrange = makeBtn("square.grid.2x2", "Arrange", words: words) { [weak self] b in
                 guard let self else { return }
                 let m = NSMenu(title: "Arrange")
@@ -1854,6 +1985,7 @@ extension CanvasView {
                 fit.representedObject = zid
                 popUp(m, from: b)
             }
+            arrange.isEnabled = n > 0
             let colour = makeBtn("paintpalette", "Colour", words: words) { [weak self] b in
                 guard let self else { return }
                 let m = NSMenu(title: "Colour")
