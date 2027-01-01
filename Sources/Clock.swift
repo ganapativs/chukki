@@ -279,7 +279,11 @@ extension CanvasView {
         var k =
             !zenMode && inside == nil && modal == nil && toast == nil
                 && cam.scale < 0.9
-                && end < (isTop ? bar.frame.minX : (pickBar?.frame.minX ?? widgets.last?.frame.minX ?? bounds.maxX))
+                && end
+                    < (isTop
+                        ? bar.frame.minX
+                        : (pickBar?.frame.minX ?? zoneActionBarView?.frame.minX ?? workingScopeChipView?.frame.minX
+                            ?? widgets.last?.frame.minX ?? bounds.maxX))
             ? clockPart(scale: cam.scale, gap: clockGap(clockRect, cam)) : 0
         // A flight that ends with a window on its place: the clock does not come for the moment it is free
         // on the way (one zoom, one direction). Cache `fly.to` gap once per flight.

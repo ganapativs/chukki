@@ -1079,21 +1079,33 @@ extension CanvasView {
     /// The windows fill the screen at 100% zoom, each scaled (never past its real size). Too many for that:
     /// Grid, sizes as they are.
     func fillScreen() {
+        guard free(.arrange) else { return }
+        let target = arrangeTargetScope()
+        if case .zone(let zid) = target {
+            fillZone(id: zid)
+            return
+        }
         if splitPair != nil { endSplitPair(animated: false) }
         endFull()
         gather(follow: false)
-        let few = chosen.count > 1
-        let o = (few ? picks : ordered).filter { !isUnder($0) }
+        let few: Bool
+        let o: [Tile]
+        switch target {
+        case .selection(let ids):
+            few = true
+            o = ids.compactMap { tiles[$0] }.filter { $0.window != nil && !$0.closing && !isUnder($0) }
+        case .canvas:
+            few = false
+            o = ordered.filter { !isUnder($0) }
+        case .zone:
+            return
+        }
         guard !o.isEmpty, let box = few ? around(o) : allTiles else { return }
         let gap = Tokens.fillGap
         let clear = clearRoom(gap)
         let room = clear.size
         let big = (o.first { $0 === focus } ?? o.max { $0.used < $1.used }).flatMap { f in o.firstIndex { $0 === f } }
-        let whole = { (t: Tile) -> CGSize in
-            guard self.split(of: t) != nil else { return t.size }
-            let b = self.block(t).size
-            return CGSize(width: b.width / t.zoom, height: b.height / t.zoom)
-        }
+        let whole = { (t: Tile) -> CGSize in self.layoutNaturalSize(t) }
         let before = centres()
         let z = zooms()
         let beforeZones = zoneRectSnapshot()
@@ -1126,6 +1138,11 @@ extension CanvasView {
             }
             for t in remaining {
                 groups.append((nil, [t], whole(t)))
+            }
+            // Single Zone covering all canvas windows: use fillZone directly so we don't waste an extra header strip.
+            if groups.count == 1, let onlyZone = groups[0].zone {
+                fillZone(id: onlyZone.id)
+                return
             }
             guard
                 let superPlan = fillPlan(
@@ -1178,7 +1195,8 @@ extension CanvasView {
                             let ox = zLeft + r.minX
                             let oy = zTop - r.minY - h
                             to[t.id] = (CGPoint(x: ox + w / 2, y: oy + h / 2), w / t.size.width)
-                            memberRects.append(CGRect(x: ox, y: oy, width: w, height: h))
+                            memberRects.append(
+                                CGRect(x: zLeft + r.minX, y: zTop - r.maxY, width: r.width, height: r.height))
                             for m in c.dropFirst() { pendingFitted[m.id] = (own(m), m.zoom) }
                         }
                         sumArea += Int(r.width * r.height)
@@ -1215,10 +1233,12 @@ extension CanvasView {
             }
             var mPt = CGPoint(x: box.midX.rounded(), y: box.midY.rounded())
             if few {
+                let targetAllIDs = Set(o.flatMap { (pile($0) ?? [$0]).map(\.id) })
+                let others = tiles.values.filter { !targetAllIDs.contains($0.id) }.map(\.layer.frame)
                 let d = clearBy(
                     CGRect(
                         x: mPt.x - room.width / 2, y: mPt.y - room.height / 2, width: room.width, height: room.height),
-                    unpicked())
+                    others)
                 mPt = CGPoint(x: (mPt.x + d.x).rounded(), y: (mPt.y + d.y).rounded())
             }
             mid = mPt
@@ -1252,11 +1272,7 @@ extension CanvasView {
         registerUndo("Arrange", before, zooms: z, zones: beforeZones.isEmpty ? nil : beforeZones)
         let roomArea = Int(max(room.width * room.height, 1))
         log("arrange: fill screen, \(o.count) windows, \(usedArea * 100 / roomArea)% of the screen")
-        if lastLayout != .fill || Settings.shared.string(.lastLayout) != Layout.fill.rawValue {
-            lastLayout = .fill
-            Settings.shared.set(.lastLayout, Layout.fill.rawValue)
-            toolTips()
-        }
+        syncLastLayout(.fill)
         layoutMap()
         savePlaces()
         var c = cam
@@ -1264,6 +1280,22 @@ extension CanvasView {
         c.look(at: mid, in: bounds.size)
         c.offset.y += clear.midY - bounds.height / 2
         c.pin(CGRect(origin: CGPoint(x: left, y: top), size: .zero))
+        // Decision F: Filling a subset of canvas windows activates Retained Working View; filling all clears it.
+        let totalLeaders = ordered.filter { !isUnder($0) }.count
+        if few, o.count < totalLeaders {
+            let memberIDs = Set(o.flatMap { (pile($0) ?? [$0]).map(\.id) })
+            let scopeRect =
+                around(o)
+                ?? CGRect(
+                    x: mid.x - room.width / 2, y: mid.y - room.height / 2, width: room.width, height: room.height)
+            activeWorkingScope = WorkingScope(
+                kind: .selection(memberIDs),
+                camera: c,
+                worldRect: scopeRect,
+                label: "\(o.count) windows")
+        } else {
+            clearWorkingScope(animated: true)
+        }
         glide(to: c)
     }
     /// Tiles go to new centres and scales on the arrange spring, staggered from the middle of the view out. The

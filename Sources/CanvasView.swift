@@ -363,9 +363,15 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         lidPageWas: (id: CGWindowID, size: CGSize)?,
         lidBackGen = 0,
         lockStageAway = false,
+        idleStageAway = false,
         lidSawClosed = false,
         lidOpenedAt = -99.0,
         lockStageWork: DispatchWorkItem?
+    var axFullScreenCache: [CGWindowID: Bool] = [:]
+    var unreachableStrays: Set<StrayWindowKey> = []
+    var externalFullScreenMenuReveal: CGFloat = 0
+    var externalFullScreenMenuProbeAt = 0.0
+    var externalFullScreenMenuProbing = false
     var hasPendingLockStageTeardown: Bool { lockStageWork != nil }
     // the hidden display's parts, one for each live window (stageCut); which corner and number the newest one has; when
     // the last page left its full screen
@@ -1105,13 +1111,17 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
             ) { [weak self] _ in
-                refreshVoiceOverState()
-                (NSApp.delegate as? AppDelegate)?.syncHotKeys()
-                self?.applyTheme()
-                self?.playBar?.hear()
+                SystemPrefsCache.refreshAsync(force: true) { [weak self] in
+                    HotSettings.shared.refresh()
+                    (NSApp.delegate as? AppDelegate)?.syncHotKeys()
+                    self?.applyTheme()
+                    self?.playBar?.hear()
+                }
             })
-        refreshVoiceOverState()
-        refreshSwipeFingers()
+        SystemPrefsCache.refreshAsync(force: true)
+        DisplayGate.isAppAsleepOrInactive = { [weak self] in
+            (self?.systemAsleep ?? false) || (self?.sessionInactive ?? false)
+        }
         // another accent colour: the lock, the key cap
         ownedNCObservers.append(
             NotificationCenter.default.addObserver(
@@ -1463,7 +1473,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         }
         onTap4 = { [weak self] in
             if Tile.quitting { return }
-            if let s = self, !NSWorkspace.shared.isVoiceOverEnabled {
+            if let s = self, !isVoiceOverEnabledCached() {
                 s.clearSwipeFreeze()
                 guard s.yours else {
                     return log(
@@ -1733,6 +1743,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 if !Tile.quitting {
                     self?.lookWindows()
                     self?.peekSaver()
+                    self?.checkIdleStageTeardown()
                 }
             }
             t.tolerance = 0.4
@@ -1898,13 +1909,30 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 Tile.noteDirectInput(scroll: isScroll, key: !isScroll)
                 self?.clearSwipeFreeze()
                 guard let s = self else { return }
+                if s.lidAway && s.idleStageAway { s.nudgeLidBack() }
                 s.snapFocusReadingRateOnInput()
                 if !isScroll {
                     if isReturnKeyCode(e.keyCode) { s.lastHand.noteReturn(e.timestamp) }
                     if e.keyCode == 53 { s.lastEscapeAt = e.timestamp }
-                    if !e.modifierFlags.intersection([.command, .control, .function]).isEmpty {
+                    let hasModCheck = !e.modifierFlags.intersection([.command, .control, .function]).isEmpty
+                    if hasModCheck {
                         s.checkSystemAndShotKeysNow()
+                    }
+                    if Self.shouldTriggerShortcutStrayBurst(flags: e.modifierFlags, keyCode: e.keyCode) {
                         if !s.launching { s.scheduleShortcutStrayBurst() }
+                    }
+                    if s.inside == nil, s.keysTile != nil,
+                        Self.isEmojiPickerChord(
+                            flags: e.cgEvent?.flags ?? [],
+                            spaceDown: e.keyCode == 49,
+                            eDown: e.keyCode == 14)
+                    {
+                        for delay in [0.03, 0.12, 0.25] {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak s] in
+                                guard let s, s.inside == nil, s.keysTile != nil else { return }
+                                s.lookMenus()
+                            }
+                        }
                     }
                 }
                 if let t = s.inside {
@@ -2043,10 +2071,64 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         return inset.rounded(.up)
     }
 
+    /// Pure classifier for active external full-screen menu bar / Control Center strips from `CGWindowListCopyWindowInfo`
+    /// when a browser (not Chukki) is frontmost in Focus/Split Mode and AppKit's `NSToolbarFullScreenWindow` is absent.
+    static func externalFullScreenMenuBarInset(
+        screenFrameTopDown: CGRect,
+        windows: [[String: Any]],
+        fullScreen: Bool
+    ) -> CGFloat {
+        guard fullScreen, screenFrameTopDown.width > 0, screenFrameTopDown.height > 0 else { return 0 }
+        var inset: CGFloat = 0
+        for w in windows {
+            guard let owner = w[kCGWindowOwnerName as String] as? String,
+                owner == "Window Server" || owner == "ControlCenter" || owner == "Control Centre",
+                let layer = w[kCGWindowLayer as String] as? Int, layer >= 20,
+                ((w[kCGWindowAlpha as String] as? Double) ?? 1) > 0.05,
+                let f = wsFrame(w),
+                f.width >= screenFrameTopDown.width * 0.5,
+                f.height >= 18, f.height <= 120,
+                f.maxX > screenFrameTopDown.minX, f.minX < screenFrameTopDown.maxX,
+                f.minY <= screenFrameTopDown.minY + 4
+            else { continue }
+            let overlap = f.maxY - screenFrameTopDown.minY
+            if overlap > 0, overlap <= 140 {
+                inset = max(inset, overlap)
+            }
+        }
+        return inset.rounded(.up)
+    }
+
+    private func probeExternalFullScreenMenuBarIfNeeded(screen: NSScreen, animated: Bool) {
+        let screenTopDown = flipY(screen.frame)
+        let pointer = liveCursorLocation()
+        let pointerNearTop =
+            pointer.map { screenTopDown.contains($0) && ($0.y - screenTopDown.minY) <= 120 } ?? false
+        guard pointerNearTop || externalFullScreenMenuReveal > 0 else { return }
+        let now = CACurrentMediaTime()
+        guard !externalFullScreenMenuProbing, now - externalFullScreenMenuProbeAt >= 0.12 else { return }
+        externalFullScreenMenuProbing = true
+        externalFullScreenMenuProbeAt = now
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let list = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]]) ?? []
+            let extInset = Self.externalFullScreenMenuBarInset(
+                screenFrameTopDown: screenTopDown, windows: list, fullScreen: true)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.externalFullScreenMenuProbing = false
+                guard abs(extInset - self.externalFullScreenMenuReveal) >= 1 else { return }
+                self.externalFullScreenMenuReveal = extInset
+                self.refreshFullScreenMenuReveal(animated: animated)
+            }
+        }
+    }
+
     /// Reads in-process AppKit full-screen titlebar overlays (`NSToolbarFullScreenWindow`) with zero WindowServer IPC
-    /// and smoothly shifts top-anchored chrome below the revealed strip.
+    /// and augments with throttled off-main `CGWindowListCopyWindowInfo` detection when the pointer enters the top
+    /// 120 pt in fullscreen while a browser is frontmost.
     func refreshFullScreenMenuReveal(animated: Bool = true) {
         guard let win = window else {
+            externalFullScreenMenuReveal = 0
             if fullScreenMenuReveal != 0 {
                 fullScreenMenuReveal = 0
                 relayoutTopChromeForMenuReveal(animated: false)
@@ -2060,9 +2142,14 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 guard w !== win, String(describing: type(of: w)).contains("FullScreen") else { return nil }
                 return (frame: w.frame, alpha: w.alphaValue, visible: w.isVisible)
             }
-            next = Self.fullScreenTopRevealInset(
+            let inProcess = Self.fullScreenTopRevealInset(
                 windowFrame: win.frame, titlebarOverlays: overlays, fullScreen: true)
+            if let screen = win.screen {
+                probeExternalFullScreenMenuBarIfNeeded(screen: screen, animated: animated)
+            }
+            next = max(inProcess, externalFullScreenMenuReveal)
         } else {
+            externalFullScreenMenuReveal = 0
             next = 0
         }
         guard abs(next - fullScreenMenuReveal) >= 1 else { return }
@@ -2130,9 +2217,28 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         timer.resume()
     }
 
+    /// True when `screensDidWakeNotification` arrives while the screen is locked/screensaver without genuine human
+    /// HID input (e.g. NotificationCenter `sleeping-note` ghost wakes). Keeping `systemAsleep` latched prevents
+    /// virtual-display creation/moves behind the lock screen and avoids WindowServer's 28 s sleep-ack timeout.
+    static func isGhostWakeWhileLocked(
+        notificationName: Notification.Name,
+        isLockedOrSaver: Bool,
+        screenLocked: Bool,
+        idleSeconds: Double,
+        lidClosed: Bool,
+        mainDisplayAsleep: Bool
+    ) -> Bool {
+        guard notificationName == NSWorkspace.screensDidWakeNotification,
+            isLockedOrSaver || screenLocked
+        else { return false }
+        let genuineHuman = idleSeconds < 2.0 && !lidClosed && !mainDisplayAsleep
+        return !genuineHuman
+    }
+
     /// Handles macOS system sleep/screen/session/unlock wake notifications: marks `lookDue = true` unconditionally
-    /// on non-plain-unlock wakes (even while out of sight so return-to-sight runs `refresh()`), then schedules
-    /// immediate `refresh()` and live stream recovery once hardware displays settle.
+    /// on non-plain-unlock wakes (even while out of sight so return-to-sight runs `refresh()`), keeps `systemAsleep`
+    /// latched on locked ghost `screensDidWake` cycles, and schedules immediate `refresh()` and live stream recovery
+    /// once hardware displays settle.
     func handleSystemWakeNotification(_ n: Notification, resetSilent: @escaping () -> Void = {}) {
         if n.name == NSWorkspace.sessionDidBecomeActiveNotification {
             sessionInactive = false
@@ -2151,6 +2257,27 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         let isUnlockEvent =
             n.name.rawValue == "com.apple.screenIsUnlocked" || n.name.rawValue == "com.apple.screensaver.didstop"
         let isScreensWake = n.name == NSWorkspace.screensDidWakeNotification
+        if isScreensWake {
+            let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: Tile.anyInput)
+            let shut = lidClosed()
+            let mainAsleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
+            if Self.isGhostWakeWhileLocked(
+                notificationName: n.name,
+                isLockedOrSaver: isLockedOrSaver,
+                screenLocked: screenLocked(),
+                idleSeconds: idle,
+                lidClosed: shut,
+                mainDisplayAsleep: mainAsleep)
+            {
+                DisplayGate.markChanged(real: true)
+                systemAsleep = true
+                _ = syncVisibilityState()
+                log(
+                    "wake: ghost screensDidWake while locked (idle=\(String(format: "%.1f", idle))s), keeping systemAsleep latched"
+                )
+                return
+            }
+        }
         let isPlainUnlock = isUnlockEvent && !systemAsleep
         if !isPlainUnlock {
             // Always mark screensDidWakeNotification as a real hardware display change even when didWakeNotification

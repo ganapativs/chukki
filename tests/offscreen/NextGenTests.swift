@@ -1250,16 +1250,19 @@ func renderNextGen() {
         func buttons() -> [Press] { seam.subviews.flatMap(\.subviews).compactMap { $0 as? Press } }
         func button(_ tip: String) -> Press? { buttons().first { $0.toolTip == tip } }
         func inSeam(_ b: Press) -> NSRect { b.convert(b.bounds, to: seam) }
+        let visibleButtons = buttons().filter { !$0.isHidden }
         ok(
             "\(tag): each button on the bar says what it does",
-            buttons().count == 10 && button(Copy.Tip.more) != nil
+            buttons().count == 10 && visibleButtons.count == 6 && button(Copy.Tip.more) != nil
                 && buttons().allSatisfy { !($0.toolTip ?? "").isEmpty }
-                && buttons().allSatisfy { b in buttons().allSatisfy { $0 === b || !inSeam(b).intersects(inSeam($0)) } })
+                && visibleButtons.allSatisfy { b in
+                    visibleButtons.allSatisfy { $0 === b || !inSeam(b).intersects(inSeam($0)) }
+                })
         let (left, right) = (button("Hide the left window")!, button("Hide the right window")!)
         let bar = left.superview!
         ok(
             "\(tag): the eyes are as far from the line on both sides",
-            abs((left.frame.midX + right.frame.midX) / 2 - bar.bounds.midX) < 0.5
+            left.isHidden && right.isHidden && abs(bar.frame.width - 164) < 0.5
                 && abs(bar.frame.midX - seam.bounds.midX) < 0.5)
         seam.pointer(at: NSPoint(x: seam.bounds.midX, y: seam.bounds.midY))
         bar.alphaValue = 1

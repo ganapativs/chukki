@@ -471,20 +471,22 @@ final class TabDrawerPopover: NSView {
         closeBtn.frame = NSRect(x: w - 28, y: totalH - 29, width: 22, height: 22)
         sleepIdleBtn.frame = NSRect(x: closeBtn.frame.minX - sleepW - 6, y: totalH - 29, width: sleepW, height: 22)
         let hasDupes = !duplicateIDs.isEmpty
+        closeDupesBtn.isHidden = !hasDupes
         closeDupesBtn.isEnabled = hasDupes
         closeDupesBtn.alphaValue = hasDupes ? 1.0 : 0.40
 
         let bridgeConnected = BrowserRegistry.shared.isBridgeConnected
         let isChromium =
             bundleID.flatMap { BrowserRegistry.shared.anyAdapter(for: $0)?.engine } == .chromium || bundleID == nil
-        sleepIdleBtn.isHidden = !isChromium
+        sleepIdleBtn.isHidden = !isChromium || !bridgeConnected
         sleepIdleBtn.isEnabled = bridgeConnected
         sleepIdleBtn.alphaValue = bridgeConnected ? 1.0 : 0.45
         sleepIdleBtn.toolTip =
             bridgeConnected ? "Put inactive tabs to sleep" : "Needs Chukki Chromium extension"
         let dupesRightEdge = sleepIdleBtn.isHidden ? closeBtn.frame.minX : sleepIdleBtn.frame.minX
         closeDupesBtn.frame = NSRect(x: dupesRightEdge - dupesW - 6, y: totalH - 29, width: dupesW, height: 22)
-        headerTitle.frame = NSRect(x: 10, y: totalH - 26, width: max(48, closeDupesBtn.frame.minX - 16), height: 16)
+        let titleRightEdge = closeDupesBtn.isHidden ? dupesRightEdge : closeDupesBtn.frame.minX
+        headerTitle.frame = NSRect(x: 10, y: totalH - 26, width: max(48, titleRightEdge - 16), height: 16)
 
         divider.frame = CGRect(
             x: 0, y: totalH - Self.headerHeight, width: w, height: highContrast ? 1 : 0.5)

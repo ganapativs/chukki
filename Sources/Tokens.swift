@@ -20,8 +20,8 @@ func hex(_ v: UInt32, _ a: CGFloat = 1) -> NSColor {
 
 // The three accessibility settings of System Settings > Accessibility > Display. Read when a theme is applied and
 // at their change notification, never per frame.
-var highContrast: Bool { NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast }
-var solidMaterials: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency }
+var highContrast: Bool { SystemPrefsCache.increaseContrast }
+var solidMaterials: Bool { SystemPrefsCache.reduceTransparency }
 // Reduce motion, and this app's own switch for it, is `calm` (Geometry.swift).
 
 enum Tokens {
@@ -182,9 +182,11 @@ enum Tokens {
     static func time(_ s: Double) -> Double { calm ? 0.001 : s }
     static var tileAppearFade: Double { time(0.08) }
     static var hoverIn: Double { time(0.001) }
+    static var hoverReveal: Double { time(0.065) }
     static var hoverOut: Double { time(0.10) }
     static var tileClose: Double { time(0.12) }
     static var focusRingFade: Double { time(0.001) }
+    static var ringEase: Double { time(0.075) }
     static let uiEaseOut = CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1)
     static var panelClose: Double { time(0.09) }
     static var barOut: Double { time(0.10) }

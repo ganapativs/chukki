@@ -1878,7 +1878,7 @@ struct AppearancePane: View {
     var body: some View {
         let th = s.theme
         let g = s.gradient
-        let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let still = SystemPrefsCache.reduceMotion
         let noRipple = calm || s.gridStyle == .off
         let variantIdx = s.bgVariantIndex
         let shownThemes = visibleThemes
@@ -2957,12 +2957,14 @@ struct CanvasPane: View {
     @State private var newRulePattern = ""
     @State private var newRuleKind: RuleMatchKind = .domain
     @State private var browserLimitNote = false
+    @State private var showAdvanced: Bool
     @State private var showBridge: Bool
     @State private var showSmartRules: Bool
     @State private var showPerformance: Bool
     @State private var memoryMB: Int = footprintMB()
 
     init(expandAll: Bool = false) {
+        _showAdvanced = State(initialValue: expandAll)
         _showBridge = State(initialValue: expandAll)
         _showSmartRules = State(initialValue: expandAll)
         _showPerformance = State(initialValue: expandAll)
@@ -3021,6 +3023,47 @@ struct CanvasPane: View {
                     isOn: s.on(.guides)
                 )
                 .settingsSearchAnchor("canvas.guides")
+                Picker(selection: s.pick(.toolbarPlace)) {
+                    ForEach(Settings.toolbarPlaces.indices, id: \.self) {
+                        Text(Copy.Pref.toolbarPlaces[$0]).tag(Settings.toolbarPlaces[$0])
+                    }
+                } label: {
+                    SettingsRowLabel(
+                        title: Copy.Pref.toolbarPlace,
+                        note: Copy.Pref.toolbarPlaceNote,
+                        helpBody: Copy.Pref.toolbarPlaceHelp
+                    )
+                }
+                .choices()
+                .settingsSearchAnchor("canvas.toolbarPlace")
+                Picker(selection: s.pick(.lastLayout)) {
+                    ForEach([Layout.fill, .grid, .profile, .around, .recent], id: \.rawValue) { layout in
+                        Text(layout.title).tag(layout.rawValue)
+                    }
+                } label: {
+                    SettingsRowLabel(
+                        title: Copy.Pref.arrangeStyle,
+                        note: Copy.Pref.arrangeStyleNote,
+                        helpBody: Copy.Pref.arrangeStyleHelp
+                    )
+                }
+                .settingsSearchAnchor("canvas.lastLayout")
+                SettingsToggleRow(
+                    title: Copy.Pref.showMap,
+                    helpBody: Copy.Pref.showMapHelp,
+                    isOn: s.on(.showMap)
+                )
+                .settingsSearchAnchor("canvas.showMap")
+                if s.bool(.showMap) {
+                    SettingsToggleRow(
+                        title: Copy.Pref.mapOpen,
+                        note: Copy.Pref.mapNote,
+                        isOn: s.on(.mapOpen)
+                    )
+                }
+            }
+
+            Section("Focus & Behavior") {
                 SettingsToggleRow(
                     title: Copy.Pref.clickFocus,
                     note: Copy.Pref.clickFocusNote,
@@ -3041,21 +3084,6 @@ struct CanvasPane: View {
                 }
                 .choices()
                 .settingsSearchAnchor("canvas.focusBackdrop")
-
-                Picker(selection: s.pick(.toolbarPlace)) {
-                    ForEach(Settings.toolbarPlaces.indices, id: \.self) {
-                        Text(Copy.Pref.toolbarPlaces[$0]).tag(Settings.toolbarPlaces[$0])
-                    }
-                } label: {
-                    SettingsRowLabel(
-                        title: Copy.Pref.toolbarPlace,
-                        note: Copy.Pref.toolbarPlaceNote,
-                        helpBody: Copy.Pref.toolbarPlaceHelp
-                    )
-                }
-                .choices()
-                .settingsSearchAnchor("canvas.toolbarPlace")
-
                 SettingsToggleRow(
                     title: Copy.Pref.topGrabber,
                     note: Copy.Pref.topGrabberNote,
@@ -3063,39 +3091,6 @@ struct CanvasPane: View {
                     isOn: s.on(.topGrabber)
                 )
                 .settingsSearchAnchor("canvas.topMenuIndicator")
-
-                Picker(selection: s.pick(.lastLayout)) {
-                    ForEach([Layout.fill, .grid, .profile, .around, .recent], id: \.rawValue) { layout in
-                        Text(layout.title).tag(layout.rawValue)
-                    }
-                } label: {
-                    SettingsRowLabel(
-                        title: Copy.Pref.arrangeStyle,
-                        note: Copy.Pref.arrangeStyleNote,
-                        helpBody: Copy.Pref.arrangeStyleHelp
-                    )
-                }
-                .settingsSearchAnchor("canvas.lastLayout")
-
-                SettingsToggleRow(
-                    title: Copy.Pref.showMap,
-                    helpBody: Copy.Pref.showMapHelp,
-                    isOn: s.on(.showMap)
-                )
-                .settingsSearchAnchor("canvas.showMap")
-                if s.bool(.showMap) {
-                    SettingsToggleRow(
-                        title: Copy.Pref.mapOpen,
-                        note: Copy.Pref.mapNote,
-                        isOn: s.on(.mapOpen)
-                    )
-                }
-                SettingsToggleRow(
-                    title: Copy.Pref.clock,
-                    helpBody: Copy.Pref.clockHelp,
-                    isOn: s.on(.clock)
-                )
-                .settingsSearchAnchor("canvas.clock")
                 SettingsToggleRow(
                     title: Copy.Pref.video,
                     note: Copy.Pref.videoNote,
@@ -3103,214 +3098,233 @@ struct CanvasPane: View {
                     isOn: s.on(.miniVideo)
                 )
                 .settingsSearchAnchor("canvas.miniVideo")
-                SettingsToggleRow(
-                    title: Copy.Pref.autoRescueDRM,
-                    note: Copy.Pref.autoRescueDRMNote,
-                    helpBody: Copy.Pref.autoRescueDRMHelp,
-                    isOn: s.on(.autoRescueDRM)
-                )
-                .settingsSearchAnchor("canvas.autoRescueDRM")
-            }
-
-            Section(Copy.Pref.newWindows) {
-                SettingsToggleRow(
-                    title: Copy.Pref.switcherTabs,
-                    note: Copy.Pref.switcherTabsNote,
-                    helpBody: Copy.Pref.switcherTabsHelp,
-                    isOn: s.on(.switcherTabs)
-                )
-                .settingsSearchAnchor("canvas.switcherTabs")
-
-                Picker(selection: s.pick(.switcherScope)) {
-                    ForEach(Settings.switcherScopes.indices, id: \.self) {
-                        Text(Copy.Pref.switcherScopes[$0]).tag(Settings.switcherScopes[$0])
-                    }
-                } label: {
-                    SettingsRowLabel(
-                        title: Copy.Pref.switcherScope,
-                        note: Copy.Pref.switcherScopeNote,
-                        helpBody: Copy.Pref.switcherScopeHelp
-                    )
-                }
-                .choices()
-                .settingsSearchAnchor("canvas.switcherScope")
-
-                Picker(selection: s.pick(.newWindowProfile)) {
-                    Text(Copy.Pref.askEachTime).tag("")
-                    ForEach(profiles + (chosen.isEmpty || profiles.contains(chosen) ? [] : [chosen]), id: \.self) {
-                        Text($0).tag($0)
-                    }
-                } label: {
-                    SettingsRowLabel(
-                        title: Copy.Pref.newWith,
-                        note: profiles.isEmpty
-                            ? "Google Chrome only. Open Chrome to pick a default profile, or ask each time."
-                            : Copy.Pref.newWithNote
-                    )
-                }
-                .settingsSearchAnchor("canvas.newWindowProfile")
-
-                SettingsToggleRow(
-                    title: Copy.Pref.confirmCloseMultiTab,
-                    note: Copy.Pref.confirmCloseMultiTabNote,
-                    helpBody: Copy.Pref.confirmCloseMultiTabHelp,
-                    isOn: s.on(.confirmCloseMultiTab)
-                )
-                .settingsSearchAnchor("canvas.confirmCloseMultiTab")
-
-                SettingsExpandRow(
-                    title: Copy.Pref.extBridge,
-                    isExpanded: $showBridge
-                ) {
-                    HStack(spacing: 5) {
-                        if bridge.isConnected {
-                            Circle().fill(Color.green.opacity(0.85)).frame(width: 6, height: 6)
-                        }
-                        Text(
-                            bridge.isConnected
-                                ? "Connected" : (s.bool(.extensionBridge) ? "Waiting" : "Off")
-                        )
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    }
-                }
-                if showBridge {
-                    let statusText =
-                        (!bridge.lastStatus.isEmpty && bridge.lastStatus != "Off") ? bridge.lastStatus : ""
-                    SettingsToggleRow(
-                        title: Copy.Pref.extBridgeToggle,
-                        note: statusText.isEmpty
-                            ? Copy.Pref.extBridgeNote
-                            : "\(statusText) \u{00B7} \(Copy.Pref.extBridgeNote)",
-                        helpBody: Copy.Pref.extBridgeHelp,
-                        isOn: s.on(.extensionBridge)
-                    )
-                    .settingsSearchAnchor("canvas.extensionBridge")
-                    if s.bool(.extensionBridge) {
-                        extensionBridgeSteps()
-                            .transition(calm ? .identity : .opacity)
-                    }
-                }
             }
 
             Section {
                 SettingsExpandRow(
-                    title: Copy.Pref.smartRules,
-                    isExpanded: $showSmartRules
-                ) {
-                    Text("\(rules.rules.count)")
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                .settingsSearchAnchor("canvas.smartRules")
-                if showSmartRules {
-                    HStack(alignment: .center, spacing: 6) {
-                        Text(Copy.Pref.smartRulesNote)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        SettingsHelpButton(title: Copy.Pref.smartRules, body: Copy.Pref.smartRulesHelp)
-                    }
-                    SettingsToggleRow(title: Copy.Pref.autoStackMedia, isOn: s.on(.autoStackMedia))
-                    SettingsToggleRow(title: Copy.Pref.autoStackDomain, isOn: s.on(.autoStackDomain))
-                    SettingsToggleRow(title: Copy.Pref.autoColorProfile, isOn: s.on(.autoColorProfile))
-                    ForEach(rules.rules) { rule in
-                        HStack {
-                            Toggle(isOn: Binding(get: { rule.enabled }, set: { _ in rules.toggle(id: rule.id) })) {
-                                Text("\(rule.matchKind.rawValue): \(rule.pattern)")
-                                Text(rule.action.summary).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button(action: { rules.remove(id: rule.id) }) {
-                                Image(systemName: "trash").foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .settingsFocusRing(cornerRadius: 4)
-                            .accessibilityLabel("Delete rule \(rule.pattern)")
-                        }
-                    }
-                    HStack(spacing: 8) {
-                        Picker("", selection: $newRuleKind) {
-                            ForEach(RuleMatchKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                        }.labelsHidden().frame(width: 96)
-                        TextField("", text: $newRulePattern, prompt: Text(rulePrompt(for: newRuleKind)))
-                            .labelsHidden()
-                            .textFieldStyle(.roundedBorder)
-                            .accessibilityLabel("Smart rule pattern for \(newRuleKind.rawValue)")
-                            .onSubmit { addSmartRule() }
-                        Button("Add") { addSmartRule() }
-                            .disabled(newRulePattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        Button(Copy.Pref.applyRulesNow) {
-                            haptic(.press)
-                            (NSApp.delegate as? AppDelegate)?.canvas?.applySmartRules(interactive: true)
-                        }
-                    }
-                }
-            }
-
-            Section {
-                SettingsExpandRow(
-                    title: Copy.Pref.performance,
-                    isExpanded: $showPerformance,
+                    title: "Advanced",
+                    isExpanded: $showAdvanced,
                     onToggle: { memoryMB = footprintMB() }
                 ) {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(
-                                memoryMB < 185
-                                    ? SettingsSemanticColor.success(colorScheme)
-                                    : SettingsSemanticColor.warning(colorScheme)
+                    Text("Switcher, Rules & Performance")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                if showAdvanced {
+                    SettingsToggleRow(
+                        title: Copy.Pref.clock,
+                        helpBody: Copy.Pref.clockHelp,
+                        isOn: s.on(.clock)
+                    )
+                    .settingsSearchAnchor("canvas.clock")
+                    SettingsToggleRow(
+                        title: Copy.Pref.autoRescueDRM,
+                        note: Copy.Pref.autoRescueDRMNote,
+                        helpBody: Copy.Pref.autoRescueDRMHelp,
+                        isOn: s.on(.autoRescueDRM)
+                    )
+                    .settingsSearchAnchor("canvas.autoRescueDRM")
+                    SettingsToggleRow(
+                        title: Copy.Pref.switcherTabs,
+                        note: Copy.Pref.switcherTabsNote,
+                        helpBody: Copy.Pref.switcherTabsHelp,
+                        isOn: s.on(.switcherTabs)
+                    )
+                    .settingsSearchAnchor("canvas.switcherTabs")
+
+                    Picker(selection: s.pick(.switcherScope)) {
+                        ForEach(Settings.switcherScopes.indices, id: \.self) {
+                            Text(Copy.Pref.switcherScopes[$0]).tag(Settings.switcherScopes[$0])
+                        }
+                    } label: {
+                        SettingsRowLabel(
+                            title: Copy.Pref.switcherScope,
+                            note: Copy.Pref.switcherScopeNote,
+                            helpBody: Copy.Pref.switcherScopeHelp
+                        )
+                    }
+                    .choices()
+                    .settingsSearchAnchor("canvas.switcherScope")
+
+                    Picker(selection: s.pick(.newWindowProfile)) {
+                        Text(Copy.Pref.askEachTime).tag("")
+                        ForEach(profiles + (chosen.isEmpty || profiles.contains(chosen) ? [] : [chosen]), id: \.self) {
+                            Text($0).tag($0)
+                        }
+                    } label: {
+                        SettingsRowLabel(
+                            title: Copy.Pref.newWith,
+                            note: profiles.isEmpty
+                                ? "Google Chrome only. Open Chrome to pick a default profile, or ask each time."
+                                : Copy.Pref.newWithNote
+                        )
+                    }
+                    .settingsSearchAnchor("canvas.newWindowProfile")
+
+                    SettingsToggleRow(
+                        title: Copy.Pref.confirmCloseMultiTab,
+                        note: Copy.Pref.confirmCloseMultiTabNote,
+                        helpBody: Copy.Pref.confirmCloseMultiTabHelp,
+                        isOn: s.on(.confirmCloseMultiTab)
+                    )
+                    .settingsSearchAnchor("canvas.confirmCloseMultiTab")
+
+                    SettingsExpandRow(
+                        title: Copy.Pref.extBridge,
+                        isExpanded: $showBridge
+                    ) {
+                        HStack(spacing: 5) {
+                            if bridge.isConnected {
+                                Circle().fill(Color.green.opacity(0.85)).frame(width: 6, height: 6)
+                            }
+                            Text(
+                                bridge.isConnected
+                                    ? "Connected" : (s.bool(.extensionBridge) ? "Waiting" : "Off")
                             )
-                            .frame(width: 6, height: 6)
-                        Text(Copy.Pref.memoryBadge(memoryMB))
-                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                    if showBridge {
+                        let statusText =
+                            (!bridge.lastStatus.isEmpty && bridge.lastStatus != "Off") ? bridge.lastStatus : ""
+                        SettingsToggleRow(
+                            title: Copy.Pref.extBridgeToggle,
+                            note: statusText.isEmpty
+                                ? Copy.Pref.extBridgeNote
+                                : "\(statusText) \u{00B7} \(Copy.Pref.extBridgeNote)",
+                            helpBody: Copy.Pref.extBridgeHelp,
+                            isOn: s.on(.extensionBridge)
+                        )
+                        .settingsSearchAnchor("canvas.extensionBridge")
+                        if s.bool(.extensionBridge) {
+                            extensionBridgeSteps()
+                                .transition(calm ? .identity : .opacity)
+                        }
+                    }
+                }
+            }
+
+            if showAdvanced {
+                Section {
+                    SettingsExpandRow(
+                        title: Copy.Pref.smartRules,
+                        isExpanded: $showSmartRules
+                    ) {
+                        Text("\(rules.rules.count)")
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.primary.opacity(0.08)))
-                    .accessibilityLabel("Memory footprint: \(Copy.Pref.memoryBadge(memoryMB))")
+                    .settingsSearchAnchor("canvas.smartRules")
+                    if showSmartRules {
+                        HStack(alignment: .center, spacing: 6) {
+                            Text(Copy.Pref.smartRulesNote)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            SettingsHelpButton(title: Copy.Pref.smartRules, body: Copy.Pref.smartRulesHelp)
+                        }
+                        SettingsToggleRow(title: Copy.Pref.autoStackMedia, isOn: s.on(.autoStackMedia))
+                        SettingsToggleRow(title: Copy.Pref.autoStackDomain, isOn: s.on(.autoStackDomain))
+                        SettingsToggleRow(title: Copy.Pref.autoColorProfile, isOn: s.on(.autoColorProfile))
+                        ForEach(rules.rules) { rule in
+                            HStack {
+                                Toggle(isOn: Binding(get: { rule.enabled }, set: { _ in rules.toggle(id: rule.id) })) {
+                                    Text("\(rule.matchKind.rawValue): \(rule.pattern)")
+                                    Text(rule.action.summary).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button(action: { rules.remove(id: rule.id) }) {
+                                    Image(systemName: "trash").foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .settingsFocusRing(cornerRadius: 4)
+                                .accessibilityLabel("Delete rule \(rule.pattern)")
+                            }
+                        }
+                        HStack(spacing: 8) {
+                            Picker("", selection: $newRuleKind) {
+                                ForEach(RuleMatchKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                            }.labelsHidden().frame(width: 96)
+                            TextField("", text: $newRulePattern, prompt: Text(rulePrompt(for: newRuleKind)))
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .accessibilityLabel("Smart rule pattern for \(newRuleKind.rawValue)")
+                                .onSubmit { addSmartRule() }
+                            Button("Add") { addSmartRule() }
+                                .disabled(newRulePattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            Button(Copy.Pref.applyRulesNow) {
+                                haptic(.press)
+                                (NSApp.delegate as? AppDelegate)?.canvas?.applySmartRules(interactive: true)
+                            }
+                        }
+                    }
                 }
-                if showPerformance {
-                    let liveCount = Int(s.string(.liveWindows)) ?? 2
-                    Picker(selection: s.pick(.liveWindows)) {
-                        ForEach(Settings.lives, id: \.self) { Text($0).tag($0) }
-                    } label: {
-                        SettingsRowLabel(
-                            title: Copy.Pref.live,
-                            note: "\(Copy.Pref.liveNote) Current: ~\(liveCount * 240) MB.",
-                            helpBody: Copy.Pref.liveHelp
-                        )
-                    }
-                    .choices()
-                    .settingsSearchAnchor("canvas.liveWindows")
 
-                    Picker(selection: s.pick(.saverEvery)) {
-                        ForEach(Settings.everies.indices, id: \.self) {
-                            Text(Copy.Pref.everies[$0]).tag(Settings.everies[$0])
+                Section {
+                    SettingsExpandRow(
+                        title: Copy.Pref.performance,
+                        isExpanded: $showPerformance,
+                        onToggle: { memoryMB = footprintMB() }
+                    ) {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(
+                                    memoryMB < 185
+                                        ? SettingsSemanticColor.success(colorScheme)
+                                        : SettingsSemanticColor.warning(colorScheme)
+                                )
+                                .frame(width: 6, height: 6)
+                            Text(Copy.Pref.memoryBadge(memoryMB))
+                                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.secondary)
                         }
-                    } label: {
-                        SettingsRowLabel(
-                            title: Copy.Pref.every,
-                            note: Copy.Pref.everyNote,
-                            helpBody: Copy.Pref.everyHelp
-                        )
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                        .accessibilityLabel("Memory footprint: \(Copy.Pref.memoryBadge(memoryMB))")
                     }
-                    .settingsSearchAnchor("canvas.saverEvery")
+                    if showPerformance {
+                        let liveCount = Int(s.string(.liveWindows)) ?? 2
+                        Picker(selection: s.pick(.liveWindows)) {
+                            ForEach(Settings.lives, id: \.self) { Text($0).tag($0) }
+                        } label: {
+                            SettingsRowLabel(
+                                title: Copy.Pref.live,
+                                note: "\(Copy.Pref.liveNote) Current: ~\(liveCount * 240) MB.",
+                                helpBody: Copy.Pref.liveHelp
+                            )
+                        }
+                        .choices()
+                        .settingsSearchAnchor("canvas.liveWindows")
 
-                    Picker(selection: s.pick(.batterySaver)) {
-                        ForEach(Settings.batterySaverModes.indices, id: \.self) {
-                            Text(Copy.Pref.saverModes[$0]).tag(Settings.batterySaverModes[$0])
+                        Picker(selection: s.pick(.saverEvery)) {
+                            ForEach(Settings.everies.indices, id: \.self) {
+                                Text(Copy.Pref.everies[$0]).tag(Settings.everies[$0])
+                            }
+                        } label: {
+                            SettingsRowLabel(
+                                title: Copy.Pref.every,
+                                note: Copy.Pref.everyNote,
+                                helpBody: Copy.Pref.everyHelp
+                            )
                         }
-                    } label: {
-                        SettingsRowLabel(
-                            title: Copy.Pref.saver,
-                            note: Copy.Pref.saverNote,
-                            helpBody: Copy.Pref.saverHelp
-                        )
+                        .settingsSearchAnchor("canvas.saverEvery")
+
+                        Picker(selection: s.pick(.batterySaver)) {
+                            ForEach(Settings.batterySaverModes.indices, id: \.self) {
+                                Text(Copy.Pref.saverModes[$0]).tag(Settings.batterySaverModes[$0])
+                            }
+                        } label: {
+                            SettingsRowLabel(
+                                title: Copy.Pref.saver,
+                                note: Copy.Pref.saverNote,
+                                helpBody: Copy.Pref.saverHelp
+                            )
+                        }
+                        .choices()
+                        .settingsSearchAnchor("canvas.batterySaver")
                     }
-                    .choices()
-                    .settingsSearchAnchor("canvas.batterySaver")
                 }
             }
         }
@@ -3319,6 +3333,7 @@ struct CanvasPane: View {
             refreshStats()
         }
         .onChange(of: search.highlightToken) { _, _ in applyRequestedExpand() }
+        .onChange(of: showAdvanced) { _, _ in Panes.refit() }
         .onChange(of: s.bool(.extensionBridge)) { _, _ in Panes.refit() }
         .onChange(of: s.bool(.showMap)) { _, _ in Panes.refit() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { n in
@@ -3328,24 +3343,36 @@ struct CanvasPane: View {
     }
 
     private func applyRequestedExpand() {
-        guard let section = search.requestedExpandSection else { return }
-        switch section {
-        case "bridge":
-            if !showBridge { showBridge = true }
-        case "smartRules":
-            if !showSmartRules { showSmartRules = true }
-        case "performance":
-            if !showPerformance {
-                showPerformance = true
-                memoryMB = footprintMB()
-            }
-        default:
-            break
+        let advancedAnchors: Set<String> = [
+            "canvas.clock", "canvas.autoRescueDRM", "canvas.switcherTabs", "canvas.switcherScope",
+            "canvas.newWindowProfile", "canvas.confirmCloseMultiTab", "canvas.extensionBridge",
+            "canvas.smartRules", "canvas.liveWindows", "canvas.saverEvery", "canvas.batterySaver",
+        ]
+        if let targetID = search.highlightedID, advancedAnchors.contains(targetID), !showAdvanced {
+            showAdvanced = true
         }
-        let token = search.highlightToken
-        DispatchQueue.main.async {
-            if self.search.highlightToken == token {
-                self.search.requestedExpandSection = nil
+        if let section = search.requestedExpandSection {
+            switch section {
+            case "bridge":
+                showAdvanced = true
+                if !showBridge { showBridge = true }
+            case "smartRules":
+                showAdvanced = true
+                if !showSmartRules { showSmartRules = true }
+            case "performance":
+                showAdvanced = true
+                if !showPerformance {
+                    showPerformance = true
+                    memoryMB = footprintMB()
+                }
+            default:
+                break
+            }
+            let token = search.highlightToken
+            DispatchQueue.main.async {
+                if self.search.highlightToken == token {
+                    self.search.requestedExpandSection = nil
+                }
             }
         }
         Panes.refit()

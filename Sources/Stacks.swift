@@ -518,14 +518,17 @@ extension CanvasView {
         for q in piles {
             if let t = q.lazy.compactMap({ self.tiles[$0] }).first, let r = openerRect(t) {
                 let v = cam.toView(block(t))
+                let halfW = t.layer.bounds.width * cam.scale
+                let isSplit = split(of: t) != nil
+                let tooSmall = v.width < 180 || v.height < 80 || (isSplit && halfW < 110)
                 let near = r.insetBy(dx: -24, dy: -24).contains(p)
                 let used =
-                    pile(t)?.contains { $0 === inside } == true && (inside === t || split(of: t) != nil)
+                    pile(t)?.contains { $0 === inside } == true && (inside === t || isSplit)
                     || v.contains(p) && !near
                         && front.map { $0 === t || split(of: $0)?.has(t.id) == true } == true
                 t.opener?.blend(
                     hidden: fan != nil || splitPair != nil || full != nil || t.strip.isHidden || used
-                        || v.width < 64 || cam.scale > tileView(t).scale * 0.9 || target === t,
+                        || tooSmall || cam.scale > tileView(t).scale * 0.9 || target === t,
                     used ? Tokens.hoverIn : Tokens.hoverOut)
             }
         }

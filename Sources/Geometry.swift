@@ -48,7 +48,7 @@ final class HotSettings {
     private static func read() -> Values {
         let s = Settings.shared
         return Values(
-            calm: !s.bool(.motion) || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+            calm: !s.bool(.motion) || SystemPrefsCache.reduceMotion,
             depth: s.bool(.depth),
             showMap: s.bool(.showMap),
             mapOpen: s.bool(.mapOpen),

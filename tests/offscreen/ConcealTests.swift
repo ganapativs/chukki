@@ -503,7 +503,7 @@ func renderConceal() {
                 && !CanvasView.lidNeeded(stages: 0, away: false)
                 && CanvasView.lidNeeded(stages: 1, away: false, sessionInactive: true)
                 && !CanvasView.lidNeeded(stages: 0, away: true, sessionInactive: true)
-                && CanvasView.lockStageTeardownDelay == 8.0)
+                && CanvasView.lockStageTeardownDelay == 3.0)
 
         // Safety & privacy: muted-mic browser share + non-browser call input detection.
         ok(

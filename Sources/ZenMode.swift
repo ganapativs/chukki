@@ -125,13 +125,21 @@ final class ZenPillView: NSView {
 
         guard !calm, let l = layer else { return }
         let target = pressed ? scaled(l, 0.94) : CATransform3DIdentity
-        let animT = CABasicAnimation(keyPath: "transform")
-        animT.fromValue = NSValue(caTransform3D: l.presentation()?.transform ?? l.transform)
-        animT.toValue = NSValue(caTransform3D: target)
-        animT.duration = pressed ? Tokens.press : Tokens.panelOpen.response
-        animT.timingFunction = easeOut
+        let from = l.presentation()?.transform ?? l.transform
         l.transform = target
-        l.add(animT, forKey: "press")
+        if pressed {
+            let animT = CABasicAnimation(keyPath: "transform")
+            animT.fromValue = NSValue(caTransform3D: from)
+            animT.toValue = NSValue(caTransform3D: target)
+            animT.duration = Tokens.press
+            animT.timingFunction = Tokens.uiEaseOut
+            l.add(animT, forKey: "press")
+        } else {
+            let spring = Tokens.spring("transform", Tokens.pressBack)
+            spring.fromValue = NSValue(caTransform3D: from)
+            spring.toValue = NSValue(caTransform3D: target)
+            l.add(spring, forKey: "press")
+        }
     }
 
     func update(music: Bool, locked: Bool, theme th: Theme) {
@@ -233,11 +241,14 @@ extension CanvasView {
         zenState.gen += 1
         let gen = zenState.gen
         endRename(commit: true)
+        if on, selectedZoneID != nil { selectedZoneID = nil }
         haptic(.change)
         log("zen: \(on ? "on" : "off")")
         let centerX = bounds.midX
         let bottomViews: [NSView] = [toolbar, map, playBar].compactMap { $0 }
         layoutClock()
+        layoutWorkingScopeChip()
+        syncPageCutouts()
 
         if on {
             let pill = zenPillView ?? makeZenPill()

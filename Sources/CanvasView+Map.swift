@@ -151,6 +151,8 @@ extension CanvasView {
         }
         layoutFocusGrabber()
         layoutCaptureOverlays()
+        layoutWorkingScopeChip()
+        layoutZoneActionBar()
     }
     /// Name and key, from the table in Copy.swift. Again when the hot-key modifiers or the last layout change.
     func toolTips() {
@@ -325,7 +327,7 @@ extension CanvasView {
         if let h {
             if [
                 mini, playBar, zenPill, splitSeam, newWindowPopover, tabDrawerPopover, filterLensBar,
-                captureCard, recordingPill,
+                captureCard, recordingPill, workingScopeChipView, zoneActionBarView,
                 cutoutCropOverlay(), wipeCompareOverlay, quickPeekOverlay,
             ].contains(where: { $0.map(h.isDescendant) == true }) {
                 return h
@@ -342,7 +344,7 @@ extension CanvasView {
     /// reach the canvas (hitTest) and go into the tile under them, so mouseDown and rightMouseDown keep such a
     /// press with them, as the map keeps its own.
     func onBars(_ p: CGPoint) -> Bool {
-        hitOverlayBar(at: p, toastCrossOnly: false)
+        hitOverlayBar(at: p, toastCrossOnly: false) || hitWorkingScopeOrZoneBar(at: p)
     }
 
     /// The map's place when open by `o`: anchored Top-Right, growing downward so PlayBar owns Bottom-Right
@@ -538,6 +540,7 @@ extension CanvasView {
                 let gen = mapFadeGenState
                 NSAnimationContext.runAnimationGroup({
                     $0.duration = Tokens.panelClose
+                    $0.timingFunction = Tokens.uiEaseOut
                     map.animator().alphaValue = 0
                 }) { [weak self] in
                     guard let self, self.mapFadeGenState == gen else { return }

@@ -13,6 +13,58 @@ extension View {
     func onGlass() -> some View { foregroundStyle(.primary, quiet, hair).buttonBorderShape(.capsule) }
 }
 
+/// Top "5 Essentials" summary strip above the full shortcut sheet so newcomers immediately learn the core 5 moves.
+struct EssentialsShortcutBar: View {
+    @ObservedObject var s = Settings.shared
+
+    var body: some View {
+        let mod = s.effectiveWithCommand ? "\u{2303}\u{2325}\u{2318}" : "\u{2303}\u{2325}"
+        let essentials: [(title: String, cap: String)] = [
+            ("Overview", "\u{2325}Tab"),
+            ("Go to Window", "\(mod)K"),
+            ("Focus Mode", "\(mod)\u{21A9}"),
+            ("Split Focus", "\(mod)D"),
+            ("Zen Mode", "\(mod)Z"),
+        ]
+        VStack(alignment: .leading, spacing: 6) {
+            Text("5 ESSENTIALS")
+                .font(Font(Tokens.font(Tokens.sheetHead)))
+                .tracking(Tokens.sheetHead.tracking)
+                .foregroundStyle(quiet)
+            HStack(spacing: 10) {
+                ForEach(essentials, id: \.title) { item in
+                    HStack(spacing: 6) {
+                        Text(item.cap)
+                            .font(.system(size: Tokens.keyCap.size, weight: .semibold))
+                            .monospacedDigit()
+                            .padding(.horizontal, 6)
+                            .frame(minHeight: 18)
+                            .background(
+                                RoundedRectangle(cornerRadius: Tokens.Radius.keyCap, style: .continuous)
+                                    .fill(Color.primary.opacity(Tokens.keyCapFill))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: Tokens.Radius.keyCap, style: .continuous)
+                                            .strokeBorder(
+                                                Color.primary.opacity(highContrast ? 0.50 : 0.14),
+                                                lineWidth: highContrast ? 1 : 0.5))
+                            )
+                        Text(item.title)
+                            .font(.system(size: Tokens.caption.size, weight: .medium))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.primary.opacity(0.05))
+                    )
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+    }
+}
+
 /// The groups of Copy.groups in `columns` columns, each row a command and its key cap, or a gesture and its symbol.
 /// The caps follow Settings > Shortcuts.
 struct ShortcutList: View {
@@ -155,6 +207,7 @@ extension CanvasView {
                     .help("Close (Esc)")
                     .accessibilityLabel("Close keyboard shortcuts")
                 }
+                EssentialsShortcutBar()
                 ShortcutList(columns: cols)
                 QuickShortcutList(columns: cols)
             }.padding(28).frame(width: sheetW, alignment: .topLeading))

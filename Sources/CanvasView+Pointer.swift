@@ -790,16 +790,49 @@ extension CanvasView {
             x: r.minX + (whole ? edgeIn(x, r.width) : min(max(x, e), r.width - e)),
             y: r.minY + (whole ? edgeIn(y, r.height) : min(max(y, e), r.height - e)))
     }
+    /// True when a `foreignOver` click blocker is another Chukki tile sharing the same stage slot on the first
+    /// attempt, warranting one re-raise + 100 ms click retry instead of silently dropping the user's click.
+    static func shouldRetrySameSlotClickBlocker(
+        blockerID: CGWindowID?,
+        targetID: CGWindowID,
+        sameSlotTileIDs: Set<CGWindowID>,
+        attempt: Int
+    ) -> Bool {
+        guard attempt == 0, let blockerID, blockerID != targetID else { return false }
+        return sameSlotTileIDs.contains(blockerID)
+    }
+
     /// Your click at that point of the page, as soon as the window has the keyboard.
-    /// Overlaps the off-main `foreignOver` check with `whenFocused` so the click fires immediately upon focus.
-    func sendClick(_ t: Tile, u: CGFloat, v: CGFloat) {
+    /// Overlaps the off-main `foreignOverInfo` check with `whenFocused` so the click fires immediately upon focus,
+    /// and retries once (100 ms later after re-raising `t`) if another Chukki tile on the same stage slot lies over it.
+    func sendClick(_ t: Tile, u: CGFloat, v: CGFloat, attempt: Int = 0) {
         let initialPid = t.shown != nil ? t.pid : nil
         let initialTarget = place(t).map { spot(t, u, v, in: $0) }
         let tileOwnerPID = t.pid
         let deferOverlapUntilRaised = sharesPlace(t)
+        let sameSlotIDs = Set(tiles.values.filter { $0 !== t && samePlace($0, t) }.map(\.id))
+        let handleBlocker: ((description: String, blockerID: CGWindowID?)) -> Void = { [weak self, weak t] hit in
+            guard let self, let t else { return }
+            if Self.shouldRetrySameSlotClickBlocker(
+                blockerID: hit.blockerID, targetID: t.id, sameSlotTileIDs: sameSlotIDs, attempt: attempt)
+            {
+                log(
+                    "in: window \(t.id): same-slot sibling \(hit.description) lies over click, re-raising and retrying once"
+                )
+                if let ax = t.ax {
+                    focusQueue.async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) { [weak self, weak t] in
+                    guard let self, let t, self.inside === t else { return }
+                    self.sendClick(t, u: u, v: v, attempt: attempt + 1)
+                }
+                return
+            }
+            log("in: window \(t.id): \(hit.description) lies over the click on the stage, no click sent")
+        }
         let lock = NSLock()
         var overlapDone = false
-        var overlapResult: String?
+        var overlapResult: (description: String, blockerID: CGWindowID?)?
         var focusDone = false
         var focusReady = false
         var dispatched = false
@@ -819,7 +852,7 @@ extension CanvasView {
                     return log("in: window \(t.id) did not get the focus, or the pointer left it: no click sent")
                 }
                 if let other {
-                    return log("in: window \(t.id): \(other) lies over the click on the stage, no click sent")
+                    return handleBlocker(other)
                 }
                 let target = self.spot(t, u, v, in: r)
                 self.madeClick(at: target) { self.inside === t }
@@ -827,7 +860,7 @@ extension CanvasView {
         }
         if !deferOverlapUntilRaised, let target = initialTarget {
             DispatchQueue.global(qos: .userInteractive).async {
-                let other = foreignOver(t.id, pid: initialPid, tileOwnerPID: tileOwnerPID, at: target)
+                let other = foreignOverInfo(t.id, pid: initialPid, tileOwnerPID: tileOwnerPID, at: target)
                 lock.lock()
                 overlapResult = other
                 overlapDone = true
@@ -842,14 +875,14 @@ extension CanvasView {
                 let target = self.spot(t, u, v, in: r)
                 let postPid = t.shown != nil ? t.pid : nil
                 DispatchQueue.global(qos: .userInteractive).async {
-                    let other = foreignOver(t.id, pid: postPid, tileOwnerPID: tileOwnerPID, at: target)
+                    let other = foreignOverInfo(t.id, pid: postPid, tileOwnerPID: tileOwnerPID, at: target)
                     DispatchQueue.main.async {
                         guard self.inside === t else {
                             return log(
                                 "in: window \(t.id) did not get the focus, or the pointer left it: no click sent")
                         }
                         if let other {
-                            return log("in: window \(t.id): \(other) lies over the click on the stage, no click sent")
+                            return handleBlocker(other)
                         }
                         self.madeClick(at: target) { self.inside === t }
                     }
@@ -1054,6 +1087,13 @@ extension CanvasView {
             && !isPinnedToReleasedEdge(at: p, now: now, releasedAt: edgeReleaseAt, edgeX: edgeX, edgeY: edgeY)
     }
 
+    /// Pure scroll re-entry guard near recent foreign overlays (e.g. Notification Center two-finger swipe dismiss).
+    static func shouldBlockScrollReentryForForeignOverlay(
+        inForeignGrace: Bool, liveTopWindow: Int, canvasWindow: Int
+    ) -> Bool {
+        inForeignGrace || (canvasWindow > 0 && liveTopWindow > 0 && liveTopWindow != canvasWindow)
+    }
+
     @discardableResult func backIn(
         _ t: Tile, _ p: CGPoint, edge: Bool = false, syncFallback: Bool = true, ignoreThumbnail: Bool = false,
         ignoreForeignGrace: Bool = false
@@ -1100,13 +1140,16 @@ extension CanvasView {
         // Verify the canvas window is topmost without stalling the main thread on .mouseMoved (async off-main cache
         // keeps Stage Manager, Mission Control, Notification Center, and Spotlight safe).
         let nsPt = NSPoint(x: p.x, y: mainTop() - p.y)
-        let bypassTopCache = foreignOverlayHitAt > 0 && now - foreignOverlayHitAt < 1.0
+        let bypassTopCache = foreignOverlayHitAt > 0 && now - foreignOverlayHitAt < 2.0
         if !bypassTopCache, let hit = cachedTopWindowIsCanvas(at: nsPt, maxAge: 0.04, tolerance: 2) {
             guard hit else { return false }
         } else if syncFallback {
             let n = NSWindow.windowNumber(at: nsPt, belowWindowWithWindowNumber: 0)
             topWindowCache = (number: n, point: CGPoint(x: nsPt.x, y: nsPt.y), at: CACurrentMediaTime())
-            guard n == w.windowNumber else { return false }
+            guard n == w.windowNumber else {
+                if n > 0 { noteForeignOverlayHit(at: p, now: now) }
+                return false
+            }
         } else {
             verifyBackInAsync(t, at: nsPt, edge: edge)
             return false
@@ -1414,12 +1457,14 @@ extension CanvasView {
                 goOut(t, p, why: "screenshot")
             } else {
                 leaveTile(why: "screenshot", yours: false)
+                hold = .away(t, nil)
             }
-        }
-        // Clear any pending `away` auto-reentry so moving toward the bottom-right thumbnail never re-enters a tile.
-        if hold != .free {
+        } else if hold != .free {
+            // Already outside a tile with a stale paused spot: release auto-reentry to `.free`.
             hold = holdStep(hold, .clickOutside)
         }
+        // When exiting from inside a tile, `.away(t, nil)` stays preserved behind active shot guards
+        // (`shotCornerActive`, `shotGuardUntil`, `shotThumbnailRects`) so Focus Mode continuity resumes after shot.
         if Self.shouldActivateAppForScreenshot(kind: kind), !outOfSight, window?.isOnActiveSpace == true {
             NSApp.activate(ignoringOtherApps: true)
         }
@@ -2784,6 +2829,17 @@ extension CanvasView {
         timer.resume()
     }
 
+    /// Pure keyDown classifier for triggering `scheduleShortcutStrayBurst`, covering third-party clipboard and
+    /// launcher chords (`Cmd+Shift+*`, `Opt+Space`, `Ctrl+Space`, `Cmd+Space`, and Function-key chords).
+    static func shouldTriggerShortcutStrayBurst(flags: NSEvent.ModifierFlags, keyCode: UInt16) -> Bool {
+        let mods = flags.intersection([.command, .control, .option, .shift, .function])
+        if mods.isSuperset(of: [.command, .shift]) { return true }
+        if keyCode == 49, mods.contains(.option) || mods.contains(.control) || mods.contains(.command) {
+            return true
+        }
+        return !mods.intersection([.command, .control, .function]).isEmpty
+    }
+
     /// Runs short coalesced off-main stray-panel probes after a shortcut modifier press, release, or modified keyDown
     /// so non-activating OS-level floating panels opened on the hidden display are rescued to the real screen fast.
     func scheduleShortcutStrayBurst() {
@@ -2809,13 +2865,16 @@ extension CanvasView {
                 DispatchQueue.global(qos: .userInteractive).async { [weak self] in
                     let list = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]]) ?? []
                     let strays = strayPanels(list, on: hidden, not: pids)
-                    guard !strays.isEmpty else { return }
+                    let liveStageKeys = Set(strays.map { StrayWindowKey(pid: $0.pid, id: $0.id) })
                     DispatchQueue.main.async {
                         guard let self, self.strayBurstGen == gen, !Tile.quitting else { return }
+                        self.unreachableStrays.formIntersection(liveStageKeys)
+                        guard !strays.isEmpty else { return }
                         let now = CACurrentMediaTime()
                         self.strayAt = self.strayAt.filter { $0.value > now }
                         let hits = strays.filter { s in
-                            now > self.strayAt[s.id] ?? 0
+                            !self.unreachableStrays.contains(StrayWindowKey(pid: s.pid, id: s.id))
+                                && now > self.strayAt[s.id] ?? 0
                                 && (s.auth || self.inside !== insideTile || tileMap == nil
                                     || !Self.canCaptureThirdPartyInTile(
                                         frame: s.frame, layer: s.layer, tileMap: tileMap!))
@@ -2824,7 +2883,7 @@ extension CanvasView {
                         self.strayBurstGen &+= 1
                         for s in hits {
                             self.strayAt[s.id] = now + 0.5
-                            self.bringHome(s.id, s.pid, s.frame, s.name)
+                            self.bringHome(s.id, s.pid, s.frame, s.name, auth: s.auth)
                         }
                     }
                 }
@@ -2832,27 +2891,55 @@ extension CanvasView {
         }
     }
 
+    /// Pure decision for whether `bringHome` should leave the active tile immediately before AX confirmation:
+    /// only system auth prompts (`auth == true`) leave immediately; third-party strays defer `leaveTile` until
+    /// `strayAXQueue` confirms a movable AX window exists so unreachable menu-bar helpers never kick the user out.
+    static func shouldLeaveTileBeforeStrayAX(auth: Bool) -> Bool { auth }
+
     func bringHome(
         _ id: CGWindowID, _ pid: pid_t, _ f: CGRect, _ name: String,
+        auth: Bool = false,
         then: ((Bool) -> Void)? = nil
     ) {
-        panelRescueUntil = max(panelRescueUntil, CACurrentMediaTime() + 0.35)
-        topWindowCache = (0, .zero, -99)
-        leaveTile(why: "other window", yours: true)
+        let key = StrayWindowKey(pid: pid, id: id)
+        if !auth, unreachableStrays.contains(key) {
+            then?(false)
+            return
+        }
+        if Self.shouldLeaveTileBeforeStrayAX(auth: auth) {
+            panelRescueUntil = max(panelRescueUntil, CACurrentMediaTime() + 0.35)
+            topWindowCache = (0, .zero, -99)
+            leaveTile(why: "other window", yours: true)
+        }
         let s = realScreenFrame(visible: false)
         let to = homeFrame(f, from: stageBounds.at(CGPoint(x: f.midX, y: f.midY)) ?? f, to: s)
         let sizeMatches = abs(to.width - f.width) <= 2 && abs(to.height - f.height) <= 2
-        Self.pidAXQueue(for: pid).async { [weak self] in
-            let ax = Self.cachedRescuedPanelAX(id: id, pid: pid) ?? axWindow(id, pid: pid, known: nil)
+        strayAXQueue.async { [weak self] in
+            let ax =
+                Self.cachedRescuedPanelAX(id: id, pid: pid)
+                ?? axWindowWithTimeout(id, pid: pid, timeout: strayAXTimeout)
             guard let ax else {
                 log("panel: \(name)'s window \(id) on the hidden display cannot be reached")
-                DispatchQueue.main.async { then?(false) }
+                DispatchQueue.main.async {
+                    if !auth { self?.unreachableStrays.insert(key) }
+                    then?(false)
+                }
                 return
             }
+            AXUIElementSetMessagingTimeout(ax, strayAXTimeout)
             Self.storeRescuedPanelAX(ax, id: id, pid: pid)
             let ok = Self.applyMoveSync(ax, to: to, sizeMatches: sizeMatches, sizeFirst: !sizeMatches)
             DispatchQueue.main.async {
-                self?.topWindowCache = (0, .zero, -99)
+                if ok {
+                    self?.unreachableStrays.remove(key)
+                    if !Self.shouldLeaveTileBeforeStrayAX(auth: auth) {
+                        self?.panelRescueUntil = max(self?.panelRescueUntil ?? 0, CACurrentMediaTime() + 0.35)
+                        self?.leaveTile(why: "other window", yours: true)
+                    }
+                    self?.topWindowCache = (0, .zero, -99)
+                } else if !auth {
+                    self?.unreachableStrays.insert(key)
+                }
                 then?(ok)
             }
             if ok {
@@ -3122,13 +3209,19 @@ extension CanvasView {
             || lowOwner == "emojifunctionrowim" || lowOwner == "cursoruiviewservice"
     }
 
+    /// Resolves the target tile for `lookMenus()`: prefers `inside`, falling back to keyboard-focused `keysTile`
+    /// so Emoji Picker / IMK overlays are captured even when the pointer is parked outside the focused tile.
+    static func menuLookTargetTile(inside: Tile?, keysTile: Tile?) -> Tile? {
+        inside ?? keysTile
+    }
+
     /// One look at a time, off the main thread.
     func lookMenus() {
         if looking {
             lookAgain = true
             return
         }  // an AX menu notice during a look is not dropped: one more look when this one ends
-        guard let t = inside, let r = place(t) else { return }
+        guard let t = Self.menuLookTargetTile(inside: inside, keysTile: keysTile), let r = place(t) else { return }
         looking = true
         let pid = t.pid
         let isPageFull = page?.id == t.id
@@ -3354,11 +3447,20 @@ extension CanvasView {
                         self.panels = panels
                         self.topWindowCache = (0, .zero, -99)
                     }
+                } else if self.inside == nil, self.keysTile === t {
+                    self.setOverlayPopupFrames(imkOverlayFrames, for: t.id)
+                    if !imkOverlayFrames.isEmpty {
+                        self.wideTill = max(self.wideTill, CACurrentMediaTime() + 0.6)
+                        self.setWide(t, true, ["emoji"], foreign: true)
+                    }
+                    self.panels = []
                 } else {
                     self.clearOverlayPopupFrames(for: t.id)
                     self.panels = []
                 }
                 self.straysSeen = Set(strays.map(\.id))
+                let liveStageKeys = Set(strays.map { StrayWindowKey(pid: $0.pid, id: $0.id) })
+                self.unreachableStrays.formIntersection(liveStageKeys)
                 let newNCBanner = !ncOnStage.subtracting(self.ncBannersSeen).isEmpty
                 self.ncBannersSeen = ncOnStage
                 if hasSystemSheet {
@@ -3379,8 +3481,8 @@ extension CanvasView {
                         continue
                     }
                     self.clampedQuickLookAt[q.id] = (firstSeen, qlNow)
-                    axQueue.async {
-                        guard let ax = axWindow(q.id, pid: q.pid, known: nil) else { return }
+                    strayAXQueue.async {
+                        guard let ax = axWindowWithTimeout(q.id, pid: q.pid, timeout: strayAXTimeout) else { return }
                         self.move(ax, to: to) {
                             log(
                                 "menu: clamped Quick Look \(q.id) inside window \(t.id) to \(Int(to.minX)),\(Int(to.minY))"
@@ -3403,13 +3505,14 @@ extension CanvasView {
                 self.keysWas = keys
                 self.strayAt = self.strayAt.filter { $0.value > CACurrentMediaTime() }
                 for s in strays
-                where CACurrentMediaTime() > self.strayAt[s.id] ?? 0
+                where !self.unreachableStrays.contains(StrayWindowKey(pid: s.pid, id: s.id))
+                    && CACurrentMediaTime() > self.strayAt[s.id] ?? 0
                     && (s.auth || self.inside !== t
                         || !Self.canCaptureThirdPartyInTile(
                             frame: s.frame, layer: s.layer, tileMap: self.handMap(t, r)))
                 {
                     self.strayAt[s.id] = CACurrentMediaTime() + 0.5
-                    self.bringHome(s.id, s.pid, s.frame, s.name)
+                    self.bringHome(s.id, s.pid, s.frame, s.name, auth: s.auth)
                 }
                 defer {
                     if self.lookAgain {
@@ -3521,6 +3624,18 @@ func processExecutablePath(
     return nil
 }
 
+/// Stable key for caching unreachable third-party stray windows `(pid, windowID)` until they disappear.
+struct StrayWindowKey: Hashable {
+    let pid: pid_t
+    let id: CGWindowID
+}
+
+/// True when `frame` is a per-display auxiliary menu-bar host strip anchored at the top edge of `stage`
+/// (e.g. third-party menu-bar utilities that spawn a full-width strip on every display with no AX window element).
+func isMenuBarHostStrip(_ frame: CGRect, on stage: CGRect) -> Bool {
+    stage.width > 0 && frame.height <= 48 && frame.width >= stage.width * 0.8 && frame.minY <= stage.minY + 4
+}
+
 /// Other apps' panels on the hidden display, where nobody sees them. Not macOS's own, but its password and Touch ID sheets.
 func strayPanels(
     _ list: [[String: Any]], on hidden: Area, not pids: Set<pid_t>,
@@ -3539,12 +3654,13 @@ func strayPanels(
             (w[kCGWindowAlpha as String] as? Double ?? 1) > 0, let b = wsFrame(w), b.width > 80, b.height > 28,
             // System authentication prompts (Touch ID / password unlock) belong on the visible screen
             // even though they live under /System/ and can appear at high security window layers.
-            hidden.contains(CGPoint(x: b.midX, y: b.midY)),
+            let stage = hidden.at(CGPoint(x: b.midX, y: b.midY)),
             let a = app(o),
             let name = w[kCGWindowOwnerName as String] as? String
         else { return nil }
         let auth = isSystemAuthOwner(name: name, bundleID: a.bundleID)
         if isOffscreenTestBundle(a.bundleID) { return nil }
+        if !auth, isMenuBarHostStrip(b, on: stage) { return nil }
         if auth {
             guard (0...2000).contains(l) else { return nil }
         } else {

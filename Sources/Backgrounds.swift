@@ -780,6 +780,11 @@ enum Backgrounds {
         malloc_zone_pressure_relief(nil, 0)
     }
 
+    /// Cap soft `.mesh` backdrops at 1024 px on Retina (~5 MB incl. CA mirror vs ~20 MB at 2048 px).
+    static func meshMaxSide(scale: CGFloat) -> CGFloat {
+        scale >= 2 ? 1024 : 512
+    }
+
     /// The picture of a bitmap theme for `size` points.
     /// - Texture: its repeatable tile at `Texture.scale`.
     /// - Mesh: `size / 4` when `scale <= 1` (compatibility invariant), `size / 2` on Retina (`scale >= 2`).
@@ -806,10 +811,10 @@ enum Backgrounds {
         case .mesh(let blobs, let a):
             let positioned = v == 0 ? blobs : blobs.enumerated().map { $1.shifted(variant: v, index: $0) }
             if scale >= 2 {
-                // Proportional 1:1 cap (max side 2048 on soft .mesh) avoids aspect distortion and single-core stalls.
+                // Soft smooth .mesh backdrops stay visually identical at 1024 px while cutting ~15 MB (CG + CA copies).
                 let reqW = max(8, size.width * scale)
                 let reqH = max(8, size.height * scale)
-                let maxSide: CGFloat = 2048
+                let maxSide = meshMaxSide(scale: scale)
                 let down = min(1, maxSide / max(reqW, reqH))
                 return mesh(CGSize(width: reqW * down, height: reqH * down), th.base, positioned, a, addGrain: false)
             }
@@ -2634,47 +2639,60 @@ extension CanvasView {
         }
     }
 
-    /// Pre-bakes all 8 zoom-level grid tiles off the main thread so zooming flights never stall mid-animation
-    /// drawing 640x640 RGBA bitmaps synchronously on the main thread.
+    /// Keeps only the active zoom bucket resident (or clears everything when `activeStep < 0` / grid off).
+    static func evictUnusedGridBuckets(_ cache: inout [Int: CGImage], keeping activeStep: Int) {
+        guard cache.count > 1 || (activeStep < 0 && !cache.isEmpty) else { return }
+        if activeStep >= 0, let cur = cache[activeStep] {
+            cache = [activeStep: cur]
+        } else {
+            cache = [:]
+        }
+    }
+
+    /// Bakes only the single active grid bucket off-main instead of eagerly pinning all 8 RGBA tiles (~13.6 MB).
     private func prewarmGridPictures(
         look g: (style: GridStyle, color: NSColor, minor: CGFloat, major: CGFloat), backing: CGFloat
     ) {
+        guard g.style != .off else {
+            gridGen += 1
+            gridPictures = [:]
+            return
+        }
         gridGen += 1
         let gen = gridGen
+        let target = max(0, min(7, gridStep >= 0 ? gridStep : 0))
         let style = g.style
         let color = g.color
         let minor = g.minor
         let major = g.major
         Backgrounds.queue.async { [weak self] in
-            var built: [Int: CGImage] = [:]
-            for idx in 0..<8 {
-                autoreleasepool {
-                    if let img = CanvasView.renderGridTile(
-                        step: idx, style: style, color: color, minor: minor, major: major, backing: backing)
-                    {
-                        built[idx] = img
-                    }
-                }
-            }
+            let img = CanvasView.renderGridTile(
+                step: target, style: style, color: color, minor: minor, major: major, backing: backing)
+            guard let img else { return }
             DispatchQueue.main.async {
-                guard let self, gridGen == gen else { return }
-                for (k, v) in built where self.gridPictures[k] == nil { self.gridPictures[k] = v }
-                if self.gridStep >= 0, let exact = self.gridPictures[self.gridStep],
-                    self.gridCell.contents as AnyObject !== exact
-                {
-                    CATransaction.begin()
-                    CATransaction.setDisableActions(true)
-                    self.gridCell.contents = exact
-                    CATransaction.commit()
+                guard let self, gridGen == gen, self.gridLook.style != .off else { return }
+                let active = self.gridStep >= 0 ? self.gridStep : target
+                if active == target || self.gridPictures.isEmpty {
+                    self.gridPictures = [target: img]
+                    if self.gridStep == target || self.gridStep < 0 {
+                        self.gridStep = target
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        self.gridCell.contents = img
+                        CATransaction.commit()
+                    }
                 }
             }
         }
     }
 
-    // Crisp Retina grid: matches tile bounds and replicator stride directly to the octave pitch with
-    // `staysSharpWhenSmaller()` (trilinear + bias) inside a non-animated transaction so zoom never shimmers.
+    // Crisp Retina grid: keeps only the active bucket resident (zero allocation when `.off`) so zoom never shimmers
+    // without pinning an 8-bitmap ladder (~13.6 MB).
     func layoutGrid() {
-        guard bounds.width > 0, !gridRows.isHidden else { return }
+        guard bounds.width > 0, !gridRows.isHidden, gridLook.style != .off else {
+            if !gridPictures.isEmpty { gridPictures = [:] }
+            return
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -2688,32 +2706,35 @@ extension CanvasView {
             if abs(lastGridScale - backing) > 0.01 {
                 gridPictures = [:]
                 lastGridScale = backing
-                if gridLook.style != .off { prewarmGridPictures(look: gridLook, backing: backing) }
             }
             if gridPictures[i] == nil {
                 if fly != nil || steering != nil,
                     let fallback = gridPictures.min(by: { abs($0.key - i) < abs($1.key - i) })?.value
                 {
-                    // Mid-flight: avoid synchronous 640x640 CGContext drawing on the main thread; use nearest
-                    // warmed bucket until off-main prewarm or landing completes.
+                    // Mid-flight: avoid synchronous CGContext drawing on main; show the resident bucket and bake
+                    // bucket `i` off-main so only one bucket remains resident.
                     gridCell.contents = fallback
                     gridCell.contentsScale = backing
                     gridCell.magnificationFilter = .linear
                     gridCell.minificationFilter = .linear
+                    gridStep = i
+                    prewarmGridPictures(look: gridLook, backing: backing)
                 } else {
                     gridStep = i
                     let g = gridLook
-                    gridPictures[i] =
+                    let img =
                         CanvasView.takePrewarmedGridTile(step: i, look: g, backing: backing)
                         ?? CanvasView.renderGridTile(
                             step: i, style: g.style, color: g.color, minor: g.minor, major: g.major, backing: backing)
-                    gridCell.contents = gridPictures[i]
+                    gridPictures = img.map { [i: $0] } ?? [:]
+                    gridCell.contents = img
                     gridCell.contentsScale = backing
                     gridCell.magnificationFilter = .linear
                     gridCell.minificationFilter = .linear
                 }
             } else {
                 gridStep = i
+                CanvasView.evictUnusedGridBuckets(&gridPictures, keeping: i)
                 gridCell.contents = gridPictures[i]
                 gridCell.contentsScale = backing
                 gridCell.magnificationFilter = .linear
@@ -3009,6 +3030,7 @@ extension CanvasView {
             : th.base.cgColor
         backdrop.isHidden = on || !th.bitmap || th.texture != nil
         if changed {
+            if on { Backgrounds.clearActiveWorld() }
             w.isOpaque = !on
             w.backgroundColor = on ? .clear : .windowBackgroundColor
             w.invalidateShadow()

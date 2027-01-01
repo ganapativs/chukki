@@ -83,7 +83,18 @@ func renderPerf() {
         "the oldest go when the size is reached (\(sum) of 16000)",
         sum <= 16_000 && rows().contains { $0["i"] as? Int == 59 })
     ok("another file in the folder stays", fm.fileExists(atPath: mine.path))
-    ok("the real limits: 7 days and 1 GB", Perf.days == 7 && Perf.most == 1_000_000_000)
+    ok("the real limits: 3 days and 50 MB", Perf.days == 3 && Perf.most == 50_000_000)
+    ok("default perf file size fits inside the 50 MB cap", Perf.defaultFileMost < Perf.most)
+    let quietTrimmed = Perf.trimQuietTileGaps(
+        [["id": 1, "gaps": [8.3, 8.4], "pics": 2]], late: 0, verbose: false)
+    let lateKept = Perf.trimQuietTileGaps(
+        [["id": 1, "gaps": [8.3, 25.0], "pics": 2]], late: 1, verbose: false)
+    let verboseKept = Perf.trimQuietTileGaps(
+        [["id": 1, "gaps": [8.3, 8.4], "pics": 2]], late: 0, verbose: true)
+    ok(
+        "quiet seconds omit verbose gaps arrays while late and verbose seconds keep them",
+        quietTrimmed.first?["gaps"] == nil && (lateKept.first?["gaps"] as? [Double])?.count == 2
+            && (verboseKept.first?["gaps"] as? [Double])?.count == 2)
     ok("no row is broken", !rows().contains { $0["k"] as? String == "BROKEN" })
 
     // the oldest file of a day is gone: the next one has a number of its own
@@ -474,5 +485,56 @@ func renderPerf() {
     ok(
         "the time between a window's pictures, then from zero",
         (sec["gaps"] as? [Double])?.count == 4 && (next["gaps"] as? [Double])?.isEmpty == true)
+
+    // Pillar 1 regressions: Exposé freeze cap, silent-stream timeout, Presenter drawables/video/teardown,
+    // soft mesh backdrop cap, single-bucket grid eviction, and bounded playerIn AX walk.
+    ok(
+        "Tile caps Exposé freeze CGImages and scales silent-stream timeout under pressure",
+        Tile.exposeFreezeMaxDim(isFocused: true) == 2048 && Tile.exposeFreezeMaxDim(isFocused: false) == 1280
+            && Tile.silentStreamTimeout(pressureActive: false) == 1.0
+            && Tile.silentStreamTimeout(pressureActive: true) == 2.0)
+    ok(
+        "Presenter uses 2 drawables on battery/non-scroll and 3 only during AC active scroll",
+        Presenter.preferredDrawableCount(onBattery: true, activeScroll: true) == 2
+            && Presenter.preferredDrawableCount(onBattery: true, activeScroll: false) == 2
+            && Presenter.preferredDrawableCount(onBattery: false, activeScroll: false) == 2
+            && Presenter.preferredDrawableCount(onBattery: false, activeScroll: true) == 3)
+    ok(
+        "Presenter keeps 24/30/60 fps video on CALayer.contents and tightens non-PageFull teardown grace",
+        !CanvasView.shouldPromoteVideoToMetal(videoAt: 1, hasAudio: true, fps: 24, scrolling: false)
+            && !CanvasView.shouldPromoteVideoToMetal(videoAt: 1, hasAudio: true, fps: 30, scrolling: false)
+            && !CanvasView.shouldPromoteVideoToMetal(videoAt: 1, hasAudio: true, fps: 60, scrolling: false)
+            && CanvasView.shouldPromoteVideoToMetal(videoAt: 1, hasAudio: true, fps: 90, scrolling: false)
+            && CanvasView.shouldPromoteVideoToMetal(videoAt: 1, hasAudio: true, fps: 24, scrolling: true)
+            && CanvasView.presenterTeardownLimit(
+                isPageFull: false, typing: false, recentScroll: false, onBattery: false)
+                == 1
+            && CanvasView.presenterTeardownLimit(isPageFull: false, typing: false, recentScroll: true, onBattery: false)
+                == 2
+            && CanvasView.presenterTeardownLimit(isPageFull: false, typing: false, recentScroll: true, onBattery: true)
+                == 1
+            && CanvasView.presenterTeardownLimit(isPageFull: true, typing: false, recentScroll: false, onBattery: true)
+                == 4
+    )
+    let meshPic = Backgrounds.backdrop(Theme.named("Tide"), size: CGSize(width: 1704, height: 1041), scale: 2)
+    let halftonePic = Backgrounds.backdrop(
+        Theme.named("Halftone"), size: CGSize(width: 100, height: 60), cell: 1, scale: 2)
+    ok(
+        "soft mesh backdrops cap at 1024 px on Retina while Halftone stays full resolution",
+        Backgrounds.meshMaxSide(scale: 2) == 1024 && meshPic != nil && max(meshPic!.width, meshPic!.height) <= 1024
+            && halftonePic?.width == 200 && halftonePic?.height == 120)
+    if let sampleTile = meshPic {
+        var ladder: [Int: CGImage] = [0: sampleTile, 1: sampleTile, 2: sampleTile, 3: sampleTile]
+        CanvasView.evictUnusedGridBuckets(&ladder, keeping: 2)
+        let keptOne = ladder.count == 1 && ladder[2] != nil
+        CanvasView.evictUnusedGridBuckets(&ladder, keeping: -1)
+        ok("grid bucket cache keeps only active bucket and clears when grid is off", keptOne && ladder.isEmpty)
+    } else {
+        ok("grid bucket cache keeps only active bucket and clears when grid is off", false)
+    }
+    let quietWalk = playerIn(AXUIElementCreateApplication(getpid()), mediaQuiet: true)
+    ok(
+        "playerIn enforces 400-element / 120 ms walk budget and skips walks when media is quiet",
+        playerWalkMaxElements == 400 && playerWalkMaxSeconds == 0.12 && quietWalk.asked == 0 && quietWalk.name == nil)
     try? fm.copyItem(at: dir, to: URL(fileURLWithPath: out).appendingPathComponent("perf-kept"))
 }

@@ -3398,7 +3398,7 @@ func renderLayoutAndDisplayFixes() {
         }
     }
 
-    // UX & zoomed-out LOD regressions: strip LOD, openerY clearance, uniform checkmark, centered spin, GlassPrompt.
+    // UX & zoomed-out LOD regressions: 4-tier ring-first strip LOD, openerY clearance, uniform checkmark, centered spin, GlassPrompt.
     do {
         let normal = CanvasView.shouldShowStrip(
             width: 240, height: 150, aboveClearance: 60, hovered: false, focused: false, closing: false,
@@ -3412,17 +3412,21 @@ func renderLayoutAndDisplayFixes() {
         let collideRest = CanvasView.shouldShowStrip(
             width: 240, height: 150, aboveClearance: 12, hovered: false, focused: false, closing: false,
             draggedHidden: false)
-        let collideFocus = CanvasView.shouldShowStrip(
+        let collideFocusRest = CanvasView.shouldShowStrip(
             width: 240, height: 150, aboveClearance: 12, hovered: false, focused: true, closing: false,
+            draggedHidden: false)
+        let collideHover = CanvasView.shouldShowStrip(
+            width: 240, height: 150, aboveClearance: 12, hovered: true, focused: false, closing: false,
             draggedHidden: false)
         let splitHalfRest = CanvasView.shouldShowStrip(
             width: 105, height: 140, aboveClearance: .infinity, hovered: false, focused: true, closing: false,
             draggedHidden: false)
         ok(
-            "strip LOD hides micro-zoom and colliding strips at rest and reveals floating pill on hover/focus",
+            "4-tier ring-first strip LOD eliminates resting cramped dark slabs and reveals compact hover pill on hover",
             normal.show && !normal.floatingPill && !microRest.show && microHover.show && microHover.floatingPill
-                && !collideRest.show && collideFocus.show && collideFocus.floatingPill
-                && splitHalfRest.show && !splitHalfRest.floatingPill)
+                && !collideRest.show && !collideFocusRest.show && !collideFocusRest.floatingPill
+                && collideHover.show && collideHover.floatingPill
+                && !splitHalfRest.show && !splitHalfRest.floatingPill)
 
         let lv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800))
         lv.wantsLayer = true
@@ -3437,26 +3441,32 @@ func renderLayoutAndDisplayFixes() {
         wideTitle.label.string = "YouTube Music"
         wideTitle.keyText.string = "4"
         blocker.layer.position = CGPoint(x: 300, y: 490)
-        // Frameless zoomed-out split half (104 x 140 pt, open space above) renders with no dark pill box.
+        // Micro/narrow focused tile at rest hides dark slab (ring-only).
         lv.focus = blocker
         blocker.titleW = 90
         blocker.label.string = "Split Half"
         lv.layoutStrip(blocker)
         lv.layoutLabel(blocker)
-        let framelessOK = blocker.strip.backgroundColor == nil && !blocker.label.isHidden
-        // Colliding focused strip uses a tight floating pill with a visible title (never an empty wide box).
+        let restRingOnlyOK = blocker.strip.opacity == 0 && blocker.strip.backgroundColor == nil
+        // Colliding focused tile at rest has zero dark slab; hovering reveals tight smart-inset pill clear of blocker above.
         lv.focus = wideTitle
         lv.layoutStrip(wideTitle)
         lv.layoutLabel(wideTitle)
+        let crampedRestHidden = wideTitle.strip.opacity == 0
+        lv.hover(wideTitle)
+        lv.layoutStrip(wideTitle)
+        lv.layoutLabel(wideTitle)
+        let insetBelowTop = wideTitle.strip.position.y < wideTitle.layer.frame.maxY
         let tightPillOK =
-            wideTitle.strip.backgroundColor != nil && !wideTitle.label.isHidden
+            wideTitle.strip.backgroundColor != nil && !wideTitle.label.isHidden && insetBelowTop
             && wideTitle.strip.bounds.width >= 100 && wideTitle.strip.bounds.width <= 190
+        lv.hover(nil)
         ok(
-            "zoomed-out split half strip stays frameless and colliding floating pill wraps title tightly",
-            framelessOK && tightPillOK)
+            "cramped tiles stay ring-only at rest and hover reveals a smart-inset pill that never overlaps upper tile",
+            restRingOnlyOK && crampedRestHidden && tightPillOK)
 
         // Bug 1: hovered non-active colliding floating pill keeps close mark strictly right of label & clip,
-        // caps horizontal overflow, and remains clickable past tile maxX.
+        // caps horizontal overflow, insets inside top edge (zero overlap with upper tile), and remains clickable.
         let winPill = NSWindow(
             contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800), styleMask: .borderless, backing: .buffered,
             defer: true)
@@ -3475,7 +3485,7 @@ func renderLayoutAndDisplayFixes() {
         collLower.number = 3
         collLower.tabTitle = "Inbox (4) - long subject line that would otherwise overflow across neighbors"
         pv.name(collLower)
-        pv.cam = Camera(scale: 0.4, offset: .zero)  // W = 160 pt, gap = 30 * 0.4 = 12 pt (< 30 pt)
+        pv.cam = Camera(scale: 0.4, offset: .zero)  // W = 160 pt, gap = 30 * 0.4 = 12 pt (< 26 pt)
         pv.apply()
         pv.focus = collUpper
         pv.hover(collLower)
@@ -3485,37 +3495,47 @@ func renderLayoutAndDisplayFixes() {
         let labelRight = collLower.label.position.x + collLower.label.bounds.width
         let clipRight = collLower.label.superlayer?.bounds.width ?? 999
         let pillWidth = collLower.strip.bounds.width
+        let lowerViewRect = pv.cam.toView(collLower.layer.frame)
+        let upperViewRect = pv.cam.toView(collUpper.layer.frame)
+        let stripViewY = pv.cam.toView(CGRect(origin: collLower.strip.position, size: .zero)).minY
+        let stripViewH = collLower.strip.bounds.height
+        let zeroUpperOverlap =
+            stripViewY + stripViewH <= upperViewRect.minY + 0.5 && stripViewY + stripViewH <= lowerViewRect.maxY
+        let hoverZAboveUpper = collLower.strip.zPosition > collUpper.layer.zPosition && collLower.strip.zPosition == 5
         let closerClearOK =
             !collLower.label.isHidden && !collLower.closer.isHidden
             && collLower.closer.frame.minX >= labelRight + 4
             && clipRight <= collLower.closer.frame.minX
             && collLower.closer.frame.maxX <= pillWidth
-            && pillWidth <= max(lowerW + 64, 260)
-        let lowerViewRect = pv.cam.toView(collLower.layer.frame)
+            && pillWidth <= max(lowerW + 64, 220)
+            && zeroUpperOverlap && hoverZAboveUpper
         let closeClickPt = CGPoint(
-            x: lowerViewRect.minX + collLower.closer.frame.midX, y: lowerViewRect.maxY + 14)
+            x: lowerViewRect.minX + collLower.closer.frame.midX, y: stripViewY + stripViewH / 2)
         let closeHitOK = pv.headerTile(at: closeClickPt) === collLower && pv.onCloseMark(collLower, closeClickPt)
+        pv.hover(nil)
+        let unhoverZRestored = collLower.strip.zPosition == 0
         ok(
-            "hovered non-active floating pill keeps close mark right of label, caps width, and stays clickable",
-            closerClearOK && closeHitOK)
+            "hovered non-active smart-inset pill keeps close mark right of label, clears upper tile, elevates zPosition above upper tile, and restores on unhover",
+            closerClearOK && closeHitOK && unhoverZRestored)
 
-        // Bug 2: empty-title cramped focused pill wraps tightly (no wide dark box) and untruncated floating
+        // Bug 2: empty-title cramped hover pill wraps tightly (no wide dark box) and untruncated floating
         // pill suppresses redundant native title tooltips.
         collLower.tabTitle = ""
         collLower.titleW = 0
         collLower.label.string = ""
-        pv.hover(nil)
+        pv.hover(collLower)
         pv.focus = collLower
         pv.layoutStrip(collLower)
         pv.layoutLabel(collLower)
-        let emptyTightOK = collLower.label.isHidden && collLower.strip.bounds.width <= 40
+        let emptyTightOK = collLower.label.isHidden && collLower.strip.bounds.width <= 64
         collLower.tabTitle = "Music App"
         pv.name(collLower)
         pv.hover(collLower)
         pv.layoutStrip(collLower)
         pv.layoutLabel(collLower)
         let musicRect = pv.cam.toView(collLower.layer.frame)
-        let titleHoverPt = CGPoint(x: musicRect.minX + collLower.label.position.x + 8, y: musicRect.maxY + 14)
+        let musicStripY = pv.cam.toView(CGRect(origin: collLower.strip.position, size: .zero)).minY
+        let titleHoverPt = CGPoint(x: musicRect.minX + collLower.label.position.x + 8, y: musicStripY + 12)
         let hoverTitleEv = NSEvent.mouseEvent(
             with: .mouseMoved, location: titleHoverPt, modifierFlags: [], timestamp: 0,
             windowNumber: winPill.windowNumber, context: nil, eventNumber: 1, clickCount: 0, pressure: 0)!
@@ -3758,6 +3778,417 @@ func renderLayoutAndDisplayFixes() {
         ok(
             "GlassPrompt shows inline validation error on bad input and closes on valid submit",
             rejected && accepted)
+
+        // MARK: Pillar 3 Zero-Overlap, Zone Fill & Action Bar, Wipe/PlayBar/Watch/Emoji regressions
+        do {
+            let p3Win = NSWindow(
+                contentRect: CGRect(x: 0, y: 0, width: 1440, height: 900), styleMask: .borderless, backing: .buffered,
+                defer: true)
+            p3Win.isReleasedWhenClosed = false
+            let p3v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+            p3v.wantsLayer = true
+            p3Win.contentView = p3v
+            p3v.paintInk(Settings.shared.theme)
+            let zDefaults = MemoryDefaults()
+            p3v.setZoneStore(CanvasZoneStore(defaults: zDefaults))
+
+            let zt1 = p3v.add(
+                id: 9921, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 0, y: 0),
+                appearing: false)
+            let zt2 = p3v.add(
+                id: 9922, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 1100, y: 0),
+                appearing: false)
+            let zt3 = p3v.add(
+                id: 9923, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 0, y: -800),
+                appearing: false)
+            let zt4 = p3v.add(
+                id: 9924, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 1100, y: -800),
+                appearing: false)
+            for (idx, t) in [zt1, zt2, zt3, zt4].enumerated() {
+                t.staged = true
+                t.number = idx + 1
+                t.tabTitle = "Tab \(idx + 1)"
+                p3v.name(t)
+            }
+            let z = p3v.createZone(named: "Zone 1", colorIndex: 0, around: [zt1, zt2, zt3, zt4])
+
+            // 1. Zero-overlap invariant between Zone header and top-row tile strip at 0.2x, 0.5x, 1.0x.
+            var zoneZeroOverlapAllZooms = true
+            for scale in [CGFloat(0.2), CGFloat(0.5), CGFloat(1.0)] {
+                p3v.cam = Camera(scale: scale, offset: CGPoint(x: 400, y: 500))
+                p3v.apply()
+                p3v.layoutZones()
+                let topMaxY = [zt1, zt2, zt3, zt4].map(\.layer.frame.maxY).max()!
+                let dz = z.visualZone(memberMaxY: topMaxY, camScale: scale, memberStripsVisible: true)
+                let headerWorld = dz.headerRect(camScale: scale)
+                let stripTopWorld = topMaxY + CanvasView.header / scale
+                if headerWorld.minY < stripTopWorld + (12 / scale) {
+                    zoneZeroOverlapAllZooms = false
+                }
+            }
+            ok(
+                "zero-overlap invariant: Zone header clears top-row tile strip at 0.2x, 0.5x, and 1.0x",
+                zoneZeroOverlapAllZooms)
+
+            // 2. Zone Action Bar selection & mutual exclusion with PickBar + fillZone + 1-step Undo.
+            p3v.choose([zt1.id, zt2.id])
+            let hadPickBeforeZone = p3v.pickBar != nil && p3v.zoneActionBarView == nil
+            p3v.selectedZoneID = z.id
+            let zoneExcludesPick =
+                p3v.selectedZoneID == z.id && p3v.chosen.isEmpty && p3v.pickBar == nil
+                && p3v.zoneActionBarView != nil
+            let zoneBarLabels =
+                p3v.zoneActionBarView?.descendants.compactMap { ($0 as? Press)?.accessibilityLabel() } ?? []
+            let curatedZoneBarOK =
+                zoneBarLabels.contains("Fill Screen")
+                && zoneBarLabels.contains("Arrange")
+                && zoneBarLabels.contains("Colour")
+                && !zoneBarLabels.contains("Close All")
+                && !zoneBarLabels.contains("Share")
+            let preFillRect = p3v.zoneStore.zone(id: z.id)!.worldRect
+            let preFillPos = zt1.layer.position
+            p3v.fillZone(id: z.id)
+            land(p3v)
+            let filledZoneScopeOK =
+                p3v.activeWorkingScope?.kind == .zone(z.id)
+                && p3v.zoneStore.zone(id: z.id)!.worldRect != preFillRect
+            p3v.window?.undoManager?.undo()
+            let undoRestoredZoneOK =
+                abs(p3v.zoneStore.zone(id: z.id)!.worldRect.minX - preFillRect.minX) < 1
+                && abs(zt1.layer.position.x - preFillPos.x) < 1
+            p3v.selectedZoneID = nil
+            ok(
+                "Zone fillZone activates zone Working Scope, curated Zone Action Bar excludes PickBar, and 1-step Undo restores",
+                hadPickBeforeZone && zoneExcludesPick && curatedZoneBarOK && filledZoneScopeOK && undoRestoredZoneOK)
+
+            // 3. Emoji sanitizer strips Chromium speaker glyphs.
+            let sanitized = BrowserRegistry.shared.cleanTitle(
+                "Music \u{1F50A} - Live \u{1F507}", bundleID: "com.google.Chrome")
+            ok(
+                "BrowserRegistry.cleanTitle strips speaker emojis cleanly",
+                !sanitized.contains("\u{1F50A}") && !sanitized.contains("\u{1F507}"))
+
+            // 4. Wipe Compare top pills clear notch/menu bar (`focusHeadBarTopOffset + 8`), 50% button resets ratio,
+            //    divider/mask/shadow/handle lock 1:1 with zero implicit CA animations during drag, and launching from
+            //    zoomed-out Overview promotes both compared tiles to full 1.0x Retina (restoring LOD on dismiss).
+            p3v.cam = Camera(scale: 0.35, offset: CGPoint(x: 400, y: 400))
+            p3v.apply()
+            zt1.lod = LOD(res: 0.5, fps: 10)
+            zt2.lod = LOD(res: 0.5, fps: 10)
+            zt1.wanted = LOD(res: 0.5, fps: 10)
+            zt2.wanted = LOD(res: 0.5, fps: 10)
+            p3v.startWipeCompare(left: zt1, right: zt2)
+            let wOv = p3v.wipeCompareOverlay!
+            let wipePromotedRetina = zt1.wanted.res == 1.0 && zt2.wanted.res == 1.0 && p3v.isInWipeCompare(zt1.id)
+            let topOffset = p3v.focusHeadBarTopOffset + 8
+            let wipeClearsTop =
+                wOv.testControlPillFrame.maxY <= p3v.bounds.height - topOffset + 1
+                && wOv.testLeftPillFrame.maxY <= p3v.bounds.height - topOffset + 1
+            let wipeActionsDisabled =
+                [wOv.testDividerActions, wOv.testEdgeShadowActions, wOv.testMaskActions, wOv.testHandleActions]
+                .allSatisfy { acts in
+                    acts?["position"] is NSNull && acts?["bounds"] is NSNull
+                }
+            let dragX: CGFloat = 340
+            wOv.updateRatio(forX: dragX, snap: false)
+            let wipeZeroLagLock =
+                abs(wOv.testMaskWidth - dragX) < 1
+                && abs(wOv.testDividerMidX - dragX) < 1
+                && abs(wOv.testEdgeShadowMidX - dragX) < 1
+                && abs(wOv.testHandleMidX - dragX) < 1
+                && wOv.testActiveDragAnimCount == 0
+            wOv.setRatio(0.25, animated: false)
+            wOv.testPctButton.fire()
+            let wipeClickResetOK = abs(wOv.testRatio - 0.50) < 0.01
+            p3v.dismissWipeCompare()
+            let wipeClearedOnDismiss = !p3v.isInWipeCompare(zt1.id) && !p3v.isInWipeCompare(zt2.id)
+            // Paused (.shared) tiles must NEVER start a rogue SCStream when opened in Wipe Compare.
+            let prevPaused = zt1.paused
+            zt1.paused = .shared
+            zt1.lod = LOD(res: 0.5, fps: 0)
+            zt1.wanted = LOD(res: 0.5, fps: 0)
+            p3v.startWipeCompare(left: zt1, right: zt2)
+            let sharedKeptNoStream = zt1.lod.fps == 0
+            p3v.dismissWipeCompare()
+            zt1.paused = prevPaused
+            ok(
+                "Wipe Compare promotes Retina LOD from 0.35x Overview, skips rogue streams on .shared, clears top bar, resets on click, and drags 1:1 with 0 CA lag",
+                wipePromotedRetina && wipeClearedOnDismiss && sharedKeptNoStream && wipeClearsTop
+                    && wipeClickResetOK && wipeActionsDisabled && wipeZeroLagLock)
+
+            // 5. PlayBar compacts when any visible overview tile intersects bottom-right expanded footprint.
+            p3v.clearWorkingScope(animated: false)
+            p3v.cam = Camera(scale: 0.25, offset: CGPoint(x: 1300, y: 100))
+            p3v.apply()
+            // zt1 at (0,0) with size 900x600 at scale 0.25 offset (1300,100) lands at x: 1187..1412, y: 25..175 (hits bottom-right!).
+            let playCompactedOnTileCollision = p3v.playSmall
+            ok("PlayBar compacts on any bottom-right overview tile collision", playCompactedOnTileCollision)
+
+            // 6. Page Watch indicator never sits inside the tile occluding webpage content.
+            p3v.cam = Camera(scale: 0.45, offset: CGPoint(x: 400, y: 400))
+            p3v.apply()
+            p3v.hover(nil)
+            p3v.togglePageWatch(for: zt1, mode: .untilStill)
+            p3v.syncPageWatchBadges()
+            let pwTileRect = p3v.cam.toView(zt1.layer.frame)
+            let pwNoInsideBadge =
+                p3v.pageWatchBadge(for: zt1.id).map { b in
+                    b.isHidden || !b.frame.intersects(pwTileRect)
+                } ?? true
+            p3v.clearPageWatch(for: zt1.id)
+            ok("Page Watch never places an inside-tile badge occluding webpage content", pwNoInsideBadge)
+
+            // 7. SplitSeam slimmed to 164 pt 4-button primary pill.
+            let seamSlim = SplitSeamView(frame: NSRect(x: 0, y: 0, width: SplitSeamView.viewWidth, height: 800))
+            seamSlim.relayout()
+            ok("SplitSeamView primary pill is slimmed to 164 pt", abs(seamSlim.testPill.frame.width - 164) < 0.5)
+
+            p3Win.contentView = nil
+            p3Win.close()
+        }
+
+        // Phase 2 Layout Consistency Matrix & Concealed Marquee Regression Tests.
+        do {
+            let lWin = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 1728, height: 1117),
+                styleMask: [.borderless], backing: .buffered, defer: false)
+            lWin.isReleasedWhenClosed = false
+            let lv = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1117))
+            lv.wantsLayer = true
+            lv.piles = []
+            lWin.contentView = lv
+            lv.paintInk(Settings.shared.theme)
+            lv.layoutToolbar()
+            lv.setZoneStore(CanvasZoneStore(defaults: MemoryDefaults()))
+
+            let t1 = lv.add(
+                id: 9101, window: nil2(), size: CGSize(width: 1100, height: 700),
+                centre: CGPoint(x: 0, y: 0), appearing: false)
+            t1.number = 1
+            t1.used = 10
+            t1.profile = "Work"
+            let t3 = lv.add(
+                id: 9103, window: nil2(), size: CGSize(width: 1200, height: 800),
+                centre: CGPoint(x: 1300, y: 0), appearing: false)
+            t3.number = 3
+            t3.used = 100
+            t3.profile = "Work"
+            let t4 = lv.add(
+                id: 9104, window: nil2(), size: CGSize(width: 700, height: 800),
+                centre: CGPoint(x: 0, y: -900), appearing: false)
+            t4.number = 4
+            t4.used = 50
+            t4.profile = "Personal"
+            let t2 = lv.add(
+                id: 9102, window: nil2(), size: CGSize(width: 700, height: 800),
+                centre: CGPoint(x: 720, y: -900), appearing: false)
+            t2.number = 2
+            t2.used = 40
+            t2.profile = "Personal"
+            for tx in [t1, t3, t4, t2] {
+                tx.staged = true
+                lv.name(tx)
+            }
+            _ = lv.makeSplit(t4, t2, .even, mid: CGPoint(x: 360, y: -900))
+            for tx in [t4, t2] {
+                if let s = tx.want {
+                    tx.want = nil
+                    tx.morphHold = nil
+                    tx.sizing = nil
+                    lv.setSize(tx, size: s, centre: tx.layer.position)
+                }
+            }
+            lv.layPiles()
+            let zone1 = lv.createZone(named: "Zone 1", colorIndex: 0, around: [t1, t3, t4, t2])
+            // Extra unzoned window far outside Zone 1 so scope isolation can be verified.
+            let outside = lv.add(
+                id: 9105, window: nil2(), size: CGSize(width: 1000, height: 650),
+                centre: CGPoint(x: 6000, y: 0), appearing: false)
+            outside.number = 5
+            outside.used = 5
+            outside.staged = true
+            lv.name(outside)
+            let outsideBefore = outside.layer.position
+
+            func settleCam() {
+                if let target = lv.fly?.to {
+                    lv.fly = nil
+                    lv.cam = target
+                }
+                lv.apply()
+            }
+
+            // 1. Selecting all 4 windows of Zone 1 targets .zone(zone1.id) and Fill Screen refits Zone 1 + activates scope.
+            lv.choose([t1.id, t3.id, t4.id, t2.id])
+            let targetAllZone = lv.arrangeTargetScope() == .zone(zone1.id)
+            lv.fillScreen()
+            settleCam()
+            let filledZooms = [t1.zoom, t3.zoom, t4.zoom]
+            let fillGaveUnequalZooms = filledZooms.max()! - filledZooms.min()! > 0.05
+            let fillScopeIsZone = lv.activeWorkingScope?.kind == .zone(zone1.id)
+            let outsideUntouchedOnFill = outside.layer.position == outsideBefore
+            ok(
+                "Selecting all Zone 1 windows routes Magic Fit to .zone, activates scope, and leaves outside tile untouched",
+                targetAllZone && fillScopeIsZone && outsideUntouchedOnFill)
+
+            // 2. Switching from Fill Screen -> Grid, Profile, Around, Recent normalizes zooms to 1.0,
+            //    preserves Split proportions, keeps zero tile overlap, zero header overlap, and Undo restores Fill zooms.
+            var allLayoutsClean = true
+            var undoRestoredZooms = false
+            for (idx, kind) in [Layout.grid, .profile, .around, .recent].enumerated() {
+                if idx == 0 {
+                    lv.choose([t1.id, t3.id, t4.id, t2.id])
+                } else {
+                    lv.choose([])
+                    lv.selectedZoneID = nil
+                }
+                lv.arrange(kind)
+                settleCam()
+                let leaders = lv.zoneLeaderTiles(zone1.id)
+                let zoomsNormalized = leaders.allSatisfy { abs($0.zoom - 1.0) < 0.005 }
+                let splitMatched = abs(t4.zoom - 1.0) < 0.005 && abs(t2.zoom - 1.0) < 0.005
+                let blocks = leaders.map { lv.block($0) }
+                var zeroOverlap = true
+                for i in 0..<blocks.count {
+                    for j in (i + 1)..<blocks.count where blocks[i].intersects(blocks[j]) {
+                        zeroOverlap = false
+                    }
+                }
+                let zNow = lv.zoneStore.zone(id: zone1.id)!
+                let memberMaxY = blocks.map(\.maxY).max() ?? 0
+                let dz = zNow.visualZone(memberMaxY: memberMaxY, camScale: lv.cam.scale, memberStripsVisible: true)
+                let stripTopScreen =
+                    lv.cam.toView(CGRect(x: 0, y: memberMaxY, width: 1, height: 1)).minY + CanvasView.header
+                let headerBottomScreen = lv.cam.toView(dz.headerRect(camScale: lv.cam.scale)).minY
+                let headerClear = headerBottomScreen - stripTopScreen >= 12
+                let stillUntouched = outside.layer.position == outsideBefore
+                if !(zoomsNormalized && splitMatched && zeroOverlap && headerClear && stillUntouched) {
+                    allLayoutsClean = false
+                    print(
+                        "DEBUG layout \(kind): zNorm=\(zoomsNormalized) split=\(splitMatched) overlap=\(zeroOverlap) hdr=\(headerClear) out=\(stillUntouched) gap=\(headerBottomScreen - stripTopScreen)"
+                    )
+                }
+                if idx == 0 && fillGaveUnequalZooms {
+                    lWin.undoManager?.undo()
+                    undoRestoredZooms =
+                        abs(t1.zoom - filledZooms[0]) < 0.01 && abs(t3.zoom - filledZooms[1]) < 0.01
+                        && abs(t4.zoom - filledZooms[2]) < 0.01
+                    lWin.undoManager?.redo()
+                }
+            }
+            ok(
+                "Zone Fill->Grid/Profile/Around/Recent normalizes zoom to 1.0 with zero overlap, header clearance, and Undo",
+                allLayoutsClean && (!fillGaveUnequalZooms || undoRestoredZooms))
+
+            // 3. activeWorkingScope(.selection) scopes Arrange without scrambling outside tiles.
+            lv.clearWorkingScope(animated: false)
+            lv.selectedZoneID = nil
+            lv.choose([t1.id, t3.id])
+            lv.fillScreen()
+            settleCam()
+            lv.choose([])
+            let scopeBeforeArrange = lv.activeWorkingScope?.kind
+            let isSelScope: Bool = {
+                if case .selection = scopeBeforeArrange { return true }
+                return false
+            }()
+            let selTarget = lv.arrangeTargetScope()
+            let matchesSelectionScope: Bool = {
+                if case .selection(let ids) = selTarget {
+                    return Set(ids) == Set([t1.id, t3.id])
+                }
+                return false
+            }()
+            let outPosBefore = outside.layer.position
+            lv.arrange(.grid)
+            settleCam()
+            ok(
+                "activeWorkingScope(.selection) keeps Arrange scoped and never scrambles outside tiles",
+                isSelScope && matchesSelectionScope && outside.layer.position == outPosBefore)
+
+            // 4. Concealed standalone & Split pair are marquee-drag-selectable inside a Zone, show PickMark above Frost,
+            //    and Arrange moves them while keeping concealed state & frost intact.
+            let cWin = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 1728, height: 1117),
+                styleMask: [.borderless], backing: .buffered, defer: false)
+            cWin.isReleasedWhenClosed = false
+            let cv = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1117))
+            cv.wantsLayer = true
+            cv.piles = []
+            cWin.contentView = cv
+            cv.paintInk(Settings.shared.theme)
+            cv.layoutToolbar()
+            cv.setZoneStore(CanvasZoneStore(defaults: MemoryDefaults()))
+            let c1 = cv.add(
+                id: 9201, window: nil2(), size: CGSize(width: 1100, height: 700),
+                centre: CGPoint(x: 0, y: 0), appearing: false)
+            let c3 = cv.add(
+                id: 9203, window: nil2(), size: CGSize(width: 1200, height: 800),
+                centre: CGPoint(x: 1300, y: 0), appearing: false)
+            let c4 = cv.add(
+                id: 9204, window: nil2(), size: CGSize(width: 700, height: 800),
+                centre: CGPoint(x: 0, y: -900), appearing: false)
+            let c2 = cv.add(
+                id: 9202, window: nil2(), size: CGSize(width: 700, height: 800),
+                centre: CGPoint(x: 720, y: -900), appearing: false)
+            for (idx, tx) in [c1, c3, c4, c2].enumerated() {
+                tx.number = idx + 1
+                tx.used = Double(10 + idx * 10)
+                tx.staged = true
+                cv.name(tx)
+            }
+            _ = cv.makeSplit(c4, c2, .even, mid: CGPoint(x: 360, y: -900))
+            for tx in [c4, c2] {
+                if let s = tx.want {
+                    tx.want = nil
+                    tx.morphHold = nil
+                    tx.sizing = nil
+                    cv.setSize(tx, size: s, centre: tx.layer.position)
+                }
+            }
+            cv.layPiles()
+            let cZone = cv.createZone(named: "Hidden Zone", colorIndex: 0, around: [c1, c3, c4, c2])
+            for tx in [c1, c3, c4, c2] {
+                cv.concealed.insert(String(tx.id))
+                cv.frost(tx)
+                cv.setPaused(tx, .concealed)
+            }
+            cv.cam = cv.allView(cZone.worldRect)
+            cv.apply()
+            let zBox = cZone.worldRect
+            let emptyInterior = cv.cam.toView(CGRect(x: zBox.minX + 8, y: zBox.minY + 8, width: 1, height: 1)).origin
+            // Single interior mouseDown must NOT swallow drag (returns false, defers select until mouseUp).
+            let interiorDidNotSwallow = !cv.handleZoneMouseDown(at: emptyInterior)
+            _ = cv.handleZoneMouseDragged(at: CGPoint(x: emptyInterior.x + 12, y: emptyInterior.y + 12))
+            let dragClearedPending = !cv.handleZoneMouseUp(
+                at: CGPoint(x: emptyInterior.x + 12, y: emptyInterior.y + 12))
+            // Plain click (no drag) selects the Zone on mouseUp.
+            _ = cv.handleZoneMouseDown(at: emptyInterior)
+            let clickSelectedZone = cv.handleZoneMouseUp(at: emptyInterior) && cv.selectedZoneID == cZone.id
+            // Marquee box sweeps over all concealed tiles (including concealed Split 4|2).
+            cv.selectedZoneID = nil
+            let vr = cv.cam.toView(zBox)
+            cv.boxBegin(vr.origin, adds: false, flips: false)
+            cv.boxTo(CGPoint(x: vr.maxX, y: vr.maxY))
+            cv.boxEnd()
+            let allConcealedSelected = [c1, c3, c4, c2].allSatisfy { tx in
+                cv.chosen.contains(tx.id) && tx.mark != nil && tx.frost != nil
+                    && tx.mark!.zPosition > tx.frost!.zPosition
+            }
+            let posBeforeArrange = [c1, c3, c4, c2].map(\.layer.position)
+            cv.arrange(.grid)
+            let allStillConcealed = [c1, c3, c4, c2].allSatisfy { cv.isConcealed($0) && $0.paused == .concealed }
+            let concealedMoved = [c1, c3, c4, c2].map(\.layer.position) != posBeforeArrange
+            cWin.contentView = nil
+            cWin.close()
+            ok(
+                "Concealed standalone & Split tiles are marquee-selectable inside Zones (PickMark above Frost) and arrange safely (swallow=\(interiorDidNotSwallow) dragClear=\(dragClearedPending) click=\(clickSelectedZone) sel=\(allConcealedSelected) still=\(allStillConcealed) moved=\(concealedMoved))",
+                interiorDidNotSwallow && dragClearedPending && clickSelectedZone
+                    && allConcealedSelected && allStillConcealed && concealedMoved)
+
+            lWin.contentView = nil
+            lWin.close()
+        }
     }
     Camera.maxScale = 1
 }

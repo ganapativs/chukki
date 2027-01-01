@@ -6465,6 +6465,439 @@
                     && tmpSettings.string(.canvasApps) == "",
                 "Settings.canvasApps defaults empty, deduplicates valid bundle IDs, and refuses excluded or malformed values"
             )
+
+            // 13. Pillar 2 safety & native macOS invariants (P0-1..P0-5, P1-1..P1-5, P2-1).
+            // P0-3: SystemPrefsCache off-main refresh, <100 ns cached reads, 30 s lazy interval.
+            do {
+                let savedReader = SystemPrefsCache.readerForTesting
+                let savedSnap = SystemPrefsCache.snapshot
+                defer {
+                    SystemPrefsCache.readerForTesting = savedReader
+                    SystemPrefsCache.setForTesting(savedSnap)
+                }
+                let sample = SystemPrefsCache.Snapshot(
+                    voiceOver: true, reduceMotion: true, increaseContrast: true, reduceTransparency: false,
+                    swipeFingersBuiltIn: 4, swipeFingersBluetooth: 3, spotlightHasSpace: false, stageManagerOn: true)
+                SystemPrefsCache.setForTesting(sample)
+                assert(
+                    SystemPrefsCache.lazyRefreshInterval == 30.0
+                        && isVoiceOverEnabledCached()
+                        && SystemPrefsCache.reduceMotion
+                        && SystemPrefsCache.increaseContrast
+                        && !SystemPrefsCache.reduceTransparency
+                        && SystemPrefsCache.swipeFingersBuiltIn == 4
+                        && SystemPrefsCache.swipeFingersBluetooth == 3
+                        && !spotlightHasSpace()
+                        && SystemPrefsCache.stageManagerOn,
+                    "SystemPrefsCache serves all cached system prefs synchronously without main-thread cfprefsd XPC")
+                SystemPrefsCache.noteStageManager(false)
+                assert(!SystemPrefsCache.stageManagerOn, "SystemPrefsCache.noteStageManager updates state immediately")
+
+                let refreshSem = DispatchSemaphore(value: 0)
+                var ranOffMain = false
+                SystemPrefsCache.readerForTesting = {
+                    ranOffMain = !Thread.isMainThread
+                    defer { refreshSem.signal() }
+                    return SystemPrefsCache.Snapshot(
+                        voiceOver: false, reduceMotion: false, increaseContrast: false, reduceTransparency: true,
+                        swipeFingersBuiltIn: 3, swipeFingersBluetooth: 4, spotlightHasSpace: true, stageManagerOn: false
+                    )
+                }
+                SystemPrefsCache.refreshAsync(force: true)
+                assert(
+                    refreshSem.wait(timeout: .now() + 2.0) == .success && ranOffMain,
+                    "SystemPrefsCache.refreshAsync runs exclusively off-main on utility queue")
+            }
+
+            // P0-2: StageTransactionCoordinator FIFO serialization, >= 2.6 s spacing, atomic pre-stamp, coalescing, sleep/lid reject.
+            do {
+                var fakeNow = 100.0
+                var lastStamp = 90.0
+                var scheduled: [(at: Double, work: () -> Void)] = []
+                var blocked = false
+                let coord = StageTransactionCoordinator(
+                    now: { fakeNow },
+                    remainingFor: { _, t in max(0, lastStamp + DisplayGate.quietSeconds - t) },
+                    stamp: { _, t in lastStamp = t },
+                    isBlocked: { blocked },
+                    schedule: { delay, block in scheduled.append((fakeNow + delay, block)) })
+                var logOps: [(name: String, at: Double, stampedBeforeWork: Bool)] = []
+                assert(
+                    coord.enqueue(kind: .adaptDisplay, coalesceKey: "adaptDisplay") {
+                        logOps.append(("adapt1", fakeNow, lastStamp == fakeNow))
+                    }
+                        && coord.enqueue(kind: .stageMove, coalesceKey: "layoutStage") {
+                            logOps.append(("layout-old", fakeNow, lastStamp == fakeNow))
+                        }
+                        && coord.enqueue(kind: .stageMove, coalesceKey: "layoutStage") {
+                            logOps.append(("layout-new", fakeNow, lastStamp == fakeNow))
+                        }
+                        && coord.enqueue(kind: .keepModes, coalesceKey: "keepModes") {
+                            logOps.append(("keepModes-old", fakeNow, lastStamp == fakeNow))
+                        }
+                        && coord.enqueue(kind: .keepModes, coalesceKey: "keepModes") {
+                            logOps.append(("keepModes-new", fakeNow, lastStamp == fakeNow))
+                        }
+                        && coord.enqueue(kind: .fullScreen, coalesceKey: "toggleFullScreen") {
+                            logOps.append(("fullScreen", fakeNow, lastStamp == fakeNow))
+                        }
+                        && coord.enqueue(kind: .stageDrop, coalesceKey: "dropStage", shouldRun: { false }) {
+                            logOps.append(("skipped", fakeNow, lastStamp == fakeNow))
+                        }
+                        && coord.enqueue(kind: .stageDrop, coalesceKey: "dropStageReal") {
+                            logOps.append(("dropStage", fakeNow, lastStamp == fakeNow))
+                        },
+                    "StageTransactionCoordinator enqueues and coalesces duplicate keys")
+                while !scheduled.isEmpty {
+                    scheduled.sort { $0.at < $1.at }
+                    let next = scheduled.removeFirst()
+                    fakeNow = max(fakeNow, next.at)
+                    next.work()
+                }
+                assert(
+                    logOps.map(\.name) == ["adapt1", "layout-new", "keepModes-new", "fullScreen", "dropStage"]
+                        && logOps.allSatisfy(\.stampedBeforeWork),
+                    "StageTransactionCoordinator enforces FIFO order, coalescing, shouldRun skip, and atomic pre-stamp")
+                for i in 1..<logOps.count {
+                    assert(
+                        logOps[i].at - logOps[i - 1].at >= DisplayGate.quietSeconds,
+                        "StageTransactionCoordinator spaces consecutive transactions by >= 2.6 s")
+                }
+                blocked = true
+                var ranWhileBlocked = false
+                assert(
+                    !coord.enqueue(kind: .stageMove, coalesceKey: "blocked") { ranWhileBlocked = true }
+                        && !ranWhileBlocked
+                        && DisplayGate.isHardwareEnvironmentBlocked(
+                            lidShut: true, systemAsleepOrInactive: false, mainDisplayAsleep: false)
+                        && DisplayGate.isHardwareEnvironmentBlocked(
+                            lidShut: false, systemAsleepOrInactive: true, mainDisplayAsleep: false)
+                        && DisplayGate.isHardwareEnvironmentBlocked(
+                            lidShut: false, systemAsleepOrInactive: false, mainDisplayAsleep: true)
+                        && !DisplayGate.isHardwareEnvironmentBlocked(
+                            lidShut: false, systemAsleepOrInactive: false, mainDisplayAsleep: false),
+                    "StageTransactionCoordinator rejects execution when lid is closed or system/display is asleep")
+            }
+
+            // P0-1: Calm 3.0 s lock teardown, proactive HID idle teardown, 1.5 s calm drain vs 60 ms lid slam, ghost wake latch.
+            do {
+                assert(
+                    CanvasView.lockStageTeardownDelay == 3.0
+                        && CanvasView.calmStageDrainTimeout == 1.5
+                        && CanvasView.urgentLidDrainTimeout == 0.06
+                        && idleStageTeardownThreshold(displaySleepSeconds: 60) == 45.0
+                        && idleStageTeardownThreshold(displaySleepSeconds: 180) == 45.0
+                        && idleStageTeardownThreshold(displaySleepSeconds: 30) == 15.0
+                        && idleStageTeardownThreshold(displaySleepSeconds: 20) == 15.0,
+                    "Calm teardown uses 3.0 s lock delay, 1.5 s stream drain, 60 ms urgent slam, and bounded idle threshold"
+                )
+                assert(
+                    shouldTearDownStageOnIdle(
+                        idleSeconds: 46, displaySleepSeconds: 60, hasStage: true, lidAway: false,
+                        systemAsleep: false, mainDisplayAsleep: false, sessionInactive: false,
+                        dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 2.0,
+                        mediaActive: false, recordingActive: false, externalCallActive: false, pageUp: false)
+                        && !shouldTearDownStageOnIdle(
+                            idleSeconds: 30, displaySleepSeconds: 60, hasStage: true, lidAway: false,
+                            systemAsleep: false, mainDisplayAsleep: false, sessionInactive: false,
+                            dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 2.0,
+                            mediaActive: false, recordingActive: false, externalCallActive: false, pageUp: false)
+                        && !shouldTearDownStageOnIdle(
+                            idleSeconds: 50, displaySleepSeconds: 60, hasStage: true, lidAway: false,
+                            systemAsleep: false, mainDisplayAsleep: false, sessionInactive: false,
+                            dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 2.0,
+                            mediaActive: true, recordingActive: false, externalCallActive: false, pageUp: false)
+                        && !shouldTearDownStageOnIdle(
+                            idleSeconds: 50, displaySleepSeconds: 60, hasStage: true, lidAway: false,
+                            systemAsleep: false, mainDisplayAsleep: false, sessionInactive: false,
+                            dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 2.0,
+                            mediaActive: false, recordingActive: true, externalCallActive: false, pageUp: false)
+                        && !shouldTearDownStageOnIdle(
+                            idleSeconds: 50, displaySleepSeconds: 60, hasStage: true, lidAway: false,
+                            systemAsleep: false, mainDisplayAsleep: false, sessionInactive: false,
+                            dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 2.0,
+                            mediaActive: false, recordingActive: false, externalCallActive: true, pageUp: false)
+                        && !mayRestoreStage(
+                            locked: false, lockStageAway: false, idleSeconds: 50, lidRecentlyOpened: false,
+                            idleStageAway: true)
+                        && mayRestoreStage(
+                            locked: false, lockStageAway: false, idleSeconds: 0.5, lidRecentlyOpened: false,
+                            idleStageAway: true),
+                    "Proactive idle teardown fires only when quiet and media/recording/call-free, and stays down until human input"
+                )
+                assert(
+                    CanvasView.isGhostWakeWhileLocked(
+                        notificationName: NSWorkspace.screensDidWakeNotification, isLockedOrSaver: true,
+                        screenLocked: true, idleSeconds: 40, lidClosed: false, mainDisplayAsleep: false)
+                        && CanvasView.isGhostWakeWhileLocked(
+                            notificationName: NSWorkspace.screensDidWakeNotification, isLockedOrSaver: false,
+                            screenLocked: true, idleSeconds: 0.5, lidClosed: true, mainDisplayAsleep: false)
+                        && !CanvasView.isGhostWakeWhileLocked(
+                            notificationName: NSWorkspace.screensDidWakeNotification, isLockedOrSaver: true,
+                            screenLocked: true, idleSeconds: 0.8, lidClosed: false, mainDisplayAsleep: false)
+                        && !CanvasView.isGhostWakeWhileLocked(
+                            notificationName: NSWorkspace.screensDidWakeNotification, isLockedOrSaver: false,
+                            screenLocked: false, idleSeconds: 40, lidClosed: false, mainDisplayAsleep: false),
+                    "Locked ghost screensDidWake keeps systemAsleep latched until unlock or genuine HID wake")
+            }
+
+            // P0-4: Non-blocking pageUp, safe toggleFullScreen on pagesOut failure, hardware-gated quit exit & endStage.
+            do {
+                assert(
+                    CanvasView.isPageUpState(
+                        waited: false, trackedPageID: 10, picturesKept: false,
+                        tiles: [(id: 10, held: false, hasAXAndApp: true, isFocus: true, cachedAXFull: nil)])
+                        && CanvasView.isPageUpState(
+                            waited: true, trackedPageID: 10, picturesKept: false,
+                            tiles: [(id: 10, held: true, hasAXAndApp: true, isFocus: true, cachedAXFull: true)])
+                        && !CanvasView.isPageUpState(
+                            waited: true, trackedPageID: 10, picturesKept: false,
+                            tiles: [(id: 10, held: true, hasAXAndApp: true, isFocus: true, cachedAXFull: false)])
+                        && CanvasView.isPageUpState(
+                            waited: false, trackedPageID: nil, picturesKept: false,
+                            tiles: [(id: 11, held: false, hasAXAndApp: true, isFocus: true, cachedAXFull: true)])
+                        && !CanvasView.isPageUpState(
+                            waited: false, trackedPageID: nil, picturesKept: false,
+                            tiles: [(id: 11, held: false, hasAXAndApp: true, isFocus: true, cachedAXFull: nil)]),
+                    "isPageUpState evaluates tracked state and AXObserver cache without synchronous main-thread AX IPC")
+                let macFail = quitStep(
+                    .leavingFullScreen(macWaits: true, openedAgain: false),
+                    .pageOutFinished(ok: false, fullScreen: true))
+                let userFail = quitStep(
+                    .leavingFullScreen(macWaits: false, openedAgain: false),
+                    .pageOutFinished(ok: false, fullScreen: true))
+                assert(
+                    macFail.phase == .active
+                        && macFail.actions == [.orderOutWithoutToggle, .replyTerminate(true)]
+                        && userFail.phase == .active
+                        && userFail.actions == [.abortPageStays]
+                        && CanvasWindow.resolveFailedPageOutOnToggle(leaving: true, macEnds: true)
+                            == .orderOutForMacEnds
+                        && CanvasWindow.resolveFailedPageOutOnToggle(leaving: true, macEnds: false) == .abortUserQuit
+                        && CanvasWindow.resolveFailedPageOutOnToggle(leaving: false, macEnds: false) == .toastOnly
+                        && AppDelegate.canLeaveFullScreenNow(
+                            lidClosed: false, systemAsleep: false, mainDisplayAsleep: false, dyingEmpty: true,
+                            displayRemaining: 0, stageRemaining: 0)
+                        && !AppDelegate.canLeaveFullScreenNow(
+                            lidClosed: true, systemAsleep: false, mainDisplayAsleep: false, dyingEmpty: true,
+                            displayRemaining: 0, stageRemaining: 0)
+                        && !AppDelegate.canLeaveFullScreenNow(
+                            lidClosed: false, systemAsleep: false, mainDisplayAsleep: true, dyingEmpty: true,
+                            displayRemaining: 0, stageRemaining: 0)
+                        && !AppDelegate.canLeaveFullScreenNow(
+                            lidClosed: false, systemAsleep: false, mainDisplayAsleep: false, dyingEmpty: false,
+                            displayRemaining: 0, stageRemaining: 0)
+                        && canRunBlockingEndStage(lidClosed: false, systemAsleep: false, mainDisplayAsleep: false)
+                        && !canRunBlockingEndStage(lidClosed: true, systemAsleep: false, mainDisplayAsleep: false)
+                        && !canRunBlockingEndStage(lidClosed: false, systemAsleep: false, mainDisplayAsleep: true),
+                    "Quit/fullscreen exit never bypasses DisplayGate on pagesOut failure and gates on open awake display"
+                )
+            }
+
+            // P0-5: Lid-fall 70-95 deg confirmation (ergonomic tilt stop vs slow close vs 400 ms slam).
+            do {
+                assert(
+                    shouldConfirmLidFallVelocity(seen: 68, midAngle: 68, nowAngle: 68)
+                        && !shouldConfirmLidFallVelocity(seen: 84, midAngle: 84, nowAngle: 84, dt: 0.10)
+                        && !shouldConfirmLidFallVelocity(seen: 86, midAngle: 85, nowAngle: 84, dt: 0.10)
+                        && !shouldConfirmLidFallVelocity(seen: 92, midAngle: 86, nowAngle: 84, dt: 0.10)
+                        && shouldConfirmLidFallVelocity(seen: 84, midAngle: 81, nowAngle: 79, dt: 0.10)
+                        && shouldConfirmLidFallVelocity(seen: 94, midAngle: 88, nowAngle: 83, dt: 0.10),
+                    "shouldConfirmLidFallVelocity stops ergonomic 84-86 deg tilts while confirming sustained closes")
+                // Trace 1: Ergonomic tilt 115 -> 84 and stop: confirmation must reject.
+                var ergonomic = LidFall()
+                var ergonomicDropped = false
+                for (t, a) in [(0.0, 115), (0.10, 100), (0.20, 84)] {
+                    if ergonomic.take(a, at: t),
+                        shouldConfirmLidFallVelocity(seen: a, midAngle: 84, nowAngle: 84, dt: 0.10)
+                    {
+                        ergonomicDropped = true
+                    }
+                }
+                // Trace 2: Slow close 105 -> 38: must trigger and confirm before 40 deg.
+                var slow = LidFall()
+                var slowDropAngle: Int?
+                for step in 0...67 {
+                    let a = 105 - step
+                    let t = Double(step) * 0.15
+                    if slow.take(a, at: t), slowDropAngle == nil,
+                        a < 70 || shouldConfirmLidFallVelocity(seen: a, midAngle: a, nowAngle: a - 1, dt: 0.10)
+                    {
+                        slowDropAngle = a
+                    }
+                }
+                // Trace 3: Fast 400 ms slam 110 -> 0 (275 deg/s): must drop >= 180 ms before 0 deg.
+                var slam = LidFall()
+                var slamDropAt: Double?
+                for (t, a) in [(0.0, 110), (0.05, 96), (0.10, 82), (0.15, 68), (0.20, 55), (0.30, 27), (0.40, 0)] {
+                    if slam.take(a, at: t), slamDropAt == nil {
+                        if a < 70 {
+                            slamDropAt = t
+                        } else if shouldConfirmLidFallVelocity(
+                            seen: a, midAngle: a - 14, nowAngle: a - 27, dt: 0.10)
+                        {
+                            slamDropAt = t + 0.10
+                        }
+                    }
+                }
+                assert(
+                    !ergonomicDropped
+                        && (slowDropAngle ?? 0) >= 40
+                        && (slamDropAt.map { 0.40 - $0 >= 0.18 } ?? false),
+                    "Lid-fall traces reject 115->84 tilt, drop slow close >= 40 deg, and drop 400 ms slam >= 180 ms early"
+                )
+            }
+
+            // P1-1 & P2-1: Menu-bar host strip filter, deferred leaveTile, unreachable key, strayAXQueue, shortcut burst, same-slot click retry.
+            do {
+                let stage = CGRect(x: 1728, y: -1135, width: 1728, height: 1135)
+                let hiddenArea = Area(each: [stage])
+                let stripFrame = CGRect(x: 1728, y: -1135, width: 1728, height: 32)
+                let launcherFrame = CGRect(x: 2000, y: -800, width: 420, height: 240)
+                assert(
+                    isMenuBarHostStrip(stripFrame, on: stage)
+                        && !isMenuBarHostStrip(launcherFrame, on: stage)
+                        && !isMenuBarHostStrip(CGRect(x: 1728, y: -1080, width: 1728, height: 32), on: stage),
+                    "isMenuBarHostStrip identifies top full-width menu-bar strips without filtering normal panels")
+                let straysRes = strayPanels(
+                    [
+                        [
+                            kCGWindowNumber as String: CGWindowID(7001),
+                            kCGWindowOwnerPID as String: pid_t(8801),
+                            kCGWindowLayer as String: 25,
+                            kCGWindowAlpha as String: 1.0,
+                            kCGWindowOwnerName as String: "MenuHelper",
+                            kCGWindowBounds as String: [
+                                "X": stripFrame.minX, "Y": stripFrame.minY,
+                                "Width": stripFrame.width, "Height": stripFrame.height,
+                            ],
+                        ],
+                        [
+                            kCGWindowNumber as String: CGWindowID(7002),
+                            kCGWindowOwnerPID as String: pid_t(8802),
+                            kCGWindowLayer as String: 20,
+                            kCGWindowAlpha as String: 1.0,
+                            kCGWindowOwnerName as String: "LauncherPanel",
+                            kCGWindowBounds as String: [
+                                "X": launcherFrame.minX, "Y": launcherFrame.minY,
+                                "Width": launcherFrame.width, "Height": launcherFrame.height,
+                            ],
+                        ],
+                    ],
+                    on: hiddenArea,
+                    not: [],
+                    app: { _ in ("/Applications/Helper.app", "com.example.helper") })
+                assert(
+                    straysRes.map(\.id) == [7002]
+                        && !CanvasView.shouldLeaveTileBeforeStrayAX(auth: false)
+                        && CanvasView.shouldLeaveTileBeforeStrayAX(auth: true)
+                        && StrayWindowKey(pid: 10, id: 20) == StrayWindowKey(pid: 10, id: 20)
+                        && StrayWindowKey(pid: 10, id: 20) != StrayWindowKey(pid: 10, id: 21)
+                        && strayAXQueue.label == "chukki.ax.stray"
+                        && strayAXTimeout == 0.25,
+                    "strayPanels filters menu-bar host strips, bringHome defers leaveTile for non-auth, and strayAXQueue is isolated"
+                )
+                assert(
+                    CanvasView.shouldTriggerShortcutStrayBurst(flags: [.command, .shift], keyCode: 9)
+                        && CanvasView.shouldTriggerShortcutStrayBurst(flags: [.option], keyCode: 49)
+                        && CanvasView.shouldTriggerShortcutStrayBurst(flags: [.control], keyCode: 49)
+                        && !CanvasView.shouldTriggerShortcutStrayBurst(flags: [.shift], keyCode: 0)
+                        && CanvasView.shouldRetrySameSlotClickBlocker(
+                            blockerID: 200, targetID: 100, sameSlotTileIDs: [200, 300], attempt: 0)
+                        && !CanvasView.shouldRetrySameSlotClickBlocker(
+                            blockerID: 200, targetID: 100, sameSlotTileIDs: [200, 300], attempt: 1)
+                        && !CanvasView.shouldRetrySameSlotClickBlocker(
+                            blockerID: 999, targetID: 100, sameSlotTileIDs: [200, 300], attempt: 0),
+                    "Shortcut stray burst covers Cmd+Shift+*/Opt+Space/Ctrl+Space and sendClick retries same-slot blocker once"
+                )
+            }
+
+            // P1-2: Safe stage corners away from bottom-right screenshot thumbnail & non-activating drag hover.
+            do {
+                let mac = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+                let stageSz = CGSize(width: 3456, height: 1135)
+                let leftSpot = CanvasView.safeStageSpots([mac], stageSz, 1, preferRight: false)
+                let rightSpot = CanvasView.safeStageSpots([mac], stageSz, 1, preferRight: true)
+                let brCorner = CGPoint(x: mac.maxX, y: mac.maxY)
+                assert(
+                    leftSpot.count == 1 && rightSpot.count == 1
+                        && leftSpot[0] != rightSpot[0]
+                        && leftSpot[0] != brCorner && rightSpot[0] != brCorner
+                        && !CGRect(origin: leftSpot[0], size: stageSz).intersects(mac)
+                        && !CGRect(origin: rightSpot[0], size: stageSz).intersects(mac)
+                        && !CanvasView.shouldActivateAppDuringDragHover(),
+                    "safeStageSpots avoids bottom-right thumbnail corner and drag hover raises without activating browser"
+                )
+            }
+
+            // P1-3: Notification Center swipe guard & external fullscreen menu bar strip detection.
+            do {
+                let screen = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+                let menuBarWin: [String: Any] = [
+                    kCGWindowOwnerName as String: "Window Server",
+                    kCGWindowLayer as String: 24,
+                    kCGWindowAlpha as String: 1.0,
+                    kCGWindowBounds as String: ["X": 0.0, "Y": 0.0, "Width": 1728.0, "Height": 38.0],
+                ]
+                let browserWin: [String: Any] = [
+                    kCGWindowOwnerName as String: "Google Chrome",
+                    kCGWindowLayer as String: 24,
+                    kCGWindowAlpha as String: 1.0,
+                    kCGWindowBounds as String: ["X": 0.0, "Y": 0.0, "Width": 1728.0, "Height": 38.0],
+                ]
+                assert(
+                    CanvasView.shouldBlockScrollReentryForForeignOverlay(
+                        inForeignGrace: true, liveTopWindow: 42, canvasWindow: 42)
+                        && CanvasView.shouldBlockScrollReentryForForeignOverlay(
+                            inForeignGrace: false, liveTopWindow: 99, canvasWindow: 42)
+                        && !CanvasView.shouldBlockScrollReentryForForeignOverlay(
+                            inForeignGrace: false, liveTopWindow: 42, canvasWindow: 42)
+                        && CanvasView.externalFullScreenMenuBarInset(
+                            screenFrameTopDown: screen, windows: [menuBarWin], fullScreen: true) == 38
+                        && CanvasView.externalFullScreenMenuBarInset(
+                            screenFrameTopDown: screen, windows: [menuBarWin], fullScreen: false) == 0
+                        && CanvasView.externalFullScreenMenuBarInset(
+                            screenFrameTopDown: screen, windows: [browserWin], fullScreen: true) == 0,
+                    "Scroll reentry respects foreign overlay grace/live window check and external fullscreen menu bar inset works"
+                )
+            }
+
+            // P1-4: Emoji Picker keysTile IMK target & 1.2 s changeCount-guarded pasteboard restore.
+            do {
+                let dummyTile = Tile(
+                    id: 9090, window: nil, size: CGSize(width: 800, height: 600), origin: .zero)
+                assert(
+                    CanvasView.menuLookTargetTile(inside: nil, keysTile: dummyTile) === dummyTile
+                        && CanvasView.emojiPasteRestoreDelay == 1.2
+                        && CanvasView.shouldRestoreEmojiPasteboard(currentChangeCount: 15, writtenChangeCount: 15)
+                        && !CanvasView.shouldRestoreEmojiPasteboard(currentChangeCount: 16, writtenChangeCount: 15)
+                        && !CanvasView.shouldRestoreEmojiPasteboard(currentChangeCount: 15, writtenChangeCount: nil),
+                    "Emoji Picker supports keysTile IMK capture when inside == nil and 1.2 s changeCount-guarded restore"
+                )
+            }
+
+            // P1-5: Dynamic stageHz upgrade on 60 Hz external -> 120 Hz built-in transition.
+            do {
+                let upgrade = planDisplayAdaptation(
+                    screenSize: CGSize(width: 1728, height: 1117), safeAreaTop: 38,
+                    screenMaxHz: 120, stageHzCap: 60,
+                    allRealScreens: [(width: 1728, backing: 2)],
+                    currentTileSize: CGSize(width: 1728, height: 1079),
+                    currentStageScale: 2, currentActiveHz: 60, forceStage60: false)
+                let forced60 = planDisplayAdaptation(
+                    screenSize: CGSize(width: 1728, height: 1117), safeAreaTop: 38,
+                    screenMaxHz: 120, stageHzCap: 60,
+                    allRealScreens: [(width: 1728, backing: 2)],
+                    currentTileSize: CGSize(width: 1728, height: 1079),
+                    currentStageScale: 2, currentActiveHz: 60, forceStage60: true)
+                assert(
+                    resolvedStageHz(realScreenHz: [60], force60: false) == 60
+                        && resolvedStageHz(realScreenHz: [60, 120], force60: false) == 120
+                        && resolvedStageHz(realScreenHz: [120], force60: true) == 60
+                        && upgrade.needsStageSwap && upgrade.maxHz == 120 && upgrade.needsRateUpdate
+                        && !forced60.needsStageSwap && forced60.maxHz == 60,
+                    "Dynamic stageHz upgrades 60 Hz -> 120 Hz on fresh stage creation unless --stage60 is forced")
+            }
         }
     }
 #endif

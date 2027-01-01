@@ -570,7 +570,7 @@ extension CanvasView {
             return
         }
         if let dt = directTile,
-            dt !== focus || dt === mini?.tile || hasVisibleCutout(for: dt.id)
+            dt !== focus || dt === mini?.tile || hasVisibleCutout(for: dt.id) || isInWipeCompare(dt.id)
                 || fly != nil || steering != nil || drag != nil
         {
             _ = dt.clearDirectFeed()
@@ -780,10 +780,11 @@ extension CanvasView {
             }  // hover() asks for this pass; dwell/cooldown prevents reconfig thrashing
             let isMini = t === mini?.tile
             let hasCutout = hasVisibleCutout(for: t.id)
+            let inWipe = isInWipeCompare(t.id) || isInQuickPeek(t.id)
             let inFocusGrace =
                 away === t && t.focusLeftInsideAt > 0 && now - t.focusLeftInsideAt < Self.focusInsideGrace
             if inside == nil, self.full == nil, splitPair == nil, page == nil, t !== hovered, part > 0, !isMini,
-                !hasCutout, !inFocusGrace
+                !hasCutout, !inWipe, !inFocusGrace
             {
                 let hasLiveVideo = (t.videoAt > 0 && t.media == .audio) || overviewPlayingVideo
                 best.fps = Self.overviewIdleFPS(
@@ -791,9 +792,13 @@ extension CanvasView {
                     inputIdle: Tile.secondsSinceDirectInput(now: now), hasLiveVideo: hasLiveVideo,
                     isRecording: t.isRecording)
             }
-            let protectFromShed = t === hovered || t === inside || isMini || hasCutout
+            let protectFromShed = t === hovered || t === inside || isMini || hasCutout || inWipe
             best.fps = SystemPressure.shedFPS(
                 best.fps, focused: t === focus && focusActive, hovered: protectFromShed, underPressure: underPressure)
+            if inWipe {
+                // Full 1.0x Retina sharpness even when Wipe Compare is launched from zoomed-out Overview.
+                best = LOD(res: 1.0, fps: max(best.fps, min(maxHz, 30)))
+            }
             if hasCutout, part == 0 {
                 let cLod = Self.cutoutOffscreenLOD(onBattery: unplugged, maxHz: maxHz)
                 best = LOD(res: max(best.res, cLod.res), fps: max(best.fps, cLod.fps))
@@ -816,7 +821,7 @@ extension CanvasView {
             }
             let batteryPeripheral =
                 part > 0 && inside != nil && unplugged && t !== focus && t !== inside && !inSplit(t) && !isMini
-                && !hasCutout && !isPinnedLive(t) && t.media == .quiet && !t.isRecording
+                && !hasCutout && !inWipe && !isPinnedLive(t) && t.media == .quiet && !t.isRecording
             best.res = Self.resWithHysteresis(
                 bestRes: best.res, currentRes: t.lod.res, bestFps: best.fps, part: part,
                 underPressure: underPressure, saver: saver)
@@ -836,12 +841,12 @@ extension CanvasView {
             let keepFocusRes =
                 t === focus && (overviewActive || overviewStill || (focusActive && effZoom >= 0.75))
             let keepFullRes =
-                keepFocusRes
+                inWipe || keepFocusRes
                 || (!underPressure && t.id == fullBefore && (effZoom >= 0.75 || overviewStill))
-            if keepFullRes, part > 0 { best.res = 1.0 }
+            if keepFullRes, part > 0 || inWipe { best.res = 1.0 }
             if batteryPeripheral { best.res = min(best.res, 0.5) }
             best.res = SystemPressure.shedRes(
-                best.res, focused: keepFocusRes, hovered: protectFromShed, underPressure: underPressure)
+                best.res, focused: keepFocusRes || inWipe, hovered: protectFromShed, underPressure: underPressure)
             // In edge-to-edge Focus Mode or PageFull (not split), suspend streams on completely hidden background
             // tiles so WindowServer/GPU only composite the one active window. Exempt audio tiles still probing for
             // video onset so a background tab that starts playing video can still open MiniPlayer.
@@ -857,7 +862,7 @@ extension CanvasView {
                 best.fps = max(best.fps, min(maxHz, recTarget))
                 best.res = 1.0
             }
-            if singleFull, focusHasLiveStream, part == 0, t !== focus, !isMini, !hasCutout, !keepRec,
+            if singleFull, focusHasLiveStream, part == 0, t !== focus, !isMini, !hasCutout, !inWipe, !keepRec,
                 !probingAudioVideo, !t.rests,
                 t.window != nil
             {
@@ -901,13 +906,14 @@ extension CanvasView {
                     resumedAnchorID = t.id
                 }
             }
-            if full, fly == nil, steering == nil, !Tile.held, !t.rests, part > 0 || isMini || hasCutout,
-                t.lod.fps == 0 || (wasOffSpaceSlow && (t.wanted != t.lod || t.offSpaceSlow)), t.wanted.fps > 0,
-                t.wanted.res > 0
+            if full, fly == nil, steering == nil, !Tile.held, !t.rests, part > 0 || isMini || hasCutout || inWipe,
+                t.lod.fps == 0 || (wasOffSpaceSlow && (t.wanted != t.lod || t.offSpaceSlow))
+                    || (inWipe && t.lod.res < 1.0),
+                t.wanted.fps > 0, t.wanted.res > 0
             {
                 resumeTiles.append(t)
             }
-            if full, part == 0, t !== focus, t !== mini?.tile, !hasCutout, !t.isRecording, !probingAudioVideo,
+            if full, part == 0, t !== focus, t !== mini?.tile, !hasCutout, !inWipe, !t.isRecording, !probingAudioVideo,
                 t.staged,
                 t.window != nil,
                 painted(t),
@@ -952,7 +958,11 @@ extension CanvasView {
                 let needsWake = f.lod.fps == 0 || resumedAnchorID == f.id
                 if resumeStream(f, priority: true), needsWake { resumedAny = true }
             }
-            for t in resumeTiles where t !== focus && (t.lod.fps == 0 || t.id == resumedAnchorID) {
+            for t in resumeTiles
+            where t !== focus
+                && (t.lod.fps == 0 || t.id == resumedAnchorID
+                    || ((isInWipeCompare(t.id) || isInQuickPeek(t.id)) && t.lod.res < 1.0))
+            {
                 if resumeStream(t) { resumedAny = true }
             }
             for t in tiles.values where !t.rests && t.miniCropDue && t.wanted.fps > 0 && t.wanted.res > 0 {
@@ -974,7 +984,9 @@ extension CanvasView {
         let keepCovered = Set(
             lids.keys.filter { id in
                 guard let t = tiles[id] else { return false }
-                if t === focus || t === mini?.tile || hasVisibleCutout(for: t.id) { return false }
+                if t === focus || t === mini?.tile || hasVisibleCutout(for: t.id) || isInWipeCompare(t.id) {
+                    return false
+                }
                 return !cam.toView(t.layer.frame).intersects(bounds)
             })
         if keepCovered.count != lids.count { lid(keepCovered) }

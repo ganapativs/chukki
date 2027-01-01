@@ -207,6 +207,9 @@ final class CutoutCropOverlay: NSView {
     private let handleLayers: [CAShapeLayer] = (0..<4).map { _ in CAShapeLayer() }
     private let badgeLayer = CALayer()
     private let badgeText = CATextLayer()
+    private let cuePill = NSView()
+    private let cueLabel = NSTextField(labelWithString: "Drag to crop \u{00B7} Esc to cancel")
+    private var cueDismissed = false
     private var dragStart: CGPoint?
     private var selection: CGRect = .zero
 
@@ -258,6 +261,15 @@ final class CutoutCropOverlay: NSView {
         badgeLayer.addSublayer(badgeText)
         layer!.addSublayer(badgeLayer)
 
+        cuePill.wantsLayer = true
+        cuePill.layer!.cornerRadius = 12
+        cuePill.layer!.cornerCurve = .continuous
+        cuePill.layer!.borderWidth = Tokens.hairline
+        cueLabel.font = Tokens.font((11.5, .medium, 0))
+        cueLabel.alignment = .center
+        cuePill.addSubview(cueLabel)
+        addSubview(cuePill)
+
         restyle(Settings.shared.theme)
         closeBtn.isBordered = false
         closeBtn.imagePosition = .imageOnly
@@ -296,6 +308,12 @@ final class CutoutCropOverlay: NSView {
         let vis = targetRect.intersection(bounds)
         let box = vis.isNull || vis.width < 40 || vis.height < 40 ? bounds : vis
         closeBtn.frame = NSRect(x: box.maxX - 38, y: box.maxY - 38, width: 26, height: 26)
+        let cw: CGFloat = 204
+        let ch: CGFloat = 24
+        let topSafe = (superview as? CanvasView)?.topSafeInset() ?? 16
+        let cy = min(box.maxY - ch - 12, bounds.height - topSafe - ch - 4)
+        cuePill.frame = NSRect(x: ((bounds.width - cw) / 2).rounded(), y: max(12, cy.rounded()), width: cw, height: ch)
+        cueLabel.frame = NSRect(x: 10, y: 4, width: cw - 20, height: 16)
     }
 
     override func layout() {
@@ -318,9 +336,17 @@ final class CutoutCropOverlay: NSView {
         }
         badgeLayer.backgroundColor = Tokens.accentFill(self)
         badgeText.foregroundColor = Tokens.onAccent(self)
+        let bg = Tokens.hudFill(light: theme.light)
+        cuePill.layer?.backgroundColor = bg.cgColor
+        cuePill.layer?.borderColor = theme.ink.withAlphaComponent(highContrast ? 0.5 : 0.16).cgColor
+        cuePill.layer?.borderWidth = highContrast ? 1.0 : Tokens.hairline
+        cueLabel.textColor = theme.ink.withAlphaComponent(Tokens.inkPrimary)
     }
 
     private func updateShapes() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
         let outer = CGMutablePath()
         outer.addRect(targetRect.intersection(bounds))
         let clipped = selection.standardized.intersection(targetRect)
@@ -367,6 +393,16 @@ final class CutoutCropOverlay: NSView {
         guard targetRect.contains(p) else {
             onCancel?()
             return
+        }
+        if !cueDismissed {
+            cueDismissed = true
+            NSAnimationContext.runAnimationGroup({
+                $0.duration = Tokens.time(0.12)
+                $0.timingFunction = Tokens.uiEaseOut
+                cuePill.animator().alphaValue = 0
+            }) { [weak self] in
+                self?.cuePill.isHidden = true
+            }
         }
         dragStart = p
         selection = CGRect(origin: p, size: .zero)
@@ -1357,7 +1393,7 @@ extension CanvasView {
         if directTile === tile { _ = tile.clearDirectFeed() }
         let view = PageCutoutView(cutout: cutout, canvas: self, frame: cardFrame)
         view.sync(from: tile, concealed: isConcealed(tile) || tile.paused == .concealed)
-        if host.cropOverlay != nil || page != nil { view.isHidden = true }
+        if host.cropOverlay != nil || page != nil || zenMode { view.isHidden = true }
         addSubview(view)
         host.views[cutout.id] = view
         if !calm, let cropRect = fromCropRect, let l = view.layer {
@@ -1454,8 +1490,8 @@ extension CanvasView {
             return
         }
         guard !host.order.isEmpty else { return }
-        // Hide floating cutouts during Page Full so none sit on top of full-screen video.
-        if page != nil {
+        // Hide floating cutouts during Page Full and Zen Mode so none clutter full-screen video or Zen canvas.
+        if page != nil || zenMode {
             for v in host.views.values where !v.isHidden { v.isHidden = true }
             return
         }
@@ -1514,7 +1550,7 @@ extension CanvasView {
             if directTile === tile { _ = tile.clearDirectFeed() }
             let view = PageCutoutView(cutout: restored, canvas: self, frame: frame)
             view.sync(from: tile, concealed: isConcealed(tile) || tile.paused == .concealed)
-            if host.cropOverlay != nil || page != nil { view.isHidden = true }
+            if host.cropOverlay != nil || page != nil || zenMode { view.isHidden = true }
             addSubview(view)
             host.views[restored.id] = view
         }

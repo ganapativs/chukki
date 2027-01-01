@@ -1,6 +1,6 @@
 // Debug Mode (Settings > General, off by default): what was slow, measured, so that nobody has to guess. While it is on,
 // a file a day (more when one is full) in ~/Library/Logs/Chukki/perf gets one JSON object a line. scripts/perf.py reads
-// them. Kept 7 days and 1 GB at most, outside the app, so an update keeps them; each file starts with the app's version,
+// them. Kept 3 days and 50 MB at most, outside the app, so an update keeps them; each file starts with the app's version,
 // build, the macOS and the Mac. No page titles and no addresses: windows are numbers.
 //
 // run    the app, macOS, the Mac, its screens and the settings that matter        at each start, file and screen change
@@ -26,7 +26,23 @@ final class Perf {
         initialState: !CommandLine.arguments.contains("--selfcheck") && UserDefaults.standard.bool(forKey: "debugMode"))
     /// Any thread. Off: every hook is this one question.
     static var on: Bool { flag.withLock { $0 } }
-    static let days = 7.0, most: UInt64 = 1_000_000_000
+    static let days = 3.0, most: UInt64 = 50_000_000
+    static let defaultFileMost: UInt64 = 10_000_000
+    static var verbose: Bool { UserDefaults.standard.bool(forKey: "debugVerbose") }
+
+    /// Keeps per-tile `gaps` float arrays only on seconds with late frames or when verbose Debug Mode is on.
+    static func shouldKeepGaps(late: Int, verbose: Bool = Perf.verbose) -> Bool {
+        late > 0 || verbose
+    }
+
+    static func trimQuietTileGaps(_ rows: [[String: Any]], late: Int, verbose: Bool = Perf.verbose) -> [[String: Any]] {
+        guard !shouldKeepGaps(late: late, verbose: verbose) else { return rows }
+        return rows.map { row in
+            var copy = row
+            copy.removeValue(forKey: "gaps")
+            return copy
+        }
+    }
 
     let dir: URL
     private let queue = DispatchQueue(label: "chukki.perf", qos: .utility)
@@ -61,7 +77,7 @@ final class Perf {
     var keysWindow: () -> CGWindowID = { 0 }  // the tile that has the keyboard
     private var keyMonitor: Any?
 
-    init(dir: URL, fileMost: UInt64 = 64_000_000, keep: UInt64 = Perf.most) {
+    init(dir: URL, fileMost: UInt64 = Perf.defaultFileMost, keep: UInt64 = Perf.most) {
         self.dir = dir
         self.fileMost = fileMost
         self.keep = keep
@@ -360,7 +376,7 @@ final class Perf {
         try? file?.close()
         file = nil
     }
-    /// What is older than 7 days goes, then the oldest until the rest and a full new file fit into 1 GB.
+    /// What is older than 3 days goes, then the oldest until the rest and a full new file fit into 50 MB.
     private func prune() {
         let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
         let all =
@@ -989,8 +1005,9 @@ extension CanvasView {
         }
         let screen = window?.screen
         let keys = CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
+        let lateCount = Perf.shared.takeLate()
         let f: [String: Any] = [
-            "ticks": ticks, "late": Perf.shared.takeLate(), "worst": worstTick * 1000,
+            "ticks": ticks, "late": lateCount, "worst": worstTick * 1000,
             "link": link?.isPaused == false,
             "hz": Int((1 / frameDur).rounded()), "zoom": cam.scale, "doing": doing ?? "rest",
             "focus": Int(focus?.id ?? 0), "inside": Int(inside?.id ?? 0), "full": Int(full?.id ?? 0),
@@ -1007,7 +1024,8 @@ extension CanvasView {
         Perf.shared.row("sec") {
             f.merging([
                 "front": NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "",
-                "tiles": rows.map { a, f in f.merging(["app": a?.bundleIdentifier ?? ""]) { $1 } },
+                "tiles": Perf.trimQuietTileGaps(
+                    rows.map { a, f in f.merging(["app": a?.bundleIdentifier ?? ""]) { $1 } }, late: lateCount),
             ]) { $1 }
         }
     }

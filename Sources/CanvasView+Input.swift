@@ -223,6 +223,10 @@ extension CanvasView {
             wakeLookTimer(urgent: true)
         }
     }
+    /// During external drag hover (e.g. screenshot thumbnail drag), only AX-raise the hovered tile without
+    /// activating its browser app until dwell triggers `goIn`.
+    static func shouldActivateAppDuringDragHover() -> Bool { false }
+
     override func draggingUpdated(_ s: NSDraggingInfo) -> NSDragOperation {
         let p = convert(s.draggingLocation, from: nil)
         if let thumb = s.draggingSource as? CaptureThumbView, thumb.artifact != nil {
@@ -271,14 +275,19 @@ extension CanvasView {
             let sharedPaused = t.paused == .shared
             if sharedPaused { t.forced = false }
             if Self.shouldPreFocusDragTarget(
-                currentFocusID: focus?.id, targetID: t.id, isSharedPaused: sharedPaused)
+                currentFocusID: focus?.id, targetID: t.id, isSharedPaused: sharedPaused),
+                let ax = t.ax
             {
-                focusOn(t, deferLOD: false, knownYours: false, verifyFocus: false)
+                // AX-raise only without activating the browser app so macOS screenshot thumbnail drags never abort.
+                focusQueue.async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) }
             }
         }
         let isPrimary =
             fills(t) || page?.id == t.id || t === focus || cam.near(tileView(t)) || (splitPair != nil && inSplit(t))
         let interior = r.width > 48 && r.height > 48 ? r.insetBy(dx: 24, dy: 24) : r
+        if interior.contains(p), !shotThumbnailRects.isEmpty {
+            shotThumbnailRects = []
+        }
         let dist = hypot(p.x - d.stillAt.x, p.y - d.stillAt.y)
         let dragOp = Self.externalDragOperation(mask: s.draggingSourceOperationMask)
         guard
@@ -464,6 +473,31 @@ extension CanvasView {
                 }
                 return false
             }
+            let canReenterOnScroll: (CGPoint) -> Bool = { p in
+                let scrollNow = CACurrentMediaTime()
+                let inGrace = Self.isInForeignOverlayGrace(
+                    at: p, now: scrollNow, lastHitAt: self.foreignOverlayHitAt,
+                    lastHitPoint: self.foreignOverlayHitPoint)
+                let canvasNum = self.window?.windowNumber ?? 0
+                let needsLiveCheck =
+                    inGrace || (self.foreignOverlayHitAt > 0 && scrollNow - self.foreignOverlayHitAt < 2.0)
+                    || abs(e.scrollingDeltaX) > abs(e.scrollingDeltaY)
+                let liveTop: Int
+                if needsLiveCheck, canvasNum > 0 {
+                    let nsPt = NSPoint(x: p.x, y: mainTop() - p.y)
+                    liveTop = NSWindow.windowNumber(at: nsPt, belowWindowWithWindowNumber: 0)
+                    self.topWindowCache = (
+                        number: liveTop, point: CGPoint(x: nsPt.x, y: nsPt.y), at: scrollNow
+                    )
+                    if liveTop > 0 && liveTop != canvasNum {
+                        self.noteForeignOverlayHit(at: p, now: scrollNow)
+                    }
+                } else {
+                    liveTop = canvasNum
+                }
+                return !Self.shouldBlockScrollReentryForForeignOverlay(
+                    inForeignGrace: inGrace, liveTopWindow: liveTop, canvasWindow: canvasNum)
+            }
             if let sp = splitPair, let p = liveCursorLocation() {
                 let hoveredHalf = [tiles[sp.left], tiles[sp.right]].compactMap { $0 }.first {
                     !$0.closing && $0.staged && $0.paused == nil && screenRect($0).contains(p)
@@ -471,14 +505,13 @@ extension CanvasView {
                 if let target = hoveredHalf {
                     canvasScroll = false
                     if waitIfPendingStart() { return }
+                    guard canReenterOnScroll(p) else { return }
                     let at = viewPoint(p)
                     if underPointer(at).1 === target {
                         let f = screenRect(target)
                         if away === target {
                             forwardOrWait(
-                                backIn(
-                                    target, p, edge: true, ignoreThumbnail: clearOfThumb,
-                                    ignoreForeignGrace: true),
+                                backIn(target, p, edge: true, ignoreThumbnail: clearOfThumb),
                                 target: target, linkSplit: true)
                         } else if f.width > 0, f.height > 0, window?.isOnActiveSpace != false,
                             NSApp.isActive || familyFront
@@ -498,8 +531,8 @@ extension CanvasView {
                 // pointer to scroll
                 guard screenRect(a).contains(p) else { return }
                 if waitIfPendingStart() { return }
-                let ok = backIn(
-                    a, p, edge: true, ignoreThumbnail: clearOfThumb, ignoreForeignGrace: true)
+                guard canReenterOnScroll(p) else { return }
+                let ok = backIn(a, p, edge: true, ignoreThumbnail: clearOfThumb)
                 forwardOrWait(ok, target: a, linkSplit: splitPair != nil)
                 if !ok {
                     log("scroll: over window \(a.id), which is still yours, but the pointer cannot go in now: no pan")
@@ -511,6 +544,7 @@ extension CanvasView {
             {
                 canvasScroll = false
                 if waitIfPendingStart() { return }
+                guard canReenterOnScroll(p) else { return }
                 let at = viewPoint(p)
                 let f = screenRect(l)
                 if underPointer(at).1 === l, f.width > 0, f.height > 0, l.staged, l.paused == nil,
@@ -1939,6 +1973,16 @@ extension CanvasView {
         }
     }
 
+    /// Clipboard restore delay after forwarding an Emoji Picker insertion via transient pasteboard (`1.2 s` so
+    /// heavy browser load never causes late `Cmd+V` processing to paste the restored clipboard instead of the emoji).
+    static let emojiPasteRestoreDelay: Double = 1.2
+
+    /// Pure `changeCount` guard for restoring the pre-emoji clipboard snapshot without clobbering newer copies.
+    static func shouldRestoreEmojiPasteboard(currentChangeCount: Int, writtenChangeCount: Int?) -> Bool {
+        guard let writtenChangeCount else { return false }
+        return currentChangeCount == writtenChangeCount
+    }
+
     private func forwardInsertedTextViaPasteboard(_ raw: String, to target: Tile, pid: pid_t) {
         let pb = NSPasteboard.general
         emojiPasteRestoreWork?.cancel()
@@ -1969,7 +2013,10 @@ extension CanvasView {
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 let pb = NSPasteboard.general
-                if pb.changeCount == self.emojiPasteWrittenCount, let snapshot = self.emojiPasteSnapshot {
+                if Self.shouldRestoreEmojiPasteboard(
+                    currentChangeCount: pb.changeCount, writtenChangeCount: self.emojiPasteWrittenCount),
+                    let snapshot = self.emojiPasteSnapshot
+                {
                     pb.clearContents()
                     if !snapshot.isEmpty {
                         let restored: [NSPasteboardItem] = snapshot.compactMap { entry in
@@ -2003,7 +2050,7 @@ extension CanvasView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.012) {
             up.postToPid(pid)
         }
-        scheduleRestore(0.45)
+        scheduleRestore(Self.emojiPasteRestoreDelay)
         log("emoji: pasted \(raw.count) char(s) to window \(target.id)")
     }
 

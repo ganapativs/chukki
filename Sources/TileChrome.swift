@@ -81,7 +81,17 @@ enum Chrome {
     }
     /// A layer's actions with no implicit animation for the keys named: a change of them shows at once.
     static func still(_ keys: String...) -> [String: CAAction] {
-        Dictionary(uniqueKeysWithValues: keys.map { ($0, NSNull() as CAAction) })
+        var map = [String: CAAction]()
+        let null = NSNull() as CAAction
+        for k in keys {
+            map[k] = null
+            // CALayer.frame is computed from position + bounds; disabling only "frame" still triggers 250 ms CA lag.
+            if k == "frame" {
+                map["position"] = null
+                map["bounds"] = null
+            }
+        }
+        return map
     }
     // the focus ring and the pick ring
     static let ringActions = still("position", "bounds", "borderWidth", "cornerRadius", "borderColor")
@@ -725,6 +735,7 @@ extension CanvasView {
         // Single zero-allocation hit-test shared across hover, outMark, showOpeners, and corner.
         let (underKind, hitTile) = underPointer(p)
         hover(at: p, header: t, hitTile: hitTile)
+        hoverZone(at: t == nil && hitTile == nil && underKind != .bar ? p : nil)
         layoutHover()
         showPlate(t, part)
         let out = t == nil && underKind != .bar ? outMark(at: p) : nil
@@ -761,7 +772,9 @@ extension CanvasView {
             case "mono": return t.profile
             default:
                 if isConcealed(t) { return baseName(t) }
-                // Avoid double-labeling the tile with a native tooltip when the full title already fits in the strip.
+                // Suppress native AppKit tooltip on Micro hover tags (< 110 pt) or whenever the title fits untruncated.
+                let stripScreenW = t.layer.bounds.width * cam.scale
+                if stripScreenW < 110, t.strip.backgroundColor != nil { return nil }
                 let labelTruncated = !t.label.isHidden && t.label.bounds.width + 1 < t.titleW
                 let hasCustomAlias = tileNames[String(t.id)] != nil
                 if t.label.isHidden {
@@ -782,6 +795,7 @@ extension CanvasView {
         dismissQuickPeek()
         overMap(nil)
         hover(nil)
+        hoverZone(at: nil)
         hoverMark(nil)
         showPlate(nil, nil)
         peekAt(nil)
@@ -811,14 +825,19 @@ extension CanvasView {
             showPick(nil)
         }  // the pointer's ring takes over from the arrow keys', which go on from here
         let old = hovered
+        if let old, old.strip.backgroundColor != nil {
+            noteFloatingPillLeft(tileID: old.id)
+        }
         hovered = t
         t?.hoverEnterAt = CACurrentMediaTime()  // the dwell counts from here, not from the next pass (updateLOD)
         layoutHover()
+        if armedPageWatchCount > 0 { syncPageWatchBadges() }
         // the pass at rest warms the new one and lowers the old (warmth, CanvasView+LOD.swift): a click
         // then flies with no stream change
         if cam.scale < 0.5 { settled = false }
         for (u, on) in [(old, false), (t, true)] {
             guard let u else { continue }
+            u.strip.zPosition = on ? 5 : 0
             layoutLabel(u)
             CATransaction.begin()
             CATransaction.setAnimationDuration(on ? Tokens.hoverIn : Tokens.hoverOut)

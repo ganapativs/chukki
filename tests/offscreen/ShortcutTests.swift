@@ -6834,5 +6834,88 @@ private func renderWave2DRegressions(_ ok: (String, Bool) -> Void) {
                     text: "😀", inside: true, modalOpen: false, popoverOpen: false, renaming: true,
                     tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false, hasTargetTile: true)
         )
+
+        // 8. Retained Working View (Decision F): subset fillScreen on 4 of 5 tiles survives clearing selection
+        // and focusing Tile 1; 4-finger tap returns to 4-tile Working View; second tap steps out to full 5-tile canvas;
+        // pinch-out past 0.80x clears scope naturally.
+        do {
+            let wvWin = NSWindow(
+                contentRect: CGRect(x: 0, y: 0, width: 1440, height: 900), styleMask: .borderless, backing: .buffered,
+                defer: true)
+            wvWin.isReleasedWhenClosed = false
+            let wv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+            wv.wantsLayer = true
+            wvWin.contentView = wv
+            wv.paintInk(Settings.shared.theme)
+            let tiles5 = (0..<5).map { i -> Tile in
+                let t = wv.add(
+                    id: CGWindowID(9940 + i), window: nil2(), size: CGSize(width: 900, height: 600),
+                    centre: CGPoint(x: CGFloat(i) * 1400, y: 0), appearing: false)
+                t.staged = true
+                t.number = i + 1
+                wv.name(t)
+                return t
+            }
+            wv.choose(Set(tiles5.prefix(4).map(\.id)))
+            wv.fillScreen()
+            if let target = wv.fly?.to {
+                wv.fly = nil
+                wv.cam = target
+                wv.apply()
+            }
+            let scopeCam = wv.activeWorkingScope?.camera
+            let scopeActivated =
+                wv.activeWorkingScope != nil && scopeCam != nil
+                && wv.workingScopeContains(tiles5[0].id) && !wv.workingScopeContains(tiles5[4].id)
+            // Clearing selection preserves activeWorkingScope and shows the quiet 26 pt breadcrumb chip.
+            wv.choose([])
+            let survivedDeselect = wv.activeWorkingScope != nil && wv.workingScopeChipView != nil
+            // Focusing Tile 1 preserves activeWorkingScope.
+            wv.jump(to: tiles5[0])
+            if let target = wv.fly?.to {
+                wv.fly = nil
+                wv.cam = target
+                wv.apply()
+            }
+            let survivedFocus = wv.activeWorkingScope != nil
+            // First 4-finger tap (performOverview) returns straight to the 4-tile Working View (NOT full 5-tile canvas!).
+            wv.performOverview()
+            let firstTapToScope =
+                scopeCam.map { (wv.fly?.to ?? wv.cam).near($0) } == true && wv.activeWorkingScope != nil
+            if let target = wv.fly?.to {
+                wv.fly = nil
+                wv.cam = target
+                wv.apply()
+            }
+            // Second 4-finger tap while already at Working View steps out to full 5-tile canvas and clears scope.
+            wv.performOverview()
+            let full5Cam = wv.allView()!
+            let secondTapToAll =
+                wv.activeWorkingScope == nil && wv.workingScopeChipView == nil
+                && (wv.fly?.to ?? wv.cam).near(full5Cam)
+            if let target = wv.fly?.to {
+                wv.fly = nil
+                wv.cam = target
+                wv.apply()
+            }
+            // Re-activate subset Working View and verify pinching out past 0.80x scale releases scope naturally.
+            wv.choose(Set(tiles5.prefix(4).map(\.id)))
+            wv.fillScreen()
+            if let target = wv.fly?.to {
+                wv.fly = nil
+                wv.cam = target
+                wv.apply()
+            }
+            wv.choose([])
+            let beforePinchScale = wv.activeWorkingScope?.camera.scale ?? 1
+            wv.steer(CACurrentMediaTime()) { $0.scale = beforePinchScale * 0.72 }
+            let pinchClearedScope = wv.activeWorkingScope == nil
+            wvWin.contentView = nil
+            wvWin.close()
+            ok(
+                "Retained Working View survives deselect/focus, 1st tap returns to 4-tile scope, 2nd tap exits to full canvas, and 0.80x pinch-out clears",
+                scopeActivated && survivedDeselect && survivedFocus && firstTapToScope && secondTapToAll
+                    && pinchClearedScope)
+        }
     }
 }

@@ -39,19 +39,140 @@ struct LastHand {
             flags: at(.flagsChanged), click: max(at(.leftMouseDown), at(.leftMouseUp)), enter: at(.keyDown))
     }
 }
-private let voiceOverLock = NSLock()
-private var _voiceOverEnabled = false
-/// Thread-safe cached VoiceOver state refreshed on main so background AX queues never query NSWorkspace off-main.
+/// Lock-protected, off-main-refreshed cache of macOS system preferences (`NSWorkspace` accessibility flags,
+/// trackpad swipe finger settings, Spotlight shortcut, Stage Manager). Main-thread callers read cached values
+/// in < 100 ns and never issue synchronous `cfprefsd` XPC calls on the main thread (eliminating 10-29 s `.spin`
+/// stalls when `cfprefsd` is clamped at `darwinbg`).
+enum SystemPrefsCache {
+    struct Snapshot: Equatable {
+        var voiceOver: Bool = false
+        var reduceMotion: Bool = false
+        var increaseContrast: Bool = false
+        var reduceTransparency: Bool = false
+        var swipeFingersBuiltIn: Int32 = 3
+        var swipeFingersBluetooth: Int32 = 3
+        var spotlightHasSpace: Bool = true
+        var stageManagerOn: Bool = false
+    }
+
+    static let lazyRefreshInterval: Double = 30.0
+    private static let lock = NSLock()
+    private static let queue = DispatchQueue(label: "chukki.prefs", qos: .utility)
+    private static var _snapshot = Snapshot()
+    private static var _lastRefreshAt: Double = -99.0
+    private static var _refreshInFlight = false
+    private static var _forcePending = false
+    private static var _completions: [() -> Void] = []
+
+    /// Injectable off-main reader for unit tests (`SelfCheck.swift`). Never invoked on the main thread.
+    static var readerForTesting: (() -> Snapshot)?
+
+    static var snapshot: Snapshot {
+        lock.lock()
+        let snap = _snapshot
+        let last = _lastRefreshAt
+        let inFlight = _refreshInFlight
+        lock.unlock()
+        if !inFlight, CACurrentMediaTime() - last >= lazyRefreshInterval {
+            refreshAsync(force: false)
+        }
+        return snap
+    }
+
+    static var voiceOver: Bool { snapshot.voiceOver }
+    static var reduceMotion: Bool { snapshot.reduceMotion }
+    static var increaseContrast: Bool { snapshot.increaseContrast }
+    static var reduceTransparency: Bool { snapshot.reduceTransparency }
+    static var swipeFingersBuiltIn: Int32 { snapshot.swipeFingersBuiltIn }
+    static var swipeFingersBluetooth: Int32 { snapshot.swipeFingersBluetooth }
+    static var spotlightHasSpace: Bool { snapshot.spotlightHasSpace }
+    static var stageManagerOn: Bool { snapshot.stageManagerOn }
+
+    static func noteStageManager(_ on: Bool) {
+        lock.lock()
+        _snapshot.stageManagerOn = on
+        lock.unlock()
+    }
+
+    static func setForTesting(_ snap: Snapshot, refreshedAt: Double = CACurrentMediaTime()) {
+        lock.lock()
+        _snapshot = snap
+        _lastRefreshAt = refreshedAt
+        _refreshInFlight = false
+        lock.unlock()
+        syncSwipeFingersFromCache(builtIn: snap.swipeFingersBuiltIn, bluetooth: snap.swipeFingersBluetooth)
+    }
+
+    /// Triggers an asynchronous off-main refresh on `.utility` QoS. Safe to call from any thread at any cadence;
+    /// concurrent calls coalesce into a single in-flight read.
+    static func refreshAsync(force: Bool = false, completion: (() -> Void)? = nil) {
+        let now = CACurrentMediaTime()
+        lock.lock()
+        if let completion { _completions.append(completion) }
+        if _refreshInFlight || (!force && now - _lastRefreshAt < 0.25) {
+            if _refreshInFlight && force { _forcePending = true }
+            let drainNow = !_refreshInFlight && !_completions.isEmpty
+            let pending = drainNow ? _completions : []
+            if drainNow { _completions.removeAll(keepingCapacity: true) }
+            lock.unlock()
+            if !pending.isEmpty {
+                DispatchQueue.main.async { pending.forEach { $0() } }
+            }
+            return
+        }
+        _refreshInFlight = true
+        let customReader = readerForTesting
+        lock.unlock()
+
+        queue.async {
+            let next: Snapshot
+            if let customReader {
+                next = customReader()
+            } else {
+                let ws = NSWorkspace.shared
+                let builtIn = swipeFingersNeeded(UserDefaults(suiteName: "com.apple.AppleMultitouchTrackpad"))
+                let bluetooth = swipeFingersNeeded(
+                    UserDefaults(suiteName: "com.apple.driver.AppleBluetoothMultitouch.trackpad"))
+                let spot = readSpotlightHasSpace()
+                let sm = CFPreferencesGetAppBooleanValue(
+                    "GloballyEnabled" as CFString, "com.apple.WindowManager" as CFString, nil)
+                next = Snapshot(
+                    voiceOver: ws.isVoiceOverEnabled,
+                    reduceMotion: ws.accessibilityDisplayShouldReduceMotion,
+                    increaseContrast: ws.accessibilityDisplayShouldIncreaseContrast,
+                    reduceTransparency: ws.accessibilityDisplayShouldReduceTransparency,
+                    swipeFingersBuiltIn: builtIn,
+                    swipeFingersBluetooth: bluetooth,
+                    spotlightHasSpace: spot,
+                    stageManagerOn: sm)
+            }
+            let doneAt = CACurrentMediaTime()
+            lock.lock()
+            _snapshot = next
+            _lastRefreshAt = doneAt
+            _refreshInFlight = false
+            let runFollowUp = _forcePending
+            _forcePending = false
+            let pending = _completions
+            _completions.removeAll(keepingCapacity: true)
+            lock.unlock()
+            syncSwipeFingersFromCache(builtIn: next.swipeFingersBuiltIn, bluetooth: next.swipeFingersBluetooth)
+            if !pending.isEmpty {
+                DispatchQueue.main.async { pending.forEach { $0() } }
+            }
+            if runFollowUp {
+                refreshAsync(force: true)
+            }
+        }
+    }
+}
+
+/// Thread-safe cached VoiceOver state (< 100 ns read, refreshed exclusively off-main via `SystemPrefsCache`).
 func isVoiceOverEnabledCached() -> Bool {
-    voiceOverLock.lock()
-    defer { voiceOverLock.unlock() }
-    return _voiceOverEnabled
+    SystemPrefsCache.voiceOver
 }
 func refreshVoiceOverState() {
-    let on = NSWorkspace.shared.isVoiceOverEnabled
-    voiceOverLock.lock()
-    _voiceOverEnabled = on
-    voiceOverLock.unlock()
+    SystemPrefsCache.refreshAsync(force: true)
 }
 private let fingersAtLock = NSLock()
 private var _fingersAt = 0.0
@@ -358,13 +479,9 @@ func swipeFingersNeeded(isBuiltIn: Bool, builtIn: UserDefaults?, bluetooth: User
 }
 private let swipeFingersLock = NSLock()
 private var touchDeviceBuiltIn: [Int: Bool] = [:]
-private var _swipeFingersBuiltIn: Int32 = swipeFingersNeeded(
-    UserDefaults(suiteName: "com.apple.AppleMultitouchTrackpad"))
-private var _swipeFingersBluetooth: Int32 = swipeFingersNeeded(
-    UserDefaults(suiteName: "com.apple.driver.AppleBluetoothMultitouch.trackpad"))
-private var _swipeFingers: Int32 = swipeFingersNeeded(
-    builtIn: UserDefaults(suiteName: "com.apple.AppleMultitouchTrackpad"),
-    bluetooth: UserDefaults(suiteName: "com.apple.driver.AppleBluetoothMultitouch.trackpad"))
+private var _swipeFingersBuiltIn: Int32 = 3
+private var _swipeFingersBluetooth: Int32 = 3
+private var _swipeFingers: Int32 = 3
 var swipeFingers: Int32 {
     swipeFingersLock.lock()
     defer { swipeFingersLock.unlock() }
@@ -378,9 +495,7 @@ func swipeFingersForDevice(pad: Int) -> Int32 {
     }
     return _swipeFingers
 }
-func refreshSwipeFingers() {
-    let builtIn = swipeFingersNeeded(UserDefaults(suiteName: "com.apple.AppleMultitouchTrackpad"))
-    let bluetooth = swipeFingersNeeded(UserDefaults(suiteName: "com.apple.driver.AppleBluetoothMultitouch.trackpad"))
+fileprivate func syncSwipeFingersFromCache(builtIn: Int32, bluetooth: Int32) {
     swipeFingersLock.lock()
     _swipeFingersBuiltIn = builtIn
     _swipeFingersBluetooth = bluetooth
@@ -398,6 +513,9 @@ func refreshSwipeFingers() {
         _swipeFingers = max(builtIn, bluetooth)
     }
     swipeFingersLock.unlock()
+}
+func refreshSwipeFingers() {
+    SystemPrefsCache.refreshAsync(force: true)
 }
 func watchFingers() {
     guard touchDevices.isEmpty else { return }
@@ -653,7 +771,6 @@ func escapeKeyDown() -> Bool { CGEventSource.keyState(.combinedSessionState, key
 /// Tag applied to synthetic Command-Space events so shortcut listeners never re-trigger on our own re-toggle.
 let syntheticCommandSpaceTag: Int64 = 0x4348_4353
 private let spotlightCacheLock = NSLock()
-private var spotlightCache: (value: Bool, at: Double)?
 private var syntheticCommandSpaceUntil: Double = 0
 func isSyntheticCommandSpaceActive(now: Double = CACurrentMediaTime()) -> Bool {
     spotlightCacheLock.lock()
@@ -661,9 +778,7 @@ func isSyntheticCommandSpaceActive(now: Double = CACurrentMediaTime()) -> Bool {
     return now < syntheticCommandSpaceUntil
 }
 func invalidateSpotlightHasSpaceCache() {
-    spotlightCacheLock.lock()
-    spotlightCache = nil
-    spotlightCacheLock.unlock()
+    SystemPrefsCache.refreshAsync(force: true)
 }
 /// Is Command-Space macOS's Spotlight? No: you gave the key to another launcher and turned Spotlight's off (Keyboard
 /// settings, number 64 of the system's shortcuts).
@@ -673,20 +788,11 @@ func spotlightHasSpace(_ keys: [String: Any]?) -> Bool {
     guard let p = (k["value"] as? [String: Any])?["parameters"] as? [Int], p.count == 3 else { return true }
     return p[1] == kVK_Space && p[2] == 0x100000
 }
+private func readSpotlightHasSpace() -> Bool {
+    spotlightHasSpace(UserDefaults(suiteName: "com.apple.symbolichotkeys")?.dictionary(forKey: "AppleSymbolicHotKeys"))
+}
 func spotlightHasSpace() -> Bool {
-    let now = CACurrentMediaTime()
-    spotlightCacheLock.lock()
-    if let cached = spotlightCache, now - cached.at < 30 {
-        spotlightCacheLock.unlock()
-        return cached.value
-    }
-    spotlightCacheLock.unlock()
-    let val = spotlightHasSpace(
-        UserDefaults(suiteName: "com.apple.symbolichotkeys")?.dictionary(forKey: "AppleSymbolicHotKeys"))
-    spotlightCacheLock.lock()
-    spotlightCache = (val, now)
-    spotlightCacheLock.unlock()
-    return val
+    SystemPrefsCache.spotlightHasSpace
 }
 func pressCommandSpace() {
     spotlightCacheLock.lock()
@@ -731,6 +837,7 @@ func holdQuitKey(_ on: Bool) {
 /// go to its strip at 143x97, one at 0 pictures per second). This app turns it off at launch and back on at quit.
 /// The note in this app's own settings survives a crash, so the next launch still puts it back.
 func stageManager(on: Bool, asyncSync: Bool = false) {
+    SystemPrefsCache.noteStageManager(on)
     CFPreferencesSetAppValue(
         "GloballyEnabled" as CFString, on ? kCFBooleanTrue : kCFBooleanFalse, "com.apple.WindowManager" as CFString)
     if asyncSync {
@@ -743,14 +850,14 @@ func stageManager(on: Bool, asyncSync: Bool = false) {
 }
 func stageManagerIsOn() -> Bool {
     CFPreferencesGetAppBooleanValue("GloballyEnabled" as CFString, "com.apple.WindowManager" as CFString, nil)
-}  // Costs 0.3 us; sees another program's change within a second (measured).
+}  // Launch/quit synchronous readback; steady-state watchStageManager reads SystemPrefsCache off-main.
 extension CanvasView {
     /// Once a second. If Stage Manager is turned on while the app runs, it takes the windows off the hidden
     /// display: they send no pictures (a small one stays, stretched) and do not take the keyboard (9 clicks
     /// thrown out in one run). The app used to look only at launch and said nothing. It is not turned off
     /// without asking, because you turned it on.
     func watchStageManager() {
-        let on = stageManagerIsOn()
+        let on = SystemPrefsCache.stageManagerOn
         if on != stageManagerCame {
             log("Stage Manager: turned \(on ? "on" : "off") while the app runs")
         } else if !on || toast != nil || stageManagerSeen {

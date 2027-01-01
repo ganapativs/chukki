@@ -23,7 +23,7 @@ final class FocusGrabberView: NSView {
     private let fillLayer = CALayer()
     var onActivate: (() -> Void)?
     var interactive = false
-    private var restingOpacity: Float = 0.56
+    private var restingOpacity: Float = 0.38
     private var isDwelling = false
     private var isApproached = false
     private var accessibilityTitle = "Show Focus Controls"
@@ -154,7 +154,7 @@ final class FocusGrabberView: NSView {
     }
 
     func setRest(breadcrumb: Bool) {
-        restingOpacity = breadcrumb ? 0.92 : 0.56
+        restingOpacity = breadcrumb ? 0.92 : 0.38
         isApproached = false
         guard !isDwelling else { return }
         cancelFill()
@@ -1271,18 +1271,18 @@ extension CanvasView {
         let ow = out.fittingSize.width.rounded(.up)
         let ew = 30 + ow + 12
         let hasAudio = playBar != nil
-        let audioW: CGFloat = hasAudio ? 32 : 0
+        let audioW: CGFloat = hasAudio ? 30 : 0
         let recHere = activeVideoRecorder?.tileID == id
-        let recW: CGFloat = recHere ? 66 : 28
-        let shotW: CGFloat = 28
-        let backW: CGFloat = 28
-        let moreW: CGFloat = 28
+        let recW: CGFloat = recHere ? 66 : 26
+        let shotW: CGFloat = 26
+        let backW: CGFloat = 26
+        let moreW: CGFloat = 26
         let icon = t.appIcon ?? t.app?.icon
         let iconW: CGFloat = icon != nil ? 22 : 0
-        let rest = 4 + ew + 4 + 10 + iconW + 4 + 12 + 10 + audioW + shotW + recW + backW + moreW + 4 + 28 + 4
+        let rest = 4 + ew + 8 + 10 + iconW + 4 + 12 + 12 + audioW + shotW + recW + backW + 8 + moreW + 4 + 26 + 6
         let nw = max(min(name.fittingSize.width.rounded(.up), 220, bounds.width - 32 - rest), 0)
         let W = rest + nw
-        let (bar, content) = glass(NSSize(width: W, height: 36), radius: Tokens.Radius.toolbar)
+        let (bar, content) = glass(NSSize(width: W, height: 34), radius: 17)
         if !solidMaterials {
             content.layer?.backgroundColor =
                 Tokens.solid(light: Settings.shared.theme.light).withAlphaComponent(0.72).cgColor
@@ -1290,7 +1290,7 @@ extension CanvasView {
         func button(_ x: CGFloat, _ w: CGFloat, _ tip: String, _ symbol: String?, _ act: @escaping () -> Void) -> Press
         {
             let b = Press(title: "", act)
-            b.frame = NSRect(x: x, y: 4, width: w, height: 28)
+            b.frame = NSRect(x: x, y: 3, width: w, height: 28)
             b.isBordered = false
             b.press = true
             b.hoverInk = ink
@@ -1305,32 +1305,39 @@ extension CanvasView {
             return b
         }
         func mark(_ symbol: String, _ x: CGFloat, _ w: CGFloat, _ size: CGFloat) {
-            let v = NSImageView(frame: NSRect(x: x, y: 10, width: w, height: 16))
+            let v = NSImageView(frame: NSRect(x: x, y: 9, width: w, height: 16))
             v.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             v.symbolConfiguration = .init(pointSize: size, weight: .medium)
             v.contentTintColor = ink
             content.addSubview(v)
         }
-        let cap = NSView(frame: NSRect(x: 4, y: 4, width: ew, height: 28))
+        func groupDivider(_ x: CGFloat) {
+            let d = NSView(frame: NSRect(x: x, y: 10, width: 1, height: 14))
+            d.wantsLayer = true
+            d.layer?.backgroundColor = ink.withAlphaComponent(0.14).cgColor
+            content.addSubview(d)
+        }
+        let cap = NSView(frame: NSRect(x: 4, y: 3, width: ew, height: 28))
         cap.wantsLayer = true
         cap.layer!.cornerRadius = 14
         cap.layer!.cornerCurve = .continuous
         cap.layer!.backgroundColor = ink.withAlphaComponent(Tokens.keyCapFill).cgColor
         content.addSubview(cap)
         mark("arrow.down.right.and.arrow.up.left", 12, 16, 11)
-        out.frame = NSRect(x: 4 + 28, y: 10, width: ow, height: 16)
+        out.frame = NSRect(x: 4 + 28, y: 9, width: ow, height: 16)
         content.addSubview(out)
         _ = button(4, ew, Copy.tip(Copy.Tip.exitFocus, "focus"), nil) { [weak self] in
             if let s = self, let t = s.tiles[id] { s.focusWindow(t) }
         }  // Press[0]: tests click it (WebTest.swift)
-        let nx = 4 + ew + 4
+        groupDivider(4 + ew + 4)
+        let nx = 4 + ew + 8
         if let icon {
-            let iv = NSImageView(frame: NSRect(x: nx + 10, y: 10, width: 16, height: 16))
+            let iv = NSImageView(frame: NSRect(x: nx + 10, y: 9, width: 16, height: 16))
             iv.image = icon
             iv.imageScaling = .scaleProportionallyUpOrDown
             content.addSubview(iv)
         }
-        name.frame = NSRect(x: nx + 10 + iconW, y: 10, width: nw, height: 16)
+        name.frame = NSRect(x: nx + 10 + iconW, y: 9, width: nw, height: 16)
         content.addSubview(name)
         mark("chevron.down", nx + 10 + iconW + nw + 4, 12, 8)
         let menu = button(nx, 10 + iconW + nw + 4 + 12 + 10, title(t), nil) { [weak self] in
@@ -1340,19 +1347,22 @@ extension CanvasView {
                 positioning: nil, at: CGPoint(x: b.frame.minX + nx, y: b.frame.minY - 6), in: s)
         }  // Press[1]: tests click it (WebTest.swift)
         menu.setAccessibilityRole(.menuButton)
-        var rx = W - 32
-        _ = button(rx, 28, Copy.Tip.close, "xmark") { [weak self] in
+        var rx = W - 30
+        let closeB = button(rx, 26, Copy.Tip.close, "xmark") { [weak self] in
             if let s = self, let t = s.tiles[id] { s.requestClose(t) }
         }
+        closeB.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
         rx -= moreW + 2
         _ = button(rx, moreW, Copy.Tip.more, "ellipsis") { [weak self] in
             guard let s = self, let b = s.focusBar else { return }
             s.moreMenu(from: b)
         }
-        rx -= backW
-        _ = button(rx, backW, Copy.tip(Copy.Tip.backToCanvas, "all"), "rectangle.3.group") { [weak self] in
+        groupDivider(rx - 4)
+        rx -= backW + 8
+        let backB = button(rx, backW, Copy.tip(Copy.Tip.backToCanvas, "all"), "rectangle.3.group") { [weak self] in
             self?.overview()
         }
+        backB.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
         rx -= recW
         let recBtn = button(
             rx, recW,
@@ -1368,6 +1378,7 @@ extension CanvasView {
         }
         focusBarRecBtn = recBtn
         styleFocusBarRecButton(recBtn, tileID: id)
+        if !recHere { recBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary) }
         rx -= shotW
         let shotBtn = button(
             rx, shotW, Copy.tip(Copy.Capture.screenshotWindow, "screenshot"),
@@ -1376,9 +1387,10 @@ extension CanvasView {
             if let s = self, let t = s.tiles[id] { s.captureWindowScreenshot(for: t) }
         }
         focusBarShotBtn = shotBtn
-        if t.shotConfirmed {
-            shotBtn.contentTintColor = Tokens.semanticText(named: "Green", light: Settings.shared.theme.light)
-        }
+        shotBtn.contentTintColor =
+            t.shotConfirmed
+            ? Tokens.semanticText(named: "Green", light: Settings.shared.theme.light)
+            : ink.withAlphaComponent(Tokens.inkSecondary)
         if let pb = playBar {
             rx -= audioW
             let pbBtn = button(
@@ -1397,7 +1409,7 @@ extension CanvasView {
         // In full screen on a notchless display the Mac's menu bar drops over the canvas top when the pointer reaches
         // the edge, so the Focus Bar sits just below it.
         let menuBar = focusHeadBarTopOffset
-        bar.setFrameOrigin(NSPoint(x: ((bounds.width - W) / 2).rounded(), y: bounds.height - menuBar - 6 - 36))
+        bar.setFrameOrigin(NSPoint(x: ((bounds.width - W) / 2).rounded(), y: bounds.height - menuBar - 6 - 34))
         bar.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin]
         bar.setAccessibilityElement(true)
         bar.setAccessibilityRole(.group)

@@ -1581,7 +1581,14 @@ final class BrowserRegistry {
     func privateLabel(for bundleID: String?) -> String { anyOrChromium(bundleID).privateLabel(for: bundleID) }
     func cleanTitle(_ raw: String, bundleID: String?) -> String {
         let a = bundleID.flatMap { anyAdapter(for: $0) }
-        return a?.cleanTitle(raw) ?? raw
+        let cleaned = a?.cleanTitle(raw) ?? raw
+        // Strip Chromium/browser-injected speaker emojis so native stateMark owns audio cues without emoji noise.
+        var out = cleaned
+        for glyph in ["\u{1F50A}", "\u{1F509}", "\u{1F508}", "\u{1F507}", "\u{FE0F}"] {
+            if out.contains(glyph) { out = out.replacingOccurrences(of: glyph, with: "") }
+        }
+        while out.contains("  ") { out = out.replacingOccurrences(of: "  ", with: " ") }
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     func profileName(from title: String?, bundleID: String? = chromeID) -> String? {
         if let bid = bundleID, let a = adapter(for: bid) { return a.profileName(from: title) }

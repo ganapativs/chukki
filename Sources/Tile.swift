@@ -585,6 +585,16 @@ final class Tile: NSObject, SCStreamOutput {
         }
     }
 
+    /// Caps Exposé freeze CGImages so a 3408x2082 surface never pins 54+ MB of CG Raster + CoreAnimation copies.
+    static func exposeFreezeMaxDim(isFocused: Bool) -> CGFloat {
+        isFocused ? 2048 : 1280
+    }
+
+    /// Silent-stream watchdog delay, doubled under memory/thermal pressure so slow replayd starts aren't churned.
+    static func silentStreamTimeout(pressureActive: Bool) -> Double {
+        pressureActive ? 2.0 : 1.0
+    }
+
     /// Main thread: hands off direct Metal if active, pins the current `IOSurface` + `CMSampleBuffer`, snapshots
     /// into an immutable private `CGImage` off-main, and swaps on main only if `exposeFreezeGen` still matches.
     private func freezeDisplayedForExposeAsync(expectedGen: UInt64) {
@@ -592,12 +602,13 @@ final class Tile: NSObject, SCStreamOutput {
         guard let surf = displayedSurface ?? (layer.contents as? IOSurface) else { return }
         let sb = displayedSampleBuffer
         let rect = layer.contentsRect
+        let maxDim = Tile.exposeFreezeMaxDim(isFocused: isPriority)
         surf.incrementUseCount()
         Tile.exposeQueue.async { [weak self, sb] in
             let frozen: CGImage? = autoreleasepool {
                 defer { surf.decrementUseCount() }
                 return withExtendedLifetime(sb) {
-                    snapshotSurface(surf, contentsRect: rect, maxDim: .greatestFiniteMagnitude)
+                    snapshotSurface(surf, contentsRect: rect, maxDim: maxDim)
                 }
             }
             guard let frozen else { return }
@@ -609,6 +620,8 @@ final class Tile: NSObject, SCStreamOutput {
                 guard stillMatch,
                     self.displayedSurface === surf || (self.layer.contents as? IOSurface) === surf
                 else { return }
+                // Drop heldPicture when it pins the same IOSurface so we never retain both surface and CGImage copy.
+                if self.heldPicture === surf { self.heldPicture = nil }
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 self.setDisplayedContents(frozen, sampleBuffer: nil, rect: CGRect(x: 0, y: 0, width: 1, height: 1))
@@ -625,9 +638,11 @@ final class Tile: NSObject, SCStreamOutput {
         Tile.onExposeBeforeFreeze?(self)
         guard let surf = displayedSurface ?? (layer.contents as? IOSurface) else { return false }
         let rect = layer.contentsRect
-        guard let frozen = snapshotSurface(surf, contentsRect: rect, maxDim: .greatestFiniteMagnitude) else {
+        let maxDim = Tile.exposeFreezeMaxDim(isFocused: isPriority)
+        guard let frozen = snapshotSurface(surf, contentsRect: rect, maxDim: maxDim) else {
             return false
         }
+        if heldPicture === surf { heldPicture = nil }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         setDisplayedContents(frozen, sampleBuffer: nil, rect: CGRect(x: 0, y: 0, width: 1, height: 1))
@@ -1543,7 +1558,32 @@ final class Tile: NSObject, SCStreamOutput {
                         self.refused = 0
                         orphan = self.stream !== s && self.retiring !== s
                         Tile.lock.unlock()
-                        if orphan { Tile.end(s, output: self) }
+                        if orphan {
+                            Tile.end(s, output: self)
+                        } else {
+                            // Arm the silent-stream watchdog only after startCapture actually succeeds, scaled up
+                            // under pressure so slow replayd startups aren't torn down before their first frame.
+                            let me = ObjectIdentifier(s)
+                            let wait = Tile.silentStreamTimeout(pressureActive: SystemPressure.isActive())
+                            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self = self] in
+                                guard let self, !Tile.quitting, !(Tile.isSystemAsleep?() ?? false),
+                                    !(Tile.isOutOfSight?() ?? false), !self.offSpaceSlow
+                                else { return }
+                                Tile.lock.lock()
+                                let silent = self.stream === s && self.heard != me && !self.closed
+                                Tile.lock.unlock()
+                                guard silent else { return }
+                                log(
+                                    "stream: window \(self.id) sent nothing \(wait) s after startCapture\(fresh ? ", and none after one more: left to the Stale watch" : ", one more")"
+                                )
+                                if !fresh {
+                                    if self.lod.fps > 0, self.lod.res > 0 { self.setLOD(self.lod, fresh: true) }
+                                } else {
+                                    Tile.stopped?(self)
+                                    Tile.silent?()
+                                }  // the Stale look, and its new stream at 5 s
+                            }
+                        }
                     }
                     if let err {
                         log("capture error \(self.id): \(err.localizedDescription)")
@@ -1619,29 +1659,7 @@ final class Tile: NSObject, SCStreamOutput {
                 _ = up.wait(timeout: .now() + 1)
             }
             if let stale = staleToEnd { Tile.setup.async { Tile.end(stale, output: self) } }
-            guard let s = startedStream else { return }
-            // A stream can start and then send nothing at all, with no error and no stop (seen with a
-            // system dialog over the screen). No guard saw it: Stale needs a stop, the blurry heal
-            // needs a picture. So one more stream is made 1 s later, once per stream; the row says so.
-            let me = ObjectIdentifier(s)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-                guard let self, !Tile.quitting, !(Tile.isSystemAsleep?() ?? false),
-                    !(Tile.isOutOfSight?() ?? false), !self.offSpaceSlow
-                else { return }
-                Tile.lock.lock()
-                let silent = self.stream === s && self.heard != me && !self.closed
-                Tile.lock.unlock()
-                guard silent else { return }
-                log(
-                    "stream: window \(self.id) sent nothing 1 s after a new stream\(fresh ? ", and none after one more: left to the Stale watch" : ", one more")"
-                )
-                if !fresh {
-                    if self.lod.fps > 0, self.lod.res > 0 { self.setLOD(self.lod, fresh: true) }
-                } else {
-                    Tile.stopped?(self)
-                    Tile.silent?()
-                }  // the Stale look, and its new stream at 5 s
-            }
+            guard startedStream != nil else { return }
         }
         setupQueue.async(execute: workItem)
         return true

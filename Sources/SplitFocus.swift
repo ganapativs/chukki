@@ -99,6 +99,7 @@ final class SplitSeamView: NSView {
     private let reloadBtn = Press()
     private let exitBtn = Press()
     private let moreBtn = Press()
+    private let moreActiveDot = CALayer()
     private let leftEye = Press(), rightEye = Press(), lines = [CALayer(), CALayer()]
     private var leftTitleText = "", rightTitleText = ""
     private(set) var shown = false
@@ -107,7 +108,8 @@ final class SplitSeamView: NSView {
     private var dragOffsetX: CGFloat = 0
     private var dragMoved = false
     private var dragSamples: [(x: CGFloat, t: Double)] = []
-    private var last: NSPoint?, movedAt = 0.0, hideWork: DispatchWorkItem?, breadcrumbWork: DispatchWorkItem?
+    private var last: NSPoint?, movedAt = 0.0, hideWork: DispatchWorkItem?, dwellWork: DispatchWorkItem?,
+        breadcrumbWork: DispatchWorkItem?
     private var dragStartX: CGFloat = 0
     private var ratio: SplitRatio = .even
     private var hiddenSides: (Bool, Bool)?
@@ -241,6 +243,13 @@ final class SplitSeamView: NSView {
         moreBtn.dress("ellipsis", Copy.Tip.more)
         moreBtn.setAccessibilityRole(.button)
         moreBtn.setAccessibilityLabel(Copy.Tip.more)
+        moreActiveDot.cornerRadius = 2.5
+        moreActiveDot.isHidden = true
+        moreActiveDot.actions = Chrome.still("frame", "hidden", "backgroundColor")
+        pill.layer!.addSublayer(moreActiveDot)
+        for hiddenBtn in [leftEye, linkedScrollBtn, reloadBtn, rightEye] {
+            hiddenBtn.isHidden = true
+        }
         addSubview(pill)
         paintTheme()
     }
@@ -341,6 +350,14 @@ final class SplitSeamView: NSView {
         }
         linkedScrollBtn.hoverInk = ink
         linkedScrollBtn.setAccessibilityValue(linkedScrollOn ? 1 : 0)
+        syncMoreStatusDot()
+    }
+
+    private func syncMoreStatusDot() {
+        let anyHidden = (hiddenSides?.0 ?? false) || (hiddenSides?.1 ?? false)
+        let active = linkedScrollOn || anyHidden
+        moreActiveDot.isHidden = !active
+        moreActiveDot.backgroundColor = (linkedScrollOn ? linkedGreen() : Tokens.accent).cgColor
     }
 
     func setLinkedScroll(_ on: Bool) {
@@ -402,6 +419,8 @@ final class SplitSeamView: NSView {
     func resetForReuse() {
         hideWork?.cancel()
         hideWork = nil
+        dwellWork?.cancel()
+        dwellWork = nil
         breadcrumbWork?.cancel()
         breadcrumbWork = nil
         shown = false
@@ -458,6 +477,31 @@ final class SplitSeamView: NSView {
             } ?? false
         let stay = onControls && shown ? 5.0 : 1.5
         let on = dragging || (here != nil && now - movedAt < stay)
+        // Live cross-through 160 ms stationary dwell: prevents accidental cockpit flashes while moving pointer
+        // across the seam between split panes. Headless unit calls (`window == nil`) and drags remain immediate.
+        if on, !shown, !dragging, window != nil {
+            if dwellWork == nil {
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.dwellWork = nil
+                    guard !self.shown else { return }
+                    let cur = self.window.map {
+                        self.convert($0.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+                    }
+                    guard let cur, self.takes(cur) else { return }
+                    self.shown = true
+                    self.scheduleAutoHide(on: true, delay: 1.5)
+                    self.updateChrome()
+                }
+                dwellWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: work)
+            }
+            return
+        }
+        if !on {
+            dwellWork?.cancel()
+            dwellWork = nil
+        }
         scheduleAutoHide(on: on && !dragging && here != nil, delay: stay)
         guard on != shown else { return }
         shown = on
@@ -485,6 +529,8 @@ final class SplitSeamView: NSView {
         if window == nil {
             hideWork?.cancel()
             hideWork = nil
+            dwellWork?.cancel()
+            dwellWork = nil
             breadcrumbWork?.cancel()
             breadcrumbWork = nil
         }
@@ -575,6 +621,7 @@ final class SplitSeamView: NSView {
             b.setAccessibilityValue(on ? 1 : 0)
             b.ground = on ? Settings.shared.theme.ink.withAlphaComponent(Tokens.keyCapFill) : nil
         }
+        syncMoreStatusDot()
     }
     @objc private func cycleTapped() {
         let next = ratio.next()
@@ -652,12 +699,24 @@ final class SplitSeamView: NSView {
             fade.duration = Tokens.time(0.11)
             fade.timingFunction = Tokens.uiEaseOut
             l.add(fade, forKey: "ratioFade")
-            let nudge = CABasicAnimation(keyPath: "transform.translation.y")
-            nudge.fromValue = -2.0
-            nudge.toValue = 0.0
-            nudge.duration = Tokens.time(0.11)
-            nudge.timingFunction = Tokens.uiEaseOut
-            l.add(nudge, forKey: "ratioNudge")
+            // Detent micro-pulse 1.0 -> 1.06 -> 1.0 on the exact frame of the haptic snap.
+            let pulse = CAKeyframeAnimation(keyPath: "transform")
+            let cx = l.bounds.width * (0.5 - l.anchorPoint.x)
+            let cy = l.bounds.height * (0.5 - l.anchorPoint.y)
+            let s106 = CATransform3DConcat(
+                CATransform3DConcat(
+                    CATransform3DMakeTranslation(-cx, -cy, 0),
+                    CATransform3DMakeScale(1.06, 1.06, 1)),
+                CATransform3DMakeTranslation(cx, cy, 0))
+            pulse.values = [
+                NSValue(caTransform3D: CATransform3DIdentity),
+                NSValue(caTransform3D: s106),
+                NSValue(caTransform3D: CATransform3DIdentity),
+            ]
+            pulse.keyTimes = [0, 0.42, 1.0]
+            pulse.duration = Tokens.time(0.15)
+            pulse.timingFunction = Tokens.uiEaseOut
+            l.add(pulse, forKey: "ratioPulse")
         }
         relayout()
     }
@@ -678,20 +737,21 @@ final class SplitSeamView: NSView {
         let sw = SplitSeamView.seamWidth * scale
         bar.frame = CGRect(x: bounds.midX - sw / 2, y: 0, width: sw, height: bounds.height)
         grip.frame = CGRect(x: bounds.midX - 1.75, y: (bounds.height - 48) / 2, width: 3.5, height: 48)
-        // the eyes at the ends, as far from the line on both sides
-        let size = NSSize(width: 270, height: 30)
+        // Curated 4-button primary pill ([50/50] [⇄] [⋯] [×]) slimmed from 270 -> 164 pt; secondary tools live in `⋯`.
+        let size = NSSize(width: 164, height: 30)
         pill.frame = NSRect(
             x: (bounds.width - size.width) / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height
         )
         pill.layer?.shadowPath = CGPath(
             roundedRect: pill.bounds, cornerWidth: 15, cornerHeight: 15, transform: nil)
         for (b, x, w) in [
-            (leftEye, 6, 24), (ratioBtn, 39, 60), (swapBtn, 101, 24), (linkedScrollBtn, 127, 24),
-            (reloadBtn, 153, 24), (exitBtn, 179, 24), (moreBtn, 205, 24), (rightEye, 240, 24),
+            (ratioBtn, 8, 60), (swapBtn, 72, 26), (moreBtn, 102, 26), (exitBtn, 132, 24),
         ] as [(Press, CGFloat, CGFloat)] {
             b.frame = NSRect(x: x, y: 3, width: w, height: 24)
         }
-        for (l, x) in zip(lines, [34.5, 234.5]) { l.frame = CGRect(x: x, y: 8, width: 1, height: 14) }
+        moreActiveDot.frame = CGRect(x: moreBtn.frame.maxX - 6, y: moreBtn.frame.maxY - 6, width: 5, height: 5)
+        lines[0].frame = CGRect(x: 69.5, y: 8, width: 1, height: 14)
+        lines[1].frame = CGRect(x: 129.5, y: 8, width: 1, height: 14)
 
         // Stack title pills 6 pt above the central control pill, mirrored across bounds.midX with a 6 pt seam gap
         // so both rounded endcaps stay inside SplitSeamView's 524 pt bounds.
@@ -736,11 +796,27 @@ final class SplitSeamView: NSView {
             hideWork = nil
         }
         updateTrackingAreas()
-        let dur = calm ? Tokens.time(Tokens.hoverIn) : (show ? Tokens.hoverIn : Tokens.hoverOut)
+        let dur = calm ? Tokens.time(Tokens.hoverIn) : (show ? Tokens.barIn : Tokens.hoverOut)
         setHandleOpacity(show ? 0 : 0.56, duration: dur)
+        // Origin-anchored scale(0.96 -> 1.0) materialization on center pill reveal (skipped under Reduce Motion).
+        if show, !calm, let l = pill.layer {
+            let cx = l.bounds.width * (0.5 - l.anchorPoint.x)
+            let cy = l.bounds.height * (0.5 - l.anchorPoint.y)
+            let fromT = CATransform3DConcat(
+                CATransform3DConcat(
+                    CATransform3DMakeTranslation(-cx, -cy, 0),
+                    CATransform3DMakeScale(0.96, 0.96, 1)),
+                CATransform3DMakeTranslation(cx, cy, 0))
+            let scaleAnim = CABasicAnimation(keyPath: "transform")
+            scaleAnim.fromValue = NSValue(caTransform3D: fromT)
+            scaleAnim.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+            scaleAnim.duration = dur
+            scaleAnim.timingFunction = Tokens.uiEaseOut
+            l.add(scaleAnim, forKey: "seamScaleIn")
+        }
         NSAnimationContext.runAnimationGroup({
             $0.duration = dur
-            $0.timingFunction = easeOut
+            $0.timingFunction = Tokens.uiEaseOut
             for (view, want) in targets {
                 view.animator().alphaValue = want ? 1 : 0
             }
@@ -1687,7 +1763,10 @@ extension CanvasView {
         layoutRing()
         CATransaction.commit()
         if !stay {
-            let dest = adaptCamera(viewHome ?? splitState.from)
+            let scopeTarget: Camera? =
+                (workingScopeContains(p.left) || workingScopeContains(p.right))
+                ? adaptedWorkingScopeCamera() : nil
+            let dest = adaptCamera(viewHome ?? scopeTarget ?? splitState.from)
             let isDestTileView = tiles.values.contains { !$0.closing && dest.near(tileView($0)) }
             let preLookout = lookout
             if animated {
@@ -1810,7 +1889,7 @@ extension CanvasView {
             }
             v.onToggleLinkedScroll = { [weak self] in self?.toggleLinkedScroll() }
             v.onReloadBoth = { [weak self] in self?.reloadBothSplitPanes() }
-            v.onMore = { [weak self] bar in self?.moreMenu(from: bar) }
+            v.onMore = { [weak self] bar in self?.splitSeamMoreMenu(from: bar) }
             v.onDragMove = { [weak self] x in self?.dragSplitSeam(to: x) }
             v.onDragEnd = { [weak self] x, vx in self?.endSplitSeamDrag(at: x, velocityX: vx) }
             insertSeam(v)
@@ -1868,5 +1947,81 @@ extension CanvasView {
             syncFocusGrabber(breadcrumb: true)
         }
         layoutRing()
+    }
+
+    /// Curated `⋯` tools menu for the Split Seam pill: holds Hide Left/Right, Linked Scroll, Reload Both,
+    /// Wipe Compare, and Close Left/Right so the primary seam pill stays calm at 4 controls.
+    func splitSeamMoreMenu(from anchor: NSView) {
+        guard let p = splitPair, let lt = tiles[p.left], let rt = tiles[p.right] else {
+            moreMenu(from: anchor)
+            return
+        }
+        let m = NSMenu(title: "Split Tools")
+        let leftName = isConcealed(lt) ? Copy.Strip.hiddenTitle : baseName(lt)
+        let rightName = isConcealed(rt) ? Copy.Strip.hiddenTitle : baseName(rt)
+
+        let hideL = m.addItem(
+            withTitle: isConcealed(lt) ? "Show Left (\(leftName))" : "Hide Left (\(leftName))",
+            action: #selector(splitMenuHideLeft), keyEquivalent: "")
+        hideL.target = self
+        hideL.image = NSImage(
+            systemSymbolName: isConcealed(lt) ? "eye" : "eye.slash", accessibilityDescription: nil)
+
+        let hideR = m.addItem(
+            withTitle: isConcealed(rt) ? "Show Right (\(rightName))" : "Hide Right (\(rightName))",
+            action: #selector(splitMenuHideRight), keyEquivalent: "")
+        hideR.target = self
+        hideR.image = NSImage(
+            systemSymbolName: isConcealed(rt) ? "eye" : "eye.slash", accessibilityDescription: nil)
+
+        m.addItem(.separator())
+
+        let linked = m.addItem(
+            withTitle: "Linked Scroll", action: #selector(splitMenuLinkedScroll), keyEquivalent: "")
+        linked.target = self
+        linked.state = linkedScrollEnabled ? .on : .off
+        linked.image = NSImage(systemSymbolName: "link", accessibilityDescription: nil)
+
+        let reload = m.addItem(
+            withTitle: "Reload Both Windows", action: #selector(splitMenuReloadBoth), keyEquivalent: "")
+        reload.target = self
+        reload.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
+
+        let wipe = m.addItem(
+            withTitle: "Wipe Compare\u{2026}", action: #selector(splitMenuWipeCompare), keyEquivalent: "")
+        wipe.target = self
+        wipe.isEnabled = !isConcealed(lt) && !isConcealed(rt)
+        wipe.image = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: nil)
+
+        m.addItem(.separator())
+
+        let closeL = m.addItem(
+            withTitle: "Close Left Window", action: #selector(splitMenuCloseLeft), keyEquivalent: "")
+        closeL.target = self
+        closeL.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
+
+        let closeR = m.addItem(
+            withTitle: "Close Right Window", action: #selector(splitMenuCloseRight), keyEquivalent: "")
+        closeR.target = self
+        closeR.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
+
+        let rect = anchor.convert(anchor.bounds, to: self)
+        m.withIcons.popUp(positioning: nil, at: CGPoint(x: rect.midX, y: rect.minY - 6), in: self)
+    }
+
+    @objc private func splitMenuHideLeft() {
+        if let p = splitPair, let lt = tiles[p.left] { toggleConcealed([lt]) }
+    }
+    @objc private func splitMenuHideRight() {
+        if let p = splitPair, let rt = tiles[p.right] { toggleConcealed([rt]) }
+    }
+    @objc private func splitMenuLinkedScroll() { _ = toggleLinkedScroll() }
+    @objc private func splitMenuReloadBoth() { reloadBothSplitPanes() }
+    @objc private func splitMenuWipeCompare() { startWipeCompareFromSplit() }
+    @objc private func splitMenuCloseLeft() {
+        if let p = splitPair, let lt = tiles[p.left] { requestClose([lt]) }
+    }
+    @objc private func splitMenuCloseRight() {
+        if let p = splitPair, let rt = tiles[p.right] { requestClose([rt]) }
     }
 }
