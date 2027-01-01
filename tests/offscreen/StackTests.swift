@@ -2138,6 +2138,48 @@ func renderLayoutAndDisplayFixes() {
             v.removePageCutout(added.id)
             let removedOK = v.pageCutoutsCount() == 0 && v.pageCutoutView(id: added.id) == nil
 
+            // Live Cutout protects source tile from Focus Mode suspension, lidding, and .shared power saver.
+            let oldPlaces = v.places
+            let oldFull = v.full
+            let oldFocus = v.focus
+            let oldSlotA = ta.slot
+            let oldSlotB = tb.slot
+            v.places = [
+                CGRect(x: 2000, y: 100, width: 1200, height: 800),
+                CGRect(x: 3300, y: 100, width: 1200, height: 800),
+            ]
+            ta.slot = 0
+            tb.slot = 0
+            ta.staged = true
+            tb.staged = true
+            ta.region = v.places[0]
+            tb.region = v.places[0]
+            ta.paused = nil
+            tb.paused = nil
+            let liveCut = v.addPageCutout(tileID: ta.id, normRect: norm!, title: "Live Metric")!
+            let liveCutView = v.pageCutoutView(id: liveCut.id)!
+            let splitSlotsOK = (ta.slot % v.places.count) != (tb.slot % v.places.count)
+            v.focus = tb
+            v.full = (tb.id, tb.size)
+            v.cam = v.tileView(tb)
+            v.updateLOD(force: true)
+            let staysLiveInFocus = ta.paused == nil && ta.wanted.fps > 0 && v.lids[ta.id] == nil
+            ta.paused = .shared
+            v.syncPageCutouts()
+            let pausedA11y = liveCutView.accessibilityLabel()?.hasPrefix("Paused cutout of ") == true
+            ta.paused = nil
+            v.syncPageCutouts()
+            let liveA11y = liveCutView.accessibilityLabel()?.hasPrefix("Live cutout of ") == true
+            v.removePageCutout(liveCut.id)
+            v.full = oldFull
+            v.focus = oldFocus
+            v.places = oldPlaces
+            ta.slot = oldSlotA
+            tb.slot = oldSlotB
+            ok(
+                "Live Cutout reserves distinct slot, stays live in Focus Mode, and updates accessibility state",
+                splitSlotsOK && staysLiveInFocus && pausedA11y && liveA11y)
+
             // Crop overlay dimension badge updates and Esc/Cancel clears overlay.
             v.cam = Camera(scale: 0.8, offset: CGPoint(x: 600, y: 400))
             v.apply()

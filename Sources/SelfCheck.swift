@@ -4780,10 +4780,65 @@
                 && !CanvasView.mayAttemptBackIn(
                     at: CGPoint(x: 500, y: 500), now: 10, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 0,
                     edgeReleaseAt: 0, edgeX: nil, edgeY: nil, shotThumbnailActive: true)
+                && !CanvasView.mayAttemptBackIn(
+                    at: CGPoint(x: 500, y: 500), now: 10, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 0,
+                    edgeReleaseAt: 0, edgeX: nil, edgeY: nil, foreignOverlayGrace: true)
                 && CanvasView.mayAttemptBackIn(
                     at: CGPoint(x: 500, y: 500), now: 10, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 0,
-                    edgeReleaseAt: 0, edgeX: nil, edgeY: nil, shotCornerActive: false, shotThumbnailActive: false),
-            "mayAttemptBackIn blocks tile re-entry while shotCornerActive or shotThumbnailActive is true")
+                    edgeReleaseAt: 0, edgeX: nil, edgeY: nil, shotCornerActive: false, shotThumbnailActive: false,
+                    foreignOverlayGrace: false),
+            "mayAttemptBackIn blocks tile re-entry while shotCornerActive, shotThumbnailActive, or foreignOverlayGrace is true"
+        )
+        assert(
+            CanvasView.shouldProbeTopWindow(
+                now: 1.0, lastProbeAt: 0.9, lastProbePoint: CGPoint(x: 100, y: 100),
+                currentPoint: CGPoint(x: 104, y: 100), inFlight: false, pressedButtons: 0)
+                && !CanvasView.shouldProbeTopWindow(
+                    now: 1.0, lastProbeAt: 0.9, lastProbePoint: CGPoint(x: 100, y: 100),
+                    currentPoint: CGPoint(x: 104, y: 100), inFlight: true, pressedButtons: 0)
+                && !CanvasView.shouldProbeTopWindow(
+                    now: 1.0, lastProbeAt: 0.9, lastProbePoint: CGPoint(x: 100, y: 100),
+                    currentPoint: CGPoint(x: 104, y: 100), inFlight: false, pressedButtons: 1)
+                && !CanvasView.shouldProbeTopWindow(
+                    now: 1.0, lastProbeAt: 0.9, lastProbePoint: CGPoint(x: 100, y: 100),
+                    currentPoint: .zero, inFlight: false, pressedButtons: 0)
+                && !CanvasView.shouldProbeTopWindow(
+                    now: 1.0, lastProbeAt: 0.9, lastProbePoint: CGPoint(x: 100, y: 100),
+                    currentPoint: CGPoint(x: 101, y: 100), inFlight: false, pressedButtons: 0)
+                && !CanvasView.shouldProbeTopWindow(
+                    now: 1.01, lastProbeAt: 1.0, lastProbePoint: CGPoint(x: 100, y: 100),
+                    currentPoint: CGPoint(x: 104, y: 100), inFlight: false, pressedButtons: 0)
+                && CanvasView.shouldProbeTopWindow(
+                    now: 1.005, lastProbeAt: 1.0, lastProbePoint: CGPoint(x: 100, y: 100),
+                    currentPoint: CGPoint(x: 100, y: 100), inFlight: false, pressedButtons: 0, force: true),
+            "shouldProbeTopWindow throttles by motion, interval, button state, and in-flight guard")
+        assert(
+            CanvasView.shouldExitForTopWindow(
+                topWindow: 66, canvasWindow: 42, pressedButtons: 0,
+                askedAt: CGPoint(x: 1500, y: 80), currentSeenAt: CGPoint(x: 1510, y: 82))
+                && !CanvasView.shouldExitForTopWindow(
+                    topWindow: 0, canvasWindow: 42, pressedButtons: 0,
+                    askedAt: CGPoint(x: 1500, y: 80), currentSeenAt: CGPoint(x: 1500, y: 80))
+                && !CanvasView.shouldExitForTopWindow(
+                    topWindow: 42, canvasWindow: 42, pressedButtons: 0,
+                    askedAt: CGPoint(x: 1500, y: 80), currentSeenAt: CGPoint(x: 1500, y: 80))
+                && !CanvasView.shouldExitForTopWindow(
+                    topWindow: 66, canvasWindow: 42, pressedButtons: 1,
+                    askedAt: CGPoint(x: 1500, y: 80), currentSeenAt: CGPoint(x: 1500, y: 80))
+                && !CanvasView.shouldExitForTopWindow(
+                    topWindow: 66, canvasWindow: 42, pressedButtons: 0,
+                    askedAt: CGPoint(x: 1500, y: 80), currentSeenAt: CGPoint(x: 1540, y: 80)),
+            "shouldExitForTopWindow exits only on foreign window hits with no button held and bounded drift")
+        assert(
+            CanvasView.isInForeignOverlayGrace(
+                at: CGPoint(x: 1510, y: 80), now: 10.20, lastHitAt: 10.0, lastHitPoint: CGPoint(x: 1500, y: 80))
+                && !CanvasView.isInForeignOverlayGrace(
+                    at: CGPoint(x: 1532, y: 80), now: 10.20, lastHitAt: 10.0, lastHitPoint: CGPoint(x: 1500, y: 80))
+                && !CanvasView.isInForeignOverlayGrace(
+                    at: CGPoint(x: 1510, y: 80), now: 10.29, lastHitAt: 10.0, lastHitPoint: CGPoint(x: 1500, y: 80))
+                && !CanvasView.isInForeignOverlayGrace(
+                    at: CGPoint(x: 1510, y: 80), now: 10.05, lastHitAt: 0, lastHitPoint: CGPoint(x: 1500, y: 80)),
+            "isInForeignOverlayGrace holds small gaps for 0.28 s and releases immediately past 32 pt")
 
         func thumbWin(
             _ owner: String, x: CGFloat, y: CGFloat, w: CGFloat, height: CGFloat, layer: Int = 25,
@@ -5253,6 +5308,83 @@
                     at: CGPoint(x: 600, y: viewBounds.maxY - 1), bounds: viewBounds, immersed: true, headUp: true,
                     dwellAt: 0, anchorX: 0) == .none,
             "topEdgeDwellStep requires stationary rest inside top 2 pt edge and resets on horizontal sweeps"
+        )
+        let grabberFrame = CanvasView.focusGrabberFrame(bounds: viewBounds, topOffset: 0)
+        let grabberHit = CGPoint(x: grabberFrame.midX, y: grabberFrame.midY)
+        let offCenterTop = CGPoint(x: 120, y: viewBounds.maxY - 1)
+        let tabBody = CGPoint(x: grabberFrame.midX, y: viewBounds.maxY - 16)
+        assert(
+            CanvasView.focusGrabberTopOffset(fullScreen: true, notchOverlap: 32, menuReveal: 0) == 32
+                && CanvasView.focusGrabberTopOffset(fullScreen: true, notchOverlap: 0, menuReveal: 0) == 0
+                && CanvasView.focusGrabberTopOffset(fullScreen: true, notchOverlap: 0, menuReveal: 28) == 28
+                && CanvasView.focusGrabberTopOffset(fullScreen: false, notchOverlap: 0, menuReveal: 28) == 0,
+            "focusGrabberTopOffset clears notch and revealed full-screen menu bar while staying flush at rest"
+        )
+        assert(
+            grabberFrame.width == 96 && grabberFrame.height == 8
+                && abs(grabberFrame.midX - viewBounds.midX) <= 1
+                && grabberFrame.maxY == viewBounds.maxY,
+            "focusGrabberFrame centers a 96x8 pt hit zone flush with the top seam"
+        )
+        assert(
+            CanvasView.shouldShowFocusGrabber(
+                immersed: true, headUp: false, pageFull: false, splitOpen: false, modalOpen: false, hideForShot: false)
+                && !CanvasView.shouldShowFocusGrabber(
+                    immersed: true, headUp: true, pageFull: false, splitOpen: false, modalOpen: false,
+                    hideForShot: false)
+                && !CanvasView.shouldShowFocusGrabber(
+                    immersed: true, headUp: false, pageFull: true, splitOpen: false, modalOpen: false,
+                    hideForShot: false)
+                && !CanvasView.shouldShowFocusGrabber(
+                    immersed: true, headUp: false, pageFull: false, splitOpen: true, modalOpen: false,
+                    hideForShot: false)
+                && !CanvasView.shouldShowFocusGrabber(
+                    immersed: true, headUp: false, pageFull: false, splitOpen: false, modalOpen: true,
+                    hideForShot: false)
+                && !CanvasView.shouldShowFocusGrabber(
+                    immersed: true, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                    hideForShot: true)
+                && !CanvasView.shouldShowFocusGrabber(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                    hideForShot: false),
+            "shouldShowFocusGrabber shows only in unobstructed single Focus Mode"
+        )
+        let hitGrabberStep = CanvasView.focusTopDwellStep(
+            at: grabberHit, bounds: viewBounds, grabberZone: grabberFrame, immersed: true, headUp: false,
+            dwellAt: 0, anchorX: 0)
+        let offEdgeStep = CanvasView.focusTopDwellStep(
+            at: offCenterTop, bounds: viewBounds, grabberZone: grabberFrame, immersed: true, headUp: false,
+            dwellAt: 0, anchorX: 0)
+        let tabBodyStep = CanvasView.focusTopDwellStep(
+            at: tabBody, bounds: viewBounds, grabberZone: grabberFrame, immersed: true, headUp: false,
+            dwellAt: 0, anchorX: 0)
+        let suppressedStep = CanvasView.focusTopDwellStep(
+            at: grabberHit, bounds: viewBounds, grabberZone: grabberFrame, immersed: true, headUp: false,
+            dwellAt: -1, anchorX: 0)
+        let sweepStep = CanvasView.focusTopDwellStep(
+            at: CGPoint(x: grabberHit.x + 20, y: grabberHit.y), bounds: viewBounds, grabberZone: grabberFrame,
+            immersed: true, headUp: false, dwellAt: 10, anchorX: grabberHit.x)
+        assert(
+            hitGrabberStep == (action: .arm(anchorX: grabberHit.x), onGrabber: true)
+                && offEdgeStep == (action: .arm(anchorX: offCenterTop.x), onGrabber: false)
+                && tabBodyStep == (action: .none, onGrabber: false)
+                && suppressedStep == (action: .none, onGrabber: true)
+                && sweepStep == (action: .arm(anchorX: grabberHit.x + 20), onGrabber: true),
+            "focusTopDwellStep differentiates grabber hits from edge dwell and ignores tab body"
+        )
+        assert(
+            CanvasView.effectiveStageLiveWanted(baseLiveWanted: 1, activeCutoutSourceCount: 0) == 1
+                && CanvasView.effectiveStageLiveWanted(baseLiveWanted: 1, activeCutoutSourceCount: 1) == 2
+                && CanvasView.effectiveStageLiveWanted(baseLiveWanted: 2, activeCutoutSourceCount: 1) == 2
+                && CanvasView.effectiveStageLiveWanted(baseLiveWanted: 2, activeCutoutSourceCount: 2) == 4
+                && CanvasView.effectiveStageLiveWanted(baseLiveWanted: 1, activeCutoutSourceCount: 5) == 4,
+            "effectiveStageLiveWanted expands live slots for active cutouts and caps at 4"
+        )
+        assert(
+            CanvasView.cutoutOffscreenLOD(onBattery: true, maxHz: 120) == LOD(res: 0.75, fps: 12)
+                && CanvasView.cutoutOffscreenLOD(onBattery: false, maxHz: 120) == LOD(res: 0.75, fps: 24)
+                && CanvasView.cutoutOffscreenLOD(onBattery: false, maxHz: 15) == LOD(res: 0.75, fps: 15),
+            "cutoutOffscreenLOD caps cutout source rate calmly on battery and AC"
         )
         assert(
             CanvasView.edgeReleaseDecision(

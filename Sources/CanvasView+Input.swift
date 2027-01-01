@@ -476,7 +476,9 @@ extension CanvasView {
                         let f = screenRect(target)
                         if away === target {
                             forwardOrWait(
-                                backIn(target, p, edge: true, ignoreThumbnail: clearOfThumb),
+                                backIn(
+                                    target, p, edge: true, ignoreThumbnail: clearOfThumb,
+                                    ignoreForeignGrace: true),
                                 target: target, linkSplit: true)
                         } else if f.width > 0, f.height > 0, window?.isOnActiveSpace != false,
                             NSApp.isActive || familyFront
@@ -496,7 +498,8 @@ extension CanvasView {
                 // pointer to scroll
                 guard screenRect(a).contains(p) else { return }
                 if waitIfPendingStart() { return }
-                let ok = backIn(a, p, edge: true, ignoreThumbnail: clearOfThumb)
+                let ok = backIn(
+                    a, p, edge: true, ignoreThumbnail: clearOfThumb, ignoreForeignGrace: true)
                 forwardOrWait(ok, target: a, linkSplit: splitPair != nil)
                 if !ok {
                     log("scroll: over window \(a.id), which is still yours, but the pointer cannot go in now: no pan")
@@ -622,6 +625,7 @@ extension CanvasView {
     }
     override func mouseDown(with e: NSEvent) {
         clearOverviewFocus()
+        clearForeignOverlayGrace()
         clearStaleShotGuardOnCanvasClick()
         // a click from the real mouse, not from the test
         if e.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) != Int64(getpid()) { realClicks += 1 }

@@ -573,7 +573,26 @@ func renderKeys() {
     v.pressedPage()
     ok("pressedPage suppresses top-edge reveal", v.dwellAt == -1 && v.dwellAnchorX == 0 && !v.headUp)
     v.dwell(CGPoint(x: 600, y: 140))
+    // Focus grabber lifecycle: mounts on solid(true), hides on showHead / openModal / endFull, restores on hideHead.
+    v.solid(true)
+    ok(
+        "focusGrabber mounts in Focus Mode within top 8 pt seam",
+        v.focusGrabber != nil && v.focusGrabber?.isHidden == false
+            && (v.focusGrabber?.frame.height ?? 0) == 8)
+    v.showHead(t[0])
+    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    ok("focusGrabber hides while Focus Bar is open", v.headUp && (v.focusGrabber?.isHidden ?? true))
+    v.hideHead()
+    ok(
+        "focusGrabber returns after Focus Bar closes",
+        !v.headUp && v.focusGrabber != nil && v.focusGrabber?.isHidden == false)
+    v.openModal(.sheet, NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 120)))
+    RunLoop.main.run(until: Date().addingTimeInterval(0.20))
+    ok("focusGrabber hides while a modal is open", v.focusGrabber?.isHidden ?? true)
+    v.closeModal(animated: false)
     v.endFull()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    ok("focusGrabber cleans up when leaving Focus Mode", v.focusGrabber == nil)
     v.cam = v.allView()!
     v.fadeBars()
     // Command Pill: 7 icons (+, All, Magic Fit, Search, Lock, Zen, More), Top Center default, legacy Center maps to Top.
@@ -3576,6 +3595,35 @@ private func interopAndScreenshotChecks(_ ok: (String, Bool) -> Void) {
     ok(
         "cachedTopWindowHit enforces 0.08 s / 8 pt freshness and bypasses immediately whenever any foreign panel exists",
         cacheHitFresh && cacheMissStale && cacheMissFar && cacheBypassedWithPanel)
+    let foreignGraceHeld = !CanvasView.mayAttemptBackIn(
+        at: pt, now: nowT, shotGuardUntil: 0, shotKeysHeld: false, pressedButtons: 0,
+        edgeReleaseAt: 0, edgeX: nil, edgeY: nil, foreignOverlayGrace: true)
+    let probeAllowed = CanvasView.shouldProbeTopWindow(
+        now: nowT, lastProbeAt: nowT - 0.05, lastProbePoint: pt,
+        currentPoint: CGPoint(x: pt.x + 5, y: pt.y), inFlight: false, pressedButtons: 0)
+    let exitOnNotif = CanvasView.shouldExitForTopWindow(
+        topWindow: 66, canvasWindow: 42, pressedButtons: 0, askedAt: pt, currentSeenAt: pt)
+    ok(
+        "generic overlay hit-test helpers gate probe, exit, and foreign-overlay re-entry grace",
+        foreignGraceHeld && probeAllowed && exitOnNotif)
+    let hiddenWin = CanvasWindow(
+        contentRect: v.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+    hiddenWin.isReleasedWhenClosed = false
+    hiddenWin.contentView = v
+    let savedSeenForProbe = seenAt
+    let savedHoldForProbe = v.hold
+    seenAt = pt
+    v.hold = holdStep(v.hold, .enter(t))
+    v.topProbeAt = 0
+    v.probeTopWindow(over: t, force: true)
+    let offscreenProbeSkipped =
+        hiddenWin.windowNumber > 0 && !hiddenWin.isVisible && v.topProbeAt == 0 && v.inside === t
+    v.hold = savedHoldForProbe
+    seenAt = savedSeenForProbe
+    hiddenWin.contentView = nil
+    ok(
+        "probeTopWindow skips WindowServer hit-testing when canvas window is hidden or offscreen",
+        offscreenProbeSkipped)
 
     // 3. Separate isScreenSaverActive vs isScreenLocked prevents screensaver.didstop from waking behind lock screen.
     v.isScreenLocked = true

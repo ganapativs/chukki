@@ -1000,13 +1000,31 @@ extension CanvasView {
         pausedLooks()
     }
 
-    /// Ensures every pinned Always-Live tile owns a distinct dedicated stage slot and moves any colliding unpinned
-    /// tiles onto the remaining unpinned slot(s).
+    /// Deduplicated tiles holding reserved live stage slots: active Live Cutout sources first (newest-first),
+    /// then Always-Live pinned tiles. Always capped at `places.count - 1` so `focus` keeps at least 1 live slot.
+    func protectedLiveTileIDs() -> [CGWindowID] {
+        var seen = Set<CGWindowID>()
+        var out: [CGWindowID] = []
+        for id in activeCutoutSourceIDs() + pinnedLive {
+            guard seen.insert(id).inserted, let t = tiles[id], !t.closing else { continue }
+            out.append(id)
+        }
+        if !places.isEmpty {
+            let cap = max(0, places.count - 1)
+            if out.count > cap { out = Array(out.prefix(cap)) }
+        }
+        return out
+    }
+
+    /// Ensures every protected live tile (Live Cutout sources + Always-Live pins) owns a distinct dedicated
+    /// stage slot and moves colliding unprotected tiles onto the remaining slot(s).
     func rebalancePinnedSlots() {
         guard !places.isEmpty else { return }
         let count = places.count
+        let protected = protectedLiveTileIDs()
+        let protectedSet = Set(protected)
         var reserved: Set<Int> = []
-        for id in pinnedLive {
+        for id in protected {
             guard let t = tiles[id] else { continue }
             var s = t.slot % count
             if reserved.contains(s), let open = (0..<count).first(where: { !reserved.contains($0) }) {
@@ -1022,7 +1040,7 @@ extension CanvasView {
         }
         guard reserved.count < count else { return }
         let unpinnedSlots = (0..<count).filter { !reserved.contains($0) }
-        for t in tiles.values where !pinnedLive.contains(t.id) && reserved.contains(t.slot % count) {
+        for t in tiles.values where !protectedSet.contains(t.id) && reserved.contains(t.slot % count) {
             let counts = unpinnedSlots.map { slot in
                 (slot, tiles.values.filter { $0 !== t && $0.slot % count == slot }.count)
             }
@@ -1045,17 +1063,18 @@ extension CanvasView {
         CATransaction.commit()
     }
 
-    /// Chooses the least crowded slot, skipping slots reserved by Always-Live pinned windows whenever unpinned
-    /// slots exist (guaranteed by maxPinnedLive == max(0, liveWanted - 1)).
+    /// Chooses the least crowded slot, skipping slots reserved by Always-Live pinned windows and active Live Cutouts
+    /// whenever unprotected slots exist.
     func freeSlot(not t: Tile? = nil) -> Int {
         guard !places.isEmpty else { return 0 }
         let count = places.count
+        let protected = protectedLiveTileIDs()
         let reserved = Set(
-            pinnedLive.compactMap { id -> Int? in
+            protected.compactMap { id -> Int? in
                 guard let pt = tiles[id], pt !== t else { return nil }
                 return pt.slot % count
             })
-        if !reserved.isEmpty, reserved.count < count, t.map({ !isPinnedLive($0) }) ?? true {
+        if !reserved.isEmpty, reserved.count < count, t.map({ !protected.contains($0.id) }) ?? true {
             var counts = Array(repeating: 0, count: count)
             for u in tiles.values where u !== t { counts[u.slot % count] += 1 }
             return (0..<count).filter { !reserved.contains($0) }.min { counts[$0] < counts[$1] } ?? 0

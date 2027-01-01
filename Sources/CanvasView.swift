@@ -476,7 +476,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             // link left a frozen arrow on the tile after a 3-finger swipe, a launcher key or a
             // screenshot.
             if old !== inside {
+                topProbeAt = 0
+                topProbePoint = .zero
                 if inside != nil {
+                    clearForeignOverlayGrace()
                     cancelToolbarDefer()
                 } else if let o = old, let bar = toolbar {
                     let isTop = Settings.shared.string(.toolbarPlace) != "Left"
@@ -588,11 +591,19 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         pipDragDown: (at: CGPoint, frame: CGRect)?,
         pipDragCheckAt = 0.0,
         // FocusMode.swift. focusBar: also while it goes back into the edge
-        edgePast: CGFloat = 0, edgeWaits = false, focusBar: NSView?
+        edgePast: CGFloat = 0, edgeWaits = false, focusBar: NSView?,
+        focusGrabber: FocusGrabberView?, focusGrabberSettleWork: DispatchWorkItem?,
+        focusGrabberGen = 0
     // CanvasView+Input.swift: where another app's drag rests; it is in a window
     var dropAt: (tileID: CGWindowID, enteredAt: Double, stillAt: CGPoint, stillSince: Double)?, dropping = false
     // CanvasView+Pointer.swift: other apps' panels over the canvas, and those on the hidden display last moved
     var panels: [CGRect] = [], strayAt: [CGWindowID: Double] = [:]
+    // Generic WindowServer hit-test probe + foreign-overlay exit hysteresis (CanvasView+Pointer.swift).
+    var topProbeAt = 0.0
+    var topProbePoint = CGPoint.zero
+    var foreignOverlayHitAt = 0.0
+    var foreignOverlayHitPoint = CGPoint.zero
+    var foreignOverlayGraceWork: DispatchWorkItem?
     // the window that fills the screen and the size it had; the one that did when you went to the overview
     var full: (id: CGWindowID, was: CGSize)?, fullBefore: CGWindowID?
     /// What moves the view: nothing, your hand, or a flight. One value, so a flight and a hand cannot both move it.
@@ -1667,6 +1678,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         shotCornerTimer = nil
         shotThumbnailTimer?.cancel()
         shotThumbnailTimer = nil
+        foreignOverlayGraceWork?.cancel()
+        foreignOverlayGraceWork = nil
+        focusGrabberSettleWork?.cancel()
+        focusGrabberSettleWork = nil
         fullScreenMenuTimer?.cancel()
         fullScreenMenuTimer = nil
         ownedTimers.forEach { $0.invalidate() }
@@ -1893,6 +1908,11 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 if let t = s.inside {
                     hand?.wakeFromInput()
                     if isScroll {
+                        if e.phase == .mayBegin || e.phase == .began
+                            || (e.phase.isEmpty && e.momentumPhase.isEmpty)
+                        {
+                            s.probeTopWindow(over: t, force: true)
+                        }
                         s.noteVideoTileScrolled(t)
                         if isGlobal, s.splitPair != nil, s.linkedScrollEnabled,
                             e.cgEvent?.getIntegerValueField(.eventSourceUserData) != CanvasView.linkedScrollEventTag
@@ -2052,6 +2072,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     func relayoutTopChromeForMenuReveal(animated: Bool) {
         let apply = {
             self.layoutHeadBar()
+            self.layoutFocusGrabber()
             self.layoutToolbar()
             self.layoutZen()
             self.shapeMap(settled: true)
@@ -2065,7 +2086,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             return
         }
         let prevOrigins: [(NSView, NSPoint)] = [
-            toolbar, focusBar, zenPill, map, recordingPill, filterLensBar,
+            toolbar, focusBar, focusGrabber, zenPill, map, recordingPill, filterLensBar,
         ].compactMap { v in v.map { ($0, $0.frame.origin) } }
         apply()
         var shifted: [(NSView, NSPoint, NSPoint)] = []

@@ -210,10 +210,70 @@ extension CanvasView {
             now: CACurrentMediaTime(), maxAge: maxAge, tolerance: tolerance)
     }
 
+    /// Pure throttling predicate for pixel-exact WindowServer hit-test probes while inside a tile or PiP.
+    static func shouldProbeTopWindow(
+        now: Double, lastProbeAt: Double, lastProbePoint: CGPoint, currentPoint: CGPoint,
+        inFlight: Bool, pressedButtons: Int, force: Bool = false,
+        minInterval: Double = 0.020, minMove: CGFloat = 2
+    ) -> Bool {
+        guard !inFlight, pressedButtons == 0, currentPoint != .zero else { return false }
+        if force { return true }
+        return hypot(currentPoint.x - lastProbePoint.x, currentPoint.y - lastProbePoint.y) >= minMove
+            && now - lastProbeAt >= minInterval
+    }
+
+    /// Pure exit gate for a WindowServer hit-test result: only exits on a real foreign window while no button is
+    /// held and the cursor has not drifted far from the probed point.
+    static func shouldExitForTopWindow(
+        topWindow: Int, canvasWindow: Int, pressedButtons: Int, askedAt: CGPoint,
+        currentSeenAt: CGPoint, maxDrift: CGFloat = 32
+    ) -> Bool {
+        topWindow > 0 && topWindow != canvasWindow && pressedButtons == 0
+            && hypot(currentSeenAt.x - askedAt.x, currentSeenAt.y - askedAt.y) <= maxDrift
+    }
+
+    /// Pure hysteresis guard after exiting onto a foreign floating overlay (e.g. Notification Center banner) so
+    /// small hover gaps like a dismiss button never snap the pointer back into the tile underneath.
+    static func isInForeignOverlayGrace(
+        at p: CGPoint, now: Double, lastHitAt: Double, lastHitPoint: CGPoint,
+        grace: Double = 0.28, radius: CGFloat = 32
+    ) -> Bool {
+        lastHitAt > 0 && now - lastHitAt < grace && hypot(p.x - lastHitPoint.x, p.y - lastHitPoint.y) < radius
+    }
+
+    func noteForeignOverlayHit(at cgPoint: CGPoint, now: Double = CACurrentMediaTime()) {
+        foreignOverlayHitAt = now
+        foreignOverlayHitPoint = cgPoint
+    }
+
+    func clearForeignOverlayGrace() {
+        foreignOverlayGraceWork?.cancel()
+        foreignOverlayGraceWork = nil
+        foreignOverlayHitAt = 0
+    }
+
+    private func scheduleForeignOverlayGraceRecheck(for t: Tile, edge: Bool) {
+        foreignOverlayGraceWork?.cancel()
+        let now = CACurrentMediaTime()
+        let delay = max(0.02, 0.28 - (now - foreignOverlayHitAt)) + 0.01
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.foreignOverlayGraceWork = nil
+            guard self.inside == nil, self.away === t, NSEvent.pressedMouseButtons == 0,
+                let curP = CGEvent(source: nil)?.location
+            else { return }
+            self.backIn(t, curP, edge: edge, syncFallback: false)
+        }
+        foreignOverlayGraceWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
     private func verifyBackInAsync(_ t: Tile, at screenPt: NSPoint, edge: Bool) {
-        guard !topWindowFetching, let me = window?.windowNumber else { return }
+        guard !topWindowFetching, let w = window, w.isVisible else { return }
+        let me = w.windowNumber
         topWindowFetching = true
         let pt = CGPoint(x: screenPt.x, y: screenPt.y)
+        let top = mainTop()
         let areas = realScreenAreas()
         Self.topQueue.async { [weak self] in
             let n = NSWindow.windowNumber(at: screenPt, belowWindowWithWindowNumber: 0)
@@ -224,39 +284,88 @@ extension CanvasView {
                 guard let self else { return }
                 self.topWindowFetching = false
                 self.topWindowCache = (number: n, point: pt, at: now)
+                if n > 0 && n != me {
+                    self.noteForeignOverlayHit(at: CGPoint(x: pt.x, y: top - pt.y), now: now)
+                    return
+                }
                 guard !hasCapture, CACurrentMediaTime() >= self.shotGuardUntil, !shotKeysDown(),
                     NSEvent.pressedMouseButtons == 0, n == me, self.inside == nil, self.away === t,
                     let curP = CGEvent(source: nil)?.location
                 else { return }
+                if Self.isInForeignOverlayGrace(
+                    at: curP, now: now, lastHitAt: self.foreignOverlayHitAt, lastHitPoint: self.foreignOverlayHitPoint)
+                {
+                    self.scheduleForeignOverlayGraceRecheck(for: t, edge: edge)
+                    return
+                }
+                self.clearForeignOverlayGrace()
                 self.backIn(t, curP, edge: edge, syncFallback: false)
             }
         }
     }
 
-    private func askTop(over t: Tile) {
-        guard !Self.topAsked, let me = window?.windowNumber else { return }
+    private func logTopWindowOwner(_ winNum: Int) {
+        DispatchQueue.global(qos: .utility).async {
+            let who =
+                ((CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(max(winNum, 0)))
+                    as? [[String: Any]])?
+                    .first?[kCGWindowOwnerName as String] as? String) ?? "?"
+            log("panel: window \(winNum) of \(who) lies over the page")
+        }
+    }
+
+    private func handleForeignTopWindow(_ winNum: Int, now: Double) -> Bool {
+        let isOwn = NSApp.windows.contains { $0.windowNumber == winNum && $0 !== self.window }
+        if !isOwn { noteForeignOverlayHit(at: seenAt, now: now) }
+        logTopWindowOwner(winNum)
+        return isOwn
+    }
+
+    private func probeTopWindowAt(
+        _ asked: CGPoint, force: Bool, onHit: @escaping (Int, Double) -> Void
+    ) {
+        guard let w = window, w.isVisible, asked != .zero else { return }
+        let me = w.windowNumber
+        let now = CACurrentMediaTime()
+        guard
+            Self.shouldProbeTopWindow(
+                now: now, lastProbeAt: topProbeAt, lastProbePoint: topProbePoint, currentPoint: asked,
+                inFlight: Self.topAsked, pressedButtons: NSEvent.pressedMouseButtons, force: force)
+        else { return }
         Self.topAsked = true
-        let asked = seenAt
+        topProbeAt = now
+        topProbePoint = asked
         let at = NSPoint(x: asked.x, y: mainTop() - asked.y)
         Self.topQueue.async { [weak self] in
             let n = NSWindow.windowNumber(at: at, belowWindowWithWindowNumber: 0)
-            let now = CACurrentMediaTime()
+            let doneAt = CACurrentMediaTime()
             DispatchQueue.main.async {
                 Self.topAsked = false
                 guard let self else { return }
-                self.topWindowCache = (number: n, point: CGPoint(x: at.x, y: at.y), at: now)
-                guard n > 0, n != me, self.inside === t, Self.sameSpot(self.panels, asked, seenAt),
-                    let p = CGEvent(source: nil)?.location
+                self.topWindowCache = (number: n, point: CGPoint(x: at.x, y: at.y), at: doneAt)
+                guard
+                    Self.shouldExitForTopWindow(
+                        topWindow: n, canvasWindow: me, pressedButtons: NSEvent.pressedMouseButtons,
+                        askedAt: asked, currentSeenAt: seenAt)
                 else { return }
-                DispatchQueue.global(qos: .utility).async {
-                    let who =
-                        ((CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(max(n, 0)))
-                            as? [[String: Any]])?
-                            .first?[kCGWindowOwnerName as String] as? String) ?? "?"
-                    log("panel: window \(n) of \(who) lies over the page")
-                }
-                self.goOut(t, p, why: "other window")
+                onHit(n, doneAt)
             }
+        }
+    }
+
+    func probeTopWindow(over t: Tile, force: Bool = false) {
+        probeTopWindowAt(seenAt, force: force) { [weak self] n, doneAt in
+            guard let self, self.inside === t, let p = CGEvent(source: nil)?.location else { return }
+            let isOwn = self.handleForeignTopWindow(n, now: doneAt)
+            self.goOut(t, p, why: isOwn ? "own window" : "other window")
+        }
+    }
+
+    private func probeTopWindowForPip(at asked: CGPoint) {
+        probeTopWindowAt(asked, force: false) { [weak self] n, doneAt in
+            guard let self, self.pipInside else { return }
+            _ = self.handleForeignTopWindow(n, now: doneAt)
+            self.leavePip(to: seenAt)
         }
     }
 
@@ -937,18 +1046,26 @@ extension CanvasView {
     static func mayAttemptBackIn(
         at p: CGPoint, now: Double, shotGuardUntil: Double, shotKeysHeld: Bool, pressedButtons: Int,
         edgeReleaseAt: Double, edgeX: CGFloat?, edgeY: CGFloat?, shotCornerActive: Bool = false,
-        shotThumbnailActive: Bool = false, panelRescueActive: Bool = false
+        shotThumbnailActive: Bool = false, panelRescueActive: Bool = false, foreignOverlayGrace: Bool = false
     ) -> Bool {
-        !shotCornerActive && !shotThumbnailActive && !panelRescueActive && now >= shotGuardUntil && !shotKeysHeld
-            && pressedButtons == 0
+        !shotCornerActive && !shotThumbnailActive && !panelRescueActive && !foreignOverlayGrace
+            && now >= shotGuardUntil && !shotKeysHeld && pressedButtons == 0
             && !isInEdgeReleaseGrace(at: p, now: now, releasedAt: edgeReleaseAt, edgeX: edgeX, edgeY: edgeY)
             && !isPinnedToReleasedEdge(at: p, now: now, releasedAt: edgeReleaseAt, edgeX: edgeX, edgeY: edgeY)
     }
 
     @discardableResult func backIn(
-        _ t: Tile, _ p: CGPoint, edge: Bool = false, syncFallback: Bool = true, ignoreThumbnail: Bool = false
+        _ t: Tile, _ p: CGPoint, edge: Bool = false, syncFallback: Bool = true, ignoreThumbnail: Bool = false,
+        ignoreForeignGrace: Bool = false
     ) -> Bool {
         let now = CACurrentMediaTime()
+        if ignoreForeignGrace {
+            clearForeignOverlayGrace()
+        }
+        let inForeignGrace =
+            !ignoreForeignGrace
+            && Self.isInForeignOverlayGrace(
+                at: p, now: now, lastHitAt: foreignOverlayHitAt, lastHitPoint: foreignOverlayHitPoint)
         guard
             Self.mayAttemptBackIn(
                 at: p, now: now, shotGuardUntil: shotGuardUntil, shotKeysHeld: shotKeysDown(),
@@ -957,8 +1074,12 @@ extension CanvasView {
                 shotCornerActive: shotCornerActive,
                 shotThumbnailActive: !ignoreThumbnail
                     && (!shotThumbnailRects.isEmpty || now < shotThumbnailGraceUntil),
-                panelRescueActive: now < panelRescueUntil)
-        else { return false }
+                panelRescueActive: now < panelRescueUntil,
+                foreignOverlayGrace: inForeignGrace)
+        else {
+            if inForeignGrace { scheduleForeignOverlayGraceRecheck(for: t, edge: edge) }
+            return false
+        }
         let f = screenRect(t)
         let band = Self.backInBand(edgeBand: pageEdgeBand(for: t))
         guard f.contains(p),
@@ -979,7 +1100,8 @@ extension CanvasView {
         // Verify the canvas window is topmost without stalling the main thread on .mouseMoved (async off-main cache
         // keeps Stage Manager, Mission Control, Notification Center, and Spotlight safe).
         let nsPt = NSPoint(x: p.x, y: mainTop() - p.y)
-        if let hit = cachedTopWindowIsCanvas(at: nsPt) {
+        let bypassTopCache = foreignOverlayHitAt > 0 && now - foreignOverlayHitAt < 1.0
+        if !bypassTopCache, let hit = cachedTopWindowIsCanvas(at: nsPt, maxAge: 0.04, tolerance: 2) {
             guard hit else { return false }
         } else if syncFallback {
             let n = NSWindow.windowNumber(at: nsPt, belowWindowWithWindowNumber: 0)
@@ -1702,6 +1824,7 @@ extension CanvasView {
         mini?.makeRoom()
         playBar?.hear()
         if filterLensBar != nil { layoutFilterLensBar() }
+        syncFocusGrabber()
     }
 
     private func syncPointerActive() {
@@ -1730,7 +1853,8 @@ extension CanvasView {
         if splitSeam.map({ !$0.isHidden && $0.alphaValue > 0.01 && $0.takes($0.convert(p, from: self)) }) == true {
             return true
         }
-        if barHit(toolbar) || barHit(playBar) || barHit(coach) || barHit(pickBar) || barHit(fpsBox) || barHit(zenPill)
+        if barHit(toolbar) || barHit(focusGrabber) || barHit(playBar) || barHit(coach) || barHit(pickBar)
+            || barHit(fpsBox) || barHit(zenPill)
             || barHit(newWindowPopover) || barHit(tabDrawerPopover) || barHit(captureCard) || barHit(recordingPill)
             || barHit(filterLensBar) || barHit(firstRunHint) || barHit(launchPill)
             || barHit(cutoutCropOverlay()) || barHit(wipeCompareOverlay) || barHit(quickPeekOverlay)
@@ -1984,6 +2108,8 @@ extension CanvasView {
                 if keepChrome {
                     m.updateActiveZone(leaveZone, option: modifiers.contains(.option))
                 }
+            } else if type == .mouseMoved, NSEvent.pressedMouseButtons == 0 {
+                probeTopWindowForPip(at: seenAt)
             }
             return
         }
@@ -2088,7 +2214,9 @@ extension CanvasView {
                     refreshFullScreenMenuReveal(animated: true)
                     armFullScreenMenuRevealWatch(for: 0.9)
                 }
-                if let a = away, !backIn(a, p, syncFallback: false), immersed {
+                if let a = away, !backIn(a, p, syncFallback: false), immersed,
+                    !(foreignOverlayHitAt > 0 && CACurrentMediaTime() - foreignOverlayHitAt < 0.5)
+                {
                     dwell(pt)
                 } else if toolbarDeferred {
                     if HotSettings.shared.toolbarPlace != "Left" {
@@ -2275,17 +2403,22 @@ extension CanvasView {
             let movedDist = hypot(delta.x, delta.y)
             let miniHit = mini?.takesPointer(at: at) == true
             if (u == .own && (!miniHit || movedDist > 0.5)) || (u == .bar && movedDist > 0.5) {
+                if u == .bar,
+                    focusGrabber.map({ !$0.isHidden && $0.alphaValue > 0.01 && $0.frame.contains(at) }) == true
+                {
+                    dwell(at)
+                }
                 return goOut(t, p, why: u == .own ? "own window" : "bar")
             }
             dwell(at)  // Before the panel: out on another app's window the bars go too.
-            // Another app's panel over the page (a clipboard shelf, a dictation bar, a notification):
-            // the pointer you see is on it, so the real one goes there too.
+            // Any floating macOS or third-party overlay (Notification Center, Screenshot HUD/thumbnail,
+            // Control Center, Menu Bar, notch utility, etc.) is detected pixel-exactly via WindowServer.
             if !shotThumbnailRects.isEmpty,
                 shotThumbnailRects.contains(where: { $0.insetBy(dx: -8, dy: -8).contains(seenAt) })
             {
-                return goOut(t, p, why: "screenshot thumbnail")
+                return goOut(t, p, why: "screenshot")
             }
-            if !panels.isEmpty, panels.contains(where: { $0.contains(seenAt) }) { askTop(over: t) }
+            probeTopWindow(over: t)
         }
         // a press may open a menu: a look now and up to 12 Hz for 0.5 s
         if [.leftMouseDown, .rightMouseDown, .leftMouseUp].contains(type) {
@@ -2990,7 +3123,15 @@ extension CanvasView {
         let here = window?.screen.map { flipY($0.frame) } ?? .zero
         let realFrames = cachedRealScreenRects()
         let screenAreas = realScreenAreas()
+        let probeAt = seenAt
+        let canvasWinNum = (window?.isVisible == true && pageExiting == nil) ? (window?.windowNumber ?? 0) : 0
+        let screenTop = mainTop()
         DispatchQueue.global(qos: .userInteractive).async {
+            let topAtSeen =
+                (canvasWinNum > 0 && probeAt != .zero)
+                ? NSWindow.windowNumber(
+                    at: NSPoint(x: probeAt.x, y: screenTop - probeAt.y), belowWindowWithWindowNumber: 0)
+                : 0
             // Only the tile's window and what lies above it (audit perf 3): a window below the tile
             // cannot be over it, and the list is 3 to 5 times shorter.
             let list =
@@ -3255,6 +3396,21 @@ extension CanvasView {
                     }
                 }
                 guard self.inside === t else { return }
+                if topAtSeen > 0 {
+                    self.topWindowCache = (
+                        number: topAtSeen, point: CGPoint(x: probeAt.x, y: screenTop - probeAt.y),
+                        at: CACurrentMediaTime()
+                    )
+                }
+                if canvasWinNum > 0, self.pageExiting == nil,
+                    Self.shouldExitForTopWindow(
+                        topWindow: topAtSeen, canvasWindow: canvasWinNum,
+                        pressedButtons: NSEvent.pressedMouseButtons, askedAt: probeAt, currentSeenAt: seenAt),
+                    let curP = CGEvent(source: nil)?.location
+                {
+                    let isOwn = self.handleForeignTopWindow(topAtSeen, now: CACurrentMediaTime())
+                    return self.goOut(t, curP, why: isOwn ? "own window" : "other window")
+                }
                 self.popups = mine  // pointer() reads this, not a window list of its own on every move
                 self.followFrame(t, real, r, menus: !mine.isEmpty)
                 self.setAside(t, overflow)
