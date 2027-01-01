@@ -4691,6 +4691,18 @@ func renderLayoutAndDisplayFixes() {
                         shL.frost?.frame == shL.layer.bounds && shR.frost?.frame == shR.layer.bounds
                     shv.endSplitSeamDrag(at: shv.bounds.width * 0.42, velocityX: 0)
                     let dragSettleOK = drainSplitGlideCheckingFrost([shL, shR])
+                    // A cancelled seam drag (Escape, Cmd-Tab) goes back to the committed ratio the windows still have,
+                    // not the preview ratio the drag wrote into splitPair.
+                    let committedRatio = shv.splitPair?.ratio
+                    shv.dragSplitSeam(to: shv.bounds.width * (committedRatio == .wideLeft ? 0.15 : 0.85))
+                    let seamPreviewMoved = shv.splitPair?.ratio != committedRatio
+                    shv.cancelSplitSeamDrag()
+                    let committedLeftWidth = committedRatio.map { shv.halves($0).left.width }
+                    let seamCancelOK =
+                        seamPreviewMoved && !shv.splitState.draggingSeam && shv.splitPair?.ratio == committedRatio
+                        && shv.splits.first(where: { $0.has(shL.id) })?.ratio == committedRatio
+                        && committedLeftWidth.map { abs(shL.layer.bounds.width - $0) <= 1 } == true
+                        && shL.frost?.frame == shL.layer.bounds && shR.frost?.frame == shR.layer.bounds
                     // Click-to-show on concealed left half cleanly unconceals it -> 1-hidden + 1-live Split Focus.
                     shv.wakeUp(shL)
                     let clickToShowOK = dragSettleOK && !shv.isConcealed(shL) && shv.isConcealed(shR)
@@ -4734,6 +4746,30 @@ func renderLayoutAndDisplayFixes() {
                     let quickPeekRejectedConcealed =
                         quickPeekRejectedFannedConcealed && shv.quickPeekOverlay == nil
 
+                    // Escape during a marquee ends it and aborts the press: the next drag event must not pan the
+                    // canvas by the whole marquee distance.
+                    shv.choose([])
+                    func dragEvent(_ p: CGPoint) -> NSEvent {
+                        NSEvent.mouseEvent(
+                            with: .leftMouseDragged, location: p, modifierFlags: [], timestamp: 0,
+                            windowNumber: shWin.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                            pressure: 1)!
+                    }
+                    shv.downAt = CGPoint(x: 40, y: 200)
+                    shv.lastDrag = shv.downAt
+                    shv.dragged = false
+                    shv.mouseDragged(with: dragEvent(CGPoint(x: 140, y: 300)))
+                    let marqueeStarted = shv.box != nil
+                    shv.keyDown(
+                        with: NSEvent.keyEvent(
+                            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                            windowNumber: shWin.windowNumber, context: nil, characters: "\u{1b}",
+                            charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: UInt16(kVK_Escape))!)
+                    let camAfterEscape = shv.cam
+                    shv.mouseDragged(with: dragEvent(CGPoint(x: 420, y: 620)))
+                    let escMarqueeOK =
+                        marqueeStarted && shv.box == nil && shv.steering == nil && shv.cam.near(camAfterEscape)
+
                     // Below-notch fullscreen (0 notchOverlap, 0 fullScreenMenuReveal) across Overview/Zoomed/Focus/Zen/Split.
                     let belowNotchFullOK =
                         CanvasView.computeNotchOverlap(contentScreenMaxY: 1084, screenMaxY: 1117, safeAreaTop: 33) == 0
@@ -4752,6 +4788,9 @@ func renderLayoutAndDisplayFixes() {
                     ok(
                         "State x Mode: Both-hidden & 1-hidden Split Focus keep frost 1:1 across entry/65-35/35-65/drag/click-to-show/exit, Stack Fan/WipeCompare/QuickPeek guard concealed tiles, and below-notch fullscreen keeps 16 pt Overview & 0 pt Focus top spacing",
                         stateModeAllOK)
+                    ok(
+                        "a cancelled Split seam drag returns to the committed ratio the windows have, and Escape during a marquee ends the press so the next drag never pans the canvas",
+                        seamCancelOK && escMarqueeOK)
                 }
 
                 zWin.contentView = nil

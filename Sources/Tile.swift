@@ -628,6 +628,8 @@ final class Tile: NSObject, SCStreamOutput {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 self.setDisplayedContents(smaller, sampleBuffer: nil, rect: CGRect(x: 0, y: 0, width: 1, height: 1))
+                // a waiting tile's sharpness() reads peekPx: left at the old width it would skip the quick re-capture
+                self.peekPx = min(self.peekPx, CGFloat(smaller.width))
                 CATransaction.commit()
             }
         }

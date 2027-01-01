@@ -952,12 +952,17 @@ final class PlayBar: NSView {
     }
     func cancelDrag() {
         guard drag != nil || zone != nil else { return }
+        let scrubbing = drag != nil
         drag = nil
         zone = nil
         art.opacity = 1
         if let i = canvas?.ink { tint(back, i, over ? 0.06 : 0, Tokens.hoverOut) }
         tellTime()
         eq.tell()
+        // hover(false) was held back during the scrub; mouseUp makes up for it, a cancel must too
+        if scrubbing, let w = window, !bounds.contains(convert(w.mouseLocationOutsideOfEventStream, from: nil)) {
+            hover(false)
+        }
     }
     override func scrollWheel(with e: NSEvent) {}
 }

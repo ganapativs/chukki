@@ -1103,6 +1103,16 @@ func bringFront(
     }
 }
 func chromeFocused(_ pid: pid_t) -> CGWindowID? { chromeFocusedElement(pid).flatMap(axWindowID) }
+/// The browser's main window: the one a popover or dialog that has the focus belongs to.
+func chromeMainWindowID(_ pid: pid_t) -> CGWindowID? {
+    var m: CFTypeRef?
+    guard
+        AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXMainWindowAttribute as CFString, &m)
+            == .success,
+        let elem = asAXElement(m)
+    else { return nil }
+    return axWindowID(elem)
+}
 /// Chrome ends a window's title with "Google Chrome – <profile>" when it has more than one profile. This is the
 /// truth: the tick in the Profiles menu is stale while Chrome is not the active app.
 func profileIn(_ title: String?, bundleID: String? = chromeID) -> String? {

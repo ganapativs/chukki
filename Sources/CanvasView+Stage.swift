@@ -2067,8 +2067,11 @@ extension CanvasView {
         if focusedWindowID == tileID {
             return hasActivePopups || reuseActiveFront
         }
+        // Another window of the same browser is main: the untracked focused window is its popover, not this tile's,
+        // so the raise must happen or typing goes to that other window.
+        guard mainWindowID == nil || mainWindowID == tileID else { return false }
         if let focusedWindowID, !trackedTileIDs.contains(focusedWindowID),
-            hasActivePopups || mainWindowID == tileID || reuseActiveFront
+            hasActivePopups || mainWindowID == tileID
         {
             return true
         }
@@ -2084,6 +2087,8 @@ extension CanvasView {
     ) -> Bool {
         guard frontMatchesTilePID else { return false }
         if focusedWindowID == tileID { return true }
+        // A dialog of another main window (say a confirm sheet) is not this tile's: held keys must not reach it.
+        guard mainWindowID == nil || mainWindowID == tileID else { return false }
         if let focusedWindowID, !trackedTileIDs.contains(focusedWindowID),
             hasActivePopups || mainWindowID == tileID
                 || (focusedSubrole != nil && focusedSubrole != kAXStandardWindowSubrole)
@@ -2186,15 +2191,7 @@ extension CanvasView {
                 let pid = t.pid
                 focusQueue.async {
                     let focusedID = pid.flatMap(chromeFocused)
-                    let mainID: CGWindowID? = pid.flatMap { p in
-                        var m: CFTypeRef?
-                        guard
-                            AXUIElementCopyAttributeValue(
-                                AXUIElementCreateApplication(p), kAXMainWindowAttribute as CFString, &m) == .success,
-                            let elem = asAXElement(m)
-                        else { return nil }
-                        return axWindowID(elem)
-                    }
+                    let mainID = pid.flatMap(chromeMainWindowID)
                     if Self.shouldPreserveActiveBrowserPopover(
                         sameFocus: sameFocus, frontMatchesTilePID: true, hasActivePopups: hasActivePopups,
                         reuseActiveFront: reuseActiveFront, focusedWindowID: focusedID, mainWindowID: mainID,
@@ -2292,15 +2289,7 @@ extension CanvasView {
                 let focusedElem = chromeFocusedElement(pid)
                 let focusedID = focusedElem.flatMap(axWindowID)
                 let focusedSubrole = focusedElem.flatMap { axString($0, kAXSubroleAttribute) }
-                let mainID: CGWindowID? = {
-                    var m: CFTypeRef?
-                    guard
-                        AXUIElementCopyAttributeValue(
-                            AXUIElementCreateApplication(pid), kAXMainWindowAttribute as CFString, &m) == .success,
-                        let elem = asAXElement(m)
-                    else { return nil }
-                    return axWindowID(elem)
-                }()
+                let mainID = chromeMainWindowID(pid)
                 DispatchQueue.main.async {
                     guard let self, let t, !Tile.quitting, self.tiles[id] === t, t.paused != .concealed,
                         !Self.shouldAbortWhenFocused(

@@ -868,9 +868,19 @@ extension CanvasView {
             return DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.checkKeyboard(t) }
         }
         focusQueue.async { [weak self] in
-            let ok = chromeFocused(pid) == t.id
+            let focusedElem = chromeFocusedElement(pid)
+            let focusedID = focusedElem.flatMap(axWindowID)
+            let focusedSubrole = focusedElem.flatMap { axString($0, kAXSubroleAttribute) }
+            let mainID = chromeMainWindowID(pid)
             DispatchQueue.main.async {
-                guard let self, self.focus === t, self.modal == nil,
+                guard let self else { return }
+                // A popover focusOn kept open holds the focus for this tile: the keyboard is fine, no toast.
+                let ok = Self.isFocusedOrHoldingTilePopover(
+                    focusedWindowID: focusedID, focusedSubrole: focusedSubrole, mainWindowID: mainID, tileID: t.id,
+                    frontMatchesTilePID: true,
+                    hasActivePopups: !self.popups.isEmpty || !self.activeOverlayPopupFrames(for: t.id).isEmpty,
+                    trackedTileIDs: Set(self.tiles.keys))
+                guard self.focus === t, self.modal == nil,
                     !ok || NSWorkspace.shared.frontmostApplication?.processIdentifier != pid
                 else { return }
                 let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "none"

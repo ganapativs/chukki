@@ -701,6 +701,23 @@ extension CanvasView {
         guard lidAway, !Tile.quitting, outs.isEmpty else { return }
         lidBack(delay: 0.05)
     }
+    /// What lidBack asked before it queued the hidden display, asked again when the queue runs it.
+    static func lidBackStillSafe(
+        quitting: Bool, asleep: Bool, mainAsleep: Bool, sessionInactive: Bool, lidAway: Bool, shut: Bool, angle: Int,
+        sinceFall: Double, sinceSpace: Double, sinceFingers: Double, noStage: Bool
+    ) -> Bool {
+        !quitting && !asleep && !mainAsleep && !sessionInactive && lidAway && noStage
+            && mayComeBack(angle: angle, shut: shut, sinceFall: sinceFall) && sinceSpace >= 0.5 && sinceFingers >= 1.5
+    }
+    /// lidBackStillSafe with the live values, as the display queue asks it just before it runs.
+    func lidBackSafeNow() -> Bool {
+        let now = CACurrentMediaTime()
+        return Self.lidBackStillSafe(
+            quitting: Tile.quitting, asleep: systemAsleep, mainAsleep: CGDisplayIsAsleep(CGMainDisplayID()) != 0,
+            sessionInactive: sessionInactive, lidAway: lidAway, shut: lidClosed(), angle: lidWatch?.angle ?? 110,
+            sinceFall: now - fellAt, sinceSpace: now - Tile.lastSpaceChangeAt, sinceFingers: now - fingersAt,
+            noStage: stages.isEmpty && dying.isEmpty)
+    }
     /// The lid is open and you are back, or it never closed: a new hidden display, as at a launch. Asked until then,
     /// through a quit too: you can open the app again before it has ended.
     private func lidBack(delay: Double = 0.3) {
@@ -770,9 +787,9 @@ extension CanvasView {
                 kind: .stageCreate,
                 coalesceKey: "makeStage",
                 shouldRun: { [weak self] in
-                    guard let self else { return false }
-                    return !Tile.quitting && !self.systemAsleep && !self.sessionInactive
-                        && self.lidAway && !lidClosed() && self.stages.isEmpty && self.dying.isEmpty
+                    // The queue can hold this up to a quiet window: the lid, a swipe or fingers may have moved since
+                    // lidBack looked, so the same checks again before a hidden display is made.
+                    self?.lidBackSafeNow() ?? false
                 },
                 onDrop: { [weak self] in
                     guard let self, !Tile.quitting, self.lidAway, self.stages.isEmpty else { return }

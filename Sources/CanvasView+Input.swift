@@ -1317,8 +1317,9 @@ extension CanvasView {
             if isContextDragging { cancelContextDrag() }
             if isDraggingZone { cancelZoneDrag(restore: true) }
             if splitState.draggingSeam { cancelSplitSeamDrag() }
-            if box != nil { boxEnd() }
-            if resizing != nil || drag != nil { clearActivePress() }
+            // clearActivePress ends a marquee too, and aborts the press: boxEnd alone left `dragged` set, so the next
+            // mouseDragged panned the canvas by the whole marquee distance.
+            if box != nil || resizing != nil || drag != nil { clearActivePress() }
             return
         }
         if newWindowPopover != nil {
@@ -1370,15 +1371,16 @@ extension CanvasView {
             endSplitPair()
             return
         }
-        if activeWorkingScope != nil, fan == nil, splitPair == nil, full == nil, Int(e.keyCode) == kVK_Escape {
-            exitWorkingScopeToAllWindows()
-            return
-        }
         if launchClickTarget != nil, Int(e.keyCode) == kVK_Escape {
             clearLaunchClickTarget()
             return
         }
         if handleOverviewKey(code: Int(e.keyCode), mods: e.modifierFlags) { return }
+        // After the keyboard ring and the step from a centred tile back to the Working View: Escape leaves it last.
+        if activeWorkingScope != nil, fan == nil, splitPair == nil, full == nil, Int(e.keyCode) == kVK_Escape {
+            exitWorkingScopeToAllWindows()
+            return
+        }
         // no plain letters as commands: a dictation tool types into the front app (the menus carry the
         // keys)
         if holdKey(e) { return }

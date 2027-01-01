@@ -6927,7 +6927,8 @@ private func renderWave2DRegressions(_ ok: (String, Bool) -> Void) {
             wv.steer(CACurrentMediaTime()) { $0.scale = beforePinchScale * 0.72 }
             let pinchClearedScope = wv.activeWorkingScope == nil
 
-            // Interactions P1-6 & P2-14/P2-15: Escape hits modal BEFORE Wipe Compare overlay, Cmd - releases WorkingScope,
+            // Interactions P1-6 & P2-14/P2-15: opening a modal closes Wipe Compare, then Escape closes the modal; Cmd -
+            // releases WorkingScope,
             // and Escape exits activeWorkingScope cleanly.
             wv.choose(Set(tiles5.prefix(4).map(\.id)))
             wv.fillScreen()
@@ -6963,13 +6964,14 @@ private func renderWave2DRegressions(_ ok: (String, Bool) -> Void) {
                 wv.cam = target
                 wv.apply()
             }
+            // A modal never sits over Wipe Compare: openModal closes the comparison first, so the Escape that follows
+            // closes the modal and nothing is left behind it to catch a second Escape by surprise.
             wv.startWipeCompare(left: tiles5[0], right: tiles5[1])
+            let wipeWasOpen = wv.wipeCompareOverlay != nil
             wv.openShortcuts()
-            let modalAndWipeOpen = wv.modal != nil && wv.wipeCompareOverlay != nil
+            let modalReplacedWipe = wipeWasOpen && wv.modal != nil && wv.wipeCompareOverlay == nil
             wv.keyDown(with: escKey)
-            let escClosedModalFirst = wv.modal == nil && wv.wipeCompareOverlay != nil
-            wv.keyDown(with: escKey)
-            let secondEscClosedWipe = wv.wipeCompareOverlay == nil
+            let escClosedModal = wv.modal == nil && wv.wipeCompareOverlay == nil
             wvWin.contentView = nil
             wvWin.close()
             ok(
@@ -6977,9 +6979,8 @@ private func renderWave2DRegressions(_ ok: (String, Bool) -> Void) {
                 scopeActivated && survivedDeselect && survivedFocus && firstTapToScope && secondTap4ReentersFocus
                     && secondTapToAll && pinchClearedScope)
             ok(
-                "Interactions P1-6 & WorkingScope keyboard exits: Escape closes modal before Wipe Compare overlay, Cmd - releases WorkingScope, and Escape exits WorkingScope",
-                cmdMinusClearedScope && escClearedWorkingScope && modalAndWipeOpen && escClosedModalFirst
-                    && secondEscClosedWipe)
+                "Interactions P1-6 & WorkingScope keyboard exits: a modal opened over Wipe Compare closes it first and Escape then closes the modal, Cmd - releases WorkingScope, and Escape exits WorkingScope",
+                cmdMinusClearedScope && escClearedWorkingScope && modalReplacedWipe && escClosedModal)
         }
     }
 }

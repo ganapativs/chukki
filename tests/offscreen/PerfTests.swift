@@ -574,6 +574,7 @@ func renderPerf() {
         let bigImg = bigCtx?.makeImage()
         dt.setDisplayedContents(bigImg, sampleBuffer: nil, rect: CGRect(x: 0, y: 0, width: 1, height: 1))
         let startedOversized = dt.hasOversizedExposeFreeze()
+        dt.peekPx = 2560
         var sleepDone = false
         dv.hideGen = 5
         dv.deepSleepGen = 5
@@ -582,7 +583,7 @@ func renderPerf() {
         let shrunkCG = asCGImage(dt.layer.contents)
         let shrunkOK =
             sleepDone && shrunkCG != nil && max(shrunkCG!.width, shrunkCG!.height) <= Int(Tile.deepSleepFreezeMaxDim)
-            && !dt.hasOversizedExposeFreeze() && dv.deepSleepDone
+            && !dt.hasOversizedExposeFreeze() && dv.deepSleepDone && dt.peekPx <= Tile.deepSleepFreezeMaxDim
         // Simulate brief 1 s Space peek (`unlidVisibleForSlide` resets deepSleepDone/deepSleepGen).
         dv.unlidVisibleForSlide()
         let resetAfterPeek = !dv.deepSleepDone && dv.deepSleepGen == -1
@@ -643,11 +644,49 @@ func renderPerf() {
         let whenFocusedRejectsOtherBrowserWin = !CanvasView.isFocusedOrHoldingTilePopover(
             focusedWindowID: 999, focusedSubrole: kAXStandardWindowSubrole, mainWindowID: 999, tileID: 101,
             frontMatchesTilePID: true, hasActivePopups: false, trackedTileIDs: tracked)
+        // Another browser window is main (an untracked one, or a tracked tile with a dialog open): its popover or
+        // dialog is not this tile's, so focusOn raises and held keys never reach that dialog.
+        let raiseWhenOtherWindowMain = !CanvasView.shouldPreserveActiveBrowserPopover(
+            sameFocus: true, frontMatchesTilePID: true, hasActivePopups: false, reuseActiveFront: true,
+            focusedWindowID: 999, mainWindowID: 555, tileID: 101, trackedTileIDs: tracked)
+        let raiseWhenOtherWindowMainWithPopups = !CanvasView.shouldPreserveActiveBrowserPopover(
+            sameFocus: true, frontMatchesTilePID: true, hasActivePopups: true, reuseActiveFront: false,
+            focusedWindowID: 999, mainWindowID: 102, tileID: 101, trackedTileIDs: tracked)
+        let whenFocusedRejectsOtherMainDialog = !CanvasView.isFocusedOrHoldingTilePopover(
+            focusedWindowID: 999, focusedSubrole: "AXDialog", mainWindowID: 102, tileID: 101,
+            frontMatchesTilePID: true, hasActivePopups: false, trackedTileIDs: tracked)
         ok(
             "focusOn and whenFocused preserve active Chrome native popovers while still raising other browser windows",
             preserveOnPopover && preserveOnBackInPopover && raiseOtherTrackedTile && raiseDifferentFocus
                 && whenFocusedPopoverByMain && whenFocusedPopoverBySubrole && whenFocusedRejectsOtherTile
                 && whenFocusedRejectsOtherBrowserWin)
+        ok(
+            "a popover or dialog of another main browser window never counts as this tile's: focusOn raises the tile and held keys wait",
+            raiseWhenOtherWindowMain && raiseWhenOtherWindowMainWithPopups && whenFocusedRejectsOtherMainDialog)
+    }
+
+    // The lid-open hidden display waits in the display queue: when it runs, the lid, swipe and finger checks that
+    // lidBack made are asked again.
+    do {
+        func safe(
+            angle: Int = 110, shut: Bool = false, sinceFall: Double = 60, sinceSpace: Double = 5,
+            sinceFingers: Double = 5, lidAway: Bool = true, noStage: Bool = true, mainAsleep: Bool = false
+        ) -> Bool {
+            CanvasView.lidBackStillSafe(
+                quitting: false, asleep: false, mainAsleep: mainAsleep, sessionInactive: false, lidAway: lidAway,
+                shut: shut, angle: angle, sinceFall: sinceFall, sinceSpace: sinceSpace, sinceFingers: sinceFingers,
+                noStage: noStage)
+        }
+        ok(
+            "queued lid-open display re-checks a recent lid fall, a lid below 50 degrees, a shut lid, a fresh swipe, fresh fingers, a sleeping display and an existing stage",
+            safe() && !safe(sinceFall: 0.5) && !safe(angle: 40) && !safe(shut: true) && !safe(sinceSpace: 0.2)
+                && !safe(sinceFingers: 0.5) && !safe(mainAsleep: true) && !safe(noStage: false)
+                && !safe(lidAway: false))
+        // The live wiring the queue's shouldRun uses: a lid that fell just now stops it.
+        let lv = CanvasView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        lv.lidAway = true
+        lv.fellAt = CACurrentMediaTime()
+        ok("the queued lid-open display's live check refuses right after the lid fell", !lv.lidBackSafeNow())
     }
 
     // Perf P1-2 regression: scripts/perf.py handles quiet sec rows where Perf.trimQuietTileGaps omitted `gaps`.

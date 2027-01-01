@@ -1672,7 +1672,14 @@ extension CanvasView {
         splitSeam?.cancelDrag()
         guard splitState.draggingSeam else { return }
         splitState.draggingSeam = false
-        guard let p = splitPair, let lt = tiles[p.left], let rt = tiles[p.right] else { return }
+        guard var p = splitPair, let lt = tiles[p.left], let rt = tiles[p.right] else { return }
+        // dragSplitSeam wrote its preview ratio into splitPair; the windows still have the committed one (askHalves
+        // runs only on a real end), so a cancel goes back to that one.
+        if let kept = splits.first(where: { $0.same(p) }), kept.ratio != p.ratio {
+            p.ratio = kept.ratio
+            splitPair = p
+            splitSeam?.setRatio(p.ratio)
+        }
         let targetX = splitRatioCenterX(p.ratio)
         let s = halves(p.ratio)
         let w = s.left.width + SplitSeamView.seamWidth + s.right.width
