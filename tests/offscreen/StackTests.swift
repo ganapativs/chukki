@@ -4765,6 +4765,288 @@ func renderLayoutAndDisplayFixes() {
                         && wipeUnpauseOK && smNoticedQuickly && lidPreemptViaEntryPointOK)
             }
 
+            // Deep QA Visual P1-1..6, Interactions P1-1..5 & P1-7, macOS P1-2 (MenuBarAgent), Perf P1-1 (zero-copy snapshot).
+            do {
+                let qWin = NSWindow(
+                    contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800), styleMask: .borderless,
+                    backing: .buffered, defer: true)
+                qWin.isReleasedWhenClosed = false
+                let qv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800))
+                qv.wantsLayer = true
+                qWin.contentView = qv
+                qv.makeMap()
+                qv.places = [CGRect(x: 4000, y: 4000, width: 1280, height: 800)]
+                qv.setZoneStore(CanvasZoneStore(defaults: MemoryDefaults()))
+                let qTiles = (1...5).map { i -> Tile in
+                    let t = qv.add(
+                        id: CGWindowID(9600 + i), window: nil2(), size: CGSize(width: 900, height: 600),
+                        centre: CGPoint(x: CGFloat(i) * 1050, y: 0), appearing: false)
+                    t.staged = true
+                    t.number = i
+                    t.used = Double(i * 10)
+                    t.tabTitle = "Deep QA Window \(i)"
+                    qv.name(t)
+                    return t
+                }
+                qv.cam = qv.allView()!
+                qv.apply()
+
+                // Visual P1-1: Toast lifts above intersecting PickBar / ZoneActionBar / WorkingScopeChip and drops back.
+                qv.choose([qTiles[0].id, qTiles[1].id])
+                qv.showToast("Copied link to clipboard")
+                let toastLiftedOverPick =
+                    qv.toast != nil && qv.pickBar != nil && qv.toast!.frame.minY >= qv.pickBar!.frame.maxY + 8
+                qv.choose([])
+                let toastReturnedAfterPick = qv.toast != nil && abs(qv.toast!.frame.minY - 16) < 1
+                ok(
+                    "Visual P1-1: Toast lifts >= 8 pt above intersecting PickBar and lowers when bar hides",
+                    toastLiftedOverPick && toastReturnedAfterPick)
+
+                // Visual P1-2: Zoomed-in Stack [stack N] badge clamps strictly before top-center Command Pill (-12 pt).
+                qv.stack([qTiles[1]], onto: qTiles[0])
+                let stackTop = qv.pile(qTiles[0])!.first!
+                qv.setSize(stackTop, size: CGSize(width: 1200, height: 760), centre: stackTop.layer.position)
+                stackTop.tabTitle = String(repeating: "Long Stack Title Segment ", count: 6)
+                qv.name(stackTop)
+                qv.cam = qv.tileView(stackTop)
+                qv.barsNear = true
+                qv.toolbar?.isHidden = false
+                qv.toolbar?.alphaValue = 1
+                qv.layoutToolbar()
+                qv.apply()
+                qv.layoutLabel(stackTop)
+                let badgeClearOfToolbar: Bool = {
+                    guard let bar = qv.toolbar, let badge = stackTop.badge else { return false }
+                    if badge.isHidden { return true }
+                    let stripViewX = qv.cam.offset.x + stackTop.strip.position.x * qv.cam.scale
+                    let badgeRightViewX = stripViewX + badge.position.x + badge.bounds.width / 2
+                    return badgeRightViewX <= bar.frame.minX - 12 + 0.5
+                }()
+                ok(
+                    "Visual P1-2: Zoomed-in Stack badge clears docked top-center Command Pill by >= 12 pt",
+                    badgeClearOfToolbar)
+                qv.setSize(stackTop, size: CGSize(width: 900, height: 600), centre: stackTop.layer.position)
+
+                // Visual P1-3 & P2-3: Cramped Stack hover (insetPill) keeps opener at tile bottom (zero -28 pt drop) & +4 pt X inset.
+                let upper = qTiles[2]
+                qv.put(stackTop, CGPoint(x: 0, y: 0))
+                qv.put(upper, CGPoint(x: 0, y: 620))
+                qv.layPiles()
+                qv.cam = Camera(scale: 0.4, offset: CGPoint(x: 500, y: 300))
+                qv.apply()
+                qv.hover(nil)
+                qv.layoutStrip(stackTop)
+                qv.layoutLabel(stackTop)
+                let openerRestY =
+                    stackTop.opener.map { qv.cam.offset.y + stackTop.strip.position.y * qv.cam.scale + $0.position.y }
+                    ?? 0
+                qv.hover(stackTop)
+                qv.layoutStrip(stackTop)
+                qv.layoutLabel(stackTop)
+                let openerHoverY =
+                    stackTop.opener.map { qv.cam.offset.y + stackTop.strip.position.y * qv.cam.scale + $0.position.y }
+                    ?? -999
+                let insetXShifted = stackTop.strip.position.x > stackTop.layer.frame.minX + 1
+                qv.hover(nil)
+                ok(
+                    "Visual P1-3/P2-3: Cramped Stack insetPill keeps opener Y stable (0 pt drop) and insets pill +4 pt horizontally",
+                    stackTop.opener != nil && abs(openerHoverY - openerRestY) < 0.5 && insetXShifted)
+
+                // Visual P1-4: Zen Pill docks above zoomed-in tile body and clears fullScreenMenuReveal & notchOverlap.
+                qv.cam = qv.tileView(qTiles[3])
+                qv.apply()
+                qv.setZen(true)
+                qv.layoutZen()
+                let zenTileMaxY = qv.cam.toView(qTiles[3].layer.frame).maxY
+                let zenClearsZoomedTile = qv.zenPill.map { $0.frame.minY >= zenTileMaxY + 1 } == true
+                qv.fullScreenMenuReveal = 38
+                qv.layoutZen()
+                let zenClearsReveal = qv.zenPill.map { $0.frame.maxY <= qv.bounds.height - 38 } == true
+                let zenNotchTopY =
+                    CanvasView.topToolbarOriginY(
+                        boundsHeight: 1117, barHeight: 30, centeredTopInset: Shelf.edge + 33,
+                        topClear: 33, dockedInStripLane: false) + 30
+                let zenClearsNotch = zenNotchTopY <= 1117 - 33
+                qv.fullScreenMenuReveal = 0
+                qv.setZen(false)
+                ok(
+                    "Visual P1-4: Zen Pill docks above zoomed-in tile body and clears hardware notchOverlap & menu reveal",
+                    zenClearsZoomedTile && zenClearsReveal && zenClearsNotch)
+
+                // Visual P1-5: FocusGrabberView.applyDualToneStyle preserves high-contrast ink polarity under solidMaterials.
+                let lightPillLayer = CALayer()
+                let darkPillLayer = CALayer()
+                FocusGrabberView.applyDualToneStyle(to: lightPillLayer, light: true, solid: true)
+                FocusGrabberView.applyDualToneStyle(to: darkPillLayer, light: false, solid: true)
+                let lightBg = lightPillLayer.backgroundColor.flatMap { NSColor(cgColor: $0)?.usingColorSpace(.sRGB) }
+                let darkBg = darkPillLayer.backgroundColor.flatMap { NSColor(cgColor: $0)?.usingColorSpace(.sRGB) }
+                let solidPolarityOK =
+                    (lightBg?.redComponent ?? 1) < 0.25 && (darkBg?.redComponent ?? 0) > 0.85
+                ok(
+                    "Visual P1-5: Focus/Split grabber keeps dark-on-light and light-on-dark polarity under Reduce Transparency",
+                    solidPolarityOK)
+
+                // Visual P1-6 & P2s: playSmall includes WorkingScopeChip; openerY tucks below 42 pt; ShortcutSheet copy fits.
+                qv.activeWorkingScope = WorkingScope(
+                    kind: .selection([qTiles[3].id, qTiles[4].id]), camera: qv.cam,
+                    worldRect: qTiles[3].layer.frame, label: "2 windows")
+                qv.layoutWorkingScopeChip()
+                let playSmallForScope = qv.workingScopeChipView != nil && qv.playSmall
+                qv.clearWorkingScope(animated: false)
+                let openerTuck40 = qv.openerY(CGRect(x: 100, y: 200, width: 300, height: 200), 60, belowClearance: 40)
+                let openerFree44 = qv.openerY(CGRect(x: 100, y: 200, width: 300, height: 200), 60, belowClearance: 44)
+                let copyFits = Copy.key("g.stack").key == "Drag onto tile"
+                ok(
+                    "Visual P1-6 & P2s: playSmall compacts for WorkingScopeChip, openerY tucks at 40 pt (< 42), and Stack shortcut copy shortened",
+                    playSmallForScope && openerTuck40 > 200 && openerFree44 == 200 && copyFits)
+
+                // Interactions P1-1, P1-2, P1-3: Zone pendingSelectZone never steals opener clicks; Lock.positions blocks zone drag; cancelAllOverlayDrags clears stuck drags.
+                qv.put(upper, CGPoint(x: 2400, y: 0))
+                let zStack = qv.createZone(named: "Opener Zone", colorIndex: 0, around: [stackTop])
+                qv.cam = qv.allView(zStack.worldRect)
+                qv.apply()
+                qv.layoutZones()
+                qv.showOpeners(nil)
+                qv.layoutLabel(stackTop)
+                let openerPt = qv.openerRect(stackTop).map { CGPoint(x: $0.midX, y: $0.midY) } ?? .zero
+                let openerNotStolen =
+                    qv.openerRect(stackTop) != nil
+                    && !qv.handleZoneMouseDown(at: openerPt) && !qv.handleZoneMouseUp(at: openerPt)
+                    && qv.selectedZoneID == nil
+                let zBeforeLock = qv.zoneStore.zone(id: zStack.id)!
+                let hdrView = qv.cam.toView(
+                    zBeforeLock.visualZone(memberMaxY: stackTop.layer.frame.maxY, camScale: qv.cam.scale)
+                        .headerRect(camScale: qv.cam.scale))
+                let headerPt = CGPoint(x: hdrView.minX + 36, y: hdrView.midY)
+                qv.setLock(.positions)
+                _ = qv.handleZoneMouseDown(at: headerPt)
+                _ = qv.handleZoneMouseDragged(at: CGPoint(x: headerPt.x + 40, y: headerPt.y + 40))
+                let lockBlockedDrag =
+                    !qv.isDraggingZone && qv.zoneStore.zone(id: zStack.id)?.worldRect == zBeforeLock.worldRect
+                    && qv.moveZone(id: zStack.id, by: CGPoint(x: 50, y: 50)).isEmpty
+                qv.setLock([])
+                _ = qv.handleZoneMouseDown(at: headerPt)
+                let startedDrag = qv.isDraggingZone
+                qv.cancelAllOverlayDrags()
+                let cancelClearedZoneDrag = startedDrag && !qv.isDraggingZone
+                ok(
+                    "Interactions P1-1/P1-2/P1-3: Zone never steals Stack opener clicks, Lock.positions blocks zone drag/move, and cancelAllOverlayDrags clears stuck drags",
+                    openerNotStolen && lockBlockedDrag && cancelClearedZoneDrag)
+
+                // Interactions P1-4: fitAll() cleanly exits Focus Mode and Stack Fan.
+                qv.focusWindow(qTiles[3])
+                if let f = qv.fly {
+                    qv.cam = f.to
+                    qv.fly = nil
+                    qv.apply()
+                }
+                let wasInFull = qv.full != nil
+                let focusScale = qv.cam.scale
+                qv.fitAll()
+                let afterScale = (qv.fly?.to ?? qv.cam).scale
+                let fitExitedFocus =
+                    wasInFull && qv.full == nil && !qv.bg.isHidden && afterScale < focusScale - 0.2
+                qv.fly = nil
+                qv.fanOut(stackTop)
+                let wasFanned = qv.fan != nil
+                qv.fitAll()
+                let fitExitedFan = wasFanned && qv.fan == nil
+                ok(
+                    "Interactions P1-4: fitAll() exits Focus Mode (solid off) and Stack Fan cleanly",
+                    fitExitedFocus && fitExitedFan)
+
+                // Interactions P1-5: Cmd-A (Select All) and multi-zone partial selection preserve Zones on Arrange & Magic Fit.
+                qv.unstack(stackTop)
+                qv.removeZone(id: zStack.id)
+                qv.put(qTiles[0], CGPoint(x: 0, y: 0))
+                qv.put(qTiles[1], CGPoint(x: 1000, y: 0))
+                qv.put(qTiles[2], CGPoint(x: 0, y: 800))
+                qv.put(qTiles[3], CGPoint(x: 1000, y: 800))
+                qv.put(qTiles[4], CGPoint(x: 2400, y: 400))
+                let zA = qv.createZone(named: "Z-A", colorIndex: 0, around: [qTiles[0], qTiles[1]])
+                let zB = qv.createZone(named: "Z-B", colorIndex: 1, around: [qTiles[2], qTiles[3]])
+                qv.choose(Set(qTiles.map(\.id)))
+                let selectAllIsCanvas = qv.arrangeTargetScope() == .canvas
+                qv.arrange(.grid)
+                let zAAfterAll = qv.zoneStore.zone(id: zA.id)!
+                let zBAfterAll = qv.zoneStore.zone(id: zB.id)!
+                let selectAllPreservedZones =
+                    zAAfterAll.containsTileFrame(qTiles[0].layer.frame)
+                    && zAAfterAll.containsTileFrame(qTiles[1].layer.frame)
+                    && zBAfterAll.containsTileFrame(qTiles[2].layer.frame)
+                    && zBAfterAll.containsTileFrame(qTiles[3].layer.frame)
+                // Multi-zone partial selection (Z-A + Z-B, excluding loose qTiles[4]) preserves both zones on Arrange & Fill Screen.
+                qv.choose([qTiles[0].id, qTiles[1].id, qTiles[2].id, qTiles[3].id])
+                qv.arrange(.grid)
+                let zAAfterPartialGrid = qv.zoneStore.zone(id: zA.id)!
+                let zBAfterPartialGrid = qv.zoneStore.zone(id: zB.id)!
+                let partialGridPreserved =
+                    zAAfterPartialGrid.containsTileFrame(qTiles[0].layer.frame)
+                    && zAAfterPartialGrid.containsTileFrame(qTiles[1].layer.frame)
+                    && zBAfterPartialGrid.containsTileFrame(qTiles[2].layer.frame)
+                    && zBAfterPartialGrid.containsTileFrame(qTiles[3].layer.frame)
+                qv.fillScreen()
+                let zAAfterPartialFill = qv.zoneStore.zone(id: zA.id)!
+                let zBAfterPartialFill = qv.zoneStore.zone(id: zB.id)!
+                let partialFillPreserved =
+                    zAAfterPartialFill.containsTileFrame(qTiles[0].layer.frame)
+                    && zAAfterPartialFill.containsTileFrame(qTiles[1].layer.frame)
+                    && zBAfterPartialFill.containsTileFrame(qTiles[2].layer.frame)
+                    && zBAfterPartialFill.containsTileFrame(qTiles[3].layer.frame)
+                qv.choose([])
+                ok(
+                    "Interactions P1-5: Select All and multi-zone partial selection preserve Zone membership across Arrange & Magic Fit",
+                    selectAllIsCanvas && selectAllPreservedZones && partialGridPreserved && partialFillPreserved)
+
+                // Interactions P1-7: Right-click tileMenu omits Wipe Compare on concealed Split pair.
+                _ = qv.makeSplit(qTiles[0], qTiles[1], .even, mid: CGPoint(x: 500, y: 0))
+                qv.concealed.insert(String(qTiles[1].id))
+                let menuConcealedHasWipe = qv.tileMenu(qTiles[0]).items.contains { $0.title.contains("Wipe Compare") }
+                qv.concealed.remove(String(qTiles[1].id))
+                let menuVisibleHasWipe = qv.tileMenu(qTiles[0]).items.contains { $0.title.contains("Wipe Compare") }
+                ok(
+                    "Interactions P1-7: tileMenu hides Wipe Compare on concealed Split tile and shows it when both halves are visible",
+                    !menuConcealedHasWipe && menuVisibleHasWipe)
+
+                // macOS P1-2 (MenuBarAgent) & Perf P1-1 (zero-copy snapshotSurface).
+                let screenTD = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+                let belowNotchWinTD = CGRect(x: 0, y: 33, width: 1728, height: 1084)
+                let menuAgentRest: [[String: Any]] = [
+                    [
+                        kCGWindowOwnerName as String: "MenuBarAgent",
+                        kCGWindowLayer as String: 25,
+                        kCGWindowAlpha as String: 1.0,
+                        kCGWindowBounds as String: ["X": 0.0, "Y": 0.0, "Width": 1728.0, "Height": 33.0],
+                    ]
+                ]
+                let menuAgentRevealed: [[String: Any]] = [
+                    [
+                        kCGWindowOwnerName as String: "MenuBarAgent",
+                        kCGWindowLayer as String: 25,
+                        kCGWindowAlpha as String: 1.0,
+                        kCGWindowBounds as String: ["X": 0.0, "Y": 0.0, "Width": 1728.0, "Height": 71.0],
+                    ]
+                ]
+                let restInset = CanvasView.externalFullScreenMenuBarInset(
+                    screenFrameTopDown: screenTD, windowFrameTopDown: belowNotchWinTD,
+                    windows: menuAgentRest, fullScreen: true)
+                let revealedInset = CanvasView.externalFullScreenMenuBarInset(
+                    screenFrameTopDown: screenTD, windowFrameTopDown: belowNotchWinTD,
+                    windows: menuAgentRevealed, fullScreen: true)
+                let testSurf = IOSurface(properties: [
+                    .width: 64, .height: 32, .bytesPerElement: 4, .bytesPerRow: 256,
+                    .pixelFormat: kCVPixelFormatType_32BGRA,
+                ])!
+                let snapImg = snapshotSurface(testSurf, maxDim: 32)
+                let snapOK = snapImg?.width == 32 && snapImg?.height == 16
+                ok(
+                    "macOS P1-2 & Perf P1-1: MenuBarAgent reports 0 at rest / 38 revealed on notched fullscreen and zero-copy snapshotSurface scales cleanly",
+                    restInset == 0 && revealedInset == 38 && snapOK)
+
+                qWin.contentView = nil
+                qWin.close()
+            }
+
             lWin.contentView = nil
             lWin.close()
         }

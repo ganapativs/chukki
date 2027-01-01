@@ -771,7 +771,8 @@ extension CanvasView {
         }
     }
 
-    /// Positions the toast and coach line clear of a left/right Dock, bottom-left MiniPlayer, and clamped inside canvas bounds.
+    /// Positions the toast and coach line clear of a left/right Dock, bottom-left MiniPlayer,
+    /// bottom-center PickBar/ZoneActionBar/WorkingScopeChip, and clamped inside canvas bounds.
     func layoutToastAndCoach() {
         let isTop = Settings.shared.string(.toolbarPlace) != "Left"
         let minX = 16 + leftDockClearance()
@@ -779,6 +780,18 @@ extension CanvasView {
         var baseY: CGFloat = isTop ? 16 : CanvasView.aboveBar
         if let m = mini, !m.held, m.frame.minX < minX + 320, m.frame.minY < baseY + 48 {
             baseY = max(baseY, m.frame.maxY + 8)
+        }
+        if isTop {
+            let maxW = max(toast?.frame.width ?? 0, coach?.frame.width ?? 0)
+            if maxW > 0 {
+                let rightReach = minX + maxW + 8
+                for bar in [pickBar, zoneActionBarView, workingScopeChipView] {
+                    guard let bar, !bar.isHidden, !bar.frame.isEmpty else { continue }
+                    if bar.frame.minX < rightReach, bar.frame.maxX > minX - 8, bar.frame.minY < baseY + 48 {
+                        baseY = max(baseY, bar.frame.maxY + 8)
+                    }
+                }
+            }
         }
         let topClear = max(notchOverlap, fullScreenMenuReveal)
         if let c = coach {

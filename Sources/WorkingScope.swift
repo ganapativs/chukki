@@ -125,7 +125,7 @@ extension CanvasView {
             }
             let leaderCount = live.compactMap { tiles[$0] }.filter { !isUnder($0) }.count
             let displayCount = leaderCount > 0 ? leaderCount : live.count
-            let newLabel = "\(displayCount) windows"
+            let newLabel = "\(displayCount) \(displayCount == 1 ? "window" : "windows")"
             if live != ids || scope.label != newLabel {
                 scope.kind = .selection(live)
                 scope.label = newLabel
@@ -167,6 +167,7 @@ extension CanvasView {
 
     /// Steps cleanly out of `activeWorkingScope` to the full canvas (`All Windows`).
     func exitWorkingScopeToAllWindows() {
+        guard free(.view) else { return }
         clearWorkingScope(animated: true)
         lookout = nil
         haptic(.change)
@@ -217,6 +218,10 @@ extension CanvasView {
     /// Automatically yields whenever PickBar, Zone Action Bar, Focus, Split, Fan, Zen, or Page Full is active
     /// so it never collides with any other bar.
     func layoutWorkingScopeChip() {
+        defer {
+            layoutToastAndCoach()
+            playBar?.place()
+        }
         let host = workingScopeHost(for: self)
         guard let scope = host.activeWorkingScope,
             !immersed, full == nil, splitPair == nil, fan == nil, page == nil, !zenMode,

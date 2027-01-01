@@ -1001,7 +1001,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         armRest()
         startPeriodicTimers()
         pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
-        pressure?.setEventHandler { [weak self] in self?.relieve() }
+        pressure?.setEventHandler { [weak self] in
+            self?.relieve()
+            self?.releaseCachedSplitSeamIfIdle()
+        }
         pressure?.resume()  // macOS asks every app for memory: relieve
         #if HOOKS
             if hooks {
@@ -1081,7 +1084,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     guard let s = self else { return }
                     if NSApp.isHidden {
                         s.awayAt = CACurrentMediaTime()
-                        s.mini?.cancelDrag()
+                        s.cancelAllOverlayDrags()
                         s.drainLandingCallbacks()
                         s.updateLOD(force: true)
                         _ = s.syncVisibilityState()
@@ -1098,7 +1101,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             NotificationCenter.default.addObserver(
                 forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
             ) { [weak self] _ in
-                self?.mini?.cancelDrag()
+                self?.cancelAllOverlayDrags()
             })
         ownedNCObservers.append(
             NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) {
@@ -1482,6 +1485,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 }
                 if s.modal != nil, let tour = s.tour { return tour.input.send(.tap4) }
                 if s.modal != nil { return }
+                s.closeNewWindowPopover(animated: false, restoreFocus: false)
+                s.closeTabDrawer(animated: false, restoreFocus: false)
                 s.toggleFocusOverview()
             }
             // as Option-Tab. In another app the tap is that app's, and under VoiceOver it is
@@ -2084,7 +2089,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         var inset: CGFloat = 0
         for w in windows {
             guard let owner = w[kCGWindowOwnerName as String] as? String,
-                owner == "Window Server" || owner == "ControlCenter" || owner == "Control Centre",
+                owner == "Window Server" || owner == "ControlCenter" || owner == "Control Centre"
+                    || owner == "MenuBarAgent",
                 let layer = w[kCGWindowLayer as String] as? Int, layer >= 20,
                 ((w[kCGWindowAlpha as String] as? Double) ?? 1) > 0.05,
                 let f = wsFrame(w),
@@ -2172,6 +2178,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             self.layoutFilterLensBar()
             self.layoutCaptureOverlays()
             self.layoutToastAndCoach()
+            self.wipeCompareOverlay?.needsLayout = true
+            self.wipeCompareOverlay?.layoutSubtreeIfNeeded()
+            self.cutoutCropOverlay()?.needsLayout = true
+            self.cutoutCropOverlay()?.layoutSubtreeIfNeeded()
         }
         guard animated, !calm else {
             apply()
@@ -2424,6 +2434,17 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         (recentScroll || recentDirectInput || inMotion) && deferredSoFar < maxDefer
     }
 
+    /// Cancels any active overlay or canvas-chrome drag when the app resigns active, hides, or leaves sight.
+    func cancelAllOverlayDrags() {
+        mini?.cancelDrag()
+        playBar?.cancelDrag()
+        cancelZoneDrag()
+        cancelSplitSeamDrag()
+        cancelPageCutoutDrags()
+        cancelWipeCompareDrag()
+        cancelContextDrag()
+    }
+
     /// Suspends non-essential timers, display links, glass blur sampling, touch callbacks, and Debug Mode probes while
     /// the canvas is out of sight, and restores everything immediately upon return. Returns true when transitioning
     /// from suspended to visible so callers avoid running duplicate LOD passes.
@@ -2437,7 +2458,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         syncActiveInputMonitors(active: !away)
         quitHeld()
         if away {
-            mini?.cancelDrag()
+            cancelAllOverlayDrags()
+            releaseCachedSplitSeamIfIdle()
             globalPinchActive = false
             quietResumeGen &+= 1
             returnWork?.cancel()

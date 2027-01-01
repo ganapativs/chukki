@@ -43,7 +43,9 @@ extension CanvasView {
         defer { hotNow = false }
         endLostPress()
         // BREAK-IT 13: an arrange or a jump flew the view out from under the hand, and one undo undid both
-        guard drag == nil, resizing == nil else { return log("keys: hot key \(id) during a drag, not taken") }
+        guard drag == nil, resizing == nil, !isDraggingZone else {
+            return log("keys: hot key \(id) during a drag, not taken")
+        }
         // A Chrome menu open in the tile you leave would stay open on the stage. Escape closes it: sent to
         // Chrome's process only, never to the system's event stream, and only when Chrome has a window at
         // the pop-up menu layer (101). Read from the menu look's list (at most 1/30 s old with a menu open,
@@ -68,6 +70,8 @@ extension CanvasView {
         }
         closeNewWindowPopover(animated: false, restoreFocus: false)
         closeTabDrawer(animated: false, restoreFocus: false)
+        if isCutoutCropActive { cancelCutoutCrop() }
+        if wipeCompareOverlay != nil { dismissWipeCompare() }
         if id == 52 { return openSwitcher() }
         if id == 43 { return openScenes() }
         if id == 53 { return openShortcuts() }
@@ -708,6 +712,7 @@ extension CanvasView {
             return
         }
         if let w = mapPoint(e) {
+            clearPendingZoneSelect()
             onMap = true
             dragTile = nil
             let s = stacked
@@ -722,11 +727,13 @@ extension CanvasView {
         }
         endRename(commit: true)  // a click outside the name field takes what you typed
         if let t = opener(at: convert(downAt, from: nil)) {
+            clearPendingZoneSelect()
             openerDown = t
             dragTile = nil
             return pressOpener(t, true)
         }  // a stack's handle (Stacks.swift)
         if headerTile(at: convert(downAt, from: nil)) == nil, let c = corner(at: convert(downAt, from: nil)) {
+            clearPendingZoneSelect()
             let f = c.tile.layer.frame
             let w = cam.toWorld(convert(downAt, from: nil))
             resizing = (
@@ -766,6 +773,7 @@ extension CanvasView {
             pressRecBadge(t, true)
         }
         if dragTile == nil, let ph = outMark(at: convert(downAt, from: nil)) {
+            clearPendingZoneSelect()
             markDown = ph
             pressMark(ph, true)
         }
@@ -938,6 +946,12 @@ extension CanvasView {
     /// second.
     /// Single cleanup path for any active pointer press (drag, resize, selection box, map, opener, or locked hold).
     func clearActivePress() {
+        clearPendingZoneSelect()
+        cancelZoneDrag()
+        cancelSplitSeamDrag()
+        cancelPageCutoutDrags()
+        cancelWipeCompareDrag()
+        playBar?.cancelDrag()
         cancelContextDrag()
         _ = lockedUp()
         if let ph = markDown {
@@ -975,16 +989,23 @@ extension CanvasView {
     }
 
     func endLostPress() {
-        if NSEvent.pressedMouseButtons & 1 == 0, lockedUp() {
+        let buttonsUp = NSEvent.pressedMouseButtons & 1 == 0
+        if buttonsUp, lockedUp() {
             pressOver = true
             return
         }  // Lock.swift: the window a locked drag held goes back
-        if let t = openerDown, NSEvent.pressedMouseButtons & 1 == 0 {
-            openerDown = nil
-            pressOpener(t, false)
-        }
-        if let m = mini, m.held, NSEvent.pressedMouseButtons & 1 == 0 {
-            m.cancelDrag()
+        if buttonsUp {
+            if let t = openerDown {
+                openerDown = nil
+                pressOpener(t, false)
+            }
+            if let m = mini, m.held { m.cancelDrag() }
+            playBar?.cancelDrag()
+            cancelPageCutoutDrags()
+            cancelWipeCompareDrag()
+            if splitState.draggingSeam { cancelSplitSeamDrag() }
+            if isDraggingZone { cancelZoneDrag() }
+            if isContextDragging { cancelContextDrag() }
         }
         guard drag != nil || resizing != nil || onMap || box != nil, !dragHeld else { return }
         log(
@@ -994,6 +1015,9 @@ extension CanvasView {
         updateLOD()  // a mouse-up still in the queue ends nothing more: not a click on the tile, nor on its close mark
     }
     override func mouseUp(with e: NSEvent) {
+        if markDown != nil || openerDown != nil || onMap || resizing != nil {
+            clearPendingZoneSelect()
+        }
         if handleZoneMouseUp(at: convert(e.locationInWindow, from: nil)) { return }
         if let ph = markDown {
             markDown = nil
@@ -1286,15 +1310,25 @@ extension CanvasView {
         if inside == nil, Int(e.keyCode) == kVK_Escape, clearShotGuardOnEscape() {
             return
         }
+        if Int(e.keyCode) == kVK_Escape,
+            isContextDragging || isDraggingZone || drag != nil || resizing != nil || box != nil
+                || splitState.draggingSeam
+        {
+            if isContextDragging { cancelContextDrag() }
+            if isDraggingZone { cancelZoneDrag(restore: true) }
+            if splitState.draggingSeam { cancelSplitSeamDrag() }
+            if box != nil { boxEnd() }
+            if resizing != nil || drag != nil { clearActivePress() }
+            return
+        }
         if newWindowPopover != nil {
             if Int(e.keyCode) == kVK_Escape { closeNewWindowPopover(animated: true) }
             return
         }
-        if isCutoutCropActive, Int(e.keyCode) == kVK_Escape {
-            cancelCutoutCrop()
+        if isTabDrawerOpen, Int(e.keyCode) == kVK_Escape {
+            closeTabDrawer(animated: true)
             return
         }
-        if handleWipeCompareKey(e) { return }
         if let m = modal {
             if m.kind == .closeConfirm, closeConfirm?.handleKeyDown(e) == true { return }
             if m.kind == .sheet, scrollShortcutSheet(keyCode: Int(e.keyCode)) { return }
@@ -1304,6 +1338,11 @@ extension CanvasView {
             }
             return
         }  // the shortcut sheet or the first-run card has the keyboard
+        if isCutoutCropActive, Int(e.keyCode) == kVK_Escape {
+            cancelCutoutCrop()
+            return
+        }
+        if handleWipeCompareKey(e) { return }
         if handleFilterLensKey(e) { return }
         if Int(e.keyCode) == kVK_ANSI_K,
             e.modifierFlags.intersection([.command, .option, .control, .shift]) == .command
@@ -1329,6 +1368,10 @@ extension CanvasView {
         if fanKey(Int(e.keyCode)) { return }  // Stacks.swift: arrows, Return and Escape while a fan is open, only
         if splitPair != nil, Int(e.keyCode) == kVK_Escape {
             endSplitPair()
+            return
+        }
+        if activeWorkingScope != nil, fan == nil, splitPair == nil, full == nil, Int(e.keyCode) == kVK_Escape {
+            exitWorkingScopeToAllWindows()
             return
         }
         if launchClickTarget != nil, Int(e.keyCode) == kVK_Escape {

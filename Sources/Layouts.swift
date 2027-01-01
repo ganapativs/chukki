@@ -84,6 +84,10 @@ extension CanvasView {
             let pickedLeaders = picks.filter { !isUnder($0) }
             let pickedIDs = Set(pickedLeaders.map(\.id))
             if !pickedLeaders.isEmpty {
+                let allLeaderIDs = Set(ordered.filter { !isUnder($0) }.map(\.id))
+                if pickedIDs == allLeaderIDs {
+                    return .canvas
+                }
                 let matchingZones = canvasZones.filter { z in
                     let zLeaders = Set(zoneLeaderTiles(z.id).map(\.id))
                     return !zLeaders.isEmpty && zLeaders == pickedIDs
@@ -94,7 +98,7 @@ extension CanvasView {
             }
             return .selection(pickedLeaders.map(\.id))
         }
-        if let zid = selectedZoneID, zoneStore.zone(id: zid) != nil {
+        if let zid = selectedZoneID, zoneStore.zone(id: zid) != nil, !zoneLeaderTiles(zid).isEmpty {
             return .zone(zid)
         }
         if let scope = activeWorkingScope {
@@ -183,34 +187,119 @@ extension CanvasView {
             let o = targetIDs.compactMap { tiles[$0] }.filter { $0.window != nil && !$0.closing && !isUnder($0) }
             guard !o.isEmpty, let box = around(o) else { return }
             let targetAllIDs = Set(o.flatMap { (pile($0) ?? [$0]).map(\.id) })
+            let targetLeaderIDs = Set(o.map(\.id))
+            let completeZones = canvasZones.filter { z in
+                let zl = zoneLeaderTiles(z.id)
+                return !zl.isEmpty && zl.allSatisfy { targetLeaderIDs.contains($0.id) }
+            }
+            let completeZoneIDs = Set(completeZones.map(\.id))
             let targetCenters = targetAllIDs.compactMap { tiles[$0]?.layer.position }
             let unrelatedZoneRects = canvasZones.filter { zone in
-                !targetCenters.contains { zone.worldRect.contains($0) }
+                !completeZoneIDs.contains(zone.id) && !targetCenters.contains { zone.worldRect.contains($0) }
             }.map(\.worldRect)
             let others = tiles.values.filter { !targetAllIDs.contains($0.id) }.map(\.layer.frame) + unrelatedZoneRects
             let f = o.first { $0 === (kind == .around ? aimed : focus) } ?? o.max { $0.used < $1.used }
             let near = kind == .around ? block(f!) : box
             let mid = CGPoint(x: near.midX, y: near.midY)
-            var to = arrangement(
-                kind,
-                o.map {
-                    LayoutItem(
-                        id: $0.id, profile: $0.profile, incognito: $0.incognito, used: $0.used,
-                        size: layoutNaturalSize($0))
-                }, around: mid, focus: f?.id)
-            let planned = o.compactMap { t -> CGRect? in
-                let s = layoutNaturalSize(t)
-                return to[t.id].map {
-                    CGRect(x: $0.x - s.width / 2, y: $0.y - s.height / 2, width: s.width, height: s.height)
-                }
-            }.reduce(CGRect.null) { $0.union($1) }
-            let d = clearBy(planned, others)
-            to = to.mapValues { CGPoint(x: $0.x + d.x, y: $0.y + d.y) }
             let before = centres()
             let beforeZooms = zooms()
             let beforeZones = zoneRectSnapshot()
-            let waits = applyNormalizedLayout(to, leaders: o, from: mid)
-            if !canvasZones.isEmpty { layoutZones() }
+            let waits: [CGWindowID: Double]
+            if !completeZones.isEmpty {
+                var remaining = o
+                var zoneEntries:
+                    [(zone: CanvasZone, leaders: [Tile], internalPos: [CGWindowID: CGPoint], rect: CGRect)] = []
+                for zone in completeZones {
+                    let members = remaining.filter { zone.containsTileFrame(block($0)) }
+                    guard !members.isEmpty else { continue }
+                    let memberIDs = Set(members.map(\.id))
+                    remaining.removeAll { memberIDs.contains($0.id) }
+                    let zItems = members.map {
+                        LayoutItem(
+                            id: $0.id, profile: $0.profile, incognito: $0.incognito, used: $0.used,
+                            size: layoutNaturalSize($0))
+                    }
+                    let localMid = CGPoint(x: zone.worldRect.midX, y: zone.worldRect.midY)
+                    let localPos = arrangement(kind, zItems, around: localMid, focus: f?.id)
+                    let memberRects = members.compactMap { t -> CGRect? in
+                        guard let c = localPos[t.id] else { return nil }
+                        let s = layoutNaturalSize(t)
+                        return CGRect(x: c.x - s.width / 2, y: c.y - s.height / 2, width: s.width, height: s.height)
+                    }
+                    let refit = CanvasZone.enclosingRect(for: memberRects)
+                    zoneEntries.append((zone, members, localPos, refit))
+                }
+                let zoneTokenBase: CGWindowID = 0xF000_0000
+                var superItems: [LayoutItem] = []
+                for (idx, entry) in zoneEntries.enumerated() {
+                    let tok = zoneTokenBase + CGWindowID(idx)
+                    superItems.append(
+                        LayoutItem(
+                            id: tok, profile: nil, incognito: false,
+                            used: entry.leaders.map(\.used).max() ?? 0, size: entry.rect.size))
+                }
+                for t in remaining {
+                    superItems.append(
+                        LayoutItem(
+                            id: t.id, profile: t.profile, incognito: t.incognito, used: t.used,
+                            size: layoutNaturalSize(t)))
+                }
+                let focusSuperID: CGWindowID? = {
+                    guard let fid = f?.id else { return nil }
+                    if let idx = zoneEntries.firstIndex(where: { $0.leaders.contains { $0.id == fid } }) {
+                        return zoneTokenBase + CGWindowID(idx)
+                    }
+                    return fid
+                }()
+                let superPos = arrangement(kind, superItems, around: mid, focus: focusSuperID)
+                var planned = CGRect.null
+                for item in superItems {
+                    if let c = superPos[item.id] {
+                        planned = planned.union(
+                            CGRect(
+                                x: c.x - item.size.width / 2, y: c.y - item.size.height / 2,
+                                width: item.size.width, height: item.size.height))
+                    }
+                }
+                let d = clearBy(planned, others)
+                var zoneTo: [CGWindowID: CGPoint] = [:]
+                var nextZones = beforeZones
+                for (idx, entry) in zoneEntries.enumerated() {
+                    let tok = zoneTokenBase + CGWindowID(idx)
+                    guard let targetMid = superPos[tok] else { continue }
+                    let dx = (targetMid.x + d.x - entry.rect.midX).rounded()
+                    let dy = (targetMid.y + d.y - entry.rect.midY).rounded()
+                    nextZones[entry.zone.id] = entry.rect.offsetBy(dx: dx, dy: dy)
+                    for t in entry.leaders {
+                        guard let lp = entry.internalPos[t.id] else { continue }
+                        zoneTo[t.id] = CGPoint(x: lp.x + dx, y: lp.y + dy)
+                    }
+                }
+                for t in remaining {
+                    guard let c = superPos[t.id] else { continue }
+                    zoneTo[t.id] = CGPoint(x: c.x + d.x, y: c.y + d.y)
+                }
+                waits = applyNormalizedLayout(zoneTo, leaders: o, from: mid)
+                restoreZoneRectSnapshot(nextZones)
+            } else {
+                var to = arrangement(
+                    kind,
+                    o.map {
+                        LayoutItem(
+                            id: $0.id, profile: $0.profile, incognito: $0.incognito, used: $0.used,
+                            size: layoutNaturalSize($0))
+                    }, around: mid, focus: f?.id)
+                let planned = o.compactMap { t -> CGRect? in
+                    let s = layoutNaturalSize(t)
+                    return to[t.id].map {
+                        CGRect(x: $0.x - s.width / 2, y: $0.y - s.height / 2, width: s.width, height: s.height)
+                    }
+                }.reduce(CGRect.null) { $0.union($1) }
+                let d = clearBy(planned, others)
+                to = to.mapValues { CGPoint(x: $0.x + d.x, y: $0.y + d.y) }
+                waits = applyNormalizedLayout(to, leaders: o, from: mid)
+                if !canvasZones.isEmpty { layoutZones() }
+            }
             let boundsAfter = around(o)
             let tops = boundsAfter.map(allView)
             layPiles(Tokens.arrange, step: tops.map { pileOffset($0.scale) }, after: waits)
@@ -226,7 +315,7 @@ extension CanvasView {
             {
                 activeWorkingScope = WorkingScope(
                     kind: .selection(scopeIDs), camera: camAfter, worldRect: boundsAfter,
-                    label: activeWorkingScope?.label ?? "\(o.count) windows")
+                    label: activeWorkingScope?.label ?? "\(o.count) \(o.count == 1 ? "window" : "windows")")
             }
             log("arrange: \(kind.title), \(o.count) windows")
             syncLastLayout(kind)

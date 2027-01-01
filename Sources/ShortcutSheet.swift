@@ -70,7 +70,7 @@ struct EssentialsShortcutBar: View {
 struct ShortcutList: View {
     @ObservedObject var s = Settings.shared
     let columns: Int
-    var columnSpacing: CGFloat = 28
+    var columnSpacing: CGFloat = 20
     var compact = false
 
     var body: some View {

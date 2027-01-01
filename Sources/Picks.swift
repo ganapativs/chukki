@@ -136,6 +136,8 @@ extension CanvasView {
         defer {
             layoutClock()
             layoutWorkingScopeChip()
+            layoutToastAndCoach()
+            playBar?.place()
         }  // it gives way to this bar
         let pool = workingScopeHost(for: self).pickPool
         guard !chosen.isEmpty, !immersed, splitPair == nil, !zenMode else {

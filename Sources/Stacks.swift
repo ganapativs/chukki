@@ -470,10 +470,10 @@ extension CanvasView {
             y: openerY(v, o.bounds.width, belowClearance: below) - 12,
             width: o.bounds.width, height: 24)
     }
-    /// Its middle: the card's bottom edge, tucked inside (`v.minY + 14`) when a lower tile sits within 36 screen pt
+    /// Its middle: the card's bottom edge, tucked inside (`v.minY + 14`) when a lower tile sits within 42 screen pt
     /// below, or clear of the bars over it, on the card. Zero allocations on zoom frames.
     func openerY(_ v: CGRect, _ w: CGFloat, belowClearance: CGFloat = .infinity) -> CGFloat {
-        if belowClearance < 36 { return min(v.minY + 14, v.maxY - 12) }
+        if belowClearance < 42 { return min(v.minY + 14, v.maxY - 12) }
         let lo = v.midX - w / 2
         let hi = v.midX + w / 2
         func overlaps(_ b: NSView) -> Bool {

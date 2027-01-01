@@ -140,12 +140,13 @@ final class SplitSeamView: NSView {
         super.init(frame: frame)
         wantsLayer = true
         layer!.zPosition = 5
-        layer!.addSublayer(bar)
         let handleActions: [String: CAAction] = [
             "frame": NSNull(), "position": NSNull(), "bounds": NSNull(),
             "opacity": NSNull(), "backgroundColor": NSNull(), "borderColor": NSNull(),
             "hidden": NSNull(),
         ]
+        bar.actions = handleActions
+        layer!.addSublayer(bar)
         grip.cornerRadius = 1.75
         grip.cornerCurve = .continuous
         grip.actions = handleActions
@@ -602,6 +603,15 @@ final class SplitSeamView: NSView {
             onRatioChange?(next)
         }
         last = nil  // a press is a move: the rest begins now
+        look()
+    }
+
+    func cancelDrag() {
+        guard dragging || dragMoved else { return }
+        dragging = false
+        dragMoved = false
+        dragSamples.removeAll(keepingCapacity: true)
+        last = nil
         look()
     }
 
@@ -1656,6 +1666,26 @@ extension CanvasView {
             wake(force: true)
         }
         savePlaces()
+    }
+
+    func cancelSplitSeamDrag() {
+        splitSeam?.cancelDrag()
+        guard splitState.draggingSeam else { return }
+        splitState.draggingSeam = false
+        guard let p = splitPair, let lt = tiles[p.left], let rt = tiles[p.right] else { return }
+        let targetX = splitRatioCenterX(p.ratio)
+        let s = halves(p.ratio)
+        let w = s.left.width + SplitSeamView.seamWidth + s.right.width
+        let left = CGPoint(x: (splitState.mid.x - w / 2).rounded(), y: (splitState.mid.y - s.left.height / 2).rounded())
+        splitState.glide = nil
+        applySplitGeometry(
+            x: targetX, left: lt, right: rt, leftOrigin: left, totalW: w, height: s.left.height,
+            k: reach, rimX: splitRim.x, updateSeamTracking: true)
+    }
+
+    func releaseCachedSplitSeamIfIdle() {
+        guard splitSeam == nil, splitPair == nil else { return }
+        splitState.cachedSeam = nil
     }
 
     #if HOOKS

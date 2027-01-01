@@ -90,26 +90,24 @@ final class FocusGrabberView: NSView {
     }
 
     /// Applies dual-tone Home Indicator optics to any pill or seam handle layer (zero blur, high contrast aware).
-    static func applyDualToneStyle(to l: CALayer, light: Bool) {
+    static func applyDualToneStyle(to l: CALayer, light: Bool, solid: Bool = solidMaterials) {
         if light {
-            l.backgroundColor =
-                solidMaterials ? Tokens.solid(light: true).cgColor : hex(0x1C1C1F, 0.54).cgColor
-            l.borderWidth = highContrast ? 1.0 : 0.5
+            l.backgroundColor = hex(0x1C1C1F, solid ? 0.84 : 0.54).cgColor
+            l.borderWidth = (highContrast || solid) ? 1.0 : 0.5
             l.borderColor =
                 highContrast
                 ? NSColor.black.withAlphaComponent(0.65).cgColor
-                : NSColor.white.withAlphaComponent(0.76).cgColor
+                : NSColor.white.withAlphaComponent(solid ? 0.86 : 0.76).cgColor
             l.shadowColor = NSColor.black.cgColor
-            l.shadowOpacity = solidMaterials ? 0 : 0.12
+            l.shadowOpacity = solid ? 0 : 0.12
             l.shadowRadius = 1.5
             l.shadowOffset = CGSize(width: 0, height: -0.5)
         } else {
-            l.backgroundColor =
-                solidMaterials ? Tokens.solid(light: false).cgColor : NSColor.white.withAlphaComponent(0.68).cgColor
-            l.borderWidth = highContrast ? 1.0 : 0.5
-            l.borderColor = NSColor.black.withAlphaComponent(highContrast ? 0.85 : 0.48).cgColor
+            l.backgroundColor = NSColor.white.withAlphaComponent(solid ? 0.90 : 0.68).cgColor
+            l.borderWidth = (highContrast || solid) ? 1.0 : 0.5
+            l.borderColor = NSColor.black.withAlphaComponent(highContrast || solid ? 0.85 : 0.48).cgColor
             l.shadowColor = NSColor.black.cgColor
-            l.shadowOpacity = solidMaterials ? 0 : 0.25
+            l.shadowOpacity = solid ? 0 : 0.25
             l.shadowRadius = 2.0
             l.shadowOffset = CGSize(width: 0, height: -1.0)
         }
@@ -396,6 +394,7 @@ extension CanvasView {
             tiles[old]?.canvasSnap = nil
             tiles[old]?.focusSnap = nil
         }
+        trimTileSnapBudget(keep: t)
         return snap
     }
     /// Refreshes `canvasSnap` or `focusSnap` asynchronously on `Backgrounds.queue` so `enterFull`/`endFull` never

@@ -1038,7 +1038,7 @@ extension CanvasView {
                 wipeItem.tag = Int(t.id)
             }
             let newZone = m.addItem(
-                withTitle: "New Zone from Selection\u{2026}", action: #selector(newZoneFromSelectionItem(_:)),
+                withTitle: "New Zone from Selection", action: #selector(newZoneFromSelectionItem(_:)),
                 keyEquivalent: "")
             newZone.image = NSImage(systemSymbolName: "rectangle.dashed", accessibilityDescription: nil)
             newZone.target = self
@@ -1118,7 +1118,10 @@ extension CanvasView {
                 watchItem.submenu = watchMenu
                 m.addItem(watchItem)
             }
-            if splitPair?.has(t.id) == true || split(of: t) != nil {
+            if let p = splitPair.flatMap({ $0.has(t.id) ? $0 : nil }) ?? split(of: t),
+                let l = tiles[p.left], let r = tiles[p.right],
+                !isConcealed(l), !isConcealed(r)
+            {
                 let wipeItem = m.addItem(
                     withTitle: "Wipe Compare\u{2026}", action: #selector(wipeCompareItem(_:)), keyEquivalent: "")
                 wipeItem.image = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: nil)
@@ -1359,8 +1362,10 @@ extension CanvasView {
         guard let t = tiles[CGWindowID(i.tag)] else { return }
         let members = targets(t)
         let nextIndex = canvasZones.count + 1
-        _ = createZone(
+        let z = createZone(
             named: "Zone \(nextIndex)", colorIndex: canvasZones.count % CanvasZone.paletteNames.count, around: members)
+        choose([])
+        selectedZoneID = z.id
     }
     @objc func parkWorkspaceItem() {
         let name = "Workspace \(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short))"
