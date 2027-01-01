@@ -480,9 +480,26 @@ extension CanvasView {
             }
         }
         for c in cards where c.strip.superlayer === world { world.addSublayer(c.strip) }
-        if let f = focus, ring.superlayer != nil { world.insertSublayer(ring, above: f.layer) }
-        if let p = picked, pickRing.superlayer != nil { world.insertSublayer(pickRing, above: p.layer) }
+        if let f = focus, ring.superlayer != nil {
+            ring.zPosition = 2
+            world.insertSublayer(ring, above: topLayerForRing(f))
+        }
+        if let p = picked, pickRing.superlayer != nil {
+            pickRing.zPosition = 2
+            world.insertSublayer(pickRing, above: topLayerForRing(p))
+        }
         invalidateZOrder()
+    }
+
+    /// Returns the topmost tile layer among a tile and its Split pair sibling so focus/selection rings render cleanly
+    /// above both halves and never disappear along the center seam when zoomed out.
+    private func topLayerForRing(_ t: Tile) -> CALayer {
+        guard let p = split(of: t), let lt = tiles[p.left], let rt = tiles[p.right],
+            let subs = world.sublayers,
+            let li = subs.firstIndex(where: { $0 === lt.layer }),
+            let ri = subs.firstIndex(where: { $0 === rt.layer })
+        else { return t.layer }
+        return li >= ri ? lt.layer : rt.layer
     }
 
     // MARK: focus ring: 1
@@ -510,7 +527,8 @@ extension CanvasView {
             ring.cornerCurve = .continuous
         }
         ring.opacity = 1  // a close (Loader.swift) may have faded it with the tile
-        world.insertSublayer(ring, above: t.layer)
+        ring.zPosition = 2
+        world.insertSublayer(ring, above: topLayerForRing(t))
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layoutRing()
@@ -552,7 +570,8 @@ extension CanvasView {
         overviewRing.frame = block(t).insetBy(dx: -out, dy: -out)
         overviewRing.cornerRadius = Chrome.radius * t.zoom + out
         overviewRing.opacity = 1
-        world.insertSublayer(overviewRing, above: t.layer)
+        overviewRing.zPosition = 2
+        world.insertSublayer(overviewRing, above: topLayerForRing(t))
     }
     func layoutRing(moving: Bool = false) {
         let s = max(cam.scale, 0.01)
@@ -837,8 +856,11 @@ extension CanvasView {
         if cam.scale < 0.5 { settled = false }
         for (u, on) in [(old, false), (t, true)] {
             guard let u else { continue }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             u.strip.zPosition = on ? 5 : 0
             layoutLabel(u)
+            CATransaction.commit()
             CATransaction.begin()
             CATransaction.setAnimationDuration(on ? Tokens.hoverIn : Tokens.hoverOut)
             CATransaction.setAnimationTimingFunction(easeOut)
@@ -897,7 +919,8 @@ extension CanvasView {
             halo.actions = Chrome.ringActions
             halo.cornerCurve = .continuous
             halo.borderColor = ink.withAlphaComponent(highContrast ? 0.9 : 0.5).cgColor
-            world.insertSublayer(halo, above: t.layer)
+            halo.zPosition = 2
+            world.insertSublayer(halo, above: topLayerForRing(t))
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             layoutRing()

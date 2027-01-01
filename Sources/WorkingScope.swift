@@ -208,26 +208,44 @@ extension CanvasView {
         host.scopeChipBtn = nil
         host.scopeChipText = ""
         if animated, !calm {
+            if let l = chip.layer {
+                let s = CABasicAnimation(keyPath: "transform")
+                s.fromValue = NSValue(caTransform3D: l.transform)
+                var to = CATransform3DMakeTranslation(0, -3, 0)
+                to = CATransform3DScale(to, 0.97, 0.97, 1)
+                s.toValue = NSValue(caTransform3D: to)
+                s.duration = Tokens.time(0.12)
+                s.timingFunction = Tokens.uiEaseOut
+                l.add(s, forKey: "scopeOut")
+            }
             sink(chip, Tokens.time(0.12), to: 0)
         } else {
             chip.removeFromSuperview()
         }
     }
 
+    /// True when the camera (or active flight target) is framed on a single tile (`tileView`).
+    func isViewingSingleTile() -> Bool {
+        let now = fly?.to ?? cam
+        return tiles.values.contains { !$0.closing && !isHiddenCard($0) && now.near(tileView($0)) }
+    }
+
     /// Quiet 26 pt bottom-center glass breadcrumb chip ("4 windows · All ↗" / "Zone 1 · All ↗").
-    /// Automatically yields whenever PickBar, Zone Action Bar, Focus, Split, Fan, Zen, or Page Full is active
-    /// so it never collides with any other bar.
+    /// Automatically yields whenever PickBar, Zone Action Bar, Focus, Near-Full, Split, Fan, Zen, or Page Full is
+    /// active so zero canvas indicators ever float over page content or collide with another bar.
     func layoutWorkingScopeChip() {
         defer {
             layoutToastAndCoach()
             playBar?.place()
         }
         let host = workingScopeHost(for: self)
+        let singleFocused =
+            immersed || full != nil || splitPair != nil || fan != nil || page != nil || zenMode
+            || inside != nil || centred != nil || isViewingSingleTile()
         guard let scope = host.activeWorkingScope,
-            !immersed, full == nil, splitPair == nil, fan == nil, page == nil, !zenMode,
-            pickBar == nil, host.zoneActionBar == nil, !bounds.isEmpty
+            !singleFocused, pickBar == nil, host.zoneActionBar == nil, !bounds.isEmpty
         else {
-            dismissWorkingScopeChip(animated: true)
+            dismissWorkingScopeChip(animated: !singleFocused)
             return
         }
         let text = "\(scope.label) \u{00B7} All \u{2197}"
@@ -277,11 +295,26 @@ extension CanvasView {
 
         panel.frame = NSRect(x: cx, y: cy, width: chipW, height: chipH)
         panel.autoresizingMask = [.minXMargin, .maxXMargin]
+        panel.wantsLayer = true
         panel.layer?.zPosition = 6
+        panel.layer?.borderWidth = highContrast ? 1 : Tokens.hairline
+        panel.layer?.borderColor = ink.withAlphaComponent(highContrast ? 0.50 : 0.16).cgColor
+        panel.layer?.cornerRadius = chipH / 2
+        panel.layer?.cornerCurve = .continuous
         panel.setAccessibilityElement(false)
         addSubview(panel)
         if !calm {
             panel.alphaValue = 0
+            if let l = panel.layer {
+                let s = CABasicAnimation(keyPath: "transform")
+                var from = CATransform3DMakeTranslation(0, -4, 0)
+                from = CATransform3DScale(from, 0.97, 0.97, 1)
+                s.fromValue = NSValue(caTransform3D: from)
+                s.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+                s.duration = Tokens.time(0.14)
+                s.timingFunction = Tokens.uiEaseOut
+                l.add(s, forKey: "scopeIn")
+            }
             NSAnimationContext.runAnimationGroup {
                 $0.duration = Tokens.time(0.14)
                 $0.timingFunction = Tokens.uiEaseOut

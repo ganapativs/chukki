@@ -399,7 +399,8 @@ extension CanvasView {
                 t.strip.borderWidth = highContrast ? 1 : Tokens.hairline
                 t.strip.borderColor = ink.withAlphaComponent(highContrast ? 0.50 : 0.16).cgColor
             }
-            // Micro/Compact hover tag entrance delight: 110 ms uiEaseOut lift (0 ms instant-swap across adjacent tiles).
+            // Micro/Compact hover tag entrance delight: pure in-place 110 ms fade when inset inside the tile top edge
+            // (zero downward drop from above), else subtle upward lift (0 ms instant-swap across adjacent tiles).
             if !wasFloating, !moving, !calm, !shouldInstantSwapFloatingPill(for: t.id) {
                 let op = CABasicAnimation(keyPath: "opacity")
                 op.fromValue = 0
@@ -407,12 +408,14 @@ extension CanvasView {
                 op.duration = Tokens.time(0.11)
                 op.timingFunction = Tokens.uiEaseOut
                 t.strip.add(op, forKey: "pillInOp")
-                let dy = CABasicAnimation(keyPath: "transform.translation.y")
-                dy.fromValue = insetPill ? 4.0 : -4.0
-                dy.toValue = 0.0
-                dy.duration = Tokens.time(0.11)
-                dy.timingFunction = Tokens.uiEaseOut
-                t.strip.add(dy, forKey: "pillInY")
+                if !insetPill {
+                    let dy = CABasicAnimation(keyPath: "transform.translation.y")
+                    dy.fromValue = -4.0
+                    dy.toValue = 0.0
+                    dy.duration = Tokens.time(0.11)
+                    dy.timingFunction = Tokens.uiEaseOut
+                    t.strip.add(dy, forKey: "pillInY")
+                }
             }
         } else if t.strip.backgroundColor != nil || t.strip.borderWidth != 0 {
             stripGapEntry(for: self).pillStyleKey.removeValue(forKey: t.id)

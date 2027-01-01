@@ -1696,7 +1696,7 @@ enum CustomWallStore {
 // MARK: - CanvasView Background, Grid, Dither & Pour Integration
 
 private var spreads: [CALayer] = []
-private var inkLook = ("", false, false)
+private var inkLookByCanvas = NSMapTable<CanvasView, NSString>.weakToStrongObjects()
 private weak var bgHookOwner: CanvasView?
 private var bgPointerMonitor: Any?
 private var worldPlanesReady: (key: String, planes: [Backgrounds.ParallaxPlane])?
@@ -2150,9 +2150,9 @@ extension CanvasView {
             if style != .off { prewarmGridPictures(look: g, backing: backing) }
         }
         gridRows.isHidden = style == .off
-        let ik = ("\(th.name) \(th.light) \(finish)", highContrast, solidMaterials)
-        if !moved, ik != inkLook {
-            inkLook = ik
+        let ik = "\(th.name)|\(th.light)|\(finish)|\(highContrast)|\(solidMaterials)"
+        if !moved, (inkLookByCanvas.object(forKey: self) as String?) != ik {
+            inkLookByCanvas.setObject(ik as NSString, forKey: self)
             paintInk(th)
         }
         layGlass()

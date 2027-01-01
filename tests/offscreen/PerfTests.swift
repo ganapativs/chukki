@@ -689,6 +689,14 @@ func renderPerf() {
         ok("the queued lid-open display's live check refuses right after the lid fell", !lv.lidBackSafeNow())
     }
 
+    // Active pan/flight deferral for virtual-display creation (capped at 1.5 s so it never starves).
+    ok(
+        "makeStage defers while actively moving up to 1.5 s, then proceeds cleanly",
+        !CanvasView.shouldDeferStageForMotion(activelyMoving: false, now: 10, deferStartedAt: 0)
+            && CanvasView.shouldDeferStageForMotion(activelyMoving: true, now: 10, deferStartedAt: 0)
+            && CanvasView.shouldDeferStageForMotion(activelyMoving: true, now: 11.2, deferStartedAt: 10)
+            && !CanvasView.shouldDeferStageForMotion(activelyMoving: true, now: 11.6, deferStartedAt: 10))
+
     // Perf P1-2 regression: scripts/perf.py handles quiet sec rows where Perf.trimQuietTileGaps omitted `gaps`.
     do {
         let omittedDir = dir.appendingPathComponent("omitted-gaps", isDirectory: true)

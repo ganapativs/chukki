@@ -168,15 +168,17 @@ struct SettingsFocusRingModifier: ViewModifier {
             .focused($isFocused)
             .overlay {
                 let show = isFocused && NSApp.isFullKeyboardAccessEnabled
-                if isCapsule {
-                    Capsule()
-                        .strokeBorder(show ? Color.accentColor : Color.clear, lineWidth: 1.5)
-                } else {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(show ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                Group {
+                    if isCapsule {
+                        Capsule()
+                            .strokeBorder(show ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                    } else {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .strokeBorder(show ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                    }
                 }
+                .allowsHitTesting(false)
             }
-            .allowsHitTesting(false)
     }
 }
 

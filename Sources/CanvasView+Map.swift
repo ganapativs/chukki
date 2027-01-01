@@ -111,6 +111,7 @@ extension CanvasView {
             b.target = b
             b.action = #selector(Press.fire)
             b.press = true
+            b.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
             b.hoverInk = ink
             b.setAccessibilityLabel(item.1)
             bar.addSubview(b)
@@ -144,8 +145,9 @@ extension CanvasView {
         return boundsHeight - inset - barHeight
     }
 
-    /// True when a visible non-Focus tile sits near the top edge (zoomed-in `tileView` or panned upward) so the
-    /// top-center Command Pill should dock cleanly inside the strip lane above the tile rather than over browser tabs.
+    /// True ONLY in single-tile Near-Full Focus (`centred` or camera matching `tileView(t)`) when that focused tile
+    /// sits near the top edge, so the top-center Command Pill / Zen Pill docks cleanly inside the strip lane above
+    /// the tile rather than over browser tabs. Never triggers in non-focus Overview when tiles pan up behind the bar.
     func shouldDockTopToolbarInStripLane(camera c: Camera? = nil) -> Bool {
         guard Settings.shared.string(.toolbarPlace) != "Left", !immersed, splitPair == nil,
             let bar = toolbar, !bounds.isEmpty
@@ -153,6 +155,7 @@ extension CanvasView {
         let camNow = c ?? fly?.to ?? cam
         let normalMinY = bounds.height - centeredTopSafeInset() - 34
         for t in tiles.values where !t.closing && !isHiddenCard(t) && !t.layer.isHidden && t.layer.opacity > 0 {
+            guard centred === t || camNow.near(tileView(t)) else { continue }
             let body = camNow.toView(t.layer.frame)
             guard body.maxX > bar.frame.minX - 24 && body.minX < bar.frame.maxX + 24 else { continue }
             if body.maxY > normalMinY - 2 && body.minY < bounds.height {

@@ -1798,6 +1798,10 @@ extension CanvasView {
         if !outOfSight, let b = playBar, b.small != playSmall { b.place() }
         let isTopBar = Settings.shared.string(.toolbarPlace) != "Left"
         if isTopBar, toolbar != nil { layoutToolbar() }
+        // Hide/restore WorkingScopeChip, ZoneActionBar, and PickBar in lockstep with focus/near-full/split/fan/zen.
+        if workingScopeChipView != nil || activeWorkingScope != nil { layoutWorkingScopeChip() }
+        if zoneActionBarView != nil || selectedZoneID != nil { layoutZoneActionBar() }
+        if pickBar != nil || !chosen.isEmpty { layoutPickBar() }
         let zoomCovered = isTopBar && topBarHiddenByZoom(camera: c)
         lastZoomHidToolbar = zoomCovered
         if zenMode {

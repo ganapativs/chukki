@@ -101,20 +101,42 @@ struct CanvasZone: Codable, Equatable, Identifiable {
             height: union.height + bottomPadding + topPadding)
     }
 
-    /// Visual copy expanded upward as needed at every zoom level so the zone header ALWAYS keeps a >= 14 screen pt
-    /// clearance gap above top-row member tile strips (`[1] Title`) without mutating persisted `worldRect` or
-    /// tile membership. When `memberStripsVisible` is false (micro-zoom hidden strips), drops strip/gap padding so
-    /// empty boxes do not balloon above hidden thumbnails.
-    func visualZone(memberMaxY: CGFloat?, camScale: CGFloat, memberStripsVisible: Bool = true) -> CanvasZone {
+    /// Smoothstep opacity factor (`0...1`) fading Zone headers out cleanly across small screen sizes
+    /// (`96...150 pt` wide, `72...110 pt` tall) instead of shrinking the header font into unreadable ants.
+    static func headerPresence(for worldRect: CGRect, camScale: CGFloat) -> CGFloat {
+        let s = max(camScale, Camera.minScale)
+        let sw = worldRect.width * s
+        let sh = worldRect.height * s
+        let tw = min(max((sw - 96) / 54, 0), 1)
+        let th = min(max((sh - 72) / 38, 0), 1)
+        return (tw * tw * (3 - 2 * tw)) * (th * th * (3 - 2 * th))
+    }
+
+    /// Cubic smoothstep factor (`0...1`) ramping Zone strip/gap padding continuously across resting member screen
+    /// widths `96...128 pt` so Zone container height morphs pixel-by-pixel with zero binary step jump on zoom.
+    /// Strictly hover-independent so hovering a tile inside a Zone never balloons the Zone's height.
+    static func stripPresence(maxScreenWidth: CGFloat, maxScreenHeight: CGFloat) -> CGFloat {
+        guard maxScreenHeight >= 48 else { return 0 }
+        let t = min(max((maxScreenWidth - 88) / 48, 0), 1)
+        return t * t * (3 - 2 * t)
+    }
+
+    /// Visual copy expanded upward as needed at every zoom level so the zone header keeps exact screen-space
+    /// breathing room above top-row member tile strips without mutating persisted `worldRect` or tile membership.
+    func visualZone(
+        memberMaxY: CGFloat?, camScale: CGFloat, memberStripsVisible: Bool = true, stripPresence: CGFloat? = nil
+    ) -> CanvasZone {
         guard let maxMemberY = memberMaxY else { return self }
         var rect = worldRect
-        let safeScale = max(camScale, 0.15)
-        let stripScale = max(camScale, Camera.minScale)
-        let invScale = min(max(1 / safeScale, 1.0), 3.0)
-        let stripWorldH = memberStripsVisible ? CanvasView.header / stripScale : 0
-        let gapWorldH = memberStripsVisible ? 14 / stripScale : 0
-        let headerBandWorldH = (CanvasZone.headerHeight + 4) * invScale
-        let requiredMaxY = maxMemberY + stripWorldH + gapWorldH + headerBandWorldH
+        let s = max(camScale, Camera.minScale)
+        let presence = stripPresence ?? (memberStripsVisible ? 1 : 0)
+        // Explicit `stripPresence` (live rendering/hit-testing) fades header padding smoothly to 0 at micro-zoom;
+        // legacy callers omitting it still expect full header clearance above the strip.
+        let headerP = stripPresence == nil ? 1.0 : Self.headerPresence(for: worldRect, camScale: s)
+        let stripScreenH = (CanvasView.header + 13) * presence
+        let headerScreenH = (CanvasZone.headerHeight + 4) * headerP
+        let topPadWorld = max(CanvasZone.bottomPadding, (stripScreenH + headerScreenH) / s)
+        let requiredMaxY = maxMemberY + topPadWorld
         if requiredMaxY > rect.maxY {
             rect.size.height = requiredMaxY - rect.minY
         }
@@ -182,8 +204,8 @@ struct ZoneHeaderGeometry: Equatable {
 
 func zoneHeaderGeometry(zone: CanvasZone, camScale: CGFloat) -> ZoneHeaderGeometry {
     let rect = zone.worldRect
-    let safeScale = max(camScale, 0.15)
-    let invScale = min(max(1 / safeScale, 1.0), 3.0)
+    let s = max(camScale, Camera.minScale)
+    let invScale = 1 / s
     let localWidth = rect.width / invScale
     let localHeight = CanvasZone.headerHeight
     let topOffset = 4 * invScale
@@ -442,11 +464,12 @@ final class CanvasZoneLayer: CALayer {
 
     func update(
         zone: CanvasZone, memberCount: Int, camScale: CGFloat, light: Bool, ink: NSColor, backingScale: CGFloat,
-        memberMaxY: CGFloat? = nil, memberStripsVisible: Bool = true,
-        hovered: Bool = false, selected: Bool = false
+        memberMaxY: CGFloat? = nil, memberStripsVisible: Bool = true, stripPresence: CGFloat? = nil,
+        hovered: Bool = false, selected: Bool = false, moving: Bool = false
     ) {
         let displayZone = zone.visualZone(
-            memberMaxY: memberMaxY, camScale: camScale, memberStripsVisible: memberStripsVisible)
+            memberMaxY: memberMaxY, camScale: camScale, memberStripsVisible: memberStripsVisible,
+            stripPresence: stripPresence)
         let rect = displayZone.worldRect
         frame = rect
         fillLayer.frame = bounds
@@ -462,7 +485,7 @@ final class CanvasZoneLayer: CALayer {
         let fillAlpha: CGFloat = selected ? (light ? 0.10 : 0.11) : (light ? 0.06 : 0.07)
         fillLayer.backgroundColor = baseColor.withAlphaComponent(fillAlpha).cgColor
 
-        let safeScale = max(camScale, 0.15)
+        let safeScale = max(camScale, Camera.minScale)
         let strokePts: CGFloat = selected ? 2.0 : (highContrast ? 1.5 : 1.0)
         borderLayer.lineWidth = strokePts / safeScale
         let borderAlpha: CGFloat =
@@ -487,13 +510,15 @@ final class CanvasZoneLayer: CALayer {
         headerLayer.position = CGPoint(x: bounds.midX, y: bounds.maxY - (headerH * invScale) / 2 - geo.topOffset)
         headerLayer.setAffineTransform(CGAffineTransform(scaleX: invScale, y: invScale))
 
-        let pixelScale = max(1, backingScale)
-        titleLayer.contentsScale = pixelScale
-        countLabel.contentsScale = pixelScale
-        shareBadgeLabel.contentsScale = pixelScale
-        toggleLabel.contentsScale = pixelScale
-        shieldLayer.contentsScale = pixelScale
-        fillIconLayer.contentsScale = pixelScale
+        if !moving {
+            let pixelScale = max(1, backingScale)
+            titleLayer.contentsScale = pixelScale
+            countLabel.contentsScale = pixelScale
+            shareBadgeLabel.contentsScale = pixelScale
+            toggleLabel.contentsScale = pixelScale
+            shieldLayer.contentsScale = pixelScale
+            fillIconLayer.contentsScale = pixelScale
+        }
 
         dotLayer.frame = CGRect(x: 14, y: (headerH - 8) / 2, width: 8, height: 8)
         dotLayer.backgroundColor = baseColor.cgColor
@@ -668,11 +693,7 @@ private final class CanvasZoneRuntime {
     var layers: [String: CanvasZoneLayer] = [:]
     /// Shared header fade-out alpha so hit-testing skips invisible headers/buttons when zoomed out or tiny.
     static func headerAlpha(for worldRect: CGRect, camScale: CGFloat) -> Float {
-        let screenW = worldRect.width * camScale
-        let screenH = worldRect.height * camScale
-        let wFade = min(max((screenW - 120) / 60, 0), 1)
-        let hFade = min(max((screenH - 80) / 40, 0), 1)
-        return Float(min(wFade, hFade))
+        Float(CanvasZone.headerPresence(for: worldRect, camScale: camScale))
     }
 
     var dragging:
@@ -1127,14 +1148,20 @@ extension CanvasView {
         layoutZones()
     }
 
-    private func memberStripsVisible(for members: [Tile]) -> Bool {
-        guard !members.isEmpty else { return false }
+    private func memberStripPresence(for members: [Tile]) -> CGFloat {
+        guard !members.isEmpty else { return 0 }
         let s = cam.scale
-        return members.contains { t in
-            !t.strip.isHidden
-                && (t.strip.opacity > 0.05 || hovered === t
-                    || (t.layer.bounds.width * s >= 110 && t.layer.bounds.height * s >= 64))
+        var best: CGFloat = 0
+        // Strictly resting tile screen width — never `t.strip.opacity` or `hovered` — so hovering a tile inside a
+        // zoomed-out Zone never balloons the Zone's top height.
+        for t in members where !t.strip.isHidden {
+            let p = CanvasZone.stripPresence(
+                maxScreenWidth: t.layer.bounds.width * s,
+                maxScreenHeight: t.layer.bounds.height * s)
+            if p > best { best = p }
+            if best >= 1 { break }
         }
+        return best
     }
 
     /// Tracks pointer hover over zone headers to smoothly reveal hover-only `Fill` + `Hide` header controls.
@@ -1166,12 +1193,13 @@ extension CanvasView {
             let members = tilesInZone(zid)
             let isHov = zid == nextID
             let isSel = zid == selectedZoneID
+            let presence = memberStripPresence(for: members)
             layer.update(
                 zone: zone, memberCount: members.count, camScale: cam.scale,
                 light: Settings.shared.theme.light, ink: ink,
                 backingScale: window?.backingScaleFactor ?? 2.0,
                 memberMaxY: members.map(\.layer.frame.maxY).max(),
-                memberStripsVisible: memberStripsVisible(for: members),
+                memberStripsVisible: presence > 0.01, stripPresence: presence,
                 hovered: isHov, selected: isSel)
         }
         CATransaction.commit()
@@ -1179,14 +1207,15 @@ extension CanvasView {
 
     private func displayZone(for zone: CanvasZone, members: [Tile]? = nil) -> CanvasZone {
         let list = members ?? tilesInZone(zone.id)
+        let presence = memberStripPresence(for: list)
         return zone.visualZone(
             memberMaxY: list.map(\.layer.frame.maxY).max(), camScale: cam.scale,
-            memberStripsVisible: memberStripsVisible(for: list))
+            memberStripsVisible: presence > 0.01, stripPresence: presence)
     }
 
     /// Synchronizes world-space `CanvasZoneLayer`s behind tiles (0 GPU blur, 0 NSVisualEffectView).
-    /// Safe to call from `apply()`, `paintTheme()`, and tile layout updates.
-    func layoutZones() {
+    /// Safe to call from `apply(flying:)`, `paintTheme()`, and tile layout updates.
+    func layoutZones(moving: Bool = false) {
         let rt = zoneRuntime()
         let activeIDs = Set(rt.store.zones.map(\.id))
         for (id, layer) in rt.layers where !activeIDs.contains(id) {
@@ -1248,13 +1277,15 @@ extension CanvasView {
                 rt.layers[zone.id] = layer
             }
             layer.isHidden = false
+            let presence = memberStripPresence(for: members)
             layer.update(
                 zone: zone, memberCount: members.count, camScale: cam.scale,
                 light: light, ink: inkColor, backingScale: backing,
                 memberMaxY: members.map(\.layer.frame.maxY).max(),
-                memberStripsVisible: memberStripsVisible(for: members),
+                memberStripsVisible: presence > 0.01, stripPresence: presence,
                 hovered: hoveredZoneID == zone.id,
-                selected: selectedZoneID == zone.id)
+                selected: selectedZoneID == zone.id,
+                moving: moving)
             if rt.renaming?.zoneID == zone.id {
                 layer.titleLayer.isHidden = true
                 positionZoneRenameField(id: zone.id)
@@ -1284,7 +1315,7 @@ extension CanvasView {
         for zone in rt.store.zones.reversed() {
             let dz = displayZone(for: zone)
             // Never accept clicks on invisible/faded-out zone headers or buttons when zoomed out or tiny.
-            guard CanvasZoneRuntime.headerAlpha(for: dz.worldRect, camScale: cam.scale) > 0.01 else { continue }
+            guard CanvasZone.headerPresence(for: dz.worldRect, camScale: cam.scale) > 0.05 else { continue }
             if dz.hideButtonRect(camScale: cam.scale).contains(wp) {
                 toggleZoneConceal(id: zone.id, at: viewPoint)
                 if selectedZoneID == zone.id { layoutZoneActionBar() }
@@ -1730,7 +1761,7 @@ extension CanvasView {
         let innerW = max(160, clear.width - CanvasZone.sidePadding * 2)
         let innerH = max(120, clear.height - CanvasZone.bottomPadding - CanvasZone.topPadding)
         let whole = { (t: Tile) -> CGSize in self.layoutNaturalSize(t) }
-        let big = (leaders.first { $0 === focus } ?? leaders.max { $0.used < $1.used }).flatMap { f in
+        let big = (leaders.first { $0 === focus } ?? leaders.max { ($0.used, $1.id) < ($1.used, $0.id) }).flatMap { f in
             leaders.firstIndex { $0 === f }
         }
         guard
@@ -1749,14 +1780,24 @@ extension CanvasView {
         let nonMembers =
             tiles.values.filter { !memberIDs.contains($0.id) }.map(\.layer.frame)
             + canvasZones.filter { $0.id != id }.map(\.worldRect)
+        // Center the packed plan symmetrically inside the enclosing Zone rect so repeated Fill / Arrange clicks
+        // are strictly idempotent (refitRect.mid == mid, 0.0 pt drift or shaking).
+        let planMaxX = plan.map(\.maxX).max() ?? 0
+        let planMaxY = plan.map(\.maxY).max() ?? 0
+        let planMinX = plan.map(\.minX).min() ?? 0
+        let planMinY = plan.map(\.minY).min() ?? 0
+        let planW = max(0, planMaxX - planMinX)
+        let planH = max(0, planMaxY - planMinY)
         var mid = CGPoint(x: zone.worldRect.midX.rounded(), y: zone.worldRect.midY.rounded())
         let plannedOuter = CGRect(
-            x: mid.x - clear.width / 2, y: mid.y - clear.height / 2,
-            width: clear.width, height: clear.height)
+            x: mid.x - planW / 2 - CanvasZone.sidePadding,
+            y: mid.y - planH / 2 - (CanvasZone.bottomPadding + CanvasZone.topPadding) / 2,
+            width: planW + CanvasZone.sidePadding * 2,
+            height: planH + CanvasZone.bottomPadding + CanvasZone.topPadding)
         let shift = clearBy(plannedOuter, nonMembers)
         mid = CGPoint(x: (mid.x + shift.x).rounded(), y: (mid.y + shift.y).rounded())
-        let innerLeft = mid.x - innerW / 2
-        let innerTop = mid.y + clear.height / 2 - CanvasZone.topPadding
+        let innerLeft = mid.x - (planMinX + planMaxX) / 2
+        let innerTop = mid.y + (planMinY + planMaxY) / 2 - (CanvasZone.topPadding - CanvasZone.bottomPadding) / 2
 
         var to: [CGWindowID: (CGPoint, CGFloat)] = [:]
         var memberRects: [CGRect] = []
@@ -1828,15 +1869,19 @@ extension CanvasView {
         let nonMembers =
             tiles.values.filter { !memberIDs.contains($0.id) }.map(\.layer.frame)
             + canvasZones.filter { $0.id != id }.map(\.worldRect)
-        let f = leaders.first { $0 === focus } ?? leaders.max { $0.used < $1.used }
+        let f = leaders.first { $0 === focus } ?? leaders.max { ($0.used, $1.id) < ($1.used, $0.id) }
         let mid = CGPoint(x: zone.worldRect.midX, y: zone.worldRect.midY)
+        // Offset tile center downward by half the top/bottom padding asymmetry so enclosingRect stays centered at
+        // `mid` and repeated Arrange clicks never march the Zone upward by +28 pt per click.
+        let tileMid = CGPoint(
+            x: mid.x, y: mid.y - (CanvasZone.topPadding - CanvasZone.bottomPadding) / 2)
         var to = arrangement(
             kind,
             leaders.map {
                 LayoutItem(
                     id: $0.id, profile: $0.profile, incognito: $0.incognito, used: $0.used,
                     size: layoutNaturalSize($0))
-            }, around: mid, focus: f?.id)
+            }, around: tileMid, focus: f?.id)
         let memberRects = leaders.compactMap { t -> CGRect? in
             guard let c = to[t.id] else { return nil }
             let s = layoutNaturalSize(t)
@@ -1891,7 +1936,8 @@ extension CanvasView {
             playBar?.place()
         }
         guard let zid = host.selectedZoneID, let zone = zoneStore.zone(id: zid),
-            chosen.isEmpty, !immersed, splitPair == nil, !zenMode, full == nil, page == nil, fan == nil
+            chosen.isEmpty, !immersed, splitPair == nil, !zenMode, full == nil, page == nil, fan == nil,
+            inside == nil, centred == nil, !isViewingSingleTile()
         else {
             if let bar = host.zoneActionBar {
                 host.zoneActionBar = nil

@@ -662,6 +662,8 @@ extension CanvasView {
             layoutHover()
             // the focus ring: 1.5 points on the screen at any zoom (2.5 with Increase Contrast)
             layoutRing(moving: flying)
+            // Zones morph continuously at 120 Hz during zoom/flight instead of snapping 150 ms after landing.
+            if !zoneStore.zones.isEmpty { layoutZones(moving: true) }
         } else if hasDirtyStrips {
             var remaining = false
             for t in tiles.values where t.stripDirty && t.window != nil {

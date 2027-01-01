@@ -355,6 +355,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // picturesKept: the tiles hold their pictures for it, not for a page's full screen; lidRests: shut, and you work on
     // another screen (lidRest); lidStaySaid: when the log last said that the display stays
     var lidWatch: LidWatch?, lidWatchStarting = false, lidWatchReady = false, pendingMakeStageRetry: Bool? = nil,
+        stageMotionDeferStart: Double = 0,
         lidAway = false, fellAt = -99.0, lidPage = false,
         lidFront = false, picturesKept = false,
         wasFrontBeforeLock = false, lockedAt = 0.0, unlockAt = 0.0, lastNonLoginFrontWasOurs = false,

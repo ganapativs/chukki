@@ -390,6 +390,16 @@ extension CanvasView {
         }
     }
 
+    /// Defers virtual-display creation briefly (up to 1.5 s) while the user is actively panning, flying, or dragging
+    /// so WindowServer's ~300 ms display-reconfig hitch does not fire right under active fingers.
+    static func shouldDeferStageForMotion(
+        activelyMoving: Bool, now: Double, deferStartedAt: Double, maxDefer: Double = 1.5
+    ) -> Bool {
+        guard activelyMoving else { return false }
+        if deferStartedAt <= 0 { return true }
+        return now - deferStartedAt < maxDefer
+    }
+
     /// Hidden display failed (DESIGN.md section 9): one more try after 2 s, then the card that says so
     /// (AppStates.swift).
     func makeStage(retry: Bool = false) {
@@ -420,6 +430,22 @@ extension CanvasView {
             watchLid()
             return nudgeLidBack()
         }
+        let nowMotion = CACurrentMediaTime()
+        let movingNow = steering != nil || fly != nil || drag != nil || (lastMove > 0 && nowMotion - lastMove < 0.35)
+        if Self.shouldDeferStageForMotion(
+            activelyMoving: movingNow, now: nowMotion, deferStartedAt: stageMotionDeferStart)
+        {
+            if stageMotionDeferStart <= 0 {
+                stageMotionDeferStart = nowMotion
+                log("stage: deferred 0.35 s while panning or flying")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self, !Tile.quitting else { return }
+                self.makeStage(retry: retry)
+            }
+            return
+        }
+        stageMotionDeferStart = 0
         // One hidden display for all live windows, side by side (stageCut). Each display more costs frames in every
         // swipe between desktops, whatever is on it: 1.4% late with one, 5.4% with two, 1.5% with one that is wide
         // enough for two (measured). A page's full screen (YouTube's f) needs your screen's shape, so the display gets
