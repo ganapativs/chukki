@@ -1011,10 +1011,7 @@ func renderHalftoneClick() {
 func renderColours() {
     func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "colours", s) }
     UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain)  // it would win over the suite
-    let suite = "chukki.colours"
-    UserDefaults().removePersistentDomain(forName: suite)
-    defer { UserDefaults().removePersistentDomain(forName: suite) }
-    let s = Settings(UserDefaults(suiteName: suite)!)
+    let s = Settings(MemoryDefaults())
     let with = Theme.all.filter(\.supportsColourWells)
     let without = Set(["Dusk", "Desktop", "Void"])
     ok(
@@ -2110,9 +2107,7 @@ func renderLayoutAndDisplayFixes() {
             let expectedComposed = miniContentsRect(videoPart: norm!, tileContentsRect: ta.layer.contentsRect)
             let composeOK = composed == expectedComposed
 
-            let suiteName = "chukki.cutout.test.\(UUID().uuidString)"
-            let testDefaults = UserDefaults(suiteName: suiteName)!
-            defer { testDefaults.removePersistentDomain(forName: suiteName) }
+            let testDefaults = MemoryDefaults()
             let cutoutStore = PageCutoutStore(defaults: testDefaults)
             let added = v.addPageCutout(tileID: ta.id, normRect: norm!, title: "Sample Cutout")!
             cutoutStore.save([added])
@@ -2566,9 +2561,7 @@ func renderLayoutAndDisplayFixes() {
                 noPrematureCooldown && jumpedAfterStage && retainedMissingPending && prevBidPassed)
 
             // CanvasZones move syncs shadow/strip with layer.position.
-            let zSuite = "chukki.zone.sync.\(UUID().uuidString)"
-            let zDefaults = UserDefaults(suiteName: zSuite)!
-            defer { zDefaults.removePersistentDomain(forName: zSuite) }
+            let zDefaults = MemoryDefaults()
             v.setZoneStore(CanvasZoneStore(defaults: zDefaults))
             let zTile = v.add(
                 id: 9702, window: nil2(), size: CGSize(width: 600, height: 400),
@@ -2617,45 +2610,84 @@ func renderLayoutAndDisplayFixes() {
                 "review UI P0 #1: SplitSeamView title pills stack above control pill with zero horizontal clipping",
                 seamNoClip)
 
-            // Option S1: seam-only dual-tone top micro-cap + top-anchored bar + moreBtn + topGrabber setting.
-            UserDefaults.standard.setVolatileDomain(["topGrabber": true], forName: UserDefaults.argumentDomain)
-            let s1Seam = SplitSeamView(frame: NSRect(x: 0, y: 0, width: SplitSeamView.viewWidth, height: 800))
-            s1Seam.setTitles(left: "Left Pane", right: "Right Pane")
-            s1Seam.relayout()
-            let cap = s1Seam.testTopCapFrame
-            let capInSeam =
-                !s1Seam.testTopCapHidden
-                && cap.width <= 4
-                && cap.minX >= s1Seam.bounds.midX - 3
-                && cap.maxX <= s1Seam.bounds.midX + 3
-                && cap.maxY >= s1Seam.bounds.height - 10
-            let topDown = NSEvent.mouseEvent(
-                with: .leftMouseDown, location: NSPoint(x: s1Seam.bounds.midX, y: s1Seam.bounds.height - 12),
-                modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1,
-                pressure: 1)!
-            let topUp = NSEvent.mouseEvent(
-                with: .leftMouseUp, location: NSPoint(x: s1Seam.bounds.midX, y: s1Seam.bounds.height - 12),
-                modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1,
-                pressure: 1)!
-            s1Seam.mouseDown(with: topDown)
-            s1Seam.mouseUp(with: topUp)
-            let topPillF = s1Seam.testPill.frame
-            let topLeftF = s1Seam.testLeftTitlePill.frame
-            let topAnchoredOK =
-                s1Seam.testTopAnchored && s1Seam.shown
-                && topPillF.maxY >= s1Seam.bounds.height - 20
-                && topLeftF.maxY <= topPillF.minY - 4
+            // Option A: SplitSeamView stays center-only (excluding top 14 pt for FocusGrabberView) and keeps
+            // title pills cleanly above the centered control pill, plus exposes moreBtn.
+            let seamOptA = SplitSeamView(frame: NSRect(x: 0, y: 0, width: SplitSeamView.viewWidth, height: 800))
+            seamOptA.setTitles(left: "Left Pane", right: "Right Pane")
+            seamOptA.relayout()
+            let excludesTopOK =
+                !seamOptA.takes(NSPoint(x: seamOptA.bounds.midX, y: seamOptA.bounds.height - 6))
+                && seamOptA.takes(NSPoint(x: seamOptA.bounds.midX, y: seamOptA.bounds.midY))
+            seamOptA.pointer(at: NSPoint(x: seamOptA.bounds.midX, y: seamOptA.bounds.midY))
+            let centerPillF = seamOptA.testPill.frame
+            let centerLeftF = seamOptA.testLeftTitlePill.frame
+            let centerStackedOK =
+                seamOptA.shown && centerLeftF.minY >= centerPillF.maxY + 4
+                && abs(centerPillF.midY - seamOptA.bounds.midY) < 1
             let moreA11yOK =
-                s1Seam.testMoreBtn.accessibilityRole() == .button
-                && s1Seam.testMoreBtn.accessibilityLabel() == Copy.Tip.more
-            UserDefaults.standard.setVolatileDomain(["topGrabber": false], forName: UserDefaults.argumentDomain)
-            s1Seam.syncTopCapVisibility()
-            let capHiddenOK = s1Seam.testTopCapHidden
-            UserDefaults.standard.setVolatileDomain(["topGrabber": true], forName: UserDefaults.argumentDomain)
-            s1Seam.resetForReuse()
+                seamOptA.testMoreBtn.accessibilityRole() == .button
+                && seamOptA.testMoreBtn.accessibilityLabel() == Copy.Tip.more
+            seamOptA.resetForReuse()
             ok(
-                "SplitSeamView Option S1 keeps topCap inside 6 pt seam, top-anchors bar on click, exposes moreBtn, and respects topGrabber setting",
-                capInSeam && topAnchoredOK && moreA11yOK && capHiddenOK && !s1Seam.testTopAnchored)
+                "SplitSeamView Option A excludes top 14 pt, keeps center pill and title pills stacked above, and exposes moreBtn",
+                excludesTopOK && centerStackedOK && moreA11yOK)
+
+            // Live Split Focus mounts unified top-center FocusGrabberView at zPosition 6 (8 pt height) and reveals
+            // the Canvas Command Pill above SplitSeamView.
+            UserDefaults.standard.setVolatileDomain(
+                ["theme": "Graphite", "toolbarPlace": "Top", "topGrabber": true], forName: UserDefaults.argumentDomain)
+            let spView = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+            spView.wantsLayer = true
+            spView.makeMap()
+            spView.piles = []
+            spView.places = [
+                CGRect(x: 4000, y: 4000, width: 1728, height: 1085),
+                CGRect(x: 6000, y: 4000, width: 1728, height: 1085),
+            ]
+            let spLeft = spView.add(
+                id: 9801, window: nil2(), size: CGSize(width: 1400, height: 900),
+                centre: CGPoint(x: 0, y: 0), appearing: false)
+            let spRight = spView.add(
+                id: 9802, window: nil2(), size: CGSize(width: 1400, height: 900),
+                centre: CGPoint(x: 1900, y: 0), appearing: false)
+            spLeft.staged = true
+            spRight.staged = true
+            spView.name(spLeft)
+            spView.name(spRight)
+            if let spPair = spView.makeSplit(spLeft, spRight, .even, mid: spLeft.layer.position) {
+                spView.openSplit(spPair, on: spLeft)
+                spView.fly = nil
+                spView.layoutSplitPair(spPair, animated: false)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+                spView.fadeBars()
+                let spGrabberOK =
+                    spView.topGrabberMode == .commandPill
+                    && spView.focusGrabber != nil
+                    && spView.focusGrabber?.isHidden == false
+                    && spView.focusGrabber?.frame.height == 8
+                    && (spView.focusGrabber?.layer?.zPosition ?? 0) == 6
+                spView.activateTopGrabber()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+                let spTb = spView.toolbar
+                let spTbHitOK =
+                    spView.barsNear
+                    && (spTb?.alphaValue ?? 0) > 0.99
+                    && spTb.map({
+                        spView.hitTest(NSPoint(x: $0.frame.midX, y: $0.frame.midY))?.isDescendant(of: $0) == true
+                    }) == true
+                spView.barsNear = false
+                spView.fadeBars()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+                let spRestoredOK = spView.focusGrabber != nil && spView.focusGrabber?.isHidden == false
+                spView.endSplitPair(animated: false)
+                ok(
+                    "Split Focus mounts unified top-center grabber above seam and reveals Command Pill on activation",
+                    spGrabberOK && spTbHitOK && spRestoredOK)
+            } else {
+                ok(
+                    "Split Focus mounts unified top-center grabber above seam and reveals Command Pill on activation",
+                    false)
+            }
 
             // parsePastedURLs preserves mixed order and balanced parentheses in Markdown Wikipedia links.
             let mixed =
@@ -2829,9 +2861,7 @@ func renderLayoutAndDisplayFixes() {
             wWin.close()
 
             // 6. CanvasZones shared header geometry at zoom < 0.33, Rename menu item, Undo toast on remove, concealed reconcile.
-            let zgSuite = "chukki.zone.geo.\(UUID().uuidString)"
-            let zgDefaults = UserDefaults(suiteName: zgSuite)!
-            defer { zgDefaults.removePersistentDomain(forName: zgSuite) }
+            let zgDefaults = MemoryDefaults()
             let zgStore = CanvasZoneStore(defaults: zgDefaults)
             v.setZoneStore(zgStore)
             let zTile2 = v.add(
@@ -3072,9 +3102,7 @@ func renderLayoutAndDisplayFixes() {
                 let recropAspectOK = aspectOK(wideView, 0.4)
 
                 // Restore preserves exact source aspect even if stored outer frame was skewed.
-                let restoreSuite = "chukki.cutout.restore.\(UUID().uuidString)"
-                let restoreDefaults = UserDefaults(suiteName: restoreSuite)!
-                defer { restoreDefaults.removePersistentDomain(forName: restoreSuite) }
+                let restoreDefaults = MemoryDefaults()
                 let restoreStore = PageCutoutStore(defaults: restoreDefaults)
                 let skewedSaved = PageCutout(
                     id: UUID(), tileID: ctA.id, identityKey: "tile:\(ctA.id)",

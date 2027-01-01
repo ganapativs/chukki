@@ -691,11 +691,8 @@ func renderKeys() {
             abs($0.frame.midX - v.bounds.midX) < 2
                 && abs($0.frame.maxY - (v.bounds.height - v.centeredTopSafeInset())) < 2
         } ?? false)
-    let migSuite = "chukki.migrate"
-    UserDefaults().removePersistentDomain(forName: migSuite)
-    let migS = Settings(UserDefaults(suiteName: migSuite)!)
+    let migS = Settings(MemoryDefaults())
     ok("legacy Center maps cleanly to Top", migS.set("toolbarPlace", "Center") && migS.string("toolbarPlace") == "Top")
-    UserDefaults().removePersistentDomain(forName: migSuite)
     UserDefaults.standard.setVolatileDomain(
         ["theme": "Graphite", "toolbarPlace": "Left"], forName: UserDefaults.argumentDomain)
     v.layoutToolbar()
@@ -1180,13 +1177,10 @@ private func renderVisualAudit(in dir: String) {
 func renderSwitches() {
     func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "setting:", s) }
     UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain)
-    let suite = "chukki.switches"
-    UserDefaults().removePersistentDomain(forName: suite)
     defer {
-        UserDefaults().removePersistentDomain(forName: suite)
         UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
     }
-    let s = Settings(UserDefaults(suiteName: suite)!)
+    let s = Settings(MemoryDefaults())
     var heard: [String] = []
     let token = NotificationCenter.default.addObserver(forName: Settings.changed, object: s, queue: nil) {
         heard.append($0.userInfo?["key"] as? String ?? "")
@@ -6214,21 +6208,16 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
 
         // 1. Removed photo/3D worlds migrate cleanly to Graphite.
         for gone in ["Thar", "Taj", "Borealis", "Spiti", "Citadel", "yamuna", "monolith", "horizon", "prism"] {
-            let suite = "chukki.wave1a.migrate.\(gone)"
-            UserDefaults().removePersistentDomain(forName: suite)
-            let d = UserDefaults(suiteName: suite)!
+            let d = MemoryDefaults()
             d.set(gone, forKey: "theme")
             let st = Settings(d)
             ok(
                 "Wave 1A: removed world '\(gone)' migrates to Graphite",
                 st.theme.name == "Graphite" && d.string(forKey: "theme") == "Graphite")
-            UserDefaults().removePersistentDomain(forName: suite)
         }
 
         // 2. All 7 proposed default flips.
-        let defSuite = "chukki.wave1a.defaults"
-        UserDefaults().removePersistentDomain(forName: defSuite)
-        let defS = Settings(UserDefaults(suiteName: defSuite)!)
+        let defS = Settings(MemoryDefaults())
         ok(
             "Wave 1A: all 7 default flips match spec",
             !defS.bool(.equalizer)
@@ -6239,7 +6228,6 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
                 && !defS.bool(.ripple)
                 && !defS.bool(.clock)
                 && !defS.bool(.firstRunHintSeen))
-        UserDefaults().removePersistentDomain(forName: defSuite)
 
         // 3. PlayBar / MediaCoordinator idle gating.
         ok(

@@ -32,6 +32,7 @@ final class FocusGrabberView: NSView {
         super.init(frame: frame)
         wantsLayer = true
         layer?.masksToBounds = false
+        layer?.zPosition = 6
 
         pillLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
         pillLayer.cornerRadius = Self.pillSize.height / 2
@@ -263,7 +264,8 @@ extension CanvasView {
         isTopBar: Bool, topBarHiddenByTile: Bool, enteringFull: Bool,
         indicatorEnabled: Bool = true, overlayBlocks: Bool = false
     ) -> TopGrabberMode {
-        guard indicatorEnabled, !pageFull, !splitOpen, !modalOpen, !hideForShot, !overlayBlocks else { return .hidden }
+        guard indicatorEnabled, !pageFull, !modalOpen, !hideForShot, !overlayBlocks else { return .hidden }
+        if splitOpen { return isTopBar && topBarHiddenByTile ? .commandPill : .hidden }
         if immersed { return headUp ? .hidden : .focusBar }
         if isTopBar && !enteringFull && topBarHiddenByTile { return .commandPill }
         return .hidden
@@ -1087,12 +1089,16 @@ extension CanvasView {
         let isTopBar = Settings.shared.string(.toolbarPlace) != "Left"
         let activeTopBar = zenMode ? zenPill : toolbar
         let topBarHiddenByTile: Bool
-        if !immersed && !enteringFull && splitPair == nil && isTopBar, let bar = activeTopBar {
-            let tile = inside.map { c.toView(spillOf === $0 ? $0.layer.frame.union(spill.frame) : $0.layer.frame) }
-            topBarHiddenByTile = Self.shouldHideCenterToolbar(
-                isTopBar: true, immersedOrSplit: false, deferred: !zenMode && toolbarDeferred,
-                hideForShot: false, insideTileRect: tile, zoomCovered: topBarHiddenByZoom(camera: c),
-                barFrame: bar.frame, barsNear: barsNear)
+        if !immersed && !enteringFull && isTopBar, let bar = activeTopBar {
+            if splitPair != nil {
+                topBarHiddenByTile = !barsNear
+            } else {
+                let tile = inside.map { c.toView(spillOf === $0 ? $0.layer.frame.union(spill.frame) : $0.layer.frame) }
+                topBarHiddenByTile = Self.shouldHideCenterToolbar(
+                    isTopBar: true, immersedOrSplit: false, deferred: !zenMode && toolbarDeferred,
+                    hideForShot: false, insideTileRect: tile, zoomCovered: topBarHiddenByZoom(camera: c),
+                    barFrame: bar.frame, barsNear: barsNear)
+            }
         } else {
             topBarHiddenByTile = false
         }
@@ -1104,7 +1110,7 @@ extension CanvasView {
             overlayBlocks: wipeCompareOverlay != nil || isCutoutCropActive)
     }
     func revealTopCommandBar() {
-        guard !immersed, splitPair == nil, page == nil, modal == nil,
+        guard !immersed, page == nil, modal == nil,
             Settings.shared.string(.toolbarPlace) != "Left"
         else { return }
         toolbarDelay?.cancel()
@@ -1128,7 +1134,7 @@ extension CanvasView {
     }
     func layoutFocusGrabber() {
         guard let g = focusGrabber else { return }
-        let canvasMode = topGrabberMode == .commandPill
+        let canvasMode = topGrabberMode == .commandPill && splitPair == nil
         let target = Self.focusGrabberFrame(
             bounds: bounds, topOffset: focusGrabberTopOffset, canvasMode: canvasMode)
         if g.frame != target { g.frame = target }
@@ -1143,7 +1149,8 @@ extension CanvasView {
                 ?? {
                     let v = FocusGrabberView(
                         frame: Self.focusGrabberFrame(
-                            bounds: bounds, topOffset: focusGrabberTopOffset, canvasMode: mode == .commandPill))
+                            bounds: bounds, topOffset: focusGrabberTopOffset,
+                            canvasMode: mode == .commandPill && splitPair == nil))
                     v.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin]
                     v.onActivate = { [weak self] in self?.activateTopGrabber() }
                     focusGrabber = v
@@ -1197,8 +1204,9 @@ extension CanvasView {
             let gen = focusGrabberGen
             let keepCached =
                 (immersed && headUp)
-                || (!immersed && Settings.shared.string(.toolbarPlace) != "Left" && lastZoomHidToolbar && barsNear)
-            let removeAfterFade = !keepCached || page != nil || splitPair != nil
+                || (!immersed && Settings.shared.string(.toolbarPlace) != "Left"
+                    && (lastZoomHidToolbar || splitPair != nil) && barsNear)
+            let removeAfterFade = !keepCached || page != nil
             let finish: () -> Void = { [weak self, weak g] in
                 guard let self, let g, self.focusGrabberGen == gen else { return }
                 g.isHidden = true

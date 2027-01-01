@@ -107,7 +107,6 @@ extension CanvasView {
             if pickBar != nil { layoutPickBar() }
         case .topGrabber:
             syncFocusGrabber()
-            splitSeam?.syncTopCapVisibility()
             layoutCaptureOverlays()
         case .liveWindows:
             setLiveNow()

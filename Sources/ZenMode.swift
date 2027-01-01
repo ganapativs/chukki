@@ -26,7 +26,7 @@ final class ZenPillView: NSView {
         content = inner
         super.init(frame: frame)
         wantsLayer = true
-        layer!.zPosition = 5  // Above canvas tiles and standard bars, below modals (8–9) and drawn pointer (10).
+        layer!.zPosition = 6  // Above canvas tiles and SplitSeamView (5), below PageCover (7) and modals (60–61).
         bgHost.frame = bounds
         bgHost.autoresizingMask = [.width, .height]
         addSubview(bgHost)
@@ -243,7 +243,7 @@ extension CanvasView {
             let pill = zenPillView ?? makeZenPill()
             // Keep the Zen capsule at the top of normal chrome subviews so nothing intercepts hover or clicks.
             if modal == nil { addSubview(pill) }
-            pill.layer?.zPosition = 5
+            pill.layer?.zPosition = 6
             pill.layer?.removeAnimation(forKey: "edge")
             pill.update(music: playing.contains(where: \.on), locked: !lock.isEmpty, theme: Settings.shared.theme)
             layoutZen()
@@ -392,7 +392,7 @@ extension CanvasView {
         p.onExpand = { [weak self] in self?.setZen(false) }
         p.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin]
         addSubview(p)
-        p.layer?.zPosition = 5
+        p.layer?.zPosition = 6
         zenPillView = p
         return p
     }

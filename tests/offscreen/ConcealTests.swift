@@ -536,9 +536,7 @@ func renderConceal() {
 
         // Zones: per-tile auto-hide ownership, micro-zoom visualZone, inline rename, Magic Fit/Arrange/Undo, Scene JSON, FilterLens.
         do {
-            let zSuite = "app.chukki.test.safety.zones.\(UUID().uuidString)"
-            let zDefaults = UserDefaults(suiteName: zSuite)!
-            defer { UserDefaults.standard.removePersistentDomain(forName: zSuite) }
+            let zDefaults = MemoryDefaults()
             let zStore = CanvasZoneStore(defaults: zDefaults)
             v.setZoneStore(zStore)
             ts[0].layer.position = CGPoint(x: 200, y: 200)
@@ -641,9 +639,7 @@ func renderConceal() {
 
         // Private/incognito capture title + PageCutout session-only privacy + Page Full hiding.
         do {
-            let cutSuite = "app.chukki.test.safety.cutout.\(UUID().uuidString)"
-            let cutDefaults = UserDefaults(suiteName: cutSuite)!
-            defer { UserDefaults.standard.removePersistentDomain(forName: cutSuite) }
+            let cutDefaults = MemoryDefaults()
             let cutStore = PageCutoutStore(defaults: cutDefaults)
             v.restorePageCutouts(using: cutStore)
             ts[0].incognito = true

@@ -1649,9 +1649,11 @@ extension CanvasView {
     /// screenshot guards, and hover overrides.
     static func shouldHideCenterToolbar(
         isTopBar: Bool, immersedOrSplit: Bool, deferred: Bool, hideForShot: Bool,
-        insideTileRect: CGRect?, zoomCovered: Bool, barFrame: CGRect, barsNear: Bool
+        insideTileRect: CGRect?, zoomCovered: Bool, barFrame: CGRect, barsNear: Bool,
+        splitReveal: Bool = false
     ) -> Bool {
-        if deferred || hideForShot || immersedOrSplit { return true }
+        if deferred || hideForShot { return true }
+        if immersedOrSplit { return !(splitReveal && isTopBar && barsNear) }
         if barHidden(insideTileRect, bar: barFrame) && !barsNear { return true }
         if isTopBar && zoomCovered && !barsNear { return true }
         return false
@@ -1732,6 +1734,7 @@ extension CanvasView {
         let tile = inside.map { c.toView(spillOf === $0 ? $0.layer.frame.union(spill.frame) : $0.layer.frame) }
         let enteringFull = full.flatMap { f in tiles[f.id].map { c.near(tileView($0)) } } == true
         let isFull = immersed || enteringFull || splitPair != nil
+        let splitReveal = splitPair != nil && !immersed && !enteringFull
         // Keep floating chrome hidden while an interactive macOS screenshot exited a tile or PiP so leaving a tile
         // for Cmd+Shift+3/4/5 never pops Chukki's top bar into the capture, while keeping already-visible canvas bars.
         let hideForShot =
@@ -1753,7 +1756,8 @@ extension CanvasView {
                 let to: CGFloat =
                     Self.shouldHideCenterToolbar(
                         isTopBar: isTopBar, immersedOrSplit: isFull, deferred: false, hideForShot: hideForShot,
-                        insideTileRect: tile, zoomCovered: zoomCovered, barFrame: pill.frame, barsNear: barsNear)
+                        insideTileRect: tile, zoomCovered: zoomCovered, barFrame: pill.frame, barsNear: barsNear,
+                        splitReveal: splitReveal)
                     ? 0 : 1
                 if to == 0 { pill.stopPulse() }  // each update starts it again
                 if pill.alphaValue != to {
@@ -1808,7 +1812,7 @@ extension CanvasView {
                 Self.shouldHideCenterToolbar(
                     isTopBar: isTopBar && v === toolbar, immersedOrSplit: isFull, deferred: deferred,
                     hideForShot: hideForShot, insideTileRect: tile, zoomCovered: zoomCovered,
-                    barFrame: v.frame, barsNear: barsNear) ? 0 : 1
+                    barFrame: v.frame, barsNear: barsNear, splitReveal: splitReveal) ? 0 : 1
             guard v.alphaValue != to else {
                 setGlassActive(v, to > 0.01 && !outOfSight, allowHideLayer: to <= 0.01)
                 continue
@@ -2220,6 +2224,10 @@ extension CanvasView {
                 }
                 let returnedToTile = away.map { backIn($0, p, syncFallback: false) } ?? false
                 if !returnedToTile {
+                    if let seam = splitSeam, !seam.isHidden, seam.alphaValue > 0.01 {
+                        let sp = seam.convert(pt, from: self)
+                        if seam.takes(sp) || seam.shown { seam.pointer(at: sp) }
+                    }
                     if !(foreignOverlayHitAt > 0 && CACurrentMediaTime() - foreignOverlayHitAt < 0.5),
                         immersed
                             || focusGrabber.map({ $0.interactive && !$0.isHidden && $0.alphaValue > 0.01 }) == true
@@ -2418,6 +2426,9 @@ extension CanvasView {
                     }) == true
                 {
                     dwell(at)
+                } else if u == .bar, let seam = splitSeam, !seam.isHidden, seam.alphaValue > 0.01 {
+                    let sp = seam.convert(at, from: self)
+                    if seam.takes(sp) { seam.pointer(at: sp) }
                 }
                 return goOut(t, p, why: u == .own ? "own window" : "bar")
             }

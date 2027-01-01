@@ -10,7 +10,7 @@ D=$(mktemp -d)
 export MINE=app.chukki.offscreen${ONLY:+.${ONLY//,/-}}
 OUT=${1:-$D/out}
 /bin/mkdir -p "$OUT"
-trap '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "${D:A}/Chukki.app" 2>/dev/null; defaults delete $MINE 2>/dev/null; /bin/rm -rf "$D" "$HOME/Library/Application Support/$MINE"' EXIT
+trap '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "${D:A}/Chukki.app" 2>/dev/null; defaults delete $MINE 2>/dev/null; /bin/rm -rf "$D" "$HOME/Library/Application Support/$MINE" "$HOME/Library/Preferences/$MINE.plist"' EXIT
 /bin/cp -R "$W/Sources" "$W/assets" "$W/scripts" "$W/VERSION" "$D/"
 if [[ -d "$W/extension" ]]; then
   /bin/cp -R "$W/extension" "$D/"

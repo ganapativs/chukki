@@ -5,6 +5,46 @@ import AppKit
 /// was read once a second in every run, so any process could get pictures of your pages through this app's Screen
 /// Recording grant, or set a login item.
 #if HOOKS
+    /// In-memory UserDefaults for `--selfcheck` and offscreen tests so test runs never touch `cfprefsd` or leave
+    /// orphaned `.plist` files in `~/Library/Preferences/`.
+    final class MemoryDefaults: UserDefaults {
+        private let lock = NSLock()
+        private var store: [String: Any] = [:]
+        private var reg: [String: Any] = [:]
+        init() { super.init(suiteName: nil)! }
+        override func register(defaults registrationDictionary: [String: Any]) {
+            lock.lock()
+            defer { lock.unlock() }
+            for (k, v) in registrationDictionary { reg[k] = v }
+        }
+        override func object(forKey defaultName: String) -> Any? {
+            lock.lock()
+            defer { lock.unlock() }
+            return store[defaultName] ?? reg[defaultName]
+        }
+        override func set(_ value: Any?, forKey defaultName: String) {
+            lock.lock()
+            defer { lock.unlock() }
+            if let value { store[defaultName] = value } else { store.removeValue(forKey: defaultName) }
+        }
+        override func removeObject(forKey defaultName: String) {
+            lock.lock()
+            defer { lock.unlock() }
+            store.removeValue(forKey: defaultName)
+        }
+        override func dictionaryRepresentation() -> [String: Any] {
+            lock.lock()
+            defer { lock.unlock() }
+            return reg.merging(store) { _, new in new }
+        }
+        override func removePersistentDomain(forName domainName: String) {
+            lock.lock()
+            defer { lock.unlock() }
+            store.removeAll()
+        }
+        override func synchronize() -> Bool { true }
+    }
+
     func hooksOn(_ a: [String]) -> Bool {
         return a.contains { ["--hooks", "--e2e", "--sweep"].contains($0) }
     }

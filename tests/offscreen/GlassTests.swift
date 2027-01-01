@@ -6,17 +6,14 @@ func renderGlass() {
     let dir = ProcessInfo.processInfo.environment["STACK_OUT"]!
     let std = UserDefaults.standard
     std.setVolatileDomain([:], forName: UserDefaults.argumentDomain)  // it would win over the suite
-    let suite = "chukki.glass"
     defer {
-        UserDefaults().removePersistentDomain(forName: suite)
         std.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
         try? FileManager.default.removeItem(at: Backgrounds.deskFile)
     }
 
     // The Glass theme of before
     for (had, want) in [("", "Dots"), ("Lines", "Lines")] {
-        UserDefaults().removePersistentDomain(forName: suite)
-        let d = UserDefaults(suiteName: suite)!
+        let d = MemoryDefaults()
         d.set("Glass", forKey: "theme")
         d.set(had, forKey: "gridStyle")
         let s = Settings(d)
@@ -24,8 +21,7 @@ func renderGlass() {
             "the Glass theme is Desktop, Frosted, with its grid (\(want))",
             s.theme.isDesktop && s.finish == .frosted && s.gridStyle.rawValue == want)
     }
-    UserDefaults().removePersistentDomain(forName: suite)
-    let s = Settings(UserDefaults(suiteName: suite)!)
+    let s = Settings(MemoryDefaults())
     ok(
         "a new start is Sharp; a finish in any case; garbage refused",
         s.finish == .sharp && s.set(.theme, "glass") && s.theme.isDesktop && s.set(.finish, "clear")

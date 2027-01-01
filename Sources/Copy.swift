@@ -642,7 +642,7 @@ enum Copy {
             topGrabberNote =
                 "Show a subtle bar when controls hide in Focus, Split, or zoomed windows. Hover or click it to open controls.",
             topGrabberHelp =
-                "Shows a slim dual-tone indicator at the top center (or top of the split seam) whenever the toolbar hides. Hover briefly or click it to reveal controls; turn off for a bare edge while keeping top-edge rest and shortcuts.",
+                "Shows a slim dual-tone indicator at the top center whenever the toolbar hides. Hover briefly or click it to reveal controls; turn off for a bare edge while keeping top-edge rest and shortcuts.",
             arrangeStyle = "Arrange wand style",
             arrangeStyleNote = "Layout applied when you click the Arrange wand in the toolbar."
         static var arrangeStyleHelp: String {

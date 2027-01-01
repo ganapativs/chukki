@@ -76,6 +76,7 @@ extension CanvasView {
         // [ + ] [ All ] [ Magic Fit ] [ Search ] | [ Lock ▾ ] [ Zen ] [ ⋯ ]
         // Overflow `⋯` holds Fit All, Arrange submenu, Scenes, Show Minimap, Shortcuts, Settings.
         let (tools, bar) = glass(NSSize(width: 262, height: 34), radius: 17)
+        tools.layer?.zPosition = 6
         tools.frame.origin = NSPoint(x: 16, y: 16)
         let items: [(String, String, () -> Void)] = [
             (
@@ -312,6 +313,9 @@ extension CanvasView {
         if modal == nil, let z = zenPill, !z.isHidden, z.alphaValue > 0.01, let zh = z.hitTest(p) { return zh }
         if modal == nil, let g = focusGrabber, g.interactive, !g.isHidden, g.alphaValue > 0.01, let gh = g.hitTest(p) {
             return gh
+        }
+        if modal == nil, let tb = toolbar, !tb.isHidden, tb.alphaValue > 0.01, let th = tb.hitTest(p) {
+            return th
         }
         let h = super.hitTest(p)
         if let m = modal, let h, h.isDescendant(of: m.backdrop) || h.isDescendant(of: m.panel) { return h }

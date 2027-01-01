@@ -4,14 +4,15 @@
 
 ### Better
 
-- Add a top-center dual-tone indicator (`48 x 3.5 pt` pill) in Focus Mode, normal zoomed-in canvas mode, Stack cards, and Zen Mode (with a `1.8 s` entry breadcrumb, proximity nudge, `0.22 s` hover dwell, `0 ms` click reveal, immediate fade-out click pass-through, VoiceOver button semantics, Reduce Motion / Increase Contrast / solid-material support, and collision guards for Recording Pill, Wipe Compare, and Cutout Crop)
-- Add seam-only dual-tone vertical handles in Split Focus (`3.5 x 16 pt` top-of-seam micro-cap and upgraded `3.5 x 48 pt` center grip) that open a top-anchored Split Control Pill on hover or click with zero window overlap, plus a `⋯` More menu button on the Split Bar
+- Add a top-center dual-tone indicator (`48 x 3.5 pt` pill) in Focus Mode, normal zoomed-in canvas mode, Stack cards, Zen Mode, and Split Focus (with a `1.8 s` entry breadcrumb, proximity nudge, `0.22 s` hover dwell, `0 ms` click reveal, immediate fade-out click pass-through, VoiceOver button semantics, Reduce Motion / Increase Contrast / solid-material support, and collision guards for Recording Pill, Wipe Compare, and Cutout Crop)
+- Upgrade the Split Focus center seam grip (`3.5 x 48 pt` dual-tone handle) with immediate tile-exit hover handoff, a `⋯` More menu button on the Split Bar, and top-edge exclusion so the top-center indicator never wakes the center Split popover
 - Add a `Top menu indicator` toggle (default on) in Settings → Canvas to show or hide the top-center and Split seam indicators
 - Keep pinned Live Cutouts updating live in Focus Mode (including when Live Windows is set to `1`) by protecting cutout source tiles from suspension, lidding, and Power Saver, temporarily expanding stage live slots (`1 -> 2`, `<= 2 -> 4`) while cutouts are active, throttling offscreen cutout sources to a calm battery-friendly rate (`0.75x`, `12 fps` battery / `24 fps` AC), and showing an honest orange paused indicator if the 4-slot hardware cap is exceeded
 
 ### Fixed
 
 - Pass hover, clicks, and trackpad gestures (including two-finger swipe to dismiss) through to macOS Notification Center banners, screenshot thumbnails, Control Center, and other floating overlays generically via pixel-exact WindowServer hit-testing with scroll-gesture probes, hover-gap hysteresis, and visibility/`pageExiting` guards so hidden or transitioning windows never falsely release focus
+- Keep `--selfcheck` and offscreen test defaults in memory (`MemoryDefaults`) and clean up offscreen plists on exit so builds and tests never leave orphaned `.plist` files in `~/Library/Preferences/`
 
 ## 1.14.0
 

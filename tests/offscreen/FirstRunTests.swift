@@ -396,8 +396,7 @@ func renderOnboarding() {
         !shouldEmitFeedback(now: 10.030, lastAt: 10.0) && shouldEmitFeedback(now: 10.046, lastAt: 10.0)
             && shouldEmitFeedback(now: 0.001, lastAt: -1))
 
-    let suite = "chukki.onboarding.test"
-    let st = Settings(UserDefaults(suiteName: suite)!)
+    let st = Settings(MemoryDefaults())
     ok(
         "defaults: browserEngines All, introSeen false, soundFX Off, volume 70",
         st.string(.browserEngines) == "All" && !st.bool(.introSeen) && !st.bool(.firstRunHintSeen)
@@ -409,7 +408,6 @@ func renderOnboarding() {
         !st.set("soundVolume", "101") && !st.set("soundVolume", "-1") && !st.set("soundVolume", "abc")
             && st.set("soundVolume", "0") && st.set("soundVolume", "100") && !st.set("bgVariant", "8")
             && st.set("bgVariant", "7") && !st.set("soundFX", "loud"))
-    UserDefaults().removePersistentDomain(forName: suite)
     ok("paneNames preserved", SettingsWindow.paneNames == ["appearance", "canvas", "music", "shortcuts", "general"])
     ok(
         "SettingsSearchIndex drops dead parallax and light-angle keywords",

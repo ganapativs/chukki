@@ -2008,10 +2008,7 @@ private struct TourFoleyPad: View {
         assert(
             Settings.defaults["browserEngines"] as? String == "All",
             "smart default enables all supported browser engines out of the box")
-        let suite = "chukki.selfcheck.uxsound"
-        UserDefaults().removePersistentDomain(forName: suite)
-        defer { UserDefaults().removePersistentDomain(forName: suite) }
-        let st = Settings(UserDefaults(suiteName: suite)!)
+        let st = Settings(MemoryDefaults())
         assert(
             !st.bool(.introSeen) && !st.bool(.firstRunHintSeen) && st.string(.soundFX) == "Off"
                 && st.string(.soundVolume) == "70" && st.string(.bgParallax) == "60" && st.string(.bgVariant) == "0"

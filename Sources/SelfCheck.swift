@@ -646,7 +646,13 @@
                     insideTileRect: nil, zoomCovered: false, barFrame: topPill, barsNear: true)
                 && !CanvasView.shouldHideCenterToolbar(
                     isTopBar: false, immersedOrSplit: false, deferred: false, hideForShot: false,
-                    insideTileRect: nil, zoomCovered: true, barFrame: topPill, barsNear: false),
+                    insideTileRect: nil, zoomCovered: true, barFrame: topPill, barsNear: false)
+                && !CanvasView.shouldHideCenterToolbar(
+                    isTopBar: true, immersedOrSplit: true, deferred: false, hideForShot: false,
+                    insideTileRect: nil, zoomCovered: false, barFrame: topPill, barsNear: true, splitReveal: true)
+                && CanvasView.shouldHideCenterToolbar(
+                    isTopBar: true, immersedOrSplit: true, deferred: false, hideForShot: false,
+                    insideTileRect: nil, zoomCovered: false, barFrame: topPill, barsNear: false, splitReveal: true),
             "shouldHideCenterToolbar handles zoom-in flight, Focus frame-0, and barsNear hover override")
         let probeLayer = CALayer()
         probeLayer.bounds = CGRect(x: 0, y: 0, width: 200, height: 36)
@@ -660,9 +666,8 @@
             "anchoredSlideTransform leaves anchorPoint untouched and centers scale around top-center")
         // Settings in a private suite: the user's own settings stay as they are, and Open at login touches
         // no system setting there.
-        let suite = "chukki.selfcheck.\(getpid())"  // two test runs can go side by side
-        UserDefaults().removePersistentDomain(forName: suite)
-        let st = Settings(UserDefaults(suiteName: suite)!)
+        let stUD = MemoryDefaults()
+        let st = Settings(stUD)
         assert(
             !st.bool(.ripple) && st.halftoneAt == .zero && st.apply(line: "halftoneAt=2,-1")
                 && st.string(.halftoneAt) == "1.000,0.000" && !st.apply(line: "halftoneAt=a,b")
@@ -702,20 +707,14 @@
                 && st.set(.batterySaver, "Auto") && st.string(.batterySaver) == "Auto"
                 && Copy.Pref.saverModes.count == Settings.batterySaverModes.count,
             "batterySaver accepts modes and legacy booleans and refuses unknown values")
-        let migTrueSuite = "chukki.selfcheck.battrue.\(getpid())"
-        let migFalseSuite = "chukki.selfcheck.batfalse.\(getpid())"
-        UserDefaults().removePersistentDomain(forName: migTrueSuite)
-        UserDefaults().removePersistentDomain(forName: migFalseSuite)
-        let migTrueUD = UserDefaults(suiteName: migTrueSuite)!
+        let migTrueUD = MemoryDefaults()
         migTrueUD.set(true, forKey: "batterySaver")
-        let migFalseUD = UserDefaults(suiteName: migFalseSuite)!
+        let migFalseUD = MemoryDefaults()
         migFalseUD.set(false, forKey: "batterySaver")
         assert(
             Settings(migTrueUD).string(.batterySaver) == "Auto"
                 && Settings(migFalseUD).string(.batterySaver) == "Off",
             "legacy boolean batterySaver migrates true -> Auto and false -> Off on init")
-        UserDefaults().removePersistentDomain(forName: migTrueSuite)
-        UserDefaults().removePersistentDomain(forName: migFalseSuite)
         // Arrange wand style (lastLayout) validation & persistence.
         assert(
             st.apply(line: "lastLayout=grid") && st.string(.lastLayout) == "grid"
@@ -756,7 +755,7 @@
         assert(
             st.apply(line: "depth=off") && !st.bool(.depth) && st.apply(line: "hotKeyMods=control-option-command")
                 && st.withCommand && st.apply(line: "newWindowProfile=Work")
-                && Settings(UserDefaults(suiteName: suite)!).string(.newWindowProfile) == "Work",
+                && Settings(stUD).string(.newWindowProfile) == "Work",
             "switches and choices round trip through UserDefaults")
         assert(
             st.string(.haptics) == "Snaps" && st.apply(line: "haptics=all") && st.string(.haptics) == "All"
@@ -786,7 +785,7 @@
             "theme names are unique; Void has no grid; an unknown name is the default theme")
         // Themes that went still load: Drafting as Blueprint, Aurora as Dusk, in any case, from a saved
         // value and from a request. Every survivor loads as itself.
-        let old = UserDefaults(suiteName: suite)!
+        let old = stUD
         // Dynamic UserDefaults test value for legacy theme migration (not a SettingKey).
         old.set("Drafting", forKey: "theme")
         assert(
@@ -840,7 +839,6 @@
             "the 13 built-in themes and 2 light themes; no name twice")
         worldsCheck()
         roundOneRegressionCheck()
-        UserDefaults().removePersistentDomain(forName: suite)
         for r in 1...3 {
             assert(
                 abs(gridAlpha(r, 0, minor: 0.16, major: 0.24) - gridAlpha(r - 1, 1, minor: 0.16, major: 0.24)) < 1e-9,
@@ -1072,8 +1070,7 @@
             "a 3-finger swipe on another trackpad with the same touch numbers counts 3 there, and leaves pad -1's start points alone"
         )
         swipeFrom = [:]
-        let pad = UserDefaults(suiteName: "chukki.selfcheck.pad")!
-        pad.removePersistentDomain(forName: "chukki.selfcheck.pad")
+        let pad = MemoryDefaults()
         let n0 = swipeFingersNeeded(pad)
         pad.set(true, forKey: "TrackpadThreeFingerDrag")
         let n1 = swipeFingersNeeded(pad)
@@ -2210,10 +2207,8 @@
             let attr = highlightedTitle(title, query: q, base: .gray, match: .white, font: f, boldFont: bf)
             assert(attr.string == title, "highlightedTitle preserves exact string for \(title)")
         }
-        let testSuite = "chukki.selfcheck.guarantees"
-        UserDefaults().removePersistentDomain(forName: testSuite)
-        defer { UserDefaults().removePersistentDomain(forName: testSuite) }
-        if let ud = UserDefaults(suiteName: testSuite) {
+        let ud = MemoryDefaults()
+        do {
             let st = Settings(ud)
             // Plain-text keys are intentional here: testing boundary rejection of unknown keys.
             assert(!st.set("nonexistentKey", 42), "Settings rejects unknown keys")
@@ -2928,9 +2923,7 @@
         let prevArg = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
         UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain)
         defer { UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain) }
-        let sSuite = "chukki.selfcheck.r1.\(UUID().uuidString)"
-        let ud = UserDefaults(suiteName: sSuite)!
-        defer { UserDefaults().removePersistentDomain(forName: sSuite) }
+        let ud = MemoryDefaults()
         ud.set("bogus", forKey: "haptics")
         ud.set("Center", forKey: "toolbarPlace")
         ud.set("invalid", forKey: "focusBackdrop")
@@ -3833,9 +3826,7 @@
         assert(
             contextCopySamples.allSatisfy { !$0.contains("\u{2014}") && !$0.contains("\u{2013}") },
             "ContextDrop copy stays free of em and en dashes")
-        let capSuite = "chukki.selfcheck.capture.\(getpid())"
-        UserDefaults().removePersistentDomain(forName: capSuite)
-        let capSt = Settings(UserDefaults(suiteName: capSuite)!)
+        let capSt = Settings(MemoryDefaults())
         assert(
             capSt.apply(line: "captureVideoFPS=30") && capSt.string(.captureVideoFPS) == "30"
                 && !capSt.apply(line: "captureVideoFPS=120") && capSt.string(.captureVideoFPS) == "30"
@@ -3949,7 +3940,6 @@
                         startFrame: start, liveFrame: dragged),
                 "shouldCancelPipWindowDrag cancels Meet header drags without blocking clicks or resizes")
         }
-        UserDefaults().removePersistentDomain(forName: capSuite)
         assert(
             CanvasView.shouldRecoverStagePlaces(
                 hasStages: true, placesEmpty: true, stageLayoutNeeded: false,
@@ -5239,14 +5229,10 @@
             "LastHand keeps 0.7 s default clickWindow while supporting 1.2 s for Dock/link browser launches")
 
         // 8. Bluetooth Magic Trackpad 3-finger drag detection.
-        let builtIn = UserDefaults(suiteName: "chukki.selfcheck.builtin")!
-        let bt = UserDefaults(suiteName: "chukki.selfcheck.bt")!
-        builtIn.removePersistentDomain(forName: "chukki.selfcheck.builtin")
-        bt.removePersistentDomain(forName: "chukki.selfcheck.bt")
+        let builtIn = MemoryDefaults()
+        let bt = MemoryDefaults()
         bt.set(true, forKey: "TrackpadThreeFingerDrag")
         let combinedFingers = swipeFingersNeeded(builtIn: builtIn, bluetooth: bt)
-        builtIn.removePersistentDomain(forName: "chukki.selfcheck.builtin")
-        bt.removePersistentDomain(forName: "chukki.selfcheck.bt")
         assert(
             combinedFingers == 4,
             "swipeFingersNeeded checks both built-in and external Bluetooth trackpad suites")
@@ -5400,7 +5386,13 @@
                     hideForShot: false, isTopBar: true, topBarHiddenByTile: true, enteringFull: false) == .hidden
                 && CanvasView.topGrabberMode(
                     immersed: false, headUp: false, pageFull: false, splitOpen: true, modalOpen: false,
-                    hideForShot: false, isTopBar: true, topBarHiddenByTile: true, enteringFull: false) == .hidden
+                    hideForShot: false, isTopBar: true, topBarHiddenByTile: true, enteringFull: false) == .commandPill
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: true, modalOpen: false,
+                    hideForShot: false, isTopBar: true, topBarHiddenByTile: false, enteringFull: false) == .hidden
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: true, modalOpen: false,
+                    hideForShot: false, isTopBar: false, topBarHiddenByTile: true, enteringFull: false) == .hidden
                 && CanvasView.topGrabberMode(
                     immersed: false, headUp: false, pageFull: false, splitOpen: false, modalOpen: true,
                     hideForShot: false, isTopBar: true, topBarHiddenByTile: true, enteringFull: false) == .hidden
@@ -6398,10 +6390,8 @@
                 "CompanionAppStore.isEligibleCompanionWindow strictly filters launchers, browsers, dialogs, sheets, modals, tiny, and non-opted-in windows"
             )
 
-            let tmpName = "chukki.selfcheck.companion.\(UUID().uuidString)"
-            let tmpDefaults = UserDefaults(suiteName: tmpName)!
+            let tmpDefaults = MemoryDefaults()
             let tmpSettings = Settings(tmpDefaults)
-            defer { tmpDefaults.removePersistentDomain(forName: tmpName) }
             assert(
                 tmpSettings.string(.canvasApps) == ""
                     && tmpSettings.apply(line: "canvasApps=dev.zed.Zed, com.mitchellh.ghostty, dev.zed.Zed")
