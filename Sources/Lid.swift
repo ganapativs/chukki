@@ -226,9 +226,13 @@ func shouldConfirmHighAngleLidFall(seen: Int, nowAngle: Int) -> Bool {
 private var lidConfirmGenByCanvas: [ObjectIdentifier: Int] = [:]
 
 extension CanvasView {
-    /// Wait 18 s after lock before calmly removing the hidden display (12 s before macOS's 30 s display-off).
-    /// Brief locks (< 18 s) keep the virtual stage alive with zero teardown or unlock latency.
-    static let lockStageTeardownDelay: Double = 18.0
+    /// Wait 8 s after lock/screensaver before calmly removing the hidden display (well before macOS's 30 s
+    /// display-off). Fast User Switching and sensor-less laptops use `DisplayGate.quietSeconds + 0.1`.
+    static let lockStageTeardownDelay: Double = 8.0
+
+    private var needsPreventiveTeardown: Bool {
+        isScreenLocked || isScreenSaverActive || sessionInactive
+    }
 
     func cancelLockStageTeardown() {
         lockStageWork?.cancel()
@@ -237,17 +241,22 @@ extension CanvasView {
 
     func scheduleLockStageTeardown(delay: Double = CanvasView.lockStageTeardownDelay) {
         cancelLockStageTeardown()
-        guard !Tile.quitting, isScreenLocked, !systemAsleep, !lidAway, !stages.isEmpty else { return }
+        guard !Tile.quitting, needsPreventiveTeardown, !systemAsleep, !lidAway, !stages.isEmpty else { return }
+        let sensorlessLaptop = lidWatch == nil && hasBuiltInLid()
+        let effectiveDelay =
+            (sessionInactive || sensorlessLaptop) ? min(delay, DisplayGate.quietSeconds + 0.1) : delay
         let item = DispatchWorkItem { [weak self] in
             self?.performLockStageTeardown()
         }
         lockStageWork = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.05, delay), execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.05, effectiveDelay), execute: item)
     }
 
     private func performLockStageTeardown() {
         lockStageWork = nil
-        guard !Tile.quitting, isScreenLocked, !systemAsleep, !lidAway, let display = stages.first else { return }
+        guard !Tile.quitting, needsPreventiveTeardown, !systemAsleep, !lidAway, let display = stages.first else {
+            return
+        }
         let now = CACurrentMediaTime()
         let mainAsleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
         let shut = lidClosed()
@@ -256,11 +265,11 @@ extension CanvasView {
         let quiet = sinceReal > DisplayGate.quietSeconds
         guard
             shouldTearDownStageOnLock(
-                isLocked: isScreenLocked, systemAsleep: systemAsleep, mainDisplayAsleep: mainAsleep,
+                isLocked: needsPreventiveTeardown, systemAsleep: systemAsleep, mainDisplayAsleep: mainAsleep,
                 lidAway: lidAway, hasStage: !stages.isEmpty, dyingEmpty: dying.isEmpty,
                 lidShut: shut, displayQuiet: quiet, sinceSpaceChange: sinceSpace)
         else {
-            if isScreenLocked, !systemAsleep, !mainAsleep, !shut, !lidAway, !stages.isEmpty {
+            if needsPreventiveTeardown, !systemAsleep, !mainAsleep, !shut, !lidAway, !stages.isEmpty {
                 let wait = max(
                     0.5, DisplayGate.remaining(at: now) + 0.1,
                     sinceSpace < 0.5 ? 0.5 - sinceSpace + 0.1 : 0)
@@ -272,7 +281,8 @@ extension CanvasView {
         lidAway = true
         lockStageAway = true
         syncPerfOutOfSight()
-        log("lock: calm hidden display teardown while display is on (locked \(Int(Self.lockStageTeardownDelay)) s)")
+        let whyLabel = sessionInactive ? "session" : (isScreenSaverActive && !isScreenLocked ? "screensaver" : "lock")
+        log("\(whyLabel): calm hidden display teardown while display is on")
         lidPage = page != nil
         tuckedOnce = false
         lidFront = Self.resolveLidFront(
@@ -304,7 +314,7 @@ extension CanvasView {
             guard let self, let d = gone else { return }
             gone = nil
             let stillSafe =
-                !Tile.quitting && self.isScreenLocked && !self.systemAsleep && !lidClosed()
+                !Tile.quitting && self.needsPreventiveTeardown && !self.systemAsleep && !lidClosed()
                 && CGDisplayIsAsleep(CGMainDisplayID()) == 0
             if stillSafe {
                 log("lock: hidden display removed cleanly before display sleep")
@@ -324,6 +334,7 @@ extension CanvasView {
                 }
                 DisplayGate.markChanged()
                 self.stageAt = CACurrentMediaTime()
+                self.watchLid()
                 self.lidBack(delay: DisplayGate.quietSeconds + 0.1)
             } else {
                 self.stages = [d]
@@ -554,12 +565,16 @@ extension CanvasView {
         stopGroup.notify(queue: .main, execute: go)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: go)
     }
-    /// The lid is watched while there is a hidden display, also with your screen asleep: shut then, it is the same freeze.
+    /// The lid is watched while there is a hidden display, also with your screen asleep or during fast user
+    /// switching until the calm teardown removes the hidden display: shut then, it is the same freeze.
     /// And while the display is away: a lid that goes on falling must not look as if it had stood still (mayComeBack).
     func watchLid() {
-        lidWatch?.setPaused(!CanvasView.lidNeeded(stages: stages.count, away: lidAway) || sessionInactive)
+        lidWatch?.setPaused(
+            !CanvasView.lidNeeded(stages: stages.count, away: lidAway, sessionInactive: sessionInactive))
     }
-    static func lidNeeded(stages: Int, away: Bool) -> Bool { stages > 0 || away }
+    static func lidNeeded(stages: Int, away: Bool, sessionInactive: Bool = false) -> Bool {
+        stages > 0 || (away && !sessionInactive)
+    }
     /// Wakes `lidBack()` immediately on system wake or display parameter changes instead of waiting for 1 s backoff.
     func nudgeLidBack() {
         // a page on its way out of full screen (outs) is a display change of its own: its end asks lidBack
@@ -638,8 +653,8 @@ extension CanvasView {
             log(locked ? "lock: pre-warming hidden display for unlock" : "lid: open, a new hidden display")
             self.makeStage()
             self.untuckLater()
-            // If pre-warmed behind the lock screen and nobody unlocks, calmly tear it back down before display sleep.
-            if self.isScreenLocked {
+            // If pre-warmed behind the lock screen or screensaver and nobody unlocks, calmly tear it back down before display sleep.
+            if self.isScreenLocked || self.isScreenSaverActive {
                 self.scheduleLockStageTeardown()
             }
         }

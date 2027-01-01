@@ -566,7 +566,7 @@ extension CanvasView {
         // Keep non-interactive 24/30/60 fps video on zero-copy CALayer.contents (dt < 15 ms), while admitting
         // Chrome scrolling across occasional 16-33 ms paint/momentum frames (dt < 35 ms) into triple-buffered Metal.
         let scrolling = Tile.recentScroll(within: 0.5, now: now)
-        let liveVideo = t.videoAt > 0 && (t.media == .audio || moving(t))
+        let liveVideo = t.videoAt > 0 && t.media == .audio
         let activeMotion = scrolling || liveVideo
         directRun = Self.directStep(
             run: directRun, dt: now - directAt, scrolling: scrolling, holdPause: activeMotion)
@@ -623,6 +623,7 @@ extension CanvasView {
             && Int(crop.width) == s.width && Int(crop.height) == s.height
         let steady =
             isLive && fullCrop && t.reach == nil && t.shapes.isEmpty && spillOf !== t && mini?.tile !== t
+            && !hasVisibleCutout(for: t.id)
             && t.heldPicture == nil && fly == nil && steering == nil && drag == nil && pageCover == nil
         if steady,
             t.armDirectFeed(
@@ -655,8 +656,8 @@ extension CanvasView {
     static func runs(_ n: Int, activeMotion: Bool = false) -> Bool {
         n >= (activeMotion ? 8 : 30)
     }
-    /// A key in the last second. macOS 27 says so half a second late, so nothing may need it for the first letter.
-    static var typing: Bool { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) < 1 }
+    /// A key in the last second, stamped from direct NSEvent monitors to avoid macOS 27's 0.5 s CGEventSource lag.
+    static var typing: Bool { Tile.secondsSinceDirectKeyInput() < 1 }
     /// Under 20 pictures a second nothing moves: fast typing is less, a film is 24. By the time that really went by: the
     /// timer comes up to 0.2 s early, and a film's 19 pictures of 0.8 s ended Metal and made it anew.
     /// While you type under 60: only a scroll is more.
@@ -689,11 +690,18 @@ extension CanvasView {
         directRun = 0
         directStill = 0
         syncSteadyLightForDirectScanout()
+        if keep { syncPageCutouts() }
         CATransaction.commit()
     }
+    /// Idle seconds before tearing down Metal drawables so brief pauses don't churn ~200 MB of drawables.
+    static func directIdleLimit(isPageFull: Bool, typing: Bool, recentScroll: Bool, onBattery: Bool) -> Int {
+        if isPageFull { return 8 }
+        if typing { return 1 }
+        if recentScroll { return onBattery ? 3 : 6 }
+        return onBattery ? 2 : 4
+    }
     /// Once a second: a new pass when the pressure on the Mac changed, the direct fast-path counters, and tears
-    /// down idle Metal drawables (8 s in a page's full screen, 1 s otherwise) without writing `t.layer.contents`
-    /// every second underneath the opaque Metal layer.
+    /// down idle Metal drawables without writing `t.layer.contents` every second underneath the opaque Metal layer.
     func restDirect() {
         let wasPressure = Self.lastReportedPressure
         let nowPressure = SystemPressure.isActive()
@@ -721,9 +729,10 @@ extension CanvasView {
             directN = 0
             directFrom = now
         }
-        // A page's full screen waits longer: a film can stand still. Active scrolling holds 4 s across momentum
-        // pauses; idle or typing windows release Metal after 1 s so typing returns to zero-latency CALayer.
-        let idleLimit = page?.id == t.id ? 8 : (!typingNow && Tile.recentScroll(within: 2.0, now: now) ? 4 : 1)
+        let idleLimit = Self.directIdleLimit(
+            isPageFull: page?.id == t.id, typing: typingNow,
+            recentScroll: !typingNow && Tile.recentScroll(within: 2.0, now: now),
+            onBattery: lastBatteryOn ?? false)
         if directStill >= idleLimit {
             endDirect()
         }

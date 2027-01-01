@@ -335,11 +335,12 @@ extension CanvasView {
         if t.paused == .shared { return "saver" }
         return nil
     }
-    /// Single source of truth for state-mark visibility: hides below 76 pt strip width so narrow split halves
-    /// never collide the state icon with the key cap or close button. Uses `contents != nil` (owned by
-    /// `updateStateMark`) so `layoutStrip` never unhides the leaf before `setSaver` initializes `peekPx`.
+    /// Single source of truth for state-mark visibility: hides below 120 pt (96 pt for live audio/recording) so
+    /// narrow split halves and zoomed-out tiles never lose title space to a saver leaf. Uses `contents != nil`
+    /// (owned by `updateStateMark`) so `layoutStrip` never unhides the leaf before `setSaver` initializes `peekPx`.
     func shouldShowStateMark(_ t: Tile, stripWidth W: CGFloat) -> Bool {
-        W >= 76 && t.stateMark.contents != nil
+        let minW: CGFloat = (t.media == .audio || t.media == .recording) ? 96 : 120
+        return W >= minW && t.stateMark.contents != nil
     }
     /// Single priority left-side status indicator: audio/recording > Always-Live pin > power-saver leaf.
     func updateStateMark(_ t: Tile, animate: Bool = false) {
@@ -560,10 +561,15 @@ extension CanvasView {
                     if g.contents == nil { g.contents = Chrome.glow(for: focus.flatMap(colour) ?? Tokens.accent) }
                     g.isHidden = false
                     g.position = CGPoint(x: r.bounds.midX, y: r.bounds.midY)
-                    g.bounds = CGRect(
-                        x: 0, y: 0, width: r.bounds.width * s + 2 * Chrome.glowMargin,
-                        height: r.bounds.height * s + 2 * Chrome.glowMargin)
-                    g.setAffineTransform(CGAffineTransform(scaleX: 1 / s, y: 1 / s))
+                    let wantW = r.bounds.width * s + 2 * Chrome.glowMargin
+                    let wantH = r.bounds.height * s + 2 * Chrome.glowMargin
+                    if !moving || g.bounds.width == 0
+                        || abs(g.bounds.width - wantW) / max(wantW, 1) > 0.1
+                        || abs(g.bounds.height - wantH) / max(wantH, 1) > 0.1
+                    {
+                        g.bounds = CGRect(x: 0, y: 0, width: wantW, height: wantH)
+                        g.setAffineTransform(CGAffineTransform(scaleX: 1 / s, y: 1 / s))
+                    }
                 } else if !g.isHidden {
                     g.isHidden = true
                 }
@@ -799,6 +805,7 @@ extension CanvasView {
         if cam.scale < 0.5 { settled = false }
         for (u, on) in [(old, false), (t, true)] {
             guard let u else { continue }
+            layoutLabel(u)
             CATransaction.begin()
             CATransaction.setAnimationDuration(on ? Tokens.hoverIn : Tokens.hoverOut)
             CATransaction.setAnimationTimingFunction(easeOut)
@@ -892,9 +899,20 @@ extension CanvasView {
         CATransaction.setAnimationTimingFunction(easeOut)
         if let t, let m {
             let at = CGPoint(x: m.frame.midX, y: m.frame.midY)
-            if pl.superlayer !== t.strip { t.strip.insertSublayer(pl, at: 0) }
+            let sameStrip = pl.superlayer === t.strip
+            let wasVisible = sameStrip && pl.opacity > 0.01
+            if !sameStrip { t.strip.insertSublayer(pl, at: 0) }
             if pl.position != at {
+                let fromX = pl.presentation()?.position.x ?? pl.position.x
                 pl.position = at
+                if wasVisible, !calm, abs(fromX - at.x) > 0.5 {
+                    let glide = CABasicAnimation(keyPath: "position.x")
+                    glide.fromValue = fromX
+                    glide.toValue = at.x
+                    glide.duration = Tokens.hoverOut
+                    glide.timingFunction = easeOut
+                    pl.add(glide, forKey: "glide")
+                }
             }
             pl.backgroundColor = ink.withAlphaComponent(Tokens.keyCapFill).cgColor
             CATransaction.setAnimationDuration(Tokens.hoverIn)

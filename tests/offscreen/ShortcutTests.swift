@@ -6636,4 +6636,89 @@ private func renderWave2DRegressions(_ ok: (String, Bool) -> Void) {
             cropStarted && cropCancelledOnGlide && cropRestarted && cropCancelledOnFocus)
         panel.panel.removeFromSuperview()
     }
+
+    // Shortcut latency, launcher rescue, IME/Emoji forwarding, and instant press-state invariants.
+    do {
+        // 1. Direct key input timestamp bypasses macOS 27 CGEventSource lag.
+        Tile.resetDirectInputForTest()
+        let tKey = CACurrentMediaTime()
+        Tile.noteDirectInput(scroll: false, key: true, at: tKey)
+        ok(
+            "Tile direct key timestamp updates independently of scroll and resets cleanly",
+            Tile.secondsSinceDirectKeyInput(now: tKey + 0.2) < 0.3
+                && !Tile.recentScroll(within: 1.0, now: tKey + 0.2))
+        Tile.resetDirectInputForTest()
+        ok(
+            "Tile direct key timestamp resets past 1 s window",
+            Tile.secondsSinceDirectKeyInput(now: tKey + 0.2) > 1.0)
+
+        // 2. Global launchers and thin high-layer clipboard bars are rescued rather than captured inside a tile.
+        let stageD = CGRect(x: 1728, y: 1117, width: 1808, height: 1135)
+        let viewB = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let captureMap = HandMap(r: stageD, v: viewB, b: viewB, k: 1, whole: false, stage: stageD)
+        ok(
+            "canCaptureThirdPartyInTile rescues wide launchers and thin high-layer bars while keeping compact popovers",
+            !CanvasView.canCaptureThirdPartyInTile(
+                frame: CGRect(x: 1900, y: 1300, width: 758, height: 64), layer: 9, tileMap: captureMap)
+                && !CanvasView.canCaptureThirdPartyInTile(
+                    frame: CGRect(x: 1728, y: 1800, width: 1200, height: 300), layer: 24, tileMap: captureMap)
+                && !CanvasView.canCaptureThirdPartyInTile(
+                    frame: CGRect(x: 1900, y: 1300, width: 320, height: 64), layer: 9, tileMap: captureMap)
+                && CanvasView.canCaptureThirdPartyInTile(
+                    frame: CGRect(x: 1900, y: 1300, width: 220, height: 120), layer: 25, tileMap: captureMap)
+        )
+
+        // 3. Held-modifier stray poll triggers for 2+ shortcut modifiers or Option, never plain Shift or single Cmd.
+        ok(
+            "shouldRunHeldModifierStrayPoll matches multi-mod chords and Option only",
+            CanvasView.shouldRunHeldModifierStrayPoll(flags: [.command, .shift])
+                && CanvasView.shouldRunHeldModifierStrayPoll(flags: [.option])
+                && CanvasView.shouldRunHeldModifierStrayPoll(flags: [.control, .command])
+                && !CanvasView.shouldRunHeldModifierStrayPoll(flags: [.shift])
+                && !CanvasView.shouldRunHeldModifierStrayPoll(flags: [.command])
+                && !CanvasView.shouldRunHeldModifierStrayPoll(flags: []))
+
+        // 4. IMK overlay frames hold the pointer inside the tile across its border; unrelated layer 0 windows do not.
+        let tilePlace = CGRect(x: 1800, y: 1150, width: 1000, height: 800)
+        let edgeIMK = CGRect(x: 2750, y: 1300, width: 260, height: 320)
+        ok(
+            "holdsPointer holds pointer inside tile while an active IMK overlay intersects the tile",
+            holdsPointer([], CGPoint(x: 2850, y: 1400), place: tilePlace, overlayFrames: [edgeIMK])
+                && !holdsPointer(
+                    [(CGRect(x: 2750, y: 1300, width: 260, height: 320), 0)],
+                    CGPoint(x: 3100, y: 1400), place: tilePlace)
+        )
+
+        // 5. Header drag tightens lookTimer to 25 ms without changing idle/active popup cadences.
+        ok(
+            "lookTimerInterval polls at 25 ms during header drags and keeps idle cadence at 2 s",
+            CanvasView.lookTimerInterval(
+                inside: true, fastMenu: false, lookSoon: false, hasPopups: false, inputIdle: 0, hasHand: true,
+                headerDrag: true) == 0.025
+                && CanvasView.lookTimerInterval(
+                    inside: true, fastMenu: false, lookSoon: false, hasPopups: false, inputIdle: 2.0, hasHand: true,
+                    headerDrag: false) == 2.0
+        )
+
+        // 6. Latency bounds for Hand wake, handWatch, and synthetic click spacing.
+        ok(
+            "Hand active/deep-idle wake tiers, handWatch interval, and synthetic command-space tag match budget",
+            Hand.activeRestInterval(idleFor: 0.5) <= 0.025
+                && Hand.activeRestInterval(idleFor: 4.0) <= 0.05
+                && Hand.activeRestInterval(idleFor: 10.0) <= 0.08
+                && Hand.maxActiveRestInterval == 0.08
+                && CanvasView.handWatchIntervalMs == 16
+                && CanvasView.handWatchLeewayMs == 4 && syntheticCommandSpaceTag != 0)
+
+        // 7. System text forwarding works while inside a tile when no Chukki text UI owns focus.
+        ok(
+            "canForwardSystemTextToTile allows inside=true when no Chukki text field is active",
+            CanvasView.canForwardSystemTextToTile(
+                text: "😀", inside: true, modalOpen: false, popoverOpen: false, renaming: false,
+                tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false, hasTargetTile: true)
+                && !CanvasView.canForwardSystemTextToTile(
+                    text: "😀", inside: true, modalOpen: false, popoverOpen: false, renaming: true,
+                    tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false, hasTargetTile: true)
+        )
+    }
 }

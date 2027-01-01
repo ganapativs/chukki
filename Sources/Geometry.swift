@@ -641,10 +641,13 @@ func spillFrame(tile f: CGRect, place r: CGRect, grown g: CGRect) -> CGRect {
     return CGRect(
         x: f.minX + (g.minX - r.minX) * k, y: f.maxY - (g.maxY - r.minY) * k, width: g.width * k, height: g.height * k)
 }
-/// Chrome's small windows hold the pointer in the tile while one is under it, or while a menu (layer
-/// 101) of the window at r is open.
-func holdsPointer(_ l: [(frame: CGRect, layer: Int)], _ p: CGPoint, place r: CGRect) -> Bool {
+/// Chrome's small windows hold the pointer in the tile while one is under it, while a menu (layer
+/// 101) of the window at r is open, or while an active system Input Method / Emoji overlay intersects r.
+func holdsPointer(
+    _ l: [(frame: CGRect, layer: Int)], _ p: CGPoint, place r: CGRect, overlayFrames: [CGRect] = []
+) -> Bool {
     l.contains { $0.frame.contains(p) || ($0.layer == 101 && $0.frame.intersects(r)) }
+        || overlayFrames.contains { $0.intersects(r) }
 }
 /// Drops Quick Look's transparent surrounding `layer 9` shadow container (both when enclosing a preview panel
 /// and when decoupled as a giant square transition backing) so shadow margins never trigger phantom canvas shifts.

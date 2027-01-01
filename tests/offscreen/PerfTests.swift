@@ -277,8 +277,26 @@ func renderPerf() {
         neighbor.media = .quiet
         bv.testOnBatteryOverride = true
         bv.hold = .free
+        Tile.noteDirectInput(scroll: false)
         bv.updateLOD(force: true)
         let overviewFocusCapped = focusTile.wanted.fps == min(bv.effectiveMaxHz, 30) && focusTile.wanted.res == 1.0
+        Tile.resetDirectInputForTest()
+        bv.updateLOD(force: true)
+        let overviewIdleCapped = focusTile.wanted.fps == min(bv.effectiveMaxHz, 10) && focusTile.wanted.res == 1.0
+        // Regression check: report() on idle Overview with a tile above overviewCap must wake without deadlocking.
+        focusTile.staged = true
+        focusTile.lod = LOD(res: 1.0, fps: 60)
+        focusTile.wanted = LOD(res: 1.0, fps: 60)
+        bv.settled = true
+        Tile.lock.lock()
+        Tile.asleep = true
+        Tile.lock.unlock()
+        bv.report()
+        Tile.lock.lock()
+        let reportReturned = !Tile.asleep
+        Tile.lock.unlock()
+        focusTile.staged = false
+        focusTile.lod = LOD(res: 1.0, fps: 120)
 
         bv.hold = holdStep(bv.hold, .enter(focusTile))
         bv.inAt = CACurrentMediaTime()
@@ -297,8 +315,9 @@ func renderPerf() {
         bv.hold = holdStep(bv.hold, .end)
         bv.testOnBatteryOverride = nil
         ok(
-            "battery Overview focus caps to 30 fps at 1.0x and inside-mode peripheral quiet neighbors cap to <= 0.5x",
-            overviewFocusCapped && peripheralCappedOnBattery && pinnedExempt && pluggedInRestores)
+            "battery Overview focus caps to 30 fps at 1.0x (10 fps after 3 s idle), idle report() does not deadlock, and inside-mode peripheral quiet neighbors cap to <= 0.5x",
+            overviewFocusCapped && overviewIdleCapped && reportReturned && peripheralCappedOnBattery && pinnedExempt
+                && pluggedInRestores)
     }
     ok(
         "shouldStampDirectInput stamps touch-down and motion but ignores stationary resting fingers and swipes",

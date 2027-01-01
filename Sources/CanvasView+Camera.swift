@@ -265,12 +265,12 @@ extension CanvasView {
         handWatchStill = 0
     }
 
-    static let handWatchIntervalMs = 50
-    static let handWatchLeewayMs = 10
-    static let handWatchStillLimit = 5
+    static let handWatchIntervalMs = 16
+    static let handWatchLeewayMs = 4
+    static let handWatchStillLimit = 16
 
-    /// Runs lightweight 20 Hz edge/bar/cursor-shape checks without main-thread `CATransaction`s while `Hand` draws
-    /// the 120 Hz cursor off-main and `CADisplayLink` is paused; cancels itself after ~250 ms of cursor stillness.
+    /// Runs lightweight edge/bar/cursor-shape checks (~60 Hz, 16 ms) without main-thread `CATransaction`s while
+    /// `Hand` draws the 120 Hz cursor off-main and `CADisplayLink` is paused; cancels itself after ~256 ms idle.
     func armHandWatch() {
         handWatchStill = 0
         guard handWatchTimer == nil else { return }
@@ -280,6 +280,7 @@ extension CanvasView {
             deadline: .now() + .milliseconds(Self.handWatchIntervalMs),
             repeating: .milliseconds(Self.handWatchIntervalMs),
             leeway: .milliseconds(Self.handWatchLeewayMs))
+        var moveTick = 0
         t.setEventHandler { [weak self] in
             guard let self else { return }
             guard self.inside != nil, hand != nil, !self.outOfSight, !self.systemAsleep, !self.isLockedOrSaver,
@@ -291,12 +292,12 @@ extension CanvasView {
             if let p = CGEvent(source: nil)?.location {
                 if p != self.handWas {
                     self.handWatchStill = 0
+                    moveTick &+= 1
                     Tile.noteDirectInput(scroll: false)
                     self.snapFocusReadingRateOnInput()
                     self.followHand(stagePoint: p)
-                    if self.inside != nil { self.refreshCursorShape() }
+                    if self.inside != nil, moveTick & 1 == 1 { self.refreshCursorShape() }
                 } else {
-                    if self.inside != nil { self.refreshCursorShape() }
                     self.handWatchStill += 1
                     if self.handWatchStill >= Self.handWatchStillLimit { self.stopHandWatch() }
                 }
@@ -924,10 +925,23 @@ extension CanvasView {
         }
     }
 
+    static func shouldDeferOverviewActivation(flying: Bool) -> Bool { flying }
+
     /// Pure overview transition (separated from window visibility check so offscreen tests can exercise it).
     func performOverview() {
         if isCutoutCropActive { cancelCutoutCrop() }
         if pipInside { leavePip() }
+        // Deferring activation until landing prevents frame-1/2 stalls on zoom-out flights.
+        func activateAfterOverview() {
+            guard Self.shouldDeferOverviewActivation(flying: fly != nil) else {
+                activateCanvasIfFamilyFront()
+                return
+            }
+            enqueueOnLanded { [weak self] in
+                guard let self, self.fly == nil, self.full == nil, self.inside == nil else { return }
+                self.activateCanvasIfFamilyFront()
+            }
+        }
         // Exiting Split Focus returns straight to the pre-split camera (or locked `viewHome`) without overwriting
         // the flight with `allWindows()`; a second tap once back in Overview then fits all windows.
         if splitPair != nil {
@@ -936,7 +950,7 @@ extension CanvasView {
             leaveTile(why: "overview")
             fullBefore = nil
             endSplitPair()
-            activateCanvasIfFamilyFront()
+            activateAfterOverview()
             return
         }
         guard fan != nil || viewHome != nil || allPlaces != nil else { return }
@@ -947,7 +961,7 @@ extension CanvasView {
             leaveTile(why: "overview")
             fullBefore = full?.id ?? fullBefore ?? p.id
             exitPageToOverview(pt)
-            activateCanvasIfFamilyFront()
+            activateAfterOverview()
             return
         }
         let now = fly?.to ?? cam
@@ -978,7 +992,7 @@ extension CanvasView {
         } else {
             fullBefore = was
             glide(to: all)
-            activateCanvasIfFamilyFront()
+            activateAfterOverview()
             if fly != nil { flightLog = (0, CACurrentMediaTime(), 0, "") }
         }
     }
@@ -1012,7 +1026,11 @@ extension CanvasView {
     }
     /// The view of every window, with 80 points of air, at 60% zoom at most; windows that Magic Fit made small
     /// may come as near as 60% of their real size, at 100% at most.
-    func allView() -> Camera? { allPlaces.map(allView) }
+    func allView() -> Camera? {
+        allPlaces.map { r in
+            allView(visibleZonesUnionRect().map { r.union($0) } ?? r)
+        }
+    }
     func allView(_ r: CGRect) -> Camera {
         let isTop = HotSettings.shared.toolbarPlace != "Left"
         // Before full-screen entry finishes (window == nil in CanvasView.init), bounds still include the
@@ -1299,27 +1317,35 @@ extension CanvasView {
             || (flags.contains(.maskSecondaryFn) && eDown)
     }
 
-    /// Checks system shortcuts (Cmd+Tab, Cmd+Space, Ctrl+Arrow) and screenshot chords (Cmd+Shift+3/4/5) sub-frame.
-    /// Callable from display-link ticks as well as `.flagsChanged`/`.keyDown` monitors so screenshot and launcher
-    /// shortcuts leave the hidden stage in < 1 ms instead of waiting for a 200 ms poll.
+    /// Checks system shortcuts (Cmd+Tab, Cmd+Space, Ctrl+Arrow), Emoji Picker (Ctrl+Cmd+Space, Fn+E), and
+    /// screenshot chords (Cmd+Shift+3/4/5) sub-frame. Callable from display-link ticks and input monitors.
     @discardableResult
     func checkSystemAndShotKeysNow() -> (keysIn: Tile?, mods: Bool) {
         let now = CACurrentMediaTime()
-        let mods = !NSEvent.modifierFlags.intersection([.command, .control]).isEmpty
+        let evFlags = NSEvent.modifierFlags
+        let cmdCtrl = !evFlags.intersection([.command, .control]).isEmpty
+        let mods = cmdCtrl || evFlags.contains(.function)
         let keysIn = inside ?? (mods ? keysTile : nil)
+        let isSyntheticSpace =
+            isSyntheticCommandSpaceActive(now: now)
+            || NSApp.currentEvent?.cgEvent?.getIntegerValueField(.eventSourceUserData) == syntheticCommandSpaceTag
         let snap = systemKeySnapshot()
-        let chordHit = systemKeyChord.shouldFire(
-            flags: snap.flags, tabDown: snap.tabDown, spaceDown: snap.spaceDown,
-            arrowDown: snap.arrowDown, now: now)
-        // Ctrl+Cmd+Space or Fn+E opens macOS Emoji & Symbols in the browser input: keep focus inside and trigger
-        // immediate menu looks so CharacterPalette flips `wide` + `foreign` without stealing keys.
+        let chordHit =
+            !isSyntheticSpace
+            && systemKeyChord.shouldFire(
+                flags: snap.flags, tabDown: snap.tabDown, spaceDown: snap.spaceDown,
+                arrowDown: snap.arrowDown, now: now)
+        // Ctrl+Cmd+Space or Fn+E opens the Emoji & Symbols picker for the active browser input: flip stage capture
+        // wide+foreign immediately at t=0 so the SCStream switch overlaps macOS opening the palette.
         let eDown =
             snap.flags.contains(.maskSecondaryFn)
             && CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_ANSI_E))
-        if keysIn != nil, Self.isEmojiPickerChord(flags: snap.flags, spaceDown: snap.spaceDown, eDown: eDown) {
+        if let t = keysIn, Self.isEmojiPickerChord(flags: snap.flags, spaceDown: snap.spaceDown, eDown: eDown) {
+            wideTill = max(wideTill, now + 2.5)
+            setWide(t, true, ["emoji"], foreign: true)
             lookSoon = max(lookSoon, now + 1.8)
             wakeLookTimer(urgent: true)
-            for delay in [0.08, 0.22] {
+            for delay in [0.03, 0.12] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                     guard let self, self.inside != nil else { return }
                     self.lookMenus()
@@ -1330,24 +1356,24 @@ extension CanvasView {
         // focus. Cleared when the keys go up.
         let keysHit = keysIn != nil && chordHit
         if keysHit, !keysSent, let t = keysIn {
-            log(
-                "keys: command-tab, command-space or control-arrow in window \(t.id), pointer \(inside == nil ? "on the canvas" : "in it"), menu bar on \(barOn(stageIDs))"
-            )
+            logBar(
+                "keys: command-tab, command-space or control-arrow in window \(t.id), pointer \(inside == nil ? "on the canvas" : "in it"),",
+                stageIDs)
             // control-arrow is a swipe by key: the canvas does not come back after it (AppDelegate, byHand)
-            if NSEvent.modifierFlags.contains(.control) { fingersAt = CACurrentMediaTime() }
+            if evFlags.contains(.control) { fingersAt = CACurrentMediaTime() }
             if snap.spaceDown, !spotlightHasSpace() {
                 launcherHere()
             } else {
                 systemPanelHere("system key")
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                    log(
-                        "keys: 150 ms later, menu bar on \(barOn(self.stageIDs)), active app \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")"
-                    )
+                    logBar(
+                        "keys: 150 ms later, active app \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"),",
+                        self.stageIDs)
                 }
             }
         }
         keysSent = keysHit
-        let shotKind = mods ? shotKeyKind() : .none
+        let shotKind = cmdCtrl ? shotKeyKind() : .none
         let shotHit = shotKind != .none
         if shotHit, !shotKeysSent {
             keysWas = true
@@ -1355,7 +1381,7 @@ extension CanvasView {
             exitTileForScreenshot(at: CGEvent(source: nil)?.location, kind: shotKind)
         }
         shotKeysSent = shotHit
-        return (keysIn, mods)
+        return (keysIn, cmdCtrl)
     }
 
     private func stepPointerOverlay(stageCursor: CGPoint?) -> (keysIn: Tile?, mods: Bool) {
@@ -1425,12 +1451,13 @@ extension CanvasView {
         }
     #endif
 
-    /// Dispatches `afterFlight` (browser activation and focus tip) once a flight reaches 95% progress or lands,
-    /// overlapping cross-process activation with the deceleration tail so the target is focused on landing frame 0.
+    /// Dispatches `afterFlight` (browser activation and focus tip) only once the flight lands so cross-process
+    /// activation never stalls the last 95%–100% deceleration frames on 120 Hz.
     static func shouldDispatchAfterFlight(
         flyNil: Bool, flyNear: Bool, modalOpen: Bool, hasCallback: Bool
     ) -> Bool {
-        !modalOpen && hasCallback && (flyNil || flyNear)
+        _ = flyNear
+        return !modalOpen && hasCallback && flyNil
     }
 
     private func stepCamera(now: Double, shown: Double) {
@@ -1508,7 +1535,7 @@ extension CanvasView {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.afterFlightGen == gen else { return }
                 self.afterFlightPending = false
-                guard !Tile.quitting, self.fly == nil || self.fly?.near == true else { return }
+                guard !Tile.quitting, self.fly == nil else { return }
                 if self.modal != nil {
                     if self.afterFlight == nil { self.afterFlight = a }
                     return
@@ -1738,6 +1765,22 @@ extension CanvasView {
         Tile.pixels = 0
         let streamCount = Tile.activeStreams
         Tile.lock.unlock()
+        // Runs outside Tile.lock because wake() locks Tile.lock; only wakes for tiles that can actually reconfigure.
+        if !inMotion, !outOfSight, !Tile.held, inside == nil, full == nil, splitPair == nil, page == nil,
+            Tile.secondsSinceDirectInput(now: t0) >= 3.0
+        {
+            let overviewCap = (lastBatteryOn ?? false) ? 10 : 15
+            if tiles.values.contains(where: {
+                !$0.closing && !$0.rests && $0.staged && $0.paused == nil && $0.window != nil
+                    && $0 !== hovered && $0 !== mini?.tile && $0.lod.fps > overviewCap
+                    && $0.wanted.fps > overviewCap
+                    && !(away === $0 && $0.focusLeftInsideAt > 0)
+                    && !$0.isRecording && !($0.videoAt > 0 && $0.media == .audio)
+            }) {
+                settled = false
+                wake()
+            }
+        }
         if Perf.on {
             if link?.isPaused != false { Perf.shared.endMove() }
             perfSecond(perf, shown: paced.0, repeats: paced.1, mpx: mpx, streams: streamCount)

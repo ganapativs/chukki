@@ -45,6 +45,72 @@ extension CanvasView {
         return StripCaptureVisibility(shot: show, rec: show, badge: false)
     }
 
+    /// Pure progressive strip LOD decision shared across resting layout, hover/focus reveal, and tests.
+    static func shouldShowStrip(
+        width W: CGFloat, height H: CGFloat, aboveClearance: CGFloat,
+        hovered: Bool, focused: Bool, closing: Bool, draggedHidden: Bool
+    ) -> (show: Bool, floatingPill: Bool) {
+        if closing || draggedHidden { return (false, false) }
+        let cramped = W < 110 || H < 64 || aboveClearance < 30
+        if hovered || focused { return (true, cramped) }
+        return (!cramped, false)
+    }
+
+    private func cachedNeighborGap(for t: Tile, above: Bool, scale s: CGFloat, moving: Bool) -> CGFloat {
+        let entry = stripGapEntry(for: self)
+        if !moving {
+            let worldGap = computeNeighborWorldGap(for: t, above: above)
+            if above {
+                if entry.above.count > tiles.count + 16 {
+                    entry.above = entry.above.filter { tiles[$0.key] != nil }
+                    entry.pillStyleKey = entry.pillStyleKey.filter { tiles[$0.key] != nil }
+                }
+                entry.above[t.id] = worldGap
+            } else {
+                if entry.below.count > tiles.count + 16 {
+                    entry.below = entry.below.filter { tiles[$0.key] != nil }
+                }
+                entry.below[t.id] = worldGap
+            }
+            return worldGap.isFinite ? worldGap * s : .infinity
+        }
+        let cached = (above ? entry.above[t.id] : entry.below[t.id]) ?? .infinity
+        return cached.isFinite ? cached * s : .infinity
+    }
+
+    private func computeNeighborWorldGap(for t: Tile, above: Bool) -> CGFloat {
+        let f = above ? t.layer.frame : block(t)
+        let myPile = pile(t)
+        var best: CGFloat = .infinity
+        for u in tiles.values where u !== t && u.window != nil && !u.closing {
+            if u.layer.isHidden || u.layer.opacity < 0.05 || isHiddenCard(u) { continue }
+            if let myPile, myPile.contains(where: { $0 === u }) { continue }
+            if fan != nil, !fanned(u.id) { continue }
+            let o = u.layer.frame
+            guard min(f.maxX, o.maxX) - max(f.minX, o.minX) > 4 else { continue }
+            if above {
+                if o.minY >= f.maxY - 6 {
+                    best = min(best, max(0, o.minY - f.maxY))
+                }
+            } else {
+                if o.maxY <= f.minY + 6 {
+                    best = min(best, max(0, f.minY - o.maxY))
+                }
+            }
+        }
+        return best
+    }
+
+    func stripAboveClearance(for t: Tile, scale s: CGFloat) -> CGFloat {
+        let gap = computeNeighborWorldGap(for: t, above: true)
+        return gap.isFinite ? gap * s : .infinity
+    }
+
+    func stripBelowClearance(for t: Tile, scale s: CGFloat) -> CGFloat {
+        let gap = computeNeighborWorldGap(for: t, above: false)
+        return gap.isFinite ? gap * s : .infinity
+    }
+
     /// The strip above a tile (TileChrome.swift): a constant 28 points on the screen at any zoom, one layer
     /// group moved and scaled whole. `moving` is true on every frame the view moves. Redrawing the text at each
     /// change of the name's width cost ticks of 15 to 23 ms, so mid-motion the clip (the label's superlayer)
@@ -53,16 +119,17 @@ extension CanvasView {
         if t.card != .zero { return layoutCard(t) }  // a window you moved out (MoveOut.swift)
         let f = t.layer.frame
         let s = cam.scale
-        // the strip's width on the screen. Bounds, not frame: a lifted tile's 1.5% must not redraw its name
+        // the strip's width/height on the screen. Bounds, not frame: a lifted tile's 1.5% must not redraw its name
         let W = t.layer.bounds.width * s
-        // a click opens a split anyway: its halves, often small, keep the eye and not the focus mark
+        let H = t.layer.bounds.height * s
         let half = split(of: t) != nil
-        // Progressive width ladder: narrow split halves (e.g. 35/65 at fitAll) keep their strip and clickable
-        // Split bottom opener down to 40 pt when the combined split block is >= 120 pt wide; standalone tiles
-        // stay visible down to 64 pt (matching `showOpeners`'s 64 pt floor).
-        let minW: CGFloat = (half && block(t).width * s >= 120) ? 40 : 64
-        let show: Float = W < minW || t.closing || drag?.hid.contains(t.id) == true ? 0 : 1
-        // Mid-motion fast path: when the strip is invisible (W < minW), hide it and skip all 8 child sublayer writes.
+        let aboveClear = cachedNeighborGap(for: t, above: true, scale: s, moving: moving)
+        let lod = Self.shouldShowStrip(
+            width: W, height: H, aboveClearance: aboveClear,
+            hovered: hovered === t, focused: focus === t,
+            closing: t.closing, draggedHidden: drag?.hid.contains(t.id) == true)
+        let show: Float = lod.show ? 1 : 0
+        // Mid-motion fast path: when the strip is invisible, hide it and skip all 8 child sublayer writes.
         if moving, show == 0 {
             if t.strip.opacity != 0 {
                 t.strip.opacity = 0
@@ -158,15 +225,41 @@ extension CanvasView {
         if let badge = t.badge, hasStackBadge { badge.blend(hidden: !showBadge) }
         let b: CGFloat = showBadge ? bw + 6 : 0
         let room = actionsW + b  // a pile's badge sits left of the actions (Stacks.swift)
-        let w = min(max(W - t.label.position.x - room - 4, 0), t.titleW)
-        // never wider than its text, nor than its tile on the screen, and the actions have their room
+        let availW = max(W - t.label.position.x - room - 4, 0)
+        // Hide title completely below 44 pt so narrow tiles never render "..." or "D..." stubs.
+        let showLabel = availW >= 44
+        let w = showLabel ? min(availW, t.titleW) : 0
+        t.label.isHidden = !showLabel
         let have = t.label.bounds.width
         // Mid-motion the clip cuts the text and no text draws; the exact width and its ellipsis come at
         // rest.
-        if !moving, abs(have - w) > 4 { t.label.bounds.size.width = w }
+        if !moving, showLabel, abs(have - w) > 4 { t.label.bounds.size.width = w }
         t.label.superlayer?.bounds.size = CGSize(
             // a bounds change on the clip draws nothing; at rest it holds the whole label, as before
-            width: t.label.position.x + (moving ? w : t.label.bounds.width), height: CanvasView.header)
+            width: t.label.position.x + (showLabel ? (moving ? w : t.label.bounds.width) : 0),
+            height: CanvasView.header)
+        if lod.floatingPill {
+            let light = Settings.shared.theme.light
+            let styleKey = PillStyle(name: Settings.shared.theme.name, light: light, highContrast: highContrast)
+            let pillW = max(W, t.label.position.x + (showLabel ? w : 0) + room + 8)
+            if abs(t.strip.bounds.width - pillW) > 0.5 || t.strip.bounds.height != CanvasView.header {
+                t.strip.bounds = CGRect(x: 0, y: 0, width: pillW, height: CanvasView.header)
+            }
+            let entry = stripGapEntry(for: self)
+            if t.strip.backgroundColor == nil || entry.pillStyleKey[t.id] != styleKey {
+                entry.pillStyleKey[t.id] = styleKey
+                t.strip.cornerRadius = 8
+                t.strip.cornerCurve = .continuous
+                t.strip.backgroundColor = Tokens.hudFill(light: light).cgColor
+                t.strip.borderWidth = highContrast ? 1 : Tokens.hairline
+                t.strip.borderColor = ink.withAlphaComponent(highContrast ? 0.50 : 0.16).cgColor
+            }
+        } else if t.strip.backgroundColor != nil || t.strip.borderWidth != 0 {
+            stripGapEntry(for: self).pillStyleKey.removeValue(forKey: t.id)
+            t.strip.backgroundColor = nil
+            t.strip.borderWidth = 0
+            t.strip.bounds = .zero
+        }
         // always there, also at full size: it carries the jump key and the close mark. Not while it closes
         // (Loader.swift)
         if t.strip.opacity != show {
@@ -231,7 +324,9 @@ extension CanvasView {
         }
         if let o = t.opener {
             let v = cam.toView(f)
-            o.position = CGPoint(x: (block(t).midX - f.minX) * s, y: openerY(v, o.bounds.width) - v.maxY)
+            let below = cachedNeighborGap(for: t, above: false, scale: s, moving: moving)
+            o.position = CGPoint(
+                x: (block(t).midX - f.minX) * s, y: openerY(v, o.bounds.width, belowClearance: below) - v.maxY)
         }  // the middle of the page's bottom edge (Stacks.swift)
     }
     /// The tile's own name: yours, else page title, then profile, as the switcher has it (a cut takes the end,
@@ -968,6 +1063,29 @@ extension CanvasView {
         return fewest(tiles.values.filter { $0 !== t }.map(\.slot), places: count)
     }
 
+}
+
+/// Weak-keyed side table caching neighbor world-space gaps so zooming recomputes strip/opener clearance in O(1).
+private struct PillStyle: Equatable {
+    let name: String
+    let light: Bool
+    let highContrast: Bool
+}
+private final class StripGapEntry {
+    weak var owner: CanvasView?
+    var above: [CGWindowID: CGFloat] = [:]
+    var below: [CGWindowID: CGFloat] = [:]
+    var pillStyleKey: [CGWindowID: PillStyle] = [:]
+    init(owner: CanvasView) { self.owner = owner }
+}
+private var stripGapCache: [ObjectIdentifier: StripGapEntry] = [:]
+private func stripGapEntry(for view: CanvasView) -> StripGapEntry {
+    let key = ObjectIdentifier(view)
+    if let hit = stripGapCache[key], hit.owner === view { return hit }
+    stripGapCache = stripGapCache.filter { $0.value.owner != nil }
+    let entry = StripGapEntry(owner: view)
+    stripGapCache[key] = entry
+    return entry
 }
 
 /// A profile's letter: the first letter of the part in parentheses when there is one ("Alex (Team)" gives T), else

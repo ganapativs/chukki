@@ -128,6 +128,15 @@ extension CanvasView {
         return maxHz
     }
 
+    /// Caps quiet Overview tiles after 3 s without direct input (10 fps on battery, 15 fps on AC) while leaving
+    /// live-video, recording, and actively used tiles untouched.
+    static func overviewIdleFPS(
+        baseFps: Int, onBattery: Bool, inputIdle: Double, hasLiveVideo: Bool, isRecording: Bool
+    ) -> Int {
+        guard !isRecording, !hasLiveVideo, inputIdle >= 3.0 else { return baseFps }
+        return min(baseFps, onBattery ? 10 : 15)
+    }
+
     /// Caps non-inside focused tiles on battery (30 fps in quiet Overview, 60 fps when away, in Focus/Split, or
     /// playing live video) while leaving plugged-in and recording tiles uncapped.
     static func batteryPassiveFocusFPS(
@@ -541,7 +550,10 @@ extension CanvasView {
             }
             return
         }
-        if let dt = directTile, dt !== focus || dt === mini?.tile || fly != nil || steering != nil || drag != nil {
+        if let dt = directTile,
+            dt !== focus || dt === mini?.tile || hasVisibleCutout(for: dt.id)
+                || fly != nil || steering != nil || drag != nil
+        {
             _ = dt.clearDirectFeed()
         }
         if full, fly == nil, steering == nil, hovered != nil, let w = window {
@@ -695,7 +707,7 @@ extension CanvasView {
                             isRecording: t.isRecording, isPageFull: false, directActive: directActive)
                         best.fps = targetFps
                         t.batteryReadingCapped = targetFps < maxHz
-                        if maxHz > 60, !t.isRecording, !hasLiveVideo, !directActive {
+                        if maxHz > 60, !t.isRecording, !hasLiveVideo, unplugged || !directActive {
                             let nextDwell: Double? =
                                 unplugged
                                 ? (staticFor < Self.batteryReadingDwell
@@ -735,6 +747,17 @@ extension CanvasView {
                 best = LOD(res: max(best.res, w.res), fps: max(best.fps, w.fps))
             }  // hover() asks for this pass; dwell/cooldown prevents reconfig thrashing
             let isMini = t === mini?.tile
+            let inFocusGrace =
+                away === t && t.focusLeftInsideAt > 0 && now - t.focusLeftInsideAt < Self.focusInsideGrace
+            if inside == nil, self.full == nil, splitPair == nil, page == nil, t !== hovered, part > 0, !isMini,
+                !inFocusGrace
+            {
+                let hasLiveVideo = t.videoAt > 0 && t.media == .audio
+                best.fps = Self.overviewIdleFPS(
+                    baseFps: best.fps, onBattery: unplugged,
+                    inputIdle: Tile.secondsSinceDirectInput(now: now), hasLiveVideo: hasLiveVideo,
+                    isRecording: t.isRecording)
+            }
             let protectFromShed = t === hovered || t === inside || isMini
             best.fps = SystemPressure.shedFPS(
                 best.fps, focused: t === focus && focusActive, hovered: protectFromShed, underPressure: underPressure)
@@ -773,10 +796,12 @@ extension CanvasView {
             let overviewStill =
                 !tileMoving
                 && (!(t.overviewMovedRecently && t.lod.res > 0 && t.lod.res < 1.0) || t.overviewQuietTicks >= 3)
-            let keepFocusRes = t === focus && (focusActive || overviewStill)
+            let overviewActive = t === inside || fills(t) || inSplit(t) || page?.id == t.id
+            let keepFocusRes =
+                t === focus && (overviewActive || overviewStill || (focusActive && effZoom >= 0.75))
             let keepFullRes =
                 keepFocusRes
-                || (!underPressure && t.id == fullBefore && (effZoom >= 0.60 || overviewStill))
+                || (!underPressure && t.id == fullBefore && (effZoom >= 0.75 || overviewStill))
             if keepFullRes, part > 0 { best.res = 1.0 }
             if batteryPeripheral { best.res = min(best.res, 0.5) }
             best.res = SystemPressure.shedRes(

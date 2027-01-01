@@ -489,6 +489,16 @@ final class SplitSeamView: NSView {
         playReloadSpin()
         onReloadBoth?()
     }
+    /// Rotates `l` about its visual center regardless of AppKit's bottom-left `(0, 0)` view-layer anchor.
+    static func centeredRotationTransform(_ l: CALayer, angle: CGFloat) -> CATransform3D {
+        let cx = l.bounds.width * (0.5 - l.anchorPoint.x)
+        let cy = l.bounds.height * (0.5 - l.anchorPoint.y)
+        return CATransform3DConcat(
+            CATransform3DConcat(
+                CATransform3DMakeTranslation(-cx, -cy, 0),
+                CATransform3DMakeRotation(angle, 0, 0, 1)),
+            CATransform3DMakeTranslation(cx, cy, 0))
+    }
     private func playReloadSpin() {
         guard let l = reloadBtn.layer else { return }
         if calm {
@@ -500,10 +510,11 @@ final class SplitSeamView: NSView {
             l.add(a, forKey: "reloadPulse")
             return
         }
-        let spin = CABasicAnimation(keyPath: "transform.rotation.z")
-        spin.fromValue = 0
-        spin.toValue = -CGFloat.pi * 2
-        spin.duration = Tokens.time(0.32)
+        // Keyframes traverse full -2π around button center (single 0 -> -2π matrix interpolates as identity).
+        let spin = CAKeyframeAnimation(keyPath: "transform")
+        let steps: [CGFloat] = [0, -.pi / 2, -.pi, -3 * .pi / 2, -2 * .pi]
+        spin.values = steps.map { NSValue(caTransform3D: Self.centeredRotationTransform(l, angle: $0)) }
+        spin.duration = Tokens.time(0.26)
         spin.timingFunction = easeOut
         l.add(spin, forKey: "reloadSpin")
     }
@@ -959,6 +970,7 @@ extension CanvasView {
         CATransaction.commit()
         raise(a)
         settlePiles(Tokens.pileStack)
+        layoutZones()
         undoPiles(out == nil ? "Split" : "Swap", p0, at, s0, z0)
         savePlaces()
         log("split: made of \(a.id) | \(b.id) ratio=\(ratio.label)")
@@ -1269,6 +1281,7 @@ extension CanvasView {
             layPiles(Tokens.arrange, after: [:])  // both at once
             dressStrips()
             layoutMap()
+            layoutZones()
             undoPiles(Copy.key("swapSplit").title, p0, b, s0, z)
             savePlaces()
         }

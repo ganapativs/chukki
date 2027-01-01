@@ -286,7 +286,7 @@ extension CanvasView {
 /// The look of a selected window: the accent line at its edge and a check at its corner, in the tile's own layer,
 /// so they move, scale and close with it.
 final class PickMark: CALayer {
-    private let check = CALayer()
+    let check = CALayer()
     init(_ host: CALayer) {
         super.init()
         actions = Chrome.still("bounds", "position", "borderWidth", "cornerRadius")
@@ -326,14 +326,18 @@ final class PickMark: CALayer {
                 .init(pointSize: 44, weight: .semibold).applying(.init(paletteColors: [tick, c])))?.layerContents(
                 forContentsScale: 2)
     }
-    /// The same weight on your screen at every zoom. s: screen points per point of the tile; w: the line in
-    /// screen points.
+    /// The same weight on your screen at every zoom. s: screen points per point of the tile; w: ignored in favour
+    /// of crisp 1.5–2.0 pt outline scaling so tiny tiles never vanish under a thick ring.
     func fit(_ s: CGFloat, _ w: CGFloat) {
-        borderWidth = w / s
+        let effS = max(s, 0.01)
+        let screenMin = min(bounds.width, bounds.height) * effS
+        let ringPt: CGFloat = screenMin < 72 ? 1.5 : 2.0
+        borderWidth = ringPt / effS
         cornerRadius = superlayer?.cornerRadius ?? cornerRadius
-        let d = min(24 / s, bounds.height / 3)
+        check.isHidden = screenMin < 72
+        let d = 20 / effS
         check.frame = CGRect(x: bounds.width - d * 1.4, y: d * 0.4, width: d, height: d)
-        check.shadowRadius = 3 / s
+        check.shadowRadius = 3 / effS
     }
     func leave() {
         CATransaction.begin()

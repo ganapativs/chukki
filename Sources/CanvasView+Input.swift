@@ -717,10 +717,11 @@ extension CanvasView {
         }  // the name strip: drag it to move the tile, click it to go there, click its mark to close
         if let t = dragTile, isHiddenCard(t) { dragTile = pile(t)?.first }  // the edge of a hidden card means its pile
         if let t = dragTile, onHeader, t.closer.opacity == 1, onCloseMark(t, convert(downAt, from: nil)) {
-            t.closer.opacity = 0.5
-        }  // The close mark answers the press, not the release
-        if let t = dragTile, onHeader, Chrome.plate.superlayer === t.strip, Chrome.plate.opacity > 0 {
-            pressPlate(true)
+            setCloserOpacity(t.closer, 0.5, immediate: true)
+        }  // The close mark answers the press immediately, without the 250 ms implicit opacity fade.
+        if let t = dragTile, onHeader {
+            let pl = Chrome.plate(for: self)
+            if pl.superlayer === t.strip, pl.opacity > 0 { pressPlate(true) }
         }  // the action under the pointer (TileChrome.swift)
         if let t = dragTile, onHeader, headerPart(t, convert(downAt, from: nil)) == "recBadge" {
             recBadgePressedTile = t
@@ -731,6 +732,25 @@ extension CanvasView {
             pressMark(ph, true)
         }
     }
+    /// Sets close-button opacity instantly on press-down or with a crisp `hoverOut` fade on release/cancel.
+    private func setCloserOpacity(_ layer: CALayer, _ value: Float, immediate: Bool) {
+        let from = layer.presentation()?.opacity ?? layer.opacity
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.opacity = value
+        if !immediate, !calm, abs(from - value) > 0.01 {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = from
+            fade.toValue = value
+            fade.duration = Tokens.hoverOut
+            fade.timingFunction = easeOut
+            layer.add(fade, forKey: "closerPress")
+        } else {
+            layer.removeAnimation(forKey: "closerPress")
+        }
+        CATransaction.commit()
+    }
+
     /// Keeps scrolling anchored to `t` when clicking a non-defocusing header utility action on the focused tile.
     func keepTileAnchored(_ t: Tile) {
         if hold == .free, tiles[t.id] === t, t.staged, t.paused == nil, focus === t,
@@ -812,7 +832,7 @@ extension CanvasView {
             return
         }
         // a drag of the strip is no close
-        if let t = dragTile, onHeader, t.closer.opacity == 0.5 { t.closer.opacity = 1 }
+        if let t = dragTile, onHeader, t.closer.opacity == 0.5 { setCloserOpacity(t.closer, 1, immediate: false) }
         pressPlate(false)
         if let bt = recBadgePressedTile {
             pressRecBadge(bt, false)
@@ -890,8 +910,12 @@ extension CanvasView {
             openerDown = nil
             pressOpener(t, false)
         }
-        if let t = dragTile, onHeader, t.closer.opacity == 0.5 { t.closer.opacity = 1 }
+        if let t = dragTile, onHeader, t.closer.opacity == 0.5 { setCloserOpacity(t.closer, 1, immediate: false) }
         pressPlate(false)
+        if let bt = recBadgePressedTile {
+            pressRecBadge(bt, false)
+            recBadgePressedTile = nil
+        }
         if box != nil {
             boxEnd()
         } else if onMap {
@@ -901,6 +925,7 @@ extension CanvasView {
             resizeEnd()
         } else if drag != nil {
             dragEnd(free: NSEvent.modifierFlags.contains(.command))
+            if !canvasZones.isEmpty { layoutZones() }
             savePlaces()
         }
         // Drags still in the queue do not count either: the first one moved the view by the whole way since
@@ -964,7 +989,7 @@ extension CanvasView {
             settled = false
             return updateLOD()
         }
-        if let t = dragTile, onHeader, t.closer.opacity == 0.5 { t.closer.opacity = 1 }
+        if let t = dragTile, onHeader, t.closer.opacity == 0.5 { setCloserOpacity(t.closer, 1, immediate: false) }
         pressPlate(false)
         if let bt = recBadgePressedTile {
             pressRecBadge(bt, false)
@@ -978,7 +1003,12 @@ extension CanvasView {
         }
         guard !dragged else {
             // the grid catches it if no guide did; it rests on whole points
-            if dragTile != nil { dragEnd(free: e.modifierFlags.contains(.command)) } else { panEnded() }
+            if dragTile != nil {
+                dragEnd(free: e.modifierFlags.contains(.command))
+                if !canvasZones.isEmpty { layoutZones() }
+            } else {
+                panEnded()
+            }
             settled = false
             updateLOD()
             savePlaces()
@@ -1812,14 +1842,15 @@ extension CanvasView {
         }
     }
 
-    /// True when system-inserted text (for example from the macOS Emoji & Symbols picker) arrived on the canvas
+    /// True when system-inserted text (for example from the Emoji & Symbols picker) arrived on the canvas
     /// with no Chukki text UI open and should be forwarded to the active browser tile.
     static func canForwardSystemTextToTile(
         text: String, inside: Bool, modalOpen: Bool, popoverOpen: Bool,
         renaming: Bool, tabDrawerOpen: Bool, filterLensOpen: Bool,
         firstResponderIsText: Bool, hasTargetTile: Bool
     ) -> Bool {
-        !text.isEmpty && !inside && !modalOpen && !popoverOpen && !renaming
+        _ = inside
+        return !text.isEmpty && !modalOpen && !popoverOpen && !renaming
             && !tabDrawerOpen && !filterLensOpen && !firstResponderIsText && hasTargetTile
     }
 
@@ -1860,41 +1891,51 @@ extension CanvasView {
             NSApp.orderFrontCharacterPalette(sender)
             return
         }
+        wideTill = max(wideTill, CACurrentMediaTime() + 2.5)
+        setWide(t, true, ["emoji"], foreign: true)
         focusOn(t, deferLOD: false, knownYours: true, verifyFocus: true)
-        whenFocused(t, keys: true) { [weak self] ready in
+        whenFocused(t, keys: false) { [weak self] ready in
             guard let self else { return }
             guard ready, self.tiles[t.id] === t else {
                 NSApp.orderFrontCharacterPalette(sender)
                 return
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
-                guard let self, self.tiles[t.id] === t else { return }
-                guard let src = CGEventSource(stateID: .hidSystemState),
-                    let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_Space), keyDown: true),
-                    let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_Space), keyDown: false)
-                else {
-                    NSApp.orderFrontCharacterPalette(sender)
-                    return
-                }
-                down.flags = [.maskCommand, .maskControl]
-                up.flags = [.maskCommand, .maskControl]
-                down.post(tap: .cghidEventTap)
-                up.post(tap: .cghidEventTap)
-                self.lookSoon = max(self.lookSoon, CACurrentMediaTime() + 1.8)
-                self.wakeLookTimer(urgent: true)
-                for delay in [0.08, 0.20, 0.38] {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                        guard let self, self.inside != nil else { return }
-                        self.lookMenus()
-                    }
+            guard let src = CGEventSource(stateID: .privateState),
+                let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_Space), keyDown: true),
+                let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_Space), keyDown: false)
+            else {
+                NSApp.orderFrontCharacterPalette(sender)
+                return
+            }
+            down.flags = [.maskCommand, .maskControl]
+            up.flags = [.maskCommand, .maskControl]
+            down.post(tap: .cghidEventTap)
+            up.post(tap: .cghidEventTap)
+            self.lookSoon = max(self.lookSoon, CACurrentMediaTime() + 1.8)
+            self.wakeLookTimer(urgent: true)
+            for delay in [0.03, 0.12, 0.25] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self, self.tiles[t.id] === t else { return }
+                    self.lookMenus()
                 }
             }
         }
     }
 
-    /// Forwards text committed to `CanvasView` (for example from the macOS Emoji & Symbols picker) into `target`
-    /// using a transient pasteboard write that clipboard managers ignore, restoring the prior clipboard afterward.
+    /// Forwards text committed to `CanvasView` (for example from the Emoji & Symbols picker) into `target`
+    /// using a transient-marked pasteboard write and spaced private-state Cmd+V so Chromium, Electron, and WebKit
+    /// reliably accept surrogate pairs, ZWJ clusters, and flags without polluting clipboard managers.
     func forwardInsertedText(_ raw: String, to target: Tile) {
+        focusOn(target, deferLOD: false, knownYours: true, verifyFocus: true)
+        whenFocused(target, keys: false) { [weak self] ready in
+            guard let self, self.tiles[target.id] === target, let pid = target.pid else { return }
+            let targetFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+            guard ready || targetFront else { return }
+            self.forwardInsertedTextViaPasteboard(raw, to: target, pid: pid)
+        }
+    }
+
+    private func forwardInsertedTextViaPasteboard(_ raw: String, to target: Tile, pid: pid_t) {
         let pb = NSPasteboard.general
         emojiPasteRestoreWork?.cancel()
         if emojiPasteSnapshot == nil {
@@ -1913,10 +1954,10 @@ extension CanvasView {
         item.setString(raw, forType: .string)
         item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
         item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.AutoGeneratedType"))
+        item.setData(Data(), forType: NSPasteboard.PasteboardType("de.petermaurer.TransientPasteboardType"))
         pb.clearContents()
         pb.writeObjects([item])
-        let writtenCount = pb.changeCount
-        emojiPasteWrittenCount = writtenCount
+        emojiPasteWrittenCount = pb.changeCount
 
         let scheduleRestore: (Double) -> Void = { [weak self] delay in
             guard let self else { return }
@@ -1945,34 +1986,21 @@ extension CanvasView {
             self.emojiPasteRestoreWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
         }
-        // Safety fallback so a timed-out or aborted focus wait never leaves the clipboard dirty.
-        scheduleRestore(2.5)
-
-        focusOn(target, deferLOD: false, knownYours: true, verifyFocus: true)
-        whenFocused(target, keys: true) { [weak self] ready in
-            guard let self, self.tiles[target.id] === target else {
-                scheduleRestore(0.05)
-                return
-            }
-            let targetFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid
-            guard ready || targetFront else {
-                scheduleRestore(0.05)
-                return
-            }
-            guard let src = CGEventSource(stateID: .hidSystemState),
-                let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
-                let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false)
-            else {
-                scheduleRestore(0.05)
-                return
-            }
-            down.flags = .maskCommand
-            up.flags = .maskCommand
-            down.post(tap: .cghidEventTap)
-            up.post(tap: .cghidEventTap)
-            scheduleRestore(0.25)
-            log("emoji: forwarded \(raw.count) char(s) to window \(target.id)")
+        guard let src = CGEventSource(stateID: .privateState),
+            let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
+            let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false)
+        else {
+            scheduleRestore(0.05)
+            return
         }
+        down.flags = .maskCommand
+        up.flags = .maskCommand
+        down.postToPid(pid)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.012) {
+            up.postToPid(pid)
+        }
+        scheduleRestore(0.45)
+        log("emoji: pasted \(raw.count) char(s) to window \(target.id)")
     }
 
 }

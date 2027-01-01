@@ -1942,6 +1942,8 @@ extension CanvasView {
 
             guard picKey == key else {
                 guard picWanted != key, size.width > 0, size.height > 0 else { return }
+                // Skip throwaway intermediate frames while entering full screen if a backdrop is already drawn.
+                guard !(enteringFullScreen && picture != nil) else { return }
                 picWanted = key
                 let screen = window?.screen ?? NSScreen.main
                 let t = th

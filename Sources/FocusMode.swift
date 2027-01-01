@@ -217,22 +217,25 @@ extension CanvasView {
         frameTile(t, b, moving: true)
         CATransaction.commit()
         if !calm, a.width > 1, a.height > 1 {
-            let sizeAnim = CABasicAnimation(keyPath: "bounds.size")
-            sizeAnim.fromValue = NSValue(size: a.size)
-            sizeAnim.toValue = NSValue(size: b.size)
-            sizeAnim.duration = 0.22
+            let sx = max(a.width / max(b.width, 1), 0.05)
+            let sy = max(a.height / max(b.height, 1), 0.05)
+            let fromScale = CATransform3DMakeScale(sx, sy, 1)
+            let sizeAnim = CABasicAnimation(keyPath: "transform")
+            sizeAnim.fromValue = NSValue(caTransform3D: fromScale)
+            sizeAnim.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+            sizeAnim.duration = Tokens.time(0.22)
             sizeAnim.timingFunction = easeOut
             t.layer.add(sizeAnim, forKey: "morphSize")
-            let sAnim = CABasicAnimation(keyPath: "bounds.size")
-            sAnim.fromValue = NSValue(size: a.insetBy(dx: -Chrome.margin, dy: -Chrome.margin).size)
-            sAnim.toValue = NSValue(size: b.insetBy(dx: -Chrome.margin, dy: -Chrome.margin).size)
-            sAnim.duration = 0.22
+            let sAnim = CABasicAnimation(keyPath: "transform")
+            sAnim.fromValue = NSValue(caTransform3D: fromScale)
+            sAnim.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+            sAnim.duration = Tokens.time(0.22)
             sAnim.timingFunction = easeOut
             t.shadow.add(sAnim, forKey: "morphSize")
             let fadeIn = CABasicAnimation(keyPath: "opacity")
             fadeIn.fromValue = 0.6
             fadeIn.toValue = 1
-            fadeIn.duration = 0.12
+            fadeIn.duration = Tokens.time(0.12)
             fadeIn.timingFunction = easeOut
             t.layer.add(fadeIn, forKey: "morphIn")
         }
@@ -671,15 +674,12 @@ extension CanvasView {
             CATransform3DMakeTranslation(px, py + dy, 0))
     }
     /// Reveals or hides a floating chrome bar with a compositor transform (vertical slide + subtle
-    /// origin-anchored scale), opacity fade, and soft Gaussian blur on the inner content view.
-    /// Reversals turn from the live presentation layer; `filters` are always cleared at rest.
+    /// origin-anchored scale) and opacity fade. Reversals turn from the live presentation layer.
     func slide(_ v: NSView, in show: Bool, by: CGFloat, then: @escaping () -> Void = {}) {
         v.wantsLayer = true
         let viewKey = ObjectIdentifier(v)
         let gen = (slideGen[viewKey] ?? 0) &+ 1
         slideGen[viewKey] = gen
-        let contentView = glassContentView(of: v)
-        let contentLayer = contentView?.layer
         let dur = show ? Tokens.barIn : Tokens.barOut
         let useTransform = !calm && abs(by) >= 0.01
         if !useTransform {
@@ -687,9 +687,6 @@ extension CanvasView {
             CATransaction.setDisableActions(true)
             v.layer?.removeAnimation(forKey: "edge")
             v.layer?.transform = CATransform3DIdentity
-            contentLayer?.removeAnimation(forKey: "softBlur")
-            contentLayer?.filters = nil
-            contentView?.layerUsesCoreImageFilters = false
             CATransaction.commit()
         } else if let l = v.layer {
             let anchorY: CGFloat = by > 0 ? 1 : 0
@@ -714,13 +711,10 @@ extension CanvasView {
                 a.isRemovedOnCompletion = false
             }
             l.add(a, forKey: "edge")
-            contentLayer?.removeAnimation(forKey: "softBlur")
-            contentLayer?.filters = nil
-            contentView?.layerUsesCoreImageFilters = false
             CATransaction.commit()
         }
         var completed = false
-        let finish: () -> Void = { [weak self, weak v, weak contentView, weak contentLayer] in
+        let finish: () -> Void = { [weak self, weak v] in
             guard !completed else { return }
             completed = true
             guard let self, self.slideGen[viewKey] == gen else { return }
@@ -730,9 +724,6 @@ extension CanvasView {
                 v?.layer?.removeAnimation(forKey: "edge")
                 v?.layer?.transform = CATransform3DIdentity
             }
-            contentLayer?.removeAnimation(forKey: "softBlur")
-            contentLayer?.filters = nil
-            contentView?.layerUsesCoreImageFilters = false
             CATransaction.commit()
             if !show { self.slideGen.removeValue(forKey: viewKey) }
             then()
@@ -744,7 +735,7 @@ extension CanvasView {
                 v.animator().alphaValue = show ? 1 : 0
             },
             completionHandler: finish)
-        // Guarantee idle blur cleanup and completion even when an occluded or offscreen window skips CA callbacks.
+        // Guarantee completion even when an occluded or offscreen window skips CA callbacks.
         DispatchQueue.main.asyncAfter(deadline: .now() + (calm ? Tokens.calmFade : dur) + 0.08, execute: finish)
     }
     /// The title and the rim around it up to the screen's edge. The page's tabs on both sides of it stay yours.

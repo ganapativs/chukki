@@ -1074,6 +1074,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         pendingFillOnReturn = false
         DisplayGate.markFullScreenChanged(replacing: window.toggledAt)
         canvas?.refreshFullScreenMenuReveal(animated: false)
+        canvas?.applyTheme(animated: false)
         canvas?.onLaunchFullScreenEntered()
         canvas?.schedulePipsHome()
         if launchStagePending {
@@ -1096,6 +1097,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             }
             fill()
         } else {
+            canvas?.applyTheme(animated: false)
             canvas?.onLaunchFullScreenEntered()
             if launchStagePending {
                 // Only launch the stage once full-screen retries are exhausted so makeStage never collides with fill().

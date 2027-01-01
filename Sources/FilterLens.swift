@@ -648,6 +648,7 @@ extension CanvasView {
             }
         }
         CATransaction.commit()
+        applyZoneLensOpacity(lens)
     }
 
     /// Applies `lens` via pure GPU-composited `CALayer.opacity` mutation on existing tiles (0 blur, 0 streams, 0 timers).

@@ -6689,7 +6689,7 @@ func renderNextGen() {
             CanvasView.canForwardSystemTextToTile(
                 text: "👍", inside: false, modalOpen: false, popoverOpen: false, renaming: false,
                 tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false, hasTargetTile: true)
-            && !CanvasView.canForwardSystemTextToTile(
+            && CanvasView.canForwardSystemTextToTile(
                 text: "👍", inside: true, modalOpen: false, popoverOpen: false, renaming: false,
                 tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false, hasTargetTile: true)
             && !CanvasView.canForwardSystemTextToTile(
@@ -6706,7 +6706,7 @@ func renderNextGen() {
             imMatches && chordMatches && forwardMatches)
     }
 
-    // Zero-lag asymmetric motion tokens and early 95% flight pre-activation guard.
+    // Zero-lag asymmetric motion tokens and landing-only flight activation guard.
     do {
         let tokensSnappy =
             Tokens.hoverIn <= 0.002 && Tokens.hoverOut <= 0.11 && Tokens.press <= 0.04
@@ -6714,12 +6714,14 @@ func renderNextGen() {
             && Tokens.Flight.response <= 0.16 && Tokens.Flight.damping >= 0.95
         let afterFlightOK =
             CanvasView.shouldDispatchAfterFlight(flyNil: true, flyNear: false, modalOpen: false, hasCallback: true)
-            && CanvasView.shouldDispatchAfterFlight(flyNil: false, flyNear: true, modalOpen: false, hasCallback: true)
+            && !CanvasView.shouldDispatchAfterFlight(flyNil: false, flyNear: true, modalOpen: false, hasCallback: true)
             && !CanvasView.shouldDispatchAfterFlight(flyNil: false, flyNear: false, modalOpen: false, hasCallback: true)
             && !CanvasView.shouldDispatchAfterFlight(flyNil: true, flyNear: true, modalOpen: true, hasCallback: true)
             && !CanvasView.shouldDispatchAfterFlight(flyNil: true, flyNear: true, modalOpen: false, hasCallback: false)
+            && CanvasView.shouldDeferOverviewActivation(flying: true)
+            && !CanvasView.shouldDeferOverviewActivation(flying: false)
         ok(
-            "zero-lag hover/press tokens and 95% flight pre-activation guard match responsiveness targets",
+            "zero-lag hover/press tokens and landing-only flight activation guard match responsiveness targets",
             tokensSnappy && afterFlightOK)
     }
 

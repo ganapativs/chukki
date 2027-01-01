@@ -103,14 +103,16 @@ struct CanvasZone: Codable, Equatable, Identifiable {
 
     /// Visual copy expanded upward only as needed at zoomed-out scales so the zone header keeps a 12 screen pt
     /// gap above member tile header strips without mutating persisted `worldRect` or tile membership.
-    func visualZone(memberMaxY: CGFloat?, camScale: CGFloat) -> CanvasZone {
+    /// When `memberStripsVisible` is false (micro-zoom hidden strips), drops strip/gap padding so empty boxes
+    /// do not balloon above hidden thumbnails.
+    func visualZone(memberMaxY: CGFloat?, camScale: CGFloat, memberStripsVisible: Bool = true) -> CanvasZone {
         guard let maxMemberY = memberMaxY else { return self }
         var rect = worldRect
         let safeScale = max(camScale, 0.15)
         let stripScale = max(camScale, Camera.minScale)
         let invScale = min(max(1 / safeScale, 1.0), 3.0)
-        let stripWorldH = CanvasView.header / stripScale
-        let gapWorldH = 12 / stripScale
+        let stripWorldH = memberStripsVisible ? CanvasView.header / stripScale : 0
+        let gapWorldH = memberStripsVisible ? 12 / stripScale : 0
         let headerBandWorldH = (CanvasZone.headerHeight + 4) * invScale
         let requiredMaxY = maxMemberY + stripWorldH + gapWorldH + headerBandWorldH
         if requiredMaxY > rect.maxY {
@@ -152,11 +154,13 @@ struct CanvasZone: Codable, Equatable, Identifiable {
         zoneHeaderGeometry(zone: self, camScale: camScale).hideButtonRect
     }
 
-    /// True when zone chrome must stay hidden so it never leaks behind Focus Mode, Split Focus, Page Full, or Stack Fan.
+    /// True when zone chrome must stay hidden so it never leaks behind Focus Mode, Split Focus, Page Full, Stack Fan,
+    /// or an empty/no-stage canvas with zero live tiles.
     static func shouldHideZoneLayers(
-        solidMode: Bool, immersed: Bool, splitActive: Bool, pageFullActive: Bool, fanActive: Bool
+        solidMode: Bool, immersed: Bool, splitActive: Bool, pageFullActive: Bool, fanActive: Bool,
+        noTiles: Bool = false
     ) -> Bool {
-        solidMode || immersed || splitActive || pageFullActive || fanActive
+        solidMode || immersed || splitActive || pageFullActive || fanActive || noTiles
     }
 }
 
@@ -409,9 +413,10 @@ final class CanvasZoneLayer: CALayer {
 
     func update(
         zone: CanvasZone, memberCount: Int, camScale: CGFloat, light: Bool, ink: NSColor, backingScale: CGFloat,
-        memberMaxY: CGFloat? = nil
+        memberMaxY: CGFloat? = nil, memberStripsVisible: Bool = true
     ) {
-        let displayZone = zone.visualZone(memberMaxY: memberMaxY, camScale: camScale)
+        let displayZone = zone.visualZone(
+            memberMaxY: memberMaxY, camScale: camScale, memberStripsVisible: memberStripsVisible)
         let rect = displayZone.worldRect
         frame = rect
         fillLayer.frame = bounds
@@ -434,6 +439,11 @@ final class CanvasZoneLayer: CALayer {
         borderLayer.strokeColor = baseColor.withAlphaComponent(borderAlpha).cgColor
         borderLayer.lineDashPattern =
             zone.concealed ? [NSNumber(value: Double(4 / safeScale)), NSNumber(value: Double(4 / safeScale))] : nil
+
+        // Hide zone header completely once the zone shrinks below legible screen bounds.
+        let screenW = bounds.width * camScale
+        let screenH = bounds.height * camScale
+        headerLayer.isHidden = screenW < 140 || screenH < 100
 
         // Shared header geometry so rendering and hit testing match at every zoom level.
         let geo = zoneHeaderGeometry(zone: displayZone, camScale: camScale)
@@ -577,6 +587,27 @@ final class ZoneAccessibilityElement: NSAccessibilityElement {
     }
 }
 
+private final class ZoneRenameDelegate: NSObject, NSTextFieldDelegate {
+    weak var canvas: CanvasView?
+    init(canvas: CanvasView) { self.canvas = canvas }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        if sel == #selector(NSResponder.insertNewline(_:)) {
+            canvas?.endZoneRename(commit: true)
+            return true
+        }
+        if sel == #selector(NSResponder.cancelOperation(_:)) {
+            canvas?.endZoneRename(commit: false)
+            return true
+        }
+        return false
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        canvas?.endZoneRename(commit: true)
+    }
+}
+
 /// Per-CanvasView state kept outside CanvasView.swift so CanvasZones owns all of its storage cleanly.
 private final class CanvasZoneRuntime {
     weak var owner: CanvasView?
@@ -588,6 +619,10 @@ private final class CanvasZoneRuntime {
             startZoneRect: CGRect, tileStartPositions: [CGWindowID: CGPoint]
         )?
     var lastShareState = false
+    var desktopSharing = false
+    /// Per-zone set of tile IDs hidden specifically by screen-share auto-hide (never includes manually hidden tiles).
+    var autoHiddenTiles: [String: Set<CGWindowID>] = [:]
+    var renaming: (zoneID: String, field: NSTextField, delegate: ZoneRenameDelegate)?
     var lastLayoutScale: CGFloat = -1
     var lastZonesHidden = false
 
@@ -616,26 +651,132 @@ extension CanvasView {
     var zoneStore: CanvasZoneStore { zoneRuntime().store }
     var canvasZones: [CanvasZone] { zoneRuntime().store.zones }
     var isDraggingZone: Bool { zoneRuntime().dragging != nil }
+    var hasAutoHideZone: Bool { zoneStore.zones.contains(where: \.autoHideOnShare) }
 
-    /// Returns all staged/visible tiles whose centres lie inside the given zone.
-    func tilesInZone(_ zoneID: String) -> [Tile] {
+    /// Snapshot of persisted zone rectangles for Undo/Redo in Arrange and Magic Fit.
+    func zoneRectSnapshot() -> [String: CGRect] {
+        Dictionary(uniqueKeysWithValues: zoneStore.zones.map { ($0.id, $0.worldRect) })
+    }
+
+    /// Restores saved zone rectangles without dropping zone metadata.
+    func restoreZoneRectSnapshot(_ snapshot: [String: CGRect]) {
+        guard !snapshot.isEmpty else { return }
+        var changed = false
+        var updated = zoneStore.zones
+        for i in updated.indices {
+            if let r = snapshot[updated[i].id], updated[i].worldRect != r {
+                updated[i].worldRect = r
+                changed = true
+            }
+        }
+        if changed { zoneStore.replaceAll(updated) }
+        layoutZones()
+    }
+
+    /// Replaces active zones (used by Scene restore/undo).
+    func replaceZones(_ zones: [CanvasZone]) {
+        zoneRuntime().autoHiddenTiles.removeAll()
+        zoneStore.replaceAll(zones)
+        layoutZones()
+    }
+
+    /// Union of visible zone world rects for `allView()` / `fitAll()`.
+    func visibleZonesUnionRect() -> CGRect? {
+        guard !bg.isHidden && !immersed && splitPair == nil && full == nil && page == nil && fan == nil,
+            !tiles.values.allSatisfy(\.closing)
+        else {
+            return nil
+        }
+        let rt = zoneRuntime()
+        guard !rt.store.zones.isEmpty else { return nil }
+        return rt.store.zones.reduce(nil as CGRect?) { acc, zone in
+            let r = displayZone(for: zone).worldRect
+            return acc?.union(r) ?? r
+        }
+    }
+
+    /// Expands any zone containing `tile` minimally when resizing makes the tile extend beyond the zone edge.
+    func expandContainingZone(for tile: Tile) {
+        let rt = zoneRuntime()
+        guard !rt.store.zones.isEmpty else { return }
+        let frame = block(tile)
+        let needed = CanvasZone.enclosingRect(for: [frame])
+        var changed = false
+        var updated = rt.store.zones
+        for i in updated.indices where updated[i].containsTileFrame(frame) {
+            let expanded = updated[i].worldRect.union(needed)
+            if expanded != updated[i].worldRect {
+                updated[i].worldRect = expanded
+                changed = true
+            }
+        }
+        if changed {
+            rt.store.replaceAll(updated)
+            layoutZones()
+        }
+    }
+
+    /// Returns group-atomic leaders inside `zone`: checks `zone.containsTileFrame(block(leader))` on `!isUnder` leaders.
+    func zoneLeaderTiles(_ zoneID: String) -> [Tile] {
         guard let zone = zoneStore.zone(id: zoneID) else { return [] }
-        return ordered.filter { zone.containsTileFrame($0.layer.frame) }
+        return ordered.filter { !isUnder($0) && zone.containsTileFrame(block($0)) }
     }
 
-    /// Returns the zone ID containing `tile`, if any.
+    /// Returns all group-atomic tiles belonging to the given zone (leaders + all cards/split halves in their pile).
+    func tilesInZone(_ zoneID: String) -> [Tile] {
+        var seen = Set<CGWindowID>()
+        var out: [Tile] = []
+        for leader in zoneLeaderTiles(zoneID) {
+            let group = pile(leader) ?? [leader]
+            for m in group where seen.insert(m.id).inserted { out.append(m) }
+        }
+        return out
+    }
+
+    /// Returns the zone ID containing `tile` (resolved by its group leader's block), if any.
     func zoneID(for tile: Tile) -> String? {
-        canvasZones.first { $0.containsTileFrame(tile.layer.frame) }?.id
+        let leader = pile(tile)?.first ?? tile
+        let f = block(leader)
+        return canvasZones.first { $0.containsTileFrame(f) }?.id
     }
 
-    /// Creates a new CanvasZone around `tiles` (or at a free spot when `tiles` is empty) and renders it behind tiles.
+    /// Dims empty-match zones cleanly while a Filter Lens is active.
+    func applyZoneLensOpacity(_ lens: FilterLens) {
+        let rt = zoneRuntime()
+        guard !rt.layers.isEmpty else { return }
+        let dur = Tokens.time(0.14)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for zone in rt.store.zones {
+            guard let layer = rt.layers[zone.id] else { continue }
+            let members = tilesInZone(zone.id)
+            let matches = lens == .all || members.contains { lens.matches($0) }
+            let target = FilterLens.dimOpacity(matches: matches, highContrast: highContrast)
+            let anim = CABasicAnimation(keyPath: "opacity")
+            anim.fromValue = layer.presentation()?.opacity ?? layer.opacity
+            anim.toValue = target
+            anim.duration = dur
+            anim.timingFunction = easeOut
+            layer.add(anim, forKey: "lensDim")
+            layer.opacity = target
+        }
+        CATransaction.commit()
+    }
+
+    /// Creates a new CanvasZone around `members` (expanding split pairs & stacks atomically) and renders it behind tiles.
     @discardableResult func createZone(
         named name: String,
         colorIndex: Int = 0,
         around members: [Tile],
         autoHideOnShare: Bool = false
     ) -> CanvasZone {
-        let frames = members.map(\.layer.frame)
+        var seen = Set<CGWindowID>()
+        var expanded: [Tile] = []
+        for m in members {
+            let group = pile(m) ?? [m]
+            for t in group where seen.insert(t.id).inserted { expanded.append(t) }
+        }
+        let frames = expanded.map { block($0) }
         let rect = CanvasZone.enclosingRect(for: frames)
         let zone = CanvasZone(
             name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Zone" : name,
@@ -653,7 +794,9 @@ extension CanvasView {
     /// Removes a zone frame (never closes the windows inside it), with Undo support via toast and Command-Z.
     func removeZone(id: String) {
         let rt = zoneRuntime()
+        if rt.renaming?.zoneID == id { endZoneRename(commit: false) }
         guard let removed = rt.store.zone(id: id) else { return }
+        rt.autoHiddenTiles[id] = nil
         rt.store.remove(id: id)
         rt.layers[id]?.removeFromSuperlayer()
         rt.layers[id] = nil
@@ -708,10 +851,14 @@ extension CanvasView {
 
     /// Sets whether a zone automatically hides when screen sharing is active.
     func setZoneAutoHideOnShare(id: String, enabled: Bool) {
-        guard var zone = zoneStore.zone(id: id) else { return }
+        let rt = zoneRuntime()
+        guard var zone = rt.store.zone(id: id) else { return }
         zone.autoHideOnShare = enabled
-        if !enabled { zone.autoHiddenByShare = false }
-        zoneStore.upsert(zone)
+        if !enabled {
+            zone.autoHiddenByShare = false
+            rt.autoHiddenTiles[id] = nil
+        }
+        rt.store.upsert(zone)
         layoutZones()
         haptic(.change)
         postZoneAnnouncement(
@@ -720,18 +867,20 @@ extension CanvasView {
                 : "Auto-hide on screen share disabled for \(zone.name)")
     }
 
-    /// Moves a zone and every enclosed tile together by `worldDelta`, registering a single `"Move Zone"` undo step.
+    /// Moves a zone and every enclosed group leader together by `worldDelta`, registering a single `"Move Zone"` undo step.
+    /// `layPiles()` carries stacked cards and split halves cleanly with their leaders.
     @discardableResult func moveZone(id: String, by worldDelta: CGPoint, undoable: Bool = true) -> [CGWindowID] {
         guard var zone = zoneStore.zone(id: id) else { return [] }
         let beforeRect = zone.worldRect
+        let leaders = zoneLeaderTiles(id)
         let members = tilesInZone(id)
-        let beforePositions = Dictionary(uniqueKeysWithValues: members.map { ($0.id, $0.layer.position) })
+        let beforePositions = Dictionary(uniqueKeysWithValues: leaders.map { ($0.id, $0.layer.position) })
         zone = zone.moved(by: worldDelta)
         zoneStore.upsert(zone)
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for t in members {
+        for t in leaders {
             let p = t.layer.position
             put(t, CGPoint(x: p.x + worldDelta.x, y: p.y + worldDelta.y))
         }
@@ -779,21 +928,34 @@ extension CanvasView {
     }
 
     /// Toggles Conceal (Hide Contents) on a zone and all enclosed windows, reusing Chukki's `Conceal.swift` frost.
+    /// Rejects before mutating state if any enclosed window currently owns Page Full.
     func toggleZoneConceal(id: String, at viewPoint: CGPoint? = nil) {
-        guard var zone = zoneStore.zone(id: id) else { return }
+        let rt = zoneRuntime()
+        guard var zone = rt.store.zone(id: id) else { return }
         let wantHide = !zone.concealed
+        let members = tilesInZone(id)
+        if wantHide, members.contains(where: { page?.id == $0.id }) {
+            showToast(Copy.Toast.hideNotNow)
+            return
+        }
         zone.concealed = wantHide
-        if !wantHide { zone.autoHiddenByShare = false }
-        zoneStore.upsert(zone)
-        applyZoneConcealState(zoneID: id, hide: wantHide, at: viewPoint)
+        if !wantHide {
+            zone.autoHiddenByShare = false
+            rt.autoHiddenTiles[id] = nil
+        }
+        rt.store.upsert(zone)
+        applyZoneConcealState(zoneID: id, hide: wantHide, onlyIDs: nil, at: viewPoint)
         layoutZones()
         haptic(.change)
         postZoneAnnouncement("\(zone.name) \(wantHide ? "hidden" : "shown")")
     }
 
-    private func applyZoneConcealState(zoneID: String, hide: Bool, at viewPoint: CGPoint? = nil) {
+    private func applyZoneConcealState(
+        zoneID: String, hide: Bool, onlyIDs: Set<CGWindowID>? = nil, at viewPoint: CGPoint? = nil
+    ) {
         let members = tilesInZone(zoneID)
-        let toToggle = members.filter { isConcealed($0) != hide }
+        let scoped = onlyIDs.map { allowed in members.filter { allowed.contains($0.id) } } ?? members
+        let toToggle = scoped.filter { isConcealed($0) != hide }
         guard !toToggle.isEmpty else { return }
         // Use existing Conceal flow for live tiles; also sync concealed set cleanly for synthetic offscreen tiles.
         let realWindows = toToggle.filter { $0.window != nil && !$0.closing }
@@ -814,11 +976,15 @@ extension CanvasView {
         }
     }
 
-    /// Synchronizes zones marked `autoHideOnShare` against the current screen-sharing state (reuses existing
-    /// `.recording` / screen-share state — zero polling timers). Pass explicit `isSharing` from hooks or tests.
-    @discardableResult func syncZonesWithScreenShare(isSharing: Bool? = nil) -> (hidden: [String], shown: [String]) {
+    /// Synchronizes zones marked `autoHideOnShare` against active browser recording/sharing OR desktop app calls.
+    /// Tracks per-tile ownership in `autoHiddenTiles` so share-end NEVER reveals manually concealed windows.
+    @discardableResult func syncZonesWithScreenShare(
+        isSharing: Bool? = nil, desktopSharing: Bool? = nil
+    ) -> (hidden: [String], shown: [String]) {
         let rt = zoneRuntime()
-        let activeShare = isSharing ?? tiles.values.contains { $0.media == .recording }
+        if let desktopSharing { rt.desktopSharing = desktopSharing }
+        let browserShare = tiles.values.contains { $0.media == .recording }
+        let activeShare = isSharing ?? (browserShare || rt.desktopSharing)
         rt.lastShareState = activeShare
         let result = reconcileZonesForScreenShare(zones: rt.store.zones, isSharing: activeShare)
         guard !result.toHideIDs.isEmpty || !result.toShowIDs.isEmpty else {
@@ -826,10 +992,17 @@ extension CanvasView {
         }
         rt.store.replaceAll(result.zones)
         for id in result.toHideIDs {
-            applyZoneConcealState(zoneID: id, hide: true)
+            let newlyHidden = Set(tilesInZone(id).filter { !isConcealed($0) && page?.id != $0.id }.map(\.id))
+            rt.autoHiddenTiles[id] = newlyHidden
+            if !newlyHidden.isEmpty {
+                applyZoneConcealState(zoneID: id, hide: true, onlyIDs: newlyHidden)
+            }
         }
         for id in result.toShowIDs {
-            applyZoneConcealState(zoneID: id, hide: false)
+            let owned = rt.autoHiddenTiles.removeValue(forKey: id) ?? []
+            if !owned.isEmpty {
+                applyZoneConcealState(zoneID: id, hide: false, onlyIDs: owned)
+            }
         }
         layoutZones()
         if !result.toHideIDs.isEmpty {
@@ -841,20 +1014,43 @@ extension CanvasView {
         return (result.toHideIDs, result.toShowIDs)
     }
 
+    /// Removes a closed tile ID from any zone's share-auto-hidden ownership map.
+    func clearAutoHiddenZoneTile(_ id: CGWindowID) {
+        let rt = zoneRuntime()
+        for key in Array(rt.autoHiddenTiles.keys) {
+            rt.autoHiddenTiles[key]?.remove(id)
+        }
+    }
+
     /// Lightweight camera-frame hook: skips completely when no zones exist or when panning without a zoom or mode change.
     func layoutZonesIfScaleChanged() {
         let rt = zoneRuntime()
         guard !rt.store.zones.isEmpty else { return }
         let hideNow = CanvasZone.shouldHideZoneLayers(
             solidMode: bg.isHidden, immersed: immersed, splitActive: splitPair != nil,
-            pageFullActive: page != nil, fanActive: fan != nil)
-        guard abs(cam.scale - rt.lastLayoutScale) > 0.005 || hideNow != rt.lastZonesHidden else { return }
+            pageFullActive: page != nil, fanActive: fan != nil,
+            noTiles: tiles.values.allSatisfy(\.closing))
+        guard abs(cam.scale - rt.lastLayoutScale) > 0.005 || hideNow != rt.lastZonesHidden else {
+            if let active = rt.renaming { positionZoneRenameField(id: active.zoneID) }
+            return
+        }
         layoutZones()
+    }
+
+    private func memberStripsVisible(for members: [Tile]) -> Bool {
+        guard !members.isEmpty else { return false }
+        let s = cam.scale
+        return members.contains { t in
+            !t.strip.isHidden && t.strip.opacity > 0.05
+                && t.layer.frame.width * s >= 110 && t.layer.frame.height * s >= 64
+        }
     }
 
     private func displayZone(for zone: CanvasZone, members: [Tile]? = nil) -> CanvasZone {
         let list = members ?? tilesInZone(zone.id)
-        return zone.visualZone(memberMaxY: list.map(\.layer.frame.maxY).max(), camScale: cam.scale)
+        return zone.visualZone(
+            memberMaxY: list.map(\.layer.frame.maxY).max(), camScale: cam.scale,
+            memberStripsVisible: memberStripsVisible(for: list))
     }
 
     /// Synchronizes world-space `CanvasZoneLayer`s behind tiles (0 GPU blur, 0 NSVisualEffectView).
@@ -867,15 +1063,18 @@ extension CanvasView {
             rt.layers[id] = nil
         }
         guard !rt.store.zones.isEmpty else {
+            if rt.renaming != nil { endZoneRename(commit: false) }
             rt.lastLayoutScale = -1
             rt.lastZonesHidden = false
             return
         }
         let hideNow = CanvasZone.shouldHideZoneLayers(
             solidMode: bg.isHidden, immersed: immersed, splitActive: splitPair != nil,
-            pageFullActive: page != nil, fanActive: fan != nil)
+            pageFullActive: page != nil, fanActive: fan != nil,
+            noTiles: tiles.values.allSatisfy(\.closing))
         rt.lastZonesHidden = hideNow
         if hideNow {
+            if rt.renaming != nil { endZoneRename(commit: true) }
             if let drag = rt.dragging {
                 rt.dragging = nil
                 if let zone = rt.store.zone(id: drag.zoneID) {
@@ -902,6 +1101,7 @@ extension CanvasView {
             if zone.concealed, !members.isEmpty, members.allSatisfy({ !isConcealed($0) }) {
                 zone.concealed = false
                 zone.autoHiddenByShare = false
+                rt.autoHiddenTiles[zone.id] = nil
                 rt.store.upsert(zone, persist: false)
                 clearedConcealed = true
             }
@@ -920,7 +1120,14 @@ extension CanvasView {
             layer.update(
                 zone: zone, memberCount: members.count, camScale: cam.scale,
                 light: light, ink: inkColor, backingScale: backing,
-                memberMaxY: members.map(\.layer.frame.maxY).max())
+                memberMaxY: members.map(\.layer.frame.maxY).max(),
+                memberStripsVisible: memberStripsVisible(for: members))
+            if rt.renaming?.zoneID == zone.id {
+                layer.titleLayer.isHidden = true
+                positionZoneRenameField(id: zone.id)
+            } else if layer.titleLayer.isHidden {
+                layer.titleLayer.isHidden = false
+            }
         }
         if clearedConcealed { rt.store.save() }
         CATransaction.commit()
@@ -928,7 +1135,9 @@ extension CanvasView {
 
     /// Handles pointer-down on a zone header or its Hide/Show capsule. Returns true when consumed.
     func handleZoneMouseDown(at viewPoint: CGPoint) -> Bool {
-        guard !bg.isHidden && !immersed && splitPair == nil && full == nil && page == nil && fan == nil else {
+        guard !bg.isHidden && !immersed && splitPair == nil && full == nil && page == nil && fan == nil,
+            !tiles.values.allSatisfy(\.closing)
+        else {
             return false
         }
         let rt = zoneRuntime()
@@ -942,8 +1151,12 @@ extension CanvasView {
                 return true
             }
             if dz.headerRect(camScale: cam.scale).contains(wp) {
-                let members = tilesInZone(zone.id)
-                let starts = Dictionary(uniqueKeysWithValues: members.map { ($0.id, $0.layer.position) })
+                if NSApp.currentEvent?.clickCount == 2 {
+                    beginZoneRename(id: zone.id)
+                    return true
+                }
+                let leaders = zoneLeaderTiles(zone.id)
+                let starts = Dictionary(uniqueKeysWithValues: leaders.map { ($0.id, $0.layer.position) })
                 rt.dragging = (zone.id, wp, wp, zone.worldRect, starts)
                 rt.layers[zone.id]?.setHighlighted(true, zone: zone, light: Settings.shared.theme.light, ink: ink)
                 return true
@@ -1011,7 +1224,7 @@ extension CanvasView {
     /// Builds VoiceOver accessibility elements for all active CanvasZones (to append to CanvasView.accessibilityChildren).
     func zoneAccessibilityElements() -> [NSAccessibilityElement] {
         guard !bg.isHidden && !immersed && splitPair == nil && full == nil && page == nil && fan == nil,
-            !canvasZones.isEmpty
+            !tiles.values.allSatisfy(\.closing), !canvasZones.isEmpty
         else { return [] }
         return canvasZones.map { zone in
             let members = tilesInZone(zone.id)
@@ -1084,20 +1297,79 @@ extension CanvasView {
         if let id = sender.representedObject as? String { toggleZoneConceal(id: id) }
     }
 
+    private func positionZoneRenameField(id: String) {
+        let rt = zoneRuntime()
+        guard let active = rt.renaming, active.zoneID == id,
+            let zone = rt.store.zone(id: id),
+            let layer = rt.layers[id]
+        else { return }
+        let dz = displayZone(for: zone)
+        let hr = dz.headerRect(camScale: cam.scale)
+        let viewHR = cam.toView(hr)
+        let geo = zoneHeaderGeometry(zone: dz, camScale: cam.scale)
+        let titleLocalX: CGFloat = 24
+        let screenW = max(120, min(260, geo.localWidth - titleLocalX - 80))
+        let h: CGFloat = 24
+        let fx = layer.headerLayer.isHidden ? viewHR.minX + 12 : viewHR.minX + titleLocalX * geo.invScale * cam.scale
+        let fy = viewHR.midY - h / 2
+        active.field.frame = NSRect(x: fx.rounded(), y: fy.rounded(), width: screenW.rounded(), height: h)
+    }
+
+    /// Starts inline renaming directly on the zone header (replaces modal `NSAlert`).
+    func beginZoneRename(id: String) {
+        let rt = zoneRuntime()
+        guard let zone = rt.store.zone(id: id) else { return }
+        endZoneRename(commit: false)
+        if inside != nil { leaveTile(why: "zoneRename") }
+        let th = Settings.shared.theme
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 180, height: 24))
+        configureCenteredInput(
+            field,
+            font: Tokens.font((13, .semibold, 0)),
+            textColor: th.ink.withAlphaComponent(Tokens.inkPrimary),
+            placeholder: "Zone name",
+            placeholderColor: th.ink.withAlphaComponent(Tokens.inkSecondary))
+        field.wantsLayer = true
+        field.layer?.backgroundColor =
+            (th.light ? NSColor(white: 1, alpha: 0.92) : NSColor(white: 0.14, alpha: 0.94)).cgColor
+        field.layer?.cornerRadius = 6
+        field.layer?.cornerCurve = .continuous
+        field.layer?.borderWidth = 1
+        field.layer?.borderColor = Tokens.accent.cgColor
+        field.stringValue = zone.name
+        field.setAccessibilityLabel("Zone name")
+        let delegate = ZoneRenameDelegate(canvas: self)
+        field.delegate = delegate
+        rt.renaming = (id, field, delegate)
+        rt.layers[id]?.titleLayer.isHidden = true
+        addSubview(field)
+        positionZoneRenameField(id: id)
+        window?.makeFirstResponder(field)
+        field.currentEditor()?.selectAll(nil)
+    }
+
+    /// Ends active inline zone rename, committing when requested and restoring first responder.
+    func endZoneRename(commit: Bool) {
+        let rt = zoneRuntime()
+        guard let active = rt.renaming else { return }
+        rt.renaming = nil
+        let newText = active.field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        active.field.delegate = nil
+        active.field.removeFromSuperview()
+        rt.layers[active.zoneID]?.titleLayer.isHidden = false
+        if commit, !newText.isEmpty {
+            renameZone(id: active.zoneID, to: newText)
+        } else {
+            layoutZones()
+        }
+        if modal == nil, newWindowPopover == nil { window?.makeFirstResponder(self) }
+    }
+
+    var isRenamingZone: Bool { zoneRuntime().renaming != nil }
+
     @objc private func zoneRenameItem(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String, let zone = zoneStore.zone(id: id) else { return }
-        let a = NSAlert()
-        let f = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
-        a.messageText = "Rename Zone"
-        a.informativeText = "Choose a label for this canvas zone."
-        f.stringValue = zone.name
-        a.accessoryView = f
-        a.addButton(withTitle: "Rename")
-        a.addButton(withTitle: Copy.Strip.cancel)
-        a.window.initialFirstResponder = f
-        a.window.preventsApplicationTerminationWhenModal = false
-        guard a.runModal() == .alertFirstButtonReturn else { return }
-        renameZone(id: id, to: f.stringValue)
+        guard let id = sender.representedObject as? String else { return }
+        beginZoneRename(id: id)
     }
 
     @objc private func zoneToggleAutoHideItem(_ sender: NSMenuItem) {

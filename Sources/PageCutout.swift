@@ -13,6 +13,26 @@ struct PageCutout: Codable, Equatable, Identifiable {
     /// Resting frame in CanvasView coordinates (nil until first placed).
     var frame: CGRect?
     var keepAspect: Bool
+    /// Session-only marker for cutouts created from private/incognito windows (never persisted to disk).
+    var isPrivate: Bool = false
+
+    private enum CodingKeys: String, CodingKey {
+        case id, tileID, identityKey, normRect, title, frame, keepAspect
+    }
+
+    init(
+        id: UUID, tileID: CGWindowID, identityKey: String, normRect: CGRect, title: String,
+        frame: CGRect? = nil, keepAspect: Bool = true, isPrivate: Bool = false
+    ) {
+        self.id = id
+        self.tileID = tileID
+        self.identityKey = identityKey
+        self.normRect = normRect
+        self.title = title
+        self.frame = frame
+        self.keepAspect = keepAspect
+        self.isPrivate = isPrivate
+    }
 
     static let minCropPoints = CGSize(width: 80, height: 60)
     static let minPictureSize = CGSize(width: 120, height: 48)
@@ -484,6 +504,7 @@ final class PageCutoutView: NSView {
     private var trail: [(t: Double, p: CGPoint)] = []
     private var lastShadowPic = CGRect.null
     private var lastBarShadowSize = CGSize.zero
+    private var lastSourceSize: CGSize = .zero
 
     #if HOOKS
         var testBarShown: Bool { barShown }
@@ -786,8 +807,8 @@ final class PageCutoutView: NSView {
         if picture.minificationFilter != want { picture.minificationFilter = want }
     }
 
-    /// Updates live image contents directly from the source tile's existing IOSurface/CGImage.
-    /// Zero extra capture streams and zero offscreen cropping.
+    /// Updates live image contents directly from the source tile's newest IOSurface/CGImage
+    /// (including active Metal `directTile` frames). Zero extra capture streams and zero offscreen cropping.
     func sync(from tile: Tile?, concealed: Bool) {
         let visible = PageCutout.shouldShow(
             tilePresent: tile != nil, tileClosing: tile?.closing ?? false, tileConcealed: concealed)
@@ -796,10 +817,28 @@ final class PageCutoutView: NSView {
             return
         }
         isHidden = false
-        picture.contents = tile.layer.contents
-        picture.contentsRect = PageCutout.contentsRect(for: cutout.normRect, tileContentsRect: tile.layer.contentsRect)
+        let (src, rect): (Any?, CGRect) =
+            canvas?.latestSurface(for: tile) ?? (tile.layer.contents, tile.layer.contentsRect)
+        picture.contents = src
+        picture.contentsRect = PageCutout.contentsRect(for: cutout.normRect, tileContentsRect: rect)
         updateMinificationFilter()
-        let title = canvas?.title(tile, profile: false) ?? cutout.title
+        // Adapt rendered card frame transiently when source tile aspect changes (e.g. Split/side-drag)
+        // without overwriting persisted `cutout.frame`.
+        if cutout.keepAspect, grab == nil, tile.size != lastSourceSize, tile.size.width > 1, tile.size.height > 1,
+            let sv = superview
+        {
+            lastSourceSize = tile.size
+            let aspect = PageCutout.sourceAspect(normRect: cutout.normRect, tileSize: tile.size)
+            let adapted = PageCutout.clampedCardFrame(frame, aspect: aspect, in: sv.bounds)
+            if adapted != frame {
+                frame = adapted
+                layoutParts()
+            }
+        }
+        let title =
+            cutout.isPrivate
+            ? "\(BrowserRegistry.shared.privateLabel(for: tile.app?.bundleIdentifier)) Window"
+            : (canvas?.title(tile, profile: false) ?? cutout.title)
         if !title.isEmpty, title != cutout.title {
             cutout.title = title
             titleLabel.stringValue = title
@@ -1227,6 +1266,23 @@ extension CanvasView {
         cutoutHost(for: self).cropOverlay != nil
     }
 
+    /// O(1) check used by `Presenter` and `updateLOD` so tiles backing a visible cutout never bypass `showPictures()`.
+    func hasVisibleCutout(for tileID: CGWindowID) -> Bool {
+        guard let host = cutoutHosts.object(forKey: self), !host.order.isEmpty else { return false }
+        return host.order.contains { id in
+            guard let c = host.cutouts[id], c.tileID == tileID, let v = host.views[id] else { return false }
+            return !v.isHidden
+        }
+    }
+
+    private func persistCutouts(_ host: PageCutoutHost) {
+        host.store.save(
+            host.order.compactMap { id -> PageCutout? in
+                guard let c = host.cutouts[id], !c.isPrivate else { return nil }
+                return c
+            })
+    }
+
     /// Pins a live cutout backed directly by the source tile's existing IOSurface (0 extra SCStreams).
     @discardableResult
     func addPageCutout(
@@ -1236,9 +1292,16 @@ extension CanvasView {
         guard let tile = tiles[tileID], !tile.closing else { return nil }
         let host = cutoutHost(for: self)
         let clampedNorm = PageCutout.clampNormRect(normRect)
-        let label = (title?.isEmpty == false ? title! : self.title(tile, profile: false))
-        let identity = PageCutout.identityKey(
-            tileID: tileID, bundleID: tile.app?.bundleIdentifier, profile: tile.profile, title: label)
+        let isPriv = tile.incognito
+        let label =
+            isPriv
+            ? "\(BrowserRegistry.shared.privateLabel(for: tile.app?.bundleIdentifier)) Window"
+            : (title?.isEmpty == false ? title! : self.title(tile, profile: false))
+        let identity =
+            isPriv
+            ? "tile:\(tileID)"
+            : PageCutout.identityKey(
+                tileID: tileID, bundleID: tile.app?.bundleIdentifier, profile: tile.profile, title: label)
         let aspect = PageCutout.sourceAspect(normRect: clampedNorm, tileSize: tile.size)
         let sourceW = max(1, tile.size.width * clampedNorm.width)
         let defaultPicW = min(320, max(PageCutout.minPictureSize.width, sourceW * 0.5))
@@ -1254,12 +1317,13 @@ extension CanvasView {
         let cardFrame = PageCutout.clampedCardFrame(rawFrame, aspect: aspect, in: bounds)
         let cutout = PageCutout(
             id: UUID(), tileID: tileID, identityKey: identity, normRect: clampedNorm, title: label,
-            frame: cardFrame, keepAspect: true)
+            frame: cardFrame, keepAspect: true, isPrivate: isPriv)
         host.cutouts[cutout.id] = cutout
         host.order.append(cutout.id)
+        if directTile === tile { _ = tile.clearDirectFeed() }
         let view = PageCutoutView(cutout: cutout, canvas: self, frame: cardFrame)
         view.sync(from: tile, concealed: isConcealed(tile) || tile.paused == .concealed)
-        if host.cropOverlay != nil { view.isHidden = true }
+        if host.cropOverlay != nil || page != nil { view.isHidden = true }
         addSubview(view)
         host.views[cutout.id] = view
         if !calm, let cropRect = fromCropRect, let l = view.layer {
@@ -1284,7 +1348,7 @@ extension CanvasView {
             a.toValue = NSValue(caTransform3D: CATransform3DIdentity)
             l.add(a, forKey: "appearFromCrop")
         }
-        host.store.save(host.order.compactMap { host.cutouts[$0] })
+        persistCutouts(host)
         haptic(.land)
         return cutout
     }
@@ -1315,10 +1379,10 @@ extension CanvasView {
             v.layoutParts()
             let t = tiles[cutout.tileID]
             v.sync(from: t, concealed: t.map { isConcealed($0) || $0.paused == .concealed } ?? false)
-            if host.cropOverlay != nil { v.isHidden = true }
+            if host.cropOverlay != nil || page != nil { v.isHidden = true }
         }
         host.cutouts[id] = cutout
-        host.store.save(host.order.compactMap { host.cutouts[$0] })
+        persistCutouts(host)
     }
 
     func removePageCutout(_ id: UUID) {
@@ -1326,7 +1390,7 @@ extension CanvasView {
         host.cutouts[id] = nil
         host.order.removeAll { $0 == id }
         host.views.removeValue(forKey: id)?.removeFromSuperview()
-        host.store.save(host.order.compactMap { host.cutouts[$0] })
+        persistCutouts(host)
     }
 
     /// Updates every floating cutout from its source tile's existing IOSurface and auto-hides closed/concealed ones.
@@ -1354,6 +1418,11 @@ extension CanvasView {
             return
         }
         guard !host.order.isEmpty else { return }
+        // Hide floating cutouts during Page Full so none sit on top of full-screen video.
+        if page != nil {
+            for v in host.views.values where !v.isHidden { v.isHidden = true }
+            return
+        }
         for id in host.order {
             guard let cutout = host.cutouts[id], let v = host.views[id] else { continue }
             let tile = tiles[cutout.tileID]
@@ -1405,9 +1474,10 @@ extension CanvasView {
             restored.frame = frame
             host.cutouts[restored.id] = restored
             host.order.append(restored.id)
+            if directTile === tile { _ = tile.clearDirectFeed() }
             let view = PageCutoutView(cutout: restored, canvas: self, frame: frame)
             view.sync(from: tile, concealed: isConcealed(tile) || tile.paused == .concealed)
-            if host.cropOverlay != nil { view.isHidden = true }
+            if host.cropOverlay != nil || page != nil { view.isHidden = true }
             addSubview(view)
             host.views[restored.id] = view
         }
@@ -1418,7 +1488,7 @@ extension CanvasView {
         let host = cutoutHost(for: self)
         guard host.cutouts[cutout.id] != nil else { return }
         host.cutouts[cutout.id] = cutout
-        host.store.save(host.order.compactMap { host.cutouts[$0] })
+        persistCutouts(host)
     }
 
     func pageCutoutsCount() -> Int { cutoutHost(for: self).order.count }

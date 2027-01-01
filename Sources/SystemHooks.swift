@@ -630,6 +630,8 @@ func classifyShotKeyKind(flags: CGEventFlags, key3: Bool, key4: Bool, key5: Bool
 
 /// Command-Shift-3, 4 or 5 currently held. Polled only while Command is held.
 func shotKeyKind() -> ShotKeyKind {
+    // Fast in-process gate on main so 120 Hz mouse-move guards skip CGEventSource IPC when Cmd+Shift is up.
+    if Thread.isMainThread, !NSEvent.modifierFlags.isSuperset(of: [.command, .shift]) { return .none }
     let f = CGEventSource.flagsState(.combinedSessionState)
     guard f.isSuperset(of: [.maskCommand, .maskShift]) else { return .none }
     let down = { (k: Int) in CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(k)) }
@@ -648,6 +650,21 @@ func isReturnKeyDown() -> Bool {
 }
 func spaceDown() -> Bool { CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_Space)) }
 func escapeKeyDown() -> Bool { CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_Escape)) }
+/// Tag applied to synthetic Command-Space events so shortcut listeners never re-trigger on our own re-toggle.
+let syntheticCommandSpaceTag: Int64 = 0x4348_4353
+private let spotlightCacheLock = NSLock()
+private var spotlightCache: (value: Bool, at: Double)?
+private var syntheticCommandSpaceUntil: Double = 0
+func isSyntheticCommandSpaceActive(now: Double = CACurrentMediaTime()) -> Bool {
+    spotlightCacheLock.lock()
+    defer { spotlightCacheLock.unlock() }
+    return now < syntheticCommandSpaceUntil
+}
+func invalidateSpotlightHasSpaceCache() {
+    spotlightCacheLock.lock()
+    spotlightCache = nil
+    spotlightCacheLock.unlock()
+}
 /// Is Command-Space macOS's Spotlight? No: you gave the key to another launcher and turned Spotlight's off (Keyboard
 /// settings, number 64 of the system's shortcuts).
 func spotlightHasSpace(_ keys: [String: Any]?) -> Bool {
@@ -657,14 +674,32 @@ func spotlightHasSpace(_ keys: [String: Any]?) -> Bool {
     return p[1] == kVK_Space && p[2] == 0x100000
 }
 func spotlightHasSpace() -> Bool {
-    spotlightHasSpace(
+    let now = CACurrentMediaTime()
+    spotlightCacheLock.lock()
+    if let cached = spotlightCache, now - cached.at < 30 {
+        spotlightCacheLock.unlock()
+        return cached.value
+    }
+    spotlightCacheLock.unlock()
+    let val = spotlightHasSpace(
         UserDefaults(suiteName: "com.apple.symbolichotkeys")?.dictionary(forKey: "AppleSymbolicHotKeys"))
+    spotlightCacheLock.lock()
+    spotlightCache = (val, now)
+    spotlightCacheLock.unlock()
+    return val
 }
 func pressCommandSpace() {
+    spotlightCacheLock.lock()
+    syntheticCommandSpaceUntil = CACurrentMediaTime() + 0.15
+    spotlightCacheLock.unlock()
+    let src = CGEventSource(stateID: .privateState)
     for down in [true, false] {
-        let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_Space), keyDown: down)
-        e?.flags = .maskCommand
-        e?.post(tap: .cghidEventTap)
+        guard let e = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_Space), keyDown: down) else {
+            continue
+        }
+        e.flags = .maskCommand
+        e.setIntegerValueField(.eventSourceUserData, value: syntheticCommandSpaceTag)
+        e.post(tap: .cghidEventTap)
     }
 }
 /// Command-Q with the pointer in a tile went to Chrome, the active app, and quit every Chrome window. A sent key

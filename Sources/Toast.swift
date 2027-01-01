@@ -462,14 +462,22 @@ final class Press: NSButton {
     func fill(_ a: CGFloat, _ d: Double) {
         guard let ink = hoverInk, let l = layer else { return }
         let to = (ground.map { a == 0 ? $0 : mix(.black, over: $0, a) } ?? ink.withAlphaComponent(a)).cgColor
-        let f = CABasicAnimation(keyPath: "backgroundColor")
-        f.fromValue = l.presentation()?.backgroundColor ?? l.backgroundColor
-        f.toValue = to
-        f.duration = d
-        f.timingFunction = easeOut
+        let from = l.presentation()?.backgroundColor ?? l.backgroundColor
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         l.cornerRadius = min(bounds.width, bounds.height) / 2  // more than half the width draws a pointed oval
         l.backgroundColor = to
-        l.add(f, forKey: "hover")
+        if d > 0.002 {
+            let f = CABasicAnimation(keyPath: "backgroundColor")
+            f.fromValue = from
+            f.toValue = to
+            f.duration = d
+            f.timingFunction = easeOut
+            l.add(f, forKey: "hover")
+        } else {
+            l.removeAnimation(forKey: "hover")
+        }
+        CATransaction.commit()
     }
     /// Return in a text field is the field's: a toast's Try Again must not take it from the switcher or a
     /// rename. Not under a modal panel, and a state card's button not while a toast offers Try Again: one
@@ -651,7 +659,7 @@ extension CanvasView {
         guard let p = toast else { return }
         toast = nil
         layoutClock()
-        sink(p, replaced ? Tokens.hoverIn : Tokens.panelClose)  // 80 ms when a new toast takes its place
+        sink(p, replaced ? Tokens.stripHide : Tokens.panelClose)  // quick cross-exit when replaced
     }
 
     /// How a small panel comes: up 8 points on panel.open's spring while it fades in (150 ms). Reduce Motion:

@@ -207,7 +207,11 @@ func findTabStrip(_ w: AXUIElement) -> AXUIElement? {
 /// The browser's own words for sound: this is the one place that knows them. The window's title says it of the tab
 /// in front, wherever the browser draws its tabs; the tab list only adds the tabs behind it.
 func mediaSaid(title: String, tabs: [String]) -> Media {
-    if tabs.contains(where: { $0.lowercased().contains("recording") }) { return .recording }
+    if ([title] + tabs).contains(where: axChromeCallTextIndicatesRecording)
+        || tabs.contains(where: { $0.lowercased().contains("recording") })
+    {
+        return .recording
+    }
     return soundSaid(title: title, tabs: tabs) == nil ? .quiet : .audio
 }
 /// The title of the tab that sounds, without the browser's words for it. "" if it says no more than that. A web
@@ -414,6 +418,24 @@ func audioEntryMatchesOurs(_ entry: AudioProcessEntry, ours: Set<String>) -> (
     let rawMatches = !rawBid.isEmpty && ours.contains { rawBid.hasPrefix($0) }
     return (rawMatches || hostMatches, hostMatches)
 }
+/// True when any non-browser desktop app (e.g. a call or conferencing client) is actively capturing audio input.
+/// Excludes our own app and all tracked browser bundle prefixes so browser tabs continue using `.recording`.
+func hasExternalCallInput(
+    entries: [AudioProcessEntry], ownBundleID: String? = Bundle.main.bundleIdentifier,
+    browserPrefixes: Set<String>
+) -> Bool {
+    entries.contains { entry in
+        guard entry.input else { return false }
+        let raw = entry.bundleID ?? ""
+        let host = entry.hostBundleID ?? ""
+        if let own = ownBundleID, !own.isEmpty, raw == own || host == own { return false }
+        let matchesBrowser =
+            (!raw.isEmpty && browserPrefixes.contains { raw.hasPrefix($0) })
+            || (!host.isEmpty && browserPrefixes.contains { host.hasPrefix($0) })
+        return !matchesBrowser
+    }
+}
+
 func chromeAudioState(_ ours: Set<String>) -> BrowserAudioSnapshot {
     guard #available(macOS 14.2, *) else { return BrowserAudioSnapshot(output: true) }
     let entries = SoundWatch.currentEntries()
