@@ -6716,23 +6716,28 @@
                         && CanvasWindow.resolveFailedPageOutOnToggle(leaving: false, macEnds: false) == .toastOnly
                         && AppDelegate.canLeaveFullScreenNow(
                             lidClosed: false, hasOutsideScreen: false, systemAsleep: false, mainDisplayAsleep: false,
-                            dyingEmpty: true, displayRemaining: 0, stageRemaining: 0)
+                            displayRemaining: 0, stageRemaining: 0)
                         && AppDelegate.canLeaveFullScreenNow(
                             lidClosed: true, hasOutsideScreen: true, systemAsleep: false, mainDisplayAsleep: false,
-                            dyingEmpty: true, displayRemaining: 0, stageRemaining: 0)
+                            displayRemaining: 0, stageRemaining: 0)
                         && !AppDelegate.canLeaveFullScreenNow(
                             lidClosed: true, hasOutsideScreen: false, systemAsleep: false, mainDisplayAsleep: false,
-                            dyingEmpty: true, displayRemaining: 0, stageRemaining: 0)
+                            displayRemaining: 0, stageRemaining: 0)
                         && !AppDelegate.canLeaveFullScreenNow(
                             lidClosed: false, hasOutsideScreen: false, systemAsleep: false, mainDisplayAsleep: true,
-                            dyingEmpty: true, displayRemaining: 0, stageRemaining: 0)
+                            displayRemaining: 0, stageRemaining: 0)
                         && !AppDelegate.canLeaveFullScreenNow(
                             lidClosed: false, hasOutsideScreen: false, systemAsleep: false, mainDisplayAsleep: false,
-                            dyingEmpty: false, displayRemaining: 0, stageRemaining: 0)
+                            displayRemaining: 0.5, stageRemaining: 0)
+                        && !CanvasView.mayNarrowStage(
+                            displayQuiet: false, outsEmpty: true, dyingEmpty: true, systemAsleep: false,
+                            sessionInactive: false, outOfSight: false, lidClosed: false, screenLocked: false,
+                            hasRealDisplay: true, sinceSpaceChange: 2.0, sinceFingers: 2.0, lidAway: false,
+                            lidAngleSafe: true)
                         && canRunBlockingEndStage(lidClosed: false, systemAsleep: false, mainDisplayAsleep: false)
                         && !canRunBlockingEndStage(lidClosed: true, systemAsleep: false, mainDisplayAsleep: false)
                         && !canRunBlockingEndStage(lidClosed: false, systemAsleep: false, mainDisplayAsleep: true),
-                    "Quit/fullscreen exit allows clamshell external screen, never bypasses DisplayGate on pagesOut failure, and gates on awake display"
+                    "Quit/fullscreen exit allows clamshell external screen and non-empty dying queue, never bypasses DisplayGate on pagesOut failure, and narrowStage postpones when a display change lands mid-AX"
                 )
             }
 

@@ -74,6 +74,7 @@ extension CanvasView {
     static func isAutoStaging(_ id: CGWindowID) -> Bool { autoStagingIDs[id] != nil }
     private static var excludedPopups: [CGWindowID: Double] = [:]
     private static var dropPageRetries: [ObjectIdentifier: Int] = [:]
+    private static var adaptDisplayGens: [ObjectIdentifier: UInt64] = [:]
     private static var watchRetryGen: [pid_t: Int] = [:]
     static var watchRetryAttempts: [pid_t: Int] = [:]
     private static var landingFallbackArmed = Set<ObjectIdentifier>()
@@ -712,27 +713,36 @@ extension CanvasView {
         } else if hasStage {
             guard !deferredSetLive else { return }
             deferredSetLive = true
+            let genKey = ObjectIdentifier(self)
+            let gen = (Self.adaptDisplayGens[genKey] ?? 0) &+ 1
+            Self.adaptDisplayGens[genKey] = gen
             if !displayQuiet {
                 let enqueued = DisplayGate.enqueue(
                     kind: .adaptDisplay,
                     coalesceKey: "adaptDisplay",
                     shouldRun: { [weak self] in
-                        guard let self, self.deferredSetLive, !Tile.quitting else { return false }
+                        guard let self, Self.adaptDisplayGens[genKey] == gen, self.deferredSetLive, !Tile.quitting
+                        else { return false }
                         return !self.systemAsleep && !self.sessionInactive && !lidClosed() && !self.lidAway
                     },
                     onDrop: { [weak self] in
-                        self?.deferredSetLive = false
+                        guard let self, Self.adaptDisplayGens[genKey] == gen else { return }
+                        self.deferredSetLive = false
                     }
                 ) { [weak self] in
-                    guard let self, self.deferredSetLive, !Tile.quitting else { return }
+                    guard let self, Self.adaptDisplayGens[genKey] == gen, self.deferredSetLive, !Tile.quitting else {
+                        return
+                    }
                     self.deferredSetLive = false
                     self.adaptToCurrentDisplay(bypassGateCheck: true)
                 }
-                if !enqueued { deferredSetLive = false }
+                if !enqueued, Self.adaptDisplayGens[genKey] == gen { deferredSetLive = false }
             } else {
                 // Retry asynchronously when another condition (e.g. `growing` or an active interaction) blocked now.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                    guard let self, self.deferredSetLive, !Tile.quitting else { return }
+                    guard let self, Self.adaptDisplayGens[genKey] == gen, self.deferredSetLive, !Tile.quitting else {
+                        return
+                    }
                     self.deferredSetLive = false
                     self.adaptToCurrentDisplay()
                 }
@@ -1332,6 +1342,7 @@ extension CanvasView {
                         lidClosed: lidClosed(), hasReal: hasRealDisplay(not: self.hiddenIDs),
                         sinceWake: CACurrentMediaTime() - self.wokeAt)
                         && !self.systemAsleep && !self.sessionInactive && !screenLocked() && !self.lidAway
+                        && !self.pageUp
                         && Self.lidAngleSafeForStage(
                             lidWatchReady: self.lidWatchReady, angle: self.lidWatch?.angle, lidAway: self.lidAway)
                         && CACurrentMediaTime() - Tile.lastSpaceChangeAt >= 0.5

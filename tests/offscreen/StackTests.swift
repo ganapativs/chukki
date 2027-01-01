@@ -4396,15 +4396,39 @@ func renderLayoutAndDisplayFixes() {
                 SystemPrefsCache.readerForTesting = prevSMReader
                 SystemPrefsCache.setForTesting(prevSMSnap)
 
+                // Blocker #1: Real lidFalls() entry point immediately preempts an active calm teardown drain.
+                let lidV = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+                lidV.lidAway = true
+                lidV.systemAsleep = false
+                var preemptedUrgent = false
+                lidV.testRegisterPendingCalmTeardown { urgent, ready in
+                    preemptedUrgent = urgent && ready
+                    lidV.testClearPendingCalmTeardown()
+                }
+                lidV.lidFalls(seen: 60, at: CACurrentMediaTime())
+                lidV.testClearPendingCalmTeardown()
+                let lidPreemptViaEntryPointOK = preemptedUrgent
+
+                // Leftover E: Undoing a plain "Move" never resurrects an already-exited Working Scope.
+                zv.activeWorkingScope = WorkingScope(
+                    kind: .selection([za.id, zb.id]),
+                    camera: zv.cam,
+                    worldRect: CGRect(x: -500, y: -400, width: 2000, height: 800),
+                    label: "2 windows")
+                zv.registerUndo("Move", zv.centres())
+                zv.clearWorkingScope(animated: false)
+                zWin.undoManager?.undo()
+                let moveUndoPreservedClearedScope = zv.activeWorkingScope == nil
+
                 zWin.contentView = nil
                 zWin.close()
                 ok(
-                    "Round 3 Opus regressions: single-zone Fill clears scope, Undo Fill Zone clears scope+refits, Escape clears zone, <=4pt drag zero-nudge, tiny zone buttons ignored, selection avoids empty zones, scope leaderCount, stray 3-fail TTL, Wipe unpause, and fast Stage Manager detection",
+                    "Round 3 Opus regressions: single-zone Fill clears scope, Undo Fill Zone clears scope+refits, Move undo keeps cleared scope, Escape clears zone, <=4pt drag zero-nudge, tiny zone buttons ignored, selection avoids empty zones, scope leaderCount, stray 3-fail TTL, Wipe unpause, fast Stage Manager detection, and real lidFalls calm-drain preemption",
                     singleZoneFillClearsScope && scopeActiveAfterFillZone && undoClearedScopeAndRefit
-                        && hadZoneBar && escClearedZone && smallDragZeroNudge && tinyIgnored
-                        && gridKeptEmptyZoneEmpty && fillKeptEmptyZoneEmpty && leaderCountLabelOK
+                        && moveUndoPreservedClearedScope && hadZoneBar && escClearedZone && smallDragZeroNudge
+                        && tinyIgnored && gridKeptEmptyZoneEmpty && fillKeptEmptyZoneEmpty && leaderCountLabelOK
                         && notSuppressedAfter1 && notSuppressedAfter2 && suppressedAfter3 && expiredAfterTTL
-                        && wipeUnpauseOK && smNoticedQuickly)
+                        && wipeUnpauseOK && smNoticedQuickly && lidPreemptViaEntryPointOK)
             }
 
             lWin.contentView = nil

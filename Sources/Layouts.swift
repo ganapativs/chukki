@@ -475,16 +475,19 @@ extension CanvasView {
         } else if !canvasZones.isEmpty {
             layoutZones()
         }
-        if let scope {
-            activeWorkingScope = scope
-            layoutWorkingScopeChip()
-        } else {
-            clearWorkingScope(animated: false)
+        let scopeAction = name == "Arrange" || name == "Fill Zone" || name == "Arrange Zone"
+        if scopeAction {
+            if let scope {
+                activeWorkingScope = scope
+                layoutWorkingScopeChip()
+            } else {
+                clearWorkingScope(animated: false)
+            }
         }
         log("undo: \(name.lowercased()), \(c.filter { tiles[$0.key] != nil }.count) windows back where they were")
         layoutMap()
         savePlaces()
-        if name == "Arrange" || name == "Fill Zone" || name == "Arrange Zone" {
+        if scopeAction {
             if let cam = adaptedWorkingScopeCamera() {
                 glide(to: cam)
             } else {

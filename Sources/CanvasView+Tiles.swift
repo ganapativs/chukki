@@ -807,7 +807,7 @@ extension CanvasView {
         }
     }
     func launchWaiting() -> Set<String> {
-        if !launchIDs.isEmpty, Date().timeIntervalSince(savedAt) > 60, !screenLocked(), !lidAway {
+        if !launchIDs.isEmpty, Date().timeIntervalSince(savedAt) > 60, !screenLocked(), !lidAway, !lidClosed() {
             launchIDs = []
             log("launch: 60 s, the windows of the last run that did not come back are forgotten")
         }

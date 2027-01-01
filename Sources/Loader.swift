@@ -364,7 +364,7 @@ extension CanvasView {
     func whileWaiting(_ s: Double, _ t: Tile, _ f: @escaping () -> Void) {
         DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self, weak t] in
             guard let self, let t, !Tile.quitting, self.loaders.contains(where: { $0 === t }) else { return }
-            if screenLocked() || self.lidAway {
+            if screenLocked() || self.lidAway || lidClosed() {
                 self.savedAt = Date()
                 return self.whileWaiting(max(s, 1), t, f)
             }

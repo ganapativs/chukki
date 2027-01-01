@@ -462,10 +462,11 @@ extension CanvasView {
     }
 
     /// Conservative check for display/full-screen/quit transitions: requires a live off-main `pagesOut` query
-    /// whenever a focused/tracked browser window hasn't been confirmed out within the last 2 s.
+    /// whenever a focused/tracked browser window hasn't been confirmed out within the last 4 s (longer than
+    /// `DisplayGate.quietSeconds` + timer jitter so a queued toggle never loops back into a second `pagesOut`).
     var needsPageOutCheck: Bool {
         Self.needsPageOutVerification(
-            waited: CACurrentMediaTime() - outAt < 2,
+            waited: CACurrentMediaTime() - outAt < 4.0,
             trackedPageID: page?.id,
             picturesKept: picturesKept,
             tiles: pageUpSnapshot())

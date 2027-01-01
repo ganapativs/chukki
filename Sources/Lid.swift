@@ -468,6 +468,15 @@ extension CanvasView {
         lockedAt = now
     }
 
+    #if HOOKS
+        func testRegisterPendingCalmTeardown(_ block: @escaping (_ urgentLid: Bool, _ lidReady: Bool) -> Void) {
+            pendingCalmTeardownByCanvas[ObjectIdentifier(self)] = block
+        }
+        func testClearPendingCalmTeardown() {
+            pendingCalmTeardownByCanvas.removeValue(forKey: ObjectIdentifier(self))
+        }
+    #endif
+
     /// macOS makes a hidden display that is left alone behind a shut lid the main one, moves every window to it and
     /// builds its menu bars, all inside one display change. In 3 of 22 lid closes the window server waited for itself
     /// in there for ever, and the Mac was gone (`Fence::resolve_batches` under `reconfigure_displays`). Shut with no
@@ -475,8 +484,14 @@ extension CanvasView {
     /// server 0.16 s, and even a lid shut in a hurry leaves 0.4 s.
     func lidFalls(seen: Int, at seenAt: Double) {
         fellAt = CACurrentMediaTime()
-        guard !lidAway, !stages.isEmpty, let lid = lidWatch else { return }
         let key = ObjectIdentifier(self)
+        // If a calm lock teardown is currently draining streams (up to 1.5 s), preempt it immediately on a falling lid
+        // so the virtual display is released before the lid closes.
+        if lidAway, pendingCalmTeardownByCanvas[key] != nil {
+            lidConfirmGenByCanvas.removeValue(forKey: key)
+            return performLidFall(seen: seen, at: seenAt)
+        }
+        guard !lidAway, !stages.isEmpty, let lid = lidWatch else { return }
         guard seen >= 70 else {
             lidConfirmGenByCanvas.removeValue(forKey: key)
             return performLidFall(seen: seen, at: seenAt)
@@ -500,7 +515,10 @@ extension CanvasView {
                     DispatchQueue.main.async {
                         guard let self, lidConfirmGenByCanvas[key] == gen else { return }
                         lidConfirmGenByCanvas.removeValue(forKey: key)
-                        guard !self.lidAway, !self.stages.isEmpty else { return }
+                        guard
+                            (self.lidAway && pendingCalmTeardownByCanvas[key] != nil)
+                                || (!self.lidAway && !self.stages.isEmpty)
+                        else { return }
                         self.performLidFall(seen: midAngle, at: seenAt)
                     }
                     return
@@ -518,7 +536,10 @@ extension CanvasView {
                         DispatchQueue.main.async {
                             guard let self, lidConfirmGenByCanvas[key] == gen else { return }
                             lidConfirmGenByCanvas.removeValue(forKey: key)
-                            guard !self.lidAway, !self.stages.isEmpty else { return }
+                            guard
+                                (self.lidAway && pendingCalmTeardownByCanvas[key] != nil)
+                                    || (!self.lidAway && !self.stages.isEmpty)
+                            else { return }
                             guard
                                 shouldConfirmLidFallVelocity(
                                     seen: seen, midAngle: midAngle, nowAngle: confirmed, dt: confirmDelay)
@@ -538,11 +559,12 @@ extension CanvasView {
 
     private func performLidFall(seen: Int, at seenAt: Double) {
         fellAt = CACurrentMediaTime()
-        if lidAway, let pendingCalm = pendingCalmTeardownByCanvas[ObjectIdentifier(self)], let lid = lidWatch {
+        if lidAway, let pendingCalm = pendingCalmTeardownByCanvas[ObjectIdentifier(self)] {
             let now = CACurrentMediaTime()
+            let angle = lidWatch?.angle ?? seen
             let asleep = systemAsleep || CGDisplayIsAsleep(CGMainDisplayID()) != 0
             let since = min(now - DisplayGate.lastReal, now - Tile.lastSpaceChangeAt)
-            let lidReady = mayLeaveLid(angle: lid.angle, shut: lidClosed(), sinceChange: since, asleep: asleep)
+            let lidReady = mayLeaveLid(angle: angle, shut: lidClosed(), sinceChange: since, asleep: asleep)
             if lidReady {
                 pendingCalm(true, true)
             }

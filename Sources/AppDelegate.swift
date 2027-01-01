@@ -776,23 +776,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     /// Pure hardware & DisplayGate guard for `leaveFullScreenWhenQuiet()`.
     /// Clamshell use (shut lid with an active external monitor) is allowed to leave full screen cleanly.
+    /// Does not block on `dying` because `letGo()` stops `dropStage()` during quit and `windDown` retires old
+    /// displays safely after full screen exits.
     static func canLeaveFullScreenNow(
         lidClosed: Bool, hasOutsideScreen: Bool = false, systemAsleep: Bool, mainDisplayAsleep: Bool,
-        dyingEmpty: Bool, displayRemaining: Double, stageRemaining: Double
+        displayRemaining: Double, stageRemaining: Double
     ) -> Bool {
-        !(lidClosed && !hasOutsideScreen) && !systemAsleep && !mainDisplayAsleep && dyingEmpty
+        !(lidClosed && !hasOutsideScreen) && !systemAsleep && !mainDisplayAsleep
             && max(displayRemaining, stageRemaining) <= 0.01
     }
 
-    /// Waits for both `DisplayGate.remaining()` and recent `stageAt`, and gates on awake display, non-clamshell-alone
-    /// lid, and empty `dying` queue so a hardware sleep/lid transition never overlaps `toggleFullScreen(nil)` on quit.
+    /// Waits for both `DisplayGate.remaining()` and recent `stageAt`, and gates on awake display and
+    /// non-clamshell-alone lid so a hardware sleep/lid transition never overlaps `toggleFullScreen(nil)` on quit.
     private func leaveFullScreenWhenQuiet(retries: Int = 0) {
         guard leaving else { return }
         let shut = lidClosed()
         let hasOutside = outsideScreen()
         let asleep = canvas?.systemAsleep == true
         let mainAsleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
-        let dyingEmpty = canvas?.dying.isEmpty != false
         if (shut && !hasOutside) || asleep || mainAsleep {
             if quitPhase.macWaits || retries >= 15 {
                 log("quit: display asleep or lid closed without external screen, ordering out without toggleFullScreen")
@@ -820,9 +821,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let rawWait = max(gateWait, stageWait)
         if !Self.canLeaveFullScreenNow(
             lidClosed: shut, hasOutsideScreen: hasOutside, systemAsleep: asleep, mainDisplayAsleep: mainAsleep,
-            dyingEmpty: dyingEmpty, displayRemaining: gateWait, stageRemaining: stageWait)
+            displayRemaining: gateWait, stageRemaining: stageWait)
         {
-            let wait = dyingEmpty ? min(DisplayGate.quietSeconds + 0.05, rawWait + 0.05) : max(0.5, rawWait + 0.05)
+            let wait = min(DisplayGate.quietSeconds + 0.05, rawWait + 0.05)
             log("quit: waits \(Int(wait * 1000)) ms for the hidden display's change")
             RunLoop.main.add(
                 Timer(timeInterval: wait, repeats: false) { [weak self] _ in
