@@ -451,8 +451,17 @@ func audioEntryMatchesOurs(_ entry: AudioProcessEntry, ours: Set<String>) -> (
     let rawMatches = !rawBid.isEmpty && ours.contains { rawBid.hasPrefix($0) }
     return (rawMatches || hostMatches, hostMatches)
 }
-/// True when any non-browser desktop app (e.g. a call or conferencing client) is actively capturing audio input.
-/// Excludes our own app and all tracked browser bundle prefixes so browser tabs continue using `.recording`.
+/// Known conferencing, screen-sharing, and broadcast desktop apps that legitimately trigger Auto-Hide on Screen
+/// Share. Generic microphone apps (dictation, Siri, Voice Memos) must NEVER re-hide a Zone when a browser call ends.
+let conferencingAppBundlePrefixes: [String] = [
+    "us.zoom.", "com.microsoft.teams", "com.tinyspeck.slackmacgap", "com.hnc.Discord", "com.apple.FaceTime",
+    "com.cisco.webex", "com.loom.desktop", "com.obsproject.obs-studio", "com.apple.ScreenSharing", "app.tuple.",
+    "com.pop.pop", "com.gather.Gather", "com.skype.", "com.gotomeeting.", "com.ringcentral.", "com.bluejeans.",
+    "com.around.", "so.screen.studio", "com.telestream.screenflow", "com.techsmith.camtasia",
+]
+
+/// True when a known non-browser conferencing or screen-sharing desktop app is actively capturing audio input.
+/// Excludes our own app, tracked browsers, and generic microphone apps (dictation, Voice Memos, Siri).
 func hasExternalCallInput(
     entries: [AudioProcessEntry], ownBundleID: String? = Bundle.main.bundleIdentifier,
     browserPrefixes: Set<String>
@@ -465,7 +474,10 @@ func hasExternalCallInput(
         let matchesBrowser =
             (!raw.isEmpty && browserPrefixes.contains { raw.hasPrefix($0) })
             || (!host.isEmpty && browserPrefixes.contains { host.hasPrefix($0) })
-        return !matchesBrowser
+        if matchesBrowser { return false }
+        return conferencingAppBundlePrefixes.contains { prefix in
+            (!raw.isEmpty && raw.hasPrefix(prefix)) || (!host.isEmpty && host.hasPrefix(prefix))
+        }
     }
 }
 

@@ -247,6 +247,7 @@ extension CanvasView {
     /// The eye opens at once; the frost goes when the window's first live picture is under it, or after 0.6 s.
     private func reveal(_ t: Tile, at p: CGPoint?) {
         concealed.remove(String(t.id))
+        noteZoneTileRevealed(t.id)
         log("conceal: window \(t.id) shown again")
         t.frostSpot = spot(t, p)
         t.frost?.paint(open: true)

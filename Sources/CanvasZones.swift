@@ -1133,6 +1133,28 @@ extension CanvasView {
         }
     }
 
+    /// Drops `id` from share-auto-hide ownership on manual reveal, clearing `concealed` / `autoHiddenByShare`
+    /// once no auto-hidden (or concealed) tiles remain so a later share-end never surprises the user.
+    func noteZoneTileRevealed(_ id: CGWindowID) {
+        let rt = zoneRuntime()
+        var touched = false
+        for key in Array(rt.autoHiddenTiles.keys) {
+            guard rt.autoHiddenTiles[key]?.remove(id) != nil else { continue }
+            touched = true
+            let remaining = rt.autoHiddenTiles[key] ?? []
+            let members = tilesInZone(key)
+            if remaining.isEmpty || members.allSatisfy({ !isConcealed($0) }) {
+                rt.autoHiddenTiles[key] = nil
+                if var zone = rt.store.zone(id: key), zone.concealed || zone.autoHiddenByShare {
+                    zone.concealed = false
+                    zone.autoHiddenByShare = false
+                    rt.store.upsert(zone)
+                }
+            }
+        }
+        if touched { layoutZones() }
+    }
+
     /// Lightweight camera-frame hook: skips completely when no zones exist or when panning without a zoom or mode change.
     func layoutZonesIfScaleChanged() {
         let rt = zoneRuntime()

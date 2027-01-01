@@ -524,13 +524,19 @@ func renderConceal() {
             ]
             let desktopCall = [
                 AudioProcessEntry(
-                    objectID: 3, pid: 12, hostPID: 12, bundleID: "com.example.callapp",
-                    hostBundleID: "com.example.callapp", output: false, input: true)
+                    objectID: 3, pid: 12, hostPID: 12, bundleID: "us.zoom.xos",
+                    hostBundleID: "us.zoom.xos", output: false, input: true)
+            ]
+            let dictation = [
+                AudioProcessEntry(
+                    objectID: 4, pid: 13, hostPID: 13, bundleID: "com.example.dictation",
+                    hostBundleID: "com.example.dictation", output: false, input: true)
             ]
             ok(
-                "hasExternalCallInput detects non-browser desktop input only",
+                "hasExternalCallInput detects known conferencing desktop input only (never browsers, self, or dictation)",
                 !hasExternalCallInput(entries: onlyBrowser, ownBundleID: own, browserPrefixes: browser)
                     && !hasExternalCallInput(entries: onlyOwn, ownBundleID: own, browserPrefixes: browser)
+                    && !hasExternalCallInput(entries: dictation, ownBundleID: own, browserPrefixes: browser)
                     && hasExternalCallInput(entries: desktopCall, ownBundleID: own, browserPrefixes: browser))
         }
 

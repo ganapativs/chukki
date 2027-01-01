@@ -1104,6 +1104,64 @@ extension CanvasView {
     // MARK: Fill Screen
     /// The windows fill the screen at 100% zoom, each scaled (never past its real size). Too many for that:
     /// Grid, sizes as they are.
+    /// Aspect-preserving compact packing fallback when a Zone's Fill Screen sub-cell is tighter than `fillPlan`'s
+    /// full-screen minimum tile floor. Picks the column count maximizing filled area inside `room` with zero overlap.
+    static func packCompactInZone(
+        _ sizes: [CGSize], in room: CGSize, gap: CGFloat, header: CGFloat
+    ) -> [CGRect] {
+        guard !sizes.isEmpty else { return [] }
+        let n = sizes.count
+        var bestRects: [CGRect] = []
+        var bestArea: CGFloat = -1
+        for cols in 1...n {
+            let rows = (n + cols - 1) / cols
+            var rowWidths: [CGFloat] = []
+            var rowHeights: [CGFloat] = []
+            for r in 0..<rows {
+                let start = r * cols
+                let end = min(start + cols, n)
+                let slice = sizes[start..<end]
+                let rw = slice.reduce(CGFloat(0)) { $0 + $1.width } + CGFloat(max(0, slice.count - 1)) * gap
+                let rh = slice.map(\.height).max() ?? 1
+                rowWidths.append(rw)
+                rowHeights.append(rh)
+            }
+            let maxW = max(1, rowWidths.max() ?? 1)
+            let sumH = max(1, rowHeights.reduce(0, +) + CGFloat(max(0, rows - 1)) * (gap + header))
+            let k = min(1, room.width / maxW, max(1, room.height - header) / sumH)
+            let scaledH = rowHeights.reduce(0) { $0 + $1 * k } + CGFloat(max(0, rows - 1)) * (gap + header)
+            let k2 = min(k, room.height / max(1, scaledH + header))
+            let finalK = max(0.05, min(1, k2))
+            let area = sizes.reduce(CGFloat(0)) { $0 + ($1.width * finalK) * ($1.height * finalK) }
+            guard area > bestArea else { continue }
+            bestArea = area
+            let totalH =
+                rowHeights.reduce(0) { $0 + $1 * finalK } + CGFloat(rows) * header
+                + CGFloat(max(0, rows - 1)) * gap
+            var y = max(0, (room.height - totalH) / 2) + header
+            var rects: [CGRect] = []
+            for r in 0..<rows {
+                let start = r * cols
+                let end = min(start + cols, n)
+                let slice = Array(sizes[start..<end])
+                let rw =
+                    slice.reduce(CGFloat(0)) { $0 + $1.width * finalK }
+                    + CGFloat(max(0, slice.count - 1)) * gap
+                var x = max(0, (room.width - rw) / 2)
+                let rh = rowHeights[r] * finalK
+                for s in slice {
+                    let w = s.width * finalK
+                    let h = s.height * finalK
+                    rects.append(CGRect(x: x, y: y + (rh - h) / 2, width: w, height: h))
+                    x += w + gap
+                }
+                y += rh + header + gap
+            }
+            bestRects = rects
+        }
+        return bestRects
+    }
+
     func fillScreen() {
         guard free(.arrange) else { return }
         let target = arrangeTargetScope()
@@ -1213,11 +1271,18 @@ extension CanvasView {
                     let localBig = (group.leaders.first { $0 === focus }).flatMap { f in
                         group.leaders.firstIndex { $0 === f }
                     }
-                    guard
-                        let subPlan = fillPlan(
+                    let subPlan: [CGRect]
+                    if let exact = fillPlan(
+                        group.leaders.map(whole), in: CGSize(width: innerW, height: innerH),
+                        gap: gap, header: CanvasView.header, big: localBig)
+                    {
+                        subPlan = exact
+                    } else {
+                        subPlan = Self.packCompactInZone(
                             group.leaders.map(whole), in: CGSize(width: innerW, height: innerH),
-                            gap: gap, header: CanvasView.header, big: localBig)
-                    else {
+                            gap: gap, header: CanvasView.header)
+                    }
+                    guard subPlan.count == group.leaders.count else {
                         log("arrange: fill screen, zone members did not fit, placed as a grid")
                         return arrange(.grid)
                     }

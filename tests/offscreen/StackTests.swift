@@ -5103,6 +5103,81 @@ func renderLayoutAndDisplayFixes() {
                     ok(
                         "Zone Fill matches Zone Arrange (Fill Screen) exactly and repeated Fill/Grid calls are idempotent (<=0.5 pt drift)",
                         fillParityOK && gridIdempotentOK)
+
+                    // #203: Generic dictation/mic apps never trigger desktop screen-share auto-hide; real conferencing
+                    // apps do; manual reveal clears autoHiddenTiles & autoHiddenByShare so share-end stays clean.
+                    let dictEntry = AudioProcessEntry(
+                        objectID: 1, pid: 9001, hostPID: 9001, bundleID: "com.example.dictation",
+                        hostBundleID: "com.example.dictation", output: false, input: true)
+                    let zoomEntry = AudioProcessEntry(
+                        objectID: 2, pid: 9002, hostPID: 9002, bundleID: "us.zoom.xos",
+                        hostBundleID: "us.zoom.xos", output: false, input: true)
+                    let genericMicIgnored = !hasExternalCallInput(
+                        entries: [dictEntry], ownBundleID: "app.chukki.mac", browserPrefixes: ["com.google.Chrome"])
+                    let zoomTriggersShare = hasExternalCallInput(
+                        entries: [zoomEntry], ownBundleID: "app.chukki.mac", browserPrefixes: ["com.google.Chrome"])
+                    ov.setZoneAutoHideOnShare(id: oz.id, enabled: true)
+                    _ = ov.syncZonesWithScreenShare(isSharing: true, desktopSharing: false)
+                    let hidForShare = ov.zoneStore.zone(id: oz.id)?.autoHiddenByShare == true
+                    ov.toggleConcealed([oa, ob])
+                    let manualRevealCleared =
+                        ov.zoneStore.zone(id: oz.id)?.concealed == false
+                        && ov.zoneStore.zone(id: oz.id)?.autoHiddenByShare == false
+                    let shareEndNoOp = ov.syncZonesWithScreenShare(isSharing: false, desktopSharing: false)
+                    ok(
+                        "Auto-hide on share ignores generic mic/dictation apps, fires on conferencing apps, and clears ownership on manual reveal",
+                        genericMicIgnored && zoomTriggersShare && hidForShare && manualRevealCleared
+                            && shareEndNoOp.shown.isEmpty)
+
+                    // #204: 1 Zone ([1] + Split [2|5]) + 2 outside tiles ([3], [4]) -> Fill Screen keeps Fill Screen
+                    // layout (does NOT abort to sparse 25% grid), preserves zero overlap, and keeps high fill ratio.
+                    let z204Win = NSWindow(
+                        contentRect: NSRect(x: 0, y: 0, width: 1728, height: 1084),
+                        styleMask: [.borderless], backing: .buffered, defer: false)
+                    z204Win.isReleasedWhenClosed = false
+                    let z204 = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1084))
+                    z204.wantsLayer = true
+                    z204.piles = []
+                    z204Win.contentView = z204
+                    z204.setZoneStore(CanvasZoneStore(defaults: MemoryDefaults()))
+                    let t1 = z204.add(
+                        id: 9811, window: nil2(), size: CGSize(width: 1400, height: 900),
+                        centre: CGPoint(x: 0, y: 0), appearing: false)
+                    let t2 = z204.add(
+                        id: 9812, window: nil2(), size: CGSize(width: 850, height: 900),
+                        centre: CGPoint(x: 1500, y: 0), appearing: false)
+                    let t5 = z204.add(
+                        id: 9815, window: nil2(), size: CGSize(width: 850, height: 900),
+                        centre: CGPoint(x: 2356, y: 0), appearing: false)
+                    let t3 = z204.add(
+                        id: 9813, window: nil2(), size: CGSize(width: 1400, height: 900),
+                        centre: CGPoint(x: 0, y: -2600), appearing: false)
+                    let t4 = z204.add(
+                        id: 9814, window: nil2(), size: CGSize(width: 1400, height: 900),
+                        centre: CGPoint(x: 1550, y: -2600), appearing: false)
+                    for t in [t1, t2, t5, t3, t4] { t.staged = true }
+                    _ = z204.makeSplit(t2, t5, .even, mid: CGPoint(x: 1928, y: 0))
+                    let zone204 = z204.createZone(named: "Zone 1", colorIndex: 0, around: [t1, t2, t5])
+                    z204.fillScreen()
+                    let z204After = z204.zoneStore.zone(id: zone204.id)!.worldRect
+                    let z204Clear = z204.clearRoom(Tokens.fillGap)
+                    let allBlocks204 = [z204.block(t1), z204.block(t2), z204.block(t3), z204.block(t4)]
+                    let union204 = allBlocks204.dropFirst().reduce(allBlocks204[0]) { $0.union($1) }
+                    let fillRatio204 =
+                        allBlocks204.reduce(CGFloat(0)) { $0 + $1.width * $1.height }
+                        / max(1, union204.width * union204.height)
+                    let zoneContainsMembers =
+                        z204After.contains(CGPoint(x: z204.block(t1).midX, y: z204.block(t1).midY))
+                        && z204After.contains(CGPoint(x: z204.block(t2).midX, y: z204.block(t2).midY))
+                    let outsideClearOfZone =
+                        !z204After.intersects(z204.block(t3)) && !z204After.intersects(z204.block(t4))
+                    let highDensity =
+                        fillRatio204 >= 0.55 && union204.width <= z204Clear.width * 1.15
+                    z204Win.contentView = nil
+                    z204Win.close()
+                    ok(
+                        "Fill Screen with Zone ([1] + Split [2|5]) + 2 outside tiles ([3], [4]) stays compact in Fill Screen (no sparse 25% grid fallback)",
+                        zoneContainsMembers && outsideClearOfZone && highDensity)
                 }
 
                 zWin.contentView = nil
