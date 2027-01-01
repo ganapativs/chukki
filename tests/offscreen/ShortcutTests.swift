@@ -592,6 +592,81 @@ func renderKeys() {
     v.closeModal(animated: false)
     v.endFull()
     RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    // In normal zoomed-in canvas mode, the top-center grabber stays mounted above tile labels to reveal the Command Pill.
+    v.fadeBars()
+    ok(
+        "top grabber mounts as commandPill in normal zoomed-in mode",
+        v.topGrabberMode == .commandPill && v.focusGrabber != nil && v.focusGrabber?.isHidden == false
+            && (v.focusGrabber?.frame.height ?? 0) == 10)
+    if let g = v.focusGrabber {
+        ok(
+            "hitTest routes clicks directly to top grabber",
+            v.hitTest(NSPoint(x: g.frame.midX, y: g.frame.midY)) === g)
+        v.dwellAt = 0
+        v.dwell(CGPoint(x: v.bounds.maxX - 40, y: v.bounds.maxY - 1))
+        ok("far-right top edge does not arm commandPill dwell in zoomed mode", v.dwellAt == 0)
+        v.dwell(CGPoint(x: g.frame.midX, y: g.frame.midY))
+        ok("hovering centered grabber arms commandPill dwell", v.dwellAt > 0)
+        v.activateTopGrabber()
+        ok(
+            "fading-out top grabber immediately stops intercepting hitTest",
+            v.hitTest(NSPoint(x: g.frame.midX, y: g.frame.midY)) !== g)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        ok(
+            "activating top grabber reveals Command Pill and hides grabber",
+            v.barsNear && (v.toolbar?.alphaValue ?? 0) > 0.99 && (v.focusGrabber?.isHidden ?? true))
+        v.barsNear = false
+        v.fadeBars()
+        ok(
+            "clearing barsNear restores top grabber in zoomed mode",
+            v.focusGrabber != nil && v.focusGrabber?.isHidden == false)
+    }
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "toolbarPlace": "Left"], forName: UserDefaults.argumentDomain)
+    v.fadeBars()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    ok("Left toolbar hides top grabber in zoomed mode", v.focusGrabber == nil || (v.focusGrabber?.isHidden ?? true))
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "toolbarPlace": "Top"], forName: UserDefaults.argumentDomain)
+    v.fadeBars()
+    ok(
+        "restoring Top toolbar remounts top grabber in zoomed mode",
+        v.topGrabberMode == .commandPill && v.focusGrabber != nil && v.focusGrabber?.isHidden == false)
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "toolbarPlace": "Top", "topGrabber": false], forName: UserDefaults.argumentDomain)
+    v.syncFocusGrabber()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    ok(
+        "topGrabber setting off hides grabber in zoomed mode",
+        v.topGrabberMode == .hidden && (v.focusGrabber == nil || (v.focusGrabber?.isHidden ?? true)))
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "toolbarPlace": "Top", "topGrabber": true], forName: UserDefaults.argumentDomain)
+    v.syncFocusGrabber()
+    ok(
+        "topGrabber setting on restores grabber in zoomed mode",
+        v.topGrabberMode == .commandPill && v.focusGrabber != nil && v.focusGrabber?.isHidden == false)
+    let recTestPill = CaptureRecordingPill(light: false, elapsedProvider: { 0 })
+    v.recordingPill = recTestPill
+    v.addSubview(recTestPill)
+    v.layoutCaptureOverlays()
+    let recWithGrabber = recTestPill.frame.maxY
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "toolbarPlace": "Top", "topGrabber": false], forName: UserDefaults.argumentDomain)
+    v.syncFocusGrabber()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    v.layoutCaptureOverlays()
+    let recWithoutGrabber = recTestPill.frame.maxY
+    recTestPill.removeFromSuperview()
+    v.recordingPill = nil
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "toolbarPlace": "Top", "topGrabber": true], forName: UserDefaults.argumentDomain)
+    ok(
+        "recordingPill shifts down 4 pt while top grabber is visible",
+        recWithGrabber > 0 && recWithoutGrabber > recWithGrabber
+            && abs((recWithoutGrabber - recWithGrabber) - 4) <= 1)
+    v.cam = v.allView()!
+    v.fadeBars()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
     ok("focusGrabber cleans up when leaving Focus Mode", v.focusGrabber == nil)
     v.cam = v.allView()!
     v.fadeBars()

@@ -2617,6 +2617,46 @@ func renderLayoutAndDisplayFixes() {
                 "review UI P0 #1: SplitSeamView title pills stack above control pill with zero horizontal clipping",
                 seamNoClip)
 
+            // Option S1: seam-only dual-tone top micro-cap + top-anchored bar + moreBtn + topGrabber setting.
+            UserDefaults.standard.setVolatileDomain(["topGrabber": true], forName: UserDefaults.argumentDomain)
+            let s1Seam = SplitSeamView(frame: NSRect(x: 0, y: 0, width: SplitSeamView.viewWidth, height: 800))
+            s1Seam.setTitles(left: "Left Pane", right: "Right Pane")
+            s1Seam.relayout()
+            let cap = s1Seam.testTopCapFrame
+            let capInSeam =
+                !s1Seam.testTopCapHidden
+                && cap.width <= 4
+                && cap.minX >= s1Seam.bounds.midX - 3
+                && cap.maxX <= s1Seam.bounds.midX + 3
+                && cap.maxY >= s1Seam.bounds.height - 10
+            let topDown = NSEvent.mouseEvent(
+                with: .leftMouseDown, location: NSPoint(x: s1Seam.bounds.midX, y: s1Seam.bounds.height - 12),
+                modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1,
+                pressure: 1)!
+            let topUp = NSEvent.mouseEvent(
+                with: .leftMouseUp, location: NSPoint(x: s1Seam.bounds.midX, y: s1Seam.bounds.height - 12),
+                modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1,
+                pressure: 1)!
+            s1Seam.mouseDown(with: topDown)
+            s1Seam.mouseUp(with: topUp)
+            let topPillF = s1Seam.testPill.frame
+            let topLeftF = s1Seam.testLeftTitlePill.frame
+            let topAnchoredOK =
+                s1Seam.testTopAnchored && s1Seam.shown
+                && topPillF.maxY >= s1Seam.bounds.height - 20
+                && topLeftF.maxY <= topPillF.minY - 4
+            let moreA11yOK =
+                s1Seam.testMoreBtn.accessibilityRole() == .button
+                && s1Seam.testMoreBtn.accessibilityLabel() == Copy.Tip.more
+            UserDefaults.standard.setVolatileDomain(["topGrabber": false], forName: UserDefaults.argumentDomain)
+            s1Seam.syncTopCapVisibility()
+            let capHiddenOK = s1Seam.testTopCapHidden
+            UserDefaults.standard.setVolatileDomain(["topGrabber": true], forName: UserDefaults.argumentDomain)
+            s1Seam.resetForReuse()
+            ok(
+                "SplitSeamView Option S1 keeps topCap inside 6 pt seam, top-anchors bar on click, exposes moreBtn, and respects topGrabber setting",
+                capInSeam && topAnchoredOK && moreA11yOK && capHiddenOK && !s1Seam.testTopAnchored)
+
             // parsePastedURLs preserves mixed order and balanced parentheses in Markdown Wikipedia links.
             let mixed =
                 "https://first.example.com and [Wiki](https://en.wikipedia.org/wiki/Swift_(programming_language)) then https://third.example.org"

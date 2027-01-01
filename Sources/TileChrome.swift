@@ -765,6 +765,7 @@ extension CanvasView {
         updateQuickPeek(at: p, optionHeld: e.modifierFlags.contains(.option))
     }
     override func mouseExited(with e: NSEvent) {
+        focusGrabber?.clearApproach()
         dismissQuickPeek()
         overMap(nil)
         hover(nil)

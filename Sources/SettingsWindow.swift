@@ -564,6 +564,14 @@ enum SettingsSearchIndex {
             keywords: ["toolbar", "position", "top", "center", "bottom", "left", "dock", "vertical tabs", "pill"]
         ),
         SettingsSearchEntry(
+            id: "canvas.topMenuIndicator",
+            title: Copy.Pref.topGrabber,
+            subtitle: Copy.Pref.topGrabberNote,
+            paneIndex: 1,
+            section: Copy.Pref.workspaceLayout,
+            keywords: ["indicator", "grabber", "bar", "pill", "focus", "split", "hover", "top", "menu", "toolbar"]
+        ),
+        SettingsSearchEntry(
             id: "canvas.lastLayout",
             title: Copy.Pref.arrangeStyle,
             subtitle: Copy.Pref.arrangeStyleNote,
@@ -3047,6 +3055,14 @@ struct CanvasPane: View {
                 }
                 .choices()
                 .settingsSearchAnchor("canvas.toolbarPlace")
+
+                SettingsToggleRow(
+                    title: Copy.Pref.topGrabber,
+                    note: Copy.Pref.topGrabberNote,
+                    helpBody: Copy.Pref.topGrabberHelp,
+                    isOn: s.on(.topGrabber)
+                )
+                .settingsSearchAnchor("canvas.topMenuIndicator")
 
                 Picker(selection: s.pick(.lastLayout)) {
                     ForEach([Layout.fill, .grid, .profile, .around, .recent], id: \.rawValue) { layout in

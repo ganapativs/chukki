@@ -638,6 +638,11 @@ enum Copy {
             toolbarPlaceHelp =
                 "Top Center (default) places the floating toolbar at the top middle so the macOS Dock and vertical tab bars stay clear. Bottom Left moves the toolbar and clock to the bottom-left corner.",
             toolbarPlaces = ["Top Center", "Bottom Left"],
+            topGrabber = "Top menu indicator",
+            topGrabberNote =
+                "Show a subtle bar when controls hide in Focus, Split, or zoomed windows. Hover or click it to open controls.",
+            topGrabberHelp =
+                "Shows a slim dual-tone indicator at the top center (or top of the split seam) whenever the toolbar hides. Hover briefly or click it to reveal controls; turn off for a bare edge while keeping top-edge rest and shortcuts.",
             arrangeStyle = "Arrange wand style",
             arrangeStyleNote = "Layout applied when you click the Arrange wand in the toolbar."
         static var arrangeStyleHelp: String {

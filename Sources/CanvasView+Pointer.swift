@@ -1782,6 +1782,7 @@ extension CanvasView {
             mini?.makeRoom()
             playBar?.hear()
             if filterLensBar != nil { layoutFilterLensBar() }
+            syncFocusGrabber()
             return
         }
         let showMap = Settings.shared.bool(.showMap)
@@ -1853,7 +1854,10 @@ extension CanvasView {
         if splitSeam.map({ !$0.isHidden && $0.alphaValue > 0.01 && $0.takes($0.convert(p, from: self)) }) == true {
             return true
         }
-        if barHit(toolbar) || barHit(focusGrabber) || barHit(playBar) || barHit(coach) || barHit(pickBar)
+        if barHit(toolbar)
+            || (focusGrabber.map { $0.interactive && !$0.isHidden && $0.alphaValue > 0.01 && $0.frame.contains(p) }
+                == true)
+            || barHit(playBar) || barHit(coach) || barHit(pickBar)
             || barHit(fpsBox) || barHit(zenPill)
             || barHit(newWindowPopover) || barHit(tabDrawerPopover) || barHit(captureCard) || barHit(recordingPill)
             || barHit(filterLensBar) || barHit(firstRunHint) || barHit(launchPill)
@@ -2214,27 +2218,32 @@ extension CanvasView {
                     refreshFullScreenMenuReveal(animated: true)
                     armFullScreenMenuRevealWatch(for: 0.9)
                 }
-                if let a = away, !backIn(a, p, syncFallback: false), immersed,
-                    !(foreignOverlayHitAt > 0 && CACurrentMediaTime() - foreignOverlayHitAt < 0.5)
-                {
-                    dwell(pt)
-                } else if toolbarDeferred {
-                    if HotSettings.shared.toolbarPlace != "Left" {
-                        guard let bar = toolbar else {
-                            cancelToolbarDefer()
-                            return
-                        }
-                        if pt.y < bar.frame.minY - 36 {
-                            cancelToolbarDefer()
-                        } else if abs(pt.x - toolbarDeferAnchorX) > 12 {
-                            deferToolbarReveal(delay: 0.45, anchorX: pt.x)
-                        }
-                    } else if pt.x >= 96 || pt.y >= 72 {
-                        cancelToolbarDefer()
+                let returnedToTile = away.map { backIn($0, p, syncFallback: false) } ?? false
+                if !returnedToTile {
+                    if !(foreignOverlayHitAt > 0 && CACurrentMediaTime() - foreignOverlayHitAt < 0.5),
+                        immersed
+                            || focusGrabber.map({ $0.interactive && !$0.isHidden && $0.alphaValue > 0.01 }) == true
+                    {
+                        dwell(pt)
                     }
-                } else if barsNear, !nearBars(pt) {
-                    barsNear = false
-                    fadeBars()
+                    if toolbarDeferred {
+                        if HotSettings.shared.toolbarPlace != "Left" {
+                            guard let bar = toolbar else {
+                                cancelToolbarDefer()
+                                return
+                            }
+                            if pt.y < bar.frame.minY - 36 {
+                                cancelToolbarDefer()
+                            } else if abs(pt.x - toolbarDeferAnchorX) > 12 {
+                                deferToolbarReveal(delay: 0.45, anchorX: pt.x)
+                            }
+                        } else if pt.x >= 96 || pt.y >= 72 {
+                            cancelToolbarDefer()
+                        }
+                    } else if barsNear, !nearBars(pt) {
+                        barsNear = false
+                        fadeBars()
+                    }
                 }
             } else if type == .flagsChanged {
                 updateQuickPeek(at: viewPoint(p), optionHeld: modifiers.contains(.option))
@@ -2404,7 +2413,9 @@ extension CanvasView {
             let miniHit = mini?.takesPointer(at: at) == true
             if (u == .own && (!miniHit || movedDist > 0.5)) || (u == .bar && movedDist > 0.5) {
                 if u == .bar,
-                    focusGrabber.map({ !$0.isHidden && $0.alphaValue > 0.01 && $0.frame.contains(at) }) == true
+                    focusGrabber.map({
+                        $0.interactive && !$0.isHidden && $0.alphaValue > 0.01 && $0.frame.contains(at)
+                    }) == true
                 {
                     dwell(at)
                 }

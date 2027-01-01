@@ -4,7 +4,9 @@
 
 ### Better
 
-- Add a subtle top-center dual-tone grabber indicator in Focus Mode (`48 x 3.5 pt` capsule tucked in the top seam with a `1.8 s` entry breadcrumb, proximity nudge, `0.22 s` hover dwell, `0 ms` click reveal, VoiceOver button semantics, and Reduce Motion / Increase Contrast / solid-material support) so you always know where to reveal the Focus Bar
+- Add a top-center dual-tone indicator (`48 x 3.5 pt` pill) in Focus Mode, normal zoomed-in canvas mode, Stack cards, and Zen Mode (with a `1.8 s` entry breadcrumb, proximity nudge, `0.22 s` hover dwell, `0 ms` click reveal, immediate fade-out click pass-through, VoiceOver button semantics, Reduce Motion / Increase Contrast / solid-material support, and collision guards for Recording Pill, Wipe Compare, and Cutout Crop)
+- Add seam-only dual-tone vertical handles in Split Focus (`3.5 x 16 pt` top-of-seam micro-cap and upgraded `3.5 x 48 pt` center grip) that open a top-anchored Split Control Pill on hover or click with zero window overlap, plus a `⋯` More menu button on the Split Bar
+- Add a `Top menu indicator` toggle (default on) in Settings → Canvas to show or hide the top-center and Split seam indicators
 - Keep pinned Live Cutouts updating live in Focus Mode (including when Live Windows is set to `1`) by protecting cutout source tiles from suspension, lidding, and Power Saver, temporarily expanding stage live slots (`1 -> 2`, `<= 2 -> 4`) while cutouts are active, throttling offscreen cutout sources to a calm battery-friendly rate (`0.75x`, `12 fps` battery / `24 fps` AC), and showing an honest orange paused indicator if the 4-slot hardware cap is exceeded
 
 ### Fixed

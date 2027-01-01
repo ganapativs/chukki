@@ -15,27 +15,25 @@ func handStep(_ dx: CGFloat, _ dy: CGFloat, jumped: Bool) -> CGPoint {
 /// Sits inside the empty 8 pt seam above browser tab favicons with zero idle timers or blur sampling.
 final class FocusGrabberView: NSView {
     static let hitSize = NSSize(width: 96, height: 8)
+    static let canvasHitHeight: CGFloat = 10
     static let pillSize = NSSize(width: 48, height: 3.5)
 
     private let pillLayer = CALayer()
     private let fillClipLayer = CALayer()
     private let fillLayer = CALayer()
     var onActivate: (() -> Void)?
-    private var restingOpacity: Float = 0.46
+    var interactive = false
+    private var restingOpacity: Float = 0.56
     private var isDwelling = false
     private var isApproached = false
+    private var accessibilityTitle = "Show Focus Controls"
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         layer?.masksToBounds = false
 
-        let pillX = ((Self.hitSize.width - Self.pillSize.width) / 2).rounded()
-        pillLayer.frame = CGRect(
-            x: pillX, y: 1.5, width: Self.pillSize.width, height: Self.pillSize.height)
         pillLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-        pillLayer.position = CGPoint(
-            x: pillX + Self.pillSize.width / 2, y: 1.5 + Self.pillSize.height / 2)
         pillLayer.cornerRadius = Self.pillSize.height / 2
         pillLayer.cornerCurve = .continuous
         pillLayer.opacity = restingOpacity
@@ -45,55 +43,83 @@ final class FocusGrabberView: NSView {
             "opacity": NSNull(),
         ]
 
-        fillClipLayer.frame = pillLayer.bounds
         fillClipLayer.cornerRadius = Self.pillSize.height / 2
         fillClipLayer.cornerCurve = .continuous
         fillClipLayer.masksToBounds = true
         fillClipLayer.actions = ["bounds": NSNull(), "position": NSNull()]
 
-        fillLayer.bounds = fillClipLayer.bounds
         fillLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-        fillLayer.position = CGPoint(
-            x: fillClipLayer.bounds.midX, y: fillClipLayer.bounds.midY)
         fillLayer.opacity = 0
         fillLayer.actions = ["transform": NSNull(), "opacity": NSNull(), "backgroundColor": NSNull()]
 
         fillClipLayer.addSublayer(fillLayer)
         pillLayer.addSublayer(fillClipLayer)
         layer?.addSublayer(pillLayer)
+        layoutPill()
         restyle(light: Settings.shared.theme.light)
-        toolTip = "Show Focus Controls"
+        toolTip = accessibilityTitle
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
+    private func layoutPill() {
+        let pillX = ((bounds.width - Self.pillSize.width) / 2).rounded()
+        let pillY = bounds.height - 6.5
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        pillLayer.bounds = CGRect(origin: .zero, size: Self.pillSize)
+        pillLayer.position = CGPoint(
+            x: pillX + Self.pillSize.width / 2, y: pillY + Self.pillSize.height / 2)
+        fillClipLayer.frame = pillLayer.bounds
+        fillLayer.bounds = fillClipLayer.bounds
+        fillLayer.position = CGPoint(
+            x: fillClipLayer.bounds.midX, y: fillClipLayer.bounds.midY)
+        CATransaction.commit()
+    }
+
+    override func layout() {
+        super.layout()
+        layoutPill()
+    }
+
+    func configure(label: String) {
+        guard accessibilityTitle != label else { return }
+        accessibilityTitle = label
+        toolTip = label
+    }
+
+    /// Applies dual-tone Home Indicator optics to any pill or seam handle layer (zero blur, high contrast aware).
+    static func applyDualToneStyle(to l: CALayer, light: Bool) {
+        if light {
+            l.backgroundColor =
+                solidMaterials ? Tokens.solid(light: true).cgColor : hex(0x1C1C1F, 0.54).cgColor
+            l.borderWidth = highContrast ? 1.0 : 0.5
+            l.borderColor =
+                highContrast
+                ? NSColor.black.withAlphaComponent(0.65).cgColor
+                : NSColor.white.withAlphaComponent(0.76).cgColor
+            l.shadowColor = NSColor.black.cgColor
+            l.shadowOpacity = solidMaterials ? 0 : 0.12
+            l.shadowRadius = 1.5
+            l.shadowOffset = CGSize(width: 0, height: -0.5)
+        } else {
+            l.backgroundColor =
+                solidMaterials ? Tokens.solid(light: false).cgColor : NSColor.white.withAlphaComponent(0.68).cgColor
+            l.borderWidth = highContrast ? 1.0 : 0.5
+            l.borderColor = NSColor.black.withAlphaComponent(highContrast ? 0.85 : 0.48).cgColor
+            l.shadowColor = NSColor.black.cgColor
+            l.shadowOpacity = solidMaterials ? 0 : 0.25
+            l.shadowRadius = 2.0
+            l.shadowOffset = CGSize(width: 0, height: -1.0)
+        }
+    }
+
     func restyle(light: Bool) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if light {
-            pillLayer.backgroundColor =
-                solidMaterials ? Tokens.solid(light: true).cgColor : hex(0x1C1C1F, 0.34).cgColor
-            pillLayer.borderWidth = highContrast ? 1.0 : 0.5
-            pillLayer.borderColor =
-                highContrast
-                ? NSColor.black.withAlphaComponent(0.60).cgColor
-                : NSColor.white.withAlphaComponent(0.72).cgColor
-            pillLayer.shadowColor = NSColor.black.cgColor
-            pillLayer.shadowOpacity = solidMaterials ? 0 : 0.12
-            pillLayer.shadowRadius = 1.5
-            pillLayer.shadowOffset = CGSize(width: 0, height: -0.5)
-            fillLayer.backgroundColor = hex(0x1D1D1F, 0.90).cgColor
-        } else {
-            pillLayer.backgroundColor =
-                solidMaterials ? Tokens.solid(light: false).cgColor : NSColor.white.withAlphaComponent(0.44).cgColor
-            pillLayer.borderWidth = highContrast ? 1.0 : 0.5
-            pillLayer.borderColor = NSColor.black.withAlphaComponent(highContrast ? 0.85 : 0.44).cgColor
-            pillLayer.shadowColor = NSColor.black.cgColor
-            pillLayer.shadowOpacity = solidMaterials ? 0 : 0.25
-            pillLayer.shadowRadius = 2.0
-            pillLayer.shadowOffset = CGSize(width: 0, height: -1.0)
-            fillLayer.backgroundColor = NSColor.white.withAlphaComponent(0.95).cgColor
-        }
+        Self.applyDualToneStyle(to: pillLayer, light: light)
+        fillLayer.backgroundColor =
+            light ? hex(0x1D1D1F, 0.92).cgColor : NSColor.white.withAlphaComponent(0.96).cgColor
         CATransaction.commit()
     }
 
@@ -127,7 +153,7 @@ final class FocusGrabberView: NSView {
     }
 
     func setRest(breadcrumb: Bool) {
-        restingOpacity = breadcrumb ? 0.85 : 0.46
+        restingOpacity = breadcrumb ? 0.92 : 0.56
         isApproached = false
         guard !isDwelling else { return }
         cancelFill()
@@ -138,7 +164,7 @@ final class FocusGrabberView: NSView {
         guard !isDwelling else { return }
         isApproached = true
         let tr = calm ? CATransform3DIdentity : CATransform3DMakeTranslation(nudgeX, 0, 0)
-        animatePill(toOpacity: 0.88, transform: tr, duration: 0.12)
+        animatePill(toOpacity: 0.92, transform: tr, duration: 0.12)
     }
 
     func clearApproach() {
@@ -183,7 +209,7 @@ final class FocusGrabberView: NSView {
         guard isDwelling else { return }
         isDwelling = false
         cancelFill()
-        animatePill(toOpacity: isApproached ? 0.88 : restingOpacity, transform: CATransform3DIdentity, duration: 0.12)
+        animatePill(toOpacity: isApproached ? 0.92 : restingOpacity, transform: CATransform3DIdentity, duration: 0.12)
     }
 
     override func mouseDown(with e: NSEvent) {
@@ -195,7 +221,7 @@ final class FocusGrabberView: NSView {
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
-    override func accessibilityLabel() -> String? { "Show Focus Controls" }
+    override func accessibilityLabel() -> String? { accessibilityTitle }
     override func accessibilityPerformPress() -> Bool {
         onActivate?()
         return true
@@ -211,6 +237,7 @@ extension CanvasView {
     static let focusGrabberDwell: CFTimeInterval = 0.22
 
     enum TopEdgeDwellAction: Equatable { case none, cancel, arm(anchorX: CGFloat), keep }
+    enum TopGrabberMode: Equatable { case hidden, focusBar, commandPill }
 
     /// Pure top offset for the Focus Mode grabber: clears the hardware notch (or revealed full-screen menu bar),
     /// while sitting flush at `0` on notchless displays with the menu bar hidden.
@@ -220,19 +247,34 @@ extension CanvasView {
         max(notchOverlap, fullScreen ? menuReveal : 0)
     }
 
-    /// Centered `96 × 8 pt` hit zone hugging the top edge inside Chrome's empty margin above tab favicons.
-    static func focusGrabberFrame(bounds: CGRect, topOffset: CGFloat) -> CGRect {
-        let size = FocusGrabberView.hitSize
+    /// Centered `96 × 8 pt` hit zone (or `96 × 10 pt` above tile labels in normal zoomed-in mode)
+    /// hugging the top edge inside the empty margin above browser chrome.
+    static func focusGrabberFrame(bounds: CGRect, topOffset: CGFloat, canvasMode: Bool = false) -> CGRect {
+        let width = FocusGrabberView.hitSize.width
+        let height = canvasMode ? FocusGrabberView.canvasHitHeight : FocusGrabberView.hitSize.height
         return CGRect(
-            x: ((bounds.width - size.width) / 2).rounded(),
-            y: bounds.height - topOffset - size.height,
-            width: size.width, height: size.height)
+            x: ((bounds.width - width) / 2).rounded(),
+            y: bounds.height - topOffset - height,
+            width: width, height: height)
+    }
+
+    static func topGrabberMode(
+        immersed: Bool, headUp: Bool, pageFull: Bool, splitOpen: Bool, modalOpen: Bool, hideForShot: Bool,
+        isTopBar: Bool, topBarHiddenByTile: Bool, enteringFull: Bool,
+        indicatorEnabled: Bool = true, overlayBlocks: Bool = false
+    ) -> TopGrabberMode {
+        guard indicatorEnabled, !pageFull, !splitOpen, !modalOpen, !hideForShot, !overlayBlocks else { return .hidden }
+        if immersed { return headUp ? .hidden : .focusBar }
+        if isTopBar && !enteringFull && topBarHiddenByTile { return .commandPill }
+        return .hidden
     }
 
     static func shouldShowFocusGrabber(
         immersed: Bool, headUp: Bool, pageFull: Bool, splitOpen: Bool, modalOpen: Bool, hideForShot: Bool
     ) -> Bool {
-        immersed && !headUp && !pageFull && !splitOpen && !modalOpen && !hideForShot
+        topGrabberMode(
+            immersed: immersed, headUp: headUp, pageFull: pageFull, splitOpen: splitOpen, modalOpen: modalOpen,
+            hideForShot: hideForShot, isTopBar: false, topBarHiddenByTile: false, enteringFull: false) == .focusBar
     }
 
     /// Pure top-edge Focus Bar dwell decision: requires stationary rest within `stillTolerance` pt at the top
@@ -251,18 +293,18 @@ extension CanvasView {
         return .keep
     }
 
-    /// Extended dwell step that recognizes both the centered `96 × 8 pt` grabber (`0.22 s`) and the full top `2 pt`
-    /// edge (`0.50 s`).
+    /// Extended dwell step that recognizes both the centered grabber (`0.22 s`) and the full top `2 pt` edge
+    /// (`0.50 s`, Focus Mode only). In normal zoomed-in mode (`commandGrabber: true`), only the centered grabber arms dwell.
     static func focusTopDwellStep(
         at: CGPoint, bounds: CGRect, grabberZone: CGRect?, immersed: Bool, headUp: Bool, dwellAt: Double,
-        anchorX: CGFloat, stillTolerance: CGFloat = 12
+        anchorX: CGFloat, stillTolerance: CGFloat = 12, commandGrabber: Bool = false
     ) -> (action: TopEdgeDwellAction, onGrabber: Bool) {
-        let onGrabber = immersed && (grabberZone?.contains(at) == true)
+        let onGrabber = (immersed || commandGrabber) && (grabberZone?.contains(at) == true)
         let onTopEdge = immersed && at.y >= bounds.maxY - 2 && at.x >= bounds.minX - 60 && at.x <= bounds.maxX + 60
         guard onGrabber || onTopEdge else {
             return (dwellAt != 0 ? .cancel : .none, false)
         }
-        if dwellAt < 0 || headUp { return (.none, onGrabber) }
+        if dwellAt < 0 || (immersed && headUp) { return (.none, onGrabber) }
         if dwellAt == 0 || abs(at.x - anchorX) > stillTolerance {
             return (.arm(anchorX: at.x), onGrabber)
         }
@@ -674,25 +716,28 @@ extension CanvasView {
     }
 
     /// Top edge only: after resting stationary for 0.50 s at the top 2 pt edge (or 0.22 s on the top-center
-    /// grabber) the unified Focus Bar slides down. The bottom edge belongs to the macOS Dock and Chrome pages.
+    /// grabber) the unified Focus Bar slides down. In normal zoomed-in mode, hovering the centered grabber reveals
+    /// the top Command Pill without touching far-left titles or far-right tile buttons.
     func dwell(_ at: CGPoint) {
         if window?.styleMask.contains(.fullScreen) == true, at.y >= bounds.maxY - 120 || fullScreenMenuReveal > 0 {
             refreshFullScreenMenuReveal(animated: true)
             armFullScreenMenuRevealWatch(for: 0.9)
         }
         if let h = headZone, at.y < h.minY - 28 || (!h.contains(at) && at.y < bounds.maxY - 4) { hideHead() }
-        if let g = focusGrabber, !g.isHidden, g.alphaValue > 0.01, !headUp, dwellAt == 0 {
+        let activeGrabber = focusGrabber.flatMap { $0.interactive && !$0.isHidden && $0.alphaValue > 0.01 ? $0 : nil }
+        let commandGrabber = !immersed && activeGrabber != nil
+        if let g = activeGrabber, !immersed || !headUp, dwellAt == 0 {
             let dx = at.x - bounds.midX
-            if abs(dx) <= 160 && at.y >= g.frame.minY - 36 {
+            if abs(dx) <= 160 && at.y >= g.frame.minY - 36 && at.y <= g.frame.maxY + 12 {
                 g.setApproach(nudgeX: max(-5, min(5, dx * 0.04)))
             } else {
                 g.clearApproach()
             }
         }
-        let grabberZone = focusGrabber.flatMap { !$0.isHidden && $0.alphaValue > 0.01 ? $0.frame : nil }
+        let grabberZone = activeGrabber?.frame
         let step = Self.focusTopDwellStep(
             at: at, bounds: bounds, grabberZone: grabberZone, immersed: immersed, headUp: headUp,
-            dwellAt: dwellAt, anchorX: dwellAnchorX)
+            dwellAt: dwellAt, anchorX: dwellAnchorX, commandGrabber: commandGrabber)
         switch step.action {
         case .none, .keep:
             return
@@ -712,12 +757,17 @@ extension CanvasView {
                 focusGrabber?.cancelDwell()
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                guard let s = self, s.dwellAt == now, s.immersed, !s.headUp, s.modal == nil,
+                guard let s = self, s.dwellAt == now, s.modal == nil,
                     NSEvent.pressedMouseButtons == 0, s.window?.isOnActiveSpace == true,
-                    NSApp.isActive || s.familyFront, let t = s.focus
+                    NSApp.isActive || s.familyFront
                 else { return }
-                UserDefaults.standard.set(2, forKey: "focusHints")
-                s.showHead(t)
+                if s.immersed {
+                    guard !s.headUp, let t = s.focus else { return }
+                    UserDefaults.standard.set(2, forKey: "focusHints")
+                    s.showHead(t)
+                } else if s.topGrabberMode == .commandPill {
+                    s.revealTopCommandBar()
+                }
             }
         }
     }
@@ -1029,41 +1079,88 @@ extension CanvasView {
             notchOverlap: notchOverlap,
             menuReveal: fullScreenMenuReveal)
     }
+    var topGrabberMode: TopGrabberMode {
+        let hideForShot =
+            shotSuppressesBars && (shotCornerActive || CACurrentMediaTime() < shotGuardUntil || shotKeysDown())
+        let c = fly?.to ?? cam
+        let enteringFull = full.flatMap { f in tiles[f.id].map { c.near(tileView($0)) } } == true
+        let isTopBar = Settings.shared.string(.toolbarPlace) != "Left"
+        let activeTopBar = zenMode ? zenPill : toolbar
+        let topBarHiddenByTile: Bool
+        if !immersed && !enteringFull && splitPair == nil && isTopBar, let bar = activeTopBar {
+            let tile = inside.map { c.toView(spillOf === $0 ? $0.layer.frame.union(spill.frame) : $0.layer.frame) }
+            topBarHiddenByTile = Self.shouldHideCenterToolbar(
+                isTopBar: true, immersedOrSplit: false, deferred: !zenMode && toolbarDeferred,
+                hideForShot: false, insideTileRect: tile, zoomCovered: topBarHiddenByZoom(camera: c),
+                barFrame: bar.frame, barsNear: barsNear)
+        } else {
+            topBarHiddenByTile = false
+        }
+        return Self.topGrabberMode(
+            immersed: immersed, headUp: headUp, pageFull: page != nil, splitOpen: splitPair != nil,
+            modalOpen: modal != nil, hideForShot: hideForShot, isTopBar: isTopBar,
+            topBarHiddenByTile: topBarHiddenByTile, enteringFull: enteringFull,
+            indicatorEnabled: Settings.shared.bool(.topGrabber),
+            overlayBlocks: wipeCompareOverlay != nil || isCutoutCropActive)
+    }
+    func revealTopCommandBar() {
+        guard !immersed, splitPair == nil, page == nil, modal == nil,
+            Settings.shared.string(.toolbarPlace) != "Left"
+        else { return }
+        toolbarDelay?.cancel()
+        toolbarDelay = nil
+        toolbarDeferred = false
+        barsNear = true
+        dwellAt = 0
+        dwellAnchorX = 0
+        focusGrabber?.cancelDwell()
+        fadeBars()
+    }
+    func activateTopGrabber() {
+        switch topGrabberMode {
+        case .focusBar:
+            if let t = focus { showHead(t) }
+        case .commandPill:
+            revealTopCommandBar()
+        case .hidden:
+            break
+        }
+    }
     func layoutFocusGrabber() {
         guard let g = focusGrabber else { return }
-        let target = Self.focusGrabberFrame(bounds: bounds, topOffset: focusGrabberTopOffset)
+        let canvasMode = topGrabberMode == .commandPill
+        let target = Self.focusGrabberFrame(
+            bounds: bounds, topOffset: focusGrabberTopOffset, canvasMode: canvasMode)
         if g.frame != target { g.frame = target }
     }
     func syncFocusGrabber(breadcrumb: Bool = false) {
-        let hideForShot =
-            shotSuppressesBars && (shotCornerActive || CACurrentMediaTime() < shotGuardUntil || shotKeysDown())
-        let show = Self.shouldShowFocusGrabber(
-            immersed: immersed, headUp: headUp, pageFull: page != nil,
-            splitOpen: splitPair != nil, modalOpen: modal != nil, hideForShot: hideForShot)
-        if show {
+        let mode = topGrabberMode
+        if mode != .hidden {
             focusGrabberGen &+= 1
             let isNew = focusGrabber == nil
             let g =
                 focusGrabber
                 ?? {
                     let v = FocusGrabberView(
-                        frame: Self.focusGrabberFrame(bounds: bounds, topOffset: focusGrabberTopOffset))
+                        frame: Self.focusGrabberFrame(
+                            bounds: bounds, topOffset: focusGrabberTopOffset, canvasMode: mode == .commandPill))
                     v.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin]
-                    v.onActivate = { [weak self] in
-                        guard let self, let t = self.focus else { return }
-                        self.showHead(t)
-                    }
+                    v.onActivate = { [weak self] in self?.activateTopGrabber() }
                     focusGrabber = v
                     return v
                 }()
+            g.configure(label: mode == .focusBar ? "Show Focus Controls" : "Show Canvas Toolbar")
             if g.superview == nil {
                 g.alphaValue = 0
                 addSubview(g)
             }
             let wasHidden = g.isHidden
+            let wasInteractive = g.interactive
             layoutFocusGrabber()
             if isNew { g.restyle(light: Settings.shared.theme.light) }
+            g.interactive = true
             g.isHidden = false
+            if !wasInteractive || wasHidden || isNew { layoutCaptureOverlays() }
             if isNew || wasHidden || breadcrumb {
                 g.cancelDwell()
                 if g.alphaValue < 0.99 {
@@ -1092,10 +1189,16 @@ extension CanvasView {
             focusGrabberSettleWork?.cancel()
             focusGrabberSettleWork = nil
             guard let g = focusGrabber else { return }
+            let wasInteractive = g.interactive
+            g.interactive = false
             g.cancelDwell()
+            if wasInteractive { layoutCaptureOverlays() }
             focusGrabberGen &+= 1
             let gen = focusGrabberGen
-            let removeAfterFade = !immersed || page != nil || splitPair != nil
+            let keepCached =
+                (immersed && headUp)
+                || (!immersed && Settings.shared.string(.toolbarPlace) != "Left" && lastZoomHidToolbar && barsNear)
+            let removeAfterFade = !keepCached || page != nil || splitPair != nil
             let finish: () -> Void = { [weak self, weak g] in
                 guard let self, let g, self.focusGrabberGen == gen else { return }
                 g.isHidden = true

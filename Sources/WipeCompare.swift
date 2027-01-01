@@ -644,6 +644,7 @@ extension CanvasView {
         addSubview(overlay)
         window?.makeFirstResponder(overlay)
         syncWipeCompare()
+        syncFocusGrabber()
         haptic(.change)
     }
 
@@ -696,6 +697,7 @@ extension CanvasView {
         host.wipeOpenPageID = nil
         host.wipeOverlay = nil
         overlay.removeFromSuperview()
+        syncFocusGrabber()
         guard modal == nil, newWindowPopover == nil else { return }
         if let restoreTo,
             restoreTo !== overlay,

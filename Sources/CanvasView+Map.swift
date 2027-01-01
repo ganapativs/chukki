@@ -147,6 +147,7 @@ extension CanvasView {
             chev.image = NSImage(
                 systemSymbolName: isTop ? "chevron.down" : "chevron.up", accessibilityDescription: Copy.LockText.menu)
         }
+        layoutFocusGrabber()
         layoutCaptureOverlays()
     }
     /// Name and key, from the table in Copy.swift. Again when the hot-key modifiers or the last layout change.
@@ -231,7 +232,8 @@ extension CanvasView {
         log("menu: more, \(m.items.count) lines")
         let target = anchor ?? toolbar
         guard let bar = target else { return }
-        let x = anchor != nil ? bar.frame.maxX - 62 : bar.frame.minX + toolButtons[6].frame.minX
+        let barRect = bar.superview === self ? bar.frame : bar.convert(bar.bounds, to: self)
+        let x = anchor != nil ? barRect.maxX - 62 : barRect.minX + toolButtons[6].frame.minX
         popFromBar(m, x: x, bar: bar, down: anchor != nil)
     }
     /// Computes menu anchor point and direction so Top bars open cleanly below (`minY - 6`) and Bottom-Left opens above.
@@ -242,7 +244,8 @@ extension CanvasView {
     func popFromBar(_ m: NSMenu, x: CGFloat, bar: NSView? = nil, down: Bool = false) {
         guard let target = bar ?? toolbar else { return }
         let opensDown = down || Settings.shared.string(.toolbarPlace) != "Left"
-        let anchor = CanvasView.barMenuAnchor(bar: target.frame, x: x, opensDown: opensDown)
+        let targetRect = target.superview === self ? target.frame : target.convert(target.bounds, to: self)
+        let anchor = CanvasView.barMenuAnchor(bar: targetRect, x: x, opensDown: opensDown)
         m.withIcons.popUp(positioning: anchor.fromLast ? m.items.last : nil, at: anchor.point, in: self)
     }
     @objc func fitAllItem() { fitAll() }
@@ -307,6 +310,9 @@ extension CanvasView {
     // own, and so does all of a modal panel and its backdrop.
     override func hitTest(_ p: NSPoint) -> NSView? {
         if modal == nil, let z = zenPill, !z.isHidden, z.alphaValue > 0.01, let zh = z.hitTest(p) { return zh }
+        if modal == nil, let g = focusGrabber, g.interactive, !g.isHidden, g.alphaValue > 0.01, let gh = g.hitTest(p) {
+            return gh
+        }
         let h = super.hitTest(p)
         if let m = modal, let h, h.isDescendant(of: m.backdrop) || h.isDescendant(of: m.panel) { return h }
         // The mini player's keys, line, rows and right click all get a press, not only its keys.

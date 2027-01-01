@@ -79,9 +79,11 @@ final class SplitSeamView: NSView {
     var onCloseSide: ((Bool) -> Void)?
     var onToggleLinkedScroll: (() -> Void)?
     var onReloadBoth: (() -> Void)?
+    var onMore: ((NSView) -> Void)?
 
     private let bar = CALayer()
     private let grip = CALayer()
+    private let topCap = CALayer()
     private let pill = NSView()
     private let leftTitlePill = NSView()
     private let rightTitlePill = NSView()
@@ -94,18 +96,22 @@ final class SplitSeamView: NSView {
     private let linkedScrollBtn = Press()
     private let reloadBtn = Press()
     private let exitBtn = Press()
+    private let moreBtn = Press()
     private let leftEye = Press(), rightEye = Press(), lines = [CALayer(), CALayer()]
     private var leftTitleText = "", rightTitleText = ""
     private(set) var shown = false
     private(set) var linkedScrollOn = false
+    private var topAnchored = false
     private var dragging = false
-    private var last: NSPoint?, movedAt = 0.0, hideWork: DispatchWorkItem?
+    private var last: NSPoint?, movedAt = 0.0, hideWork: DispatchWorkItem?, breadcrumbWork: DispatchWorkItem?
     private var dragStartX: CGFloat = 0
     private var ratio: SplitRatio = .even
     private var hiddenSides: (Bool, Bool)?
     #if HOOKS
         var testRatioLabel: String { ratioBtn.attributedTitle.string }
-        var testButtons: [Press] { [leftEye, ratioBtn, swapBtn, linkedScrollBtn, reloadBtn, exitBtn, rightEye] }
+        var testButtons: [Press] {
+            [leftEye, ratioBtn, swapBtn, linkedScrollBtn, reloadBtn, exitBtn, rightEye, moreBtn]
+        }
         var testPill: NSView { pill }
         var testLeftTitlePill: NSView { leftTitlePill }
         var testRightTitlePill: NSView { rightTitlePill }
@@ -115,6 +121,10 @@ final class SplitSeamView: NSView {
         var testRightCloseBtn: Press { rightCloseBtn }
         var testLinkedScrollBtn: Press { linkedScrollBtn }
         var testReloadBtn: Press { reloadBtn }
+        var testMoreBtn: Press { moreBtn }
+        var testTopCapHidden: Bool { topCap.isHidden }
+        var testTopCapFrame: CGRect { topCap.frame }
+        var testTopAnchored: Bool { topAnchored }
         var testHasPollingTimer: Bool { false }
         func testTriggerCycle() { cycleTapped() }
         func testSetShown(_ on: Bool) {
@@ -128,8 +138,18 @@ final class SplitSeamView: NSView {
         wantsLayer = true
         layer!.zPosition = 5
         layer!.addSublayer(bar)
-        grip.cornerRadius = 1.5
-        layer!.addSublayer(grip)
+        let handleActions: [String: CAAction] = [
+            "frame": NSNull(), "position": NSNull(), "bounds": NSNull(),
+            "opacity": NSNull(), "backgroundColor": NSNull(), "borderColor": NSNull(),
+            "hidden": NSNull(),
+        ]
+        for h in [grip, topCap] {
+            h.cornerRadius = 1.75
+            h.cornerCurve = .continuous
+            h.actions = handleActions
+            h.opacity = 0.56
+            layer!.addSublayer(h)
+        }
 
         pill.wantsLayer = true
         pill.layer!.cornerRadius = 15
@@ -190,6 +210,7 @@ final class SplitSeamView: NSView {
             (linkedScrollBtn, { [weak self] in self?.linkedScrollTapped() }),
             (reloadBtn, { [weak self] in self?.reloadTapped() }),
             (exitBtn, { [weak self] in self?.exitTapped() }),
+            (moreBtn, { [weak self] in self?.moreTapped() }),
             (rightEye, { [weak self] in self?.eyeTapped(left: false) }),
         ]
         for (b, act) in acts {
@@ -218,8 +239,12 @@ final class SplitSeamView: NSView {
         reloadBtn.setAccessibilityLabel("Reload both windows")
         exitBtn.dress("xmark", Copy.Split.leave)
         exitBtn.setAccessibilityRole(.button)
+        moreBtn.dress("ellipsis", Copy.Tip.more)
+        moreBtn.setAccessibilityRole(.button)
+        moreBtn.setAccessibilityLabel(Copy.Tip.more)
         addSubview(pill)
         paintTheme()
+        syncTopCapVisibility()
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -265,14 +290,18 @@ final class SplitSeamView: NSView {
             : ink.withAlphaComponent(light ? 0.14 : 0.18).cgColor
         let edgeWidth: CGFloat = highContrast ? 1 : Tokens.hairline
         bar.backgroundColor = (light ? NSColor(white: 0.92, alpha: 0.85) : NSColor(white: 0.04, alpha: 0.92)).cgColor
-        grip.backgroundColor = ink.withAlphaComponent(shown ? 0.72 : 0.36).cgColor
+        // Match FocusGrabberView dual-tone optics on both seam handles.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for h in [grip, topCap] { FocusGrabberView.applyDualToneStyle(to: h, light: light) }
+        CATransaction.commit()
         for container in [pill, leftTitlePill, rightTitlePill] {
             container.layer?.backgroundColor = surface
             container.layer?.borderColor = edgeColor
             container.layer?.borderWidth = edgeWidth
             container.layer?.shadowOpacity = solidMaterials ? 0 : (light ? 0.16 : 0.42)
         }
-        for b in [leftEye, ratioBtn, swapBtn, reloadBtn, exitBtn, rightEye] {
+        for b in [leftEye, ratioBtn, swapBtn, reloadBtn, exitBtn, moreBtn, rightEye] {
             b.contentTintColor = ink.withAlphaComponent(b === exitBtn ? Tokens.inkSecondary : Tokens.inkPrimary)
             b.hoverInk = ink
             if b.ground != nil { b.ground = ink.withAlphaComponent(Tokens.keyCapFill) }
@@ -334,11 +363,51 @@ final class SplitSeamView: NSView {
         if changed { relayout() }
     }
 
+    private func setHandleOpacity(_ target: Float, duration: Double = 0) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for h in [grip, topCap] {
+            let from = h.presentation()?.opacity ?? h.opacity
+            h.opacity = target
+            if duration > 0, !calm, abs(from - target) > 0.005 {
+                let a = CABasicAnimation(keyPath: "opacity")
+                a.fromValue = from
+                a.toValue = target
+                a.duration = duration
+                a.timingFunction = Tokens.uiEaseOut
+                h.add(a, forKey: "handleOpacity")
+            } else {
+                h.removeAnimation(forKey: "handleOpacity")
+            }
+        }
+        CATransaction.commit()
+    }
+
+    /// Updates the top-of-seam micro-cap visibility and optional 1.8 s entry breadcrumb (zero idle timers).
+    func syncTopCapVisibility(breadcrumb: Bool = false) {
+        topCap.isHidden = !Settings.shared.bool(.topGrabber)
+        breadcrumbWork?.cancel()
+        breadcrumbWork = nil
+        setHandleOpacity(shown ? 0 : (breadcrumb ? 0.92 : 0.56))
+        if breadcrumb, !shown {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, !self.shown else { return }
+                self.breadcrumbWork = nil
+                self.setHandleOpacity(0.56, duration: 0.18)
+            }
+            breadcrumbWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: work)
+        }
+    }
+
     /// Resets transient hover/drag/work-item state before detaching so the cached seam reopens clean without reallocating.
     func resetForReuse() {
         hideWork?.cancel()
         hideWork = nil
+        breadcrumbWork?.cancel()
+        breadcrumbWork = nil
         shown = false
+        topAnchored = false
         dragging = false
         last = nil
         movedAt = 0
@@ -348,12 +417,12 @@ final class SplitSeamView: NSView {
             v.isHidden = true
         }
         for b in [
-            leftEye, ratioBtn, swapBtn, linkedScrollBtn, reloadBtn, exitBtn, rightEye, leftCloseBtn, rightCloseBtn,
+            leftEye, ratioBtn, swapBtn, linkedScrollBtn, reloadBtn, exitBtn, moreBtn, rightEye, leftCloseBtn,
+            rightCloseBtn,
         ] {
             b.resetHover()
         }
-        grip.opacity = 1
-        grip.backgroundColor = Settings.shared.theme.ink.withAlphaComponent(0.36).cgColor
+        syncTopCapVisibility()
     }
 
     override func updateTrackingAreas() {
@@ -382,6 +451,13 @@ final class SplitSeamView: NSView {
             movedAt = now
         }
         if here == nil { last = nil }
+        if !shown, let here {
+            let wantTop = Settings.shared.bool(.topGrabber) && here.y >= bounds.height - 44
+            if topAnchored != wantTop {
+                topAnchored = wantTop
+                relayout()
+            }
+        }
         let onControls =
             here.map {
                 pill.frame.contains($0)
@@ -417,6 +493,8 @@ final class SplitSeamView: NSView {
         if window == nil {
             hideWork?.cancel()
             hideWork = nil
+            breadcrumbWork?.cancel()
+            breadcrumbWork = nil
         }
     }
 
@@ -448,6 +526,16 @@ final class SplitSeamView: NSView {
             ratio = next
             haptic(.snap)
             onRatioChange?(next)
+        } else if moved < 4, local.y >= bounds.height - 36, Settings.shared.bool(.topGrabber) {
+            // Instant 0 ms open of the top-anchored Split Bar when clicking the top-of-seam micro-cap.
+            topAnchored = true
+            shown = true
+            relayout()
+            updateChrome()
+            last = local
+            movedAt = CACurrentMediaTime()
+            scheduleAutoHide(on: true, delay: 5.0)
+            return
         }
         last = nil  // a press is a move: the rest begins now
         look()
@@ -522,6 +610,10 @@ final class SplitSeamView: NSView {
         haptic(.press)
         onExit?()
     }
+    @objc private func moreTapped() {
+        haptic(.press)
+        onMore?(pill)
+    }
 
     func setRatio(_ r: SplitRatio, force: Bool = false) {
         let same = r == ratio && ratioBtn.attributedTitle.string == r.label
@@ -547,26 +639,28 @@ final class SplitSeamView: NSView {
     func relayout() {
         let sw = SplitSeamView.seamWidth * scale
         bar.frame = CGRect(x: bounds.midX - sw / 2, y: 0, width: sw, height: bounds.height)
-        grip.frame = CGRect(x: bounds.midX - 1.5, y: (bounds.height - 44) / 2, width: 3, height: 44)
+        grip.frame = CGRect(x: bounds.midX - 1.75, y: (bounds.height - 48) / 2, width: 3.5, height: 48)
+        topCap.frame = CGRect(x: bounds.midX - 1.75, y: max(0, bounds.height - 6 - 16), width: 3.5, height: 16)
         // the eyes at the ends, as far from the line on both sides
-        let size = NSSize(width: 244, height: 30)
-        pill.frame = NSRect(
-            x: (bounds.width - size.width) / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height
-        )
+        let size = NSSize(width: 270, height: 30)
+        let pillY: CGFloat =
+            topAnchored ? max(bounds.midY, bounds.height - 14 - size.height) : (bounds.midY - size.height / 2)
+        pill.frame = NSRect(x: (bounds.width - size.width) / 2, y: pillY, width: size.width, height: size.height)
         pill.layer?.shadowPath = CGPath(
             roundedRect: pill.bounds, cornerWidth: 15, cornerHeight: 15, transform: nil)
         for (b, x, w) in [
             (leftEye, 6, 24), (ratioBtn, 39, 60), (swapBtn, 101, 24), (linkedScrollBtn, 127, 24),
-            (reloadBtn, 153, 24), (exitBtn, 179, 24), (rightEye, 214, 24),
+            (reloadBtn, 153, 24), (exitBtn, 179, 24), (moreBtn, 205, 24), (rightEye, 240, 24),
         ] as [(Press, CGFloat, CGFloat)] {
             b.frame = NSRect(x: x, y: 3, width: w, height: 24)
         }
-        for (l, x) in zip(lines, [34.5, 208.5]) { l.frame = CGRect(x: x, y: 8, width: 1, height: 14) }
+        for (l, x) in zip(lines, [34.5, 234.5]) { l.frame = CGRect(x: x, y: 8, width: 1, height: 14) }
 
-        // Stack title pills 6 pt above the central control pill, mirrored across bounds.midX with a 6 pt seam gap
-        // so both rounded endcaps and text stay completely inside SplitSeamView's 524 pt bounds.
+        // Stack title pills 6 pt above the central pill (or 6 pt below when top-anchored), mirrored across
+        // bounds.midX with a 6 pt seam gap so both rounded endcaps stay inside SplitSeamView's 524 pt bounds.
         let tpH = Self.titlePillHeight
-        let tpY = (pill.frame.maxY + 6).rounded()
+        let tpY: CGFloat =
+            topAnchored ? (pill.frame.minY - 6 - tpH).rounded() : (pill.frame.maxY + 6).rounded()
         let seamGap: CGFloat = 6
         let font = Tokens.font(Tokens.caption)
         for (tp, label, closeBtn, text, isLeft) in [
@@ -606,12 +700,8 @@ final class SplitSeamView: NSView {
             hideWork = nil
         }
         updateTrackingAreas()
-        grip.backgroundColor = Settings.shared.theme.ink.withAlphaComponent(show ? 0.72 : 0.36).cgColor
         let dur = calm ? Tokens.time(Tokens.hoverIn) : (show ? Tokens.hoverIn : Tokens.hoverOut)
-        CATransaction.begin()
-        CATransaction.setAnimationDuration(dur)
-        grip.opacity = show ? 0 : 1
-        CATransaction.commit()
+        setHandleOpacity(show ? 0 : 0.56, duration: dur)
         NSAnimationContext.runAnimationGroup({
             $0.duration = dur
             $0.timingFunction = easeOut
@@ -622,6 +712,10 @@ final class SplitSeamView: NSView {
             guard let self else { return }
             if !self.shown {
                 for v in [self.pill, self.leftTitlePill, self.rightTitlePill] { v.isHidden = true }
+                if self.topAnchored {
+                    self.topAnchored = false
+                    self.relayout()
+                }
                 self.updateTrackingAreas()
             } else {
                 if self.leftTitleText.isEmpty { self.leftTitlePill.isHidden = true }
@@ -1417,6 +1511,7 @@ extension CanvasView {
             x: m.x + (s.left.width + SplitSeamView.seamWidth / 2) * k - SplitSeamView.viewWidth / 2, y: m.y,
             width: SplitSeamView.viewWidth, height: s.left.height * k)
         let seam: SplitSeamView
+        let isNewlyShown = splitSeam == nil || splitSeam?.isHidden == true
         if let existing = splitSeam {
             seam = existing
         } else if let cached = splitState.cachedSeam {
@@ -1440,6 +1535,7 @@ extension CanvasView {
             }
             v.onToggleLinkedScroll = { [weak self] in self?.toggleLinkedScroll() }
             v.onReloadBoth = { [weak self] in self?.reloadBothSplitPanes() }
+            v.onMore = { [weak self] bar in self?.moreMenu(from: bar) }
             addSubview(v)
             splitState.cachedSeam = v
             splitSeam = v
@@ -1458,6 +1554,7 @@ extension CanvasView {
         seam.setTitles(left: titleFor(lt), right: titleFor(rt))
         paintSeamEyes()
         if seam.isHidden { seam.isHidden = false }
+        if isNewlyShown { seam.syncTopCapVisibility(breadcrumb: true) }
         layoutRing()
     }
 }

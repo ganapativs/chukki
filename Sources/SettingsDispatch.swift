@@ -105,6 +105,10 @@ extension CanvasView {
             layoutZen()
             fadeBars()
             if pickBar != nil { layoutPickBar() }
+        case .topGrabber:
+            syncFocusGrabber()
+            splitSeam?.syncTopCapVisibility()
+            layoutCaptureOverlays()
         case .liveWindows:
             setLiveNow()
         case .playBar:

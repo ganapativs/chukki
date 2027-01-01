@@ -5372,6 +5372,71 @@
                 && sweepStep == (action: .arm(anchorX: grabberHit.x + 20), onGrabber: true),
             "focusTopDwellStep differentiates grabber hits from edge dwell and ignores tab body"
         )
+        let canvasGrabberFrame = CanvasView.focusGrabberFrame(bounds: viewBounds, topOffset: 0, canvasMode: true)
+        assert(
+            canvasGrabberFrame.width == 96 && canvasGrabberFrame.height == 10
+                && abs(canvasGrabberFrame.midX - viewBounds.midX) <= 1
+                && canvasGrabberFrame.maxY == viewBounds.maxY,
+            "focusGrabberFrame centers a 96x10 pt hit zone flush at top edge in canvas mode"
+        )
+        assert(
+            CanvasView.topGrabberMode(
+                immersed: true, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                hideForShot: false, isTopBar: true, topBarHiddenByTile: false, enteringFull: false) == .focusBar
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                    hideForShot: false, isTopBar: true, topBarHiddenByTile: true, enteringFull: false) == .commandPill
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                    hideForShot: false, isTopBar: false, topBarHiddenByTile: true, enteringFull: false) == .hidden
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                    hideForShot: false, isTopBar: true, topBarHiddenByTile: false, enteringFull: false) == .hidden
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                    hideForShot: false, isTopBar: true, topBarHiddenByTile: true, enteringFull: true) == .hidden
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: true, splitOpen: false, modalOpen: false,
+                    hideForShot: false, isTopBar: true, topBarHiddenByTile: true, enteringFull: false) == .hidden
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: true, modalOpen: false,
+                    hideForShot: false, isTopBar: true, topBarHiddenByTile: true, enteringFull: false) == .hidden
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: false, modalOpen: true,
+                    hideForShot: false, isTopBar: true, topBarHiddenByTile: true, enteringFull: false) == .hidden
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                    hideForShot: true, isTopBar: true, topBarHiddenByTile: true, enteringFull: false) == .hidden
+                && CanvasView.topGrabberMode(
+                    immersed: true, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                    hideForShot: false, isTopBar: true, topBarHiddenByTile: false, enteringFull: false,
+                    indicatorEnabled: false) == .hidden
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                    hideForShot: false, isTopBar: true, topBarHiddenByTile: true, enteringFull: false,
+                    indicatorEnabled: false) == .hidden
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                    hideForShot: false, isTopBar: true, topBarHiddenByTile: true, enteringFull: false,
+                    overlayBlocks: true) == .hidden,
+            "topGrabberMode selects focusBar, commandPill, or hidden across modes and blockers"
+        )
+        let canvasGrabberHit = CGPoint(x: canvasGrabberFrame.midX, y: canvasGrabberFrame.midY)
+        let cmdGrabberArm = CanvasView.focusTopDwellStep(
+            at: canvasGrabberHit, bounds: viewBounds, grabberZone: canvasGrabberFrame, immersed: false, headUp: false,
+            dwellAt: 0, anchorX: 0, commandGrabber: true)
+        let cmdEdgeIgnore = CanvasView.focusTopDwellStep(
+            at: offCenterTop, bounds: viewBounds, grabberZone: canvasGrabberFrame, immersed: false, headUp: false,
+            dwellAt: 0, anchorX: 0, commandGrabber: true)
+        let cmdLeaveCancel = CanvasView.focusTopDwellStep(
+            at: tabBody, bounds: viewBounds, grabberZone: canvasGrabberFrame, immersed: false, headUp: false,
+            dwellAt: 10, anchorX: canvasGrabberHit.x, commandGrabber: true)
+        assert(
+            cmdGrabberArm == (action: .arm(anchorX: canvasGrabberHit.x), onGrabber: true)
+                && cmdEdgeIgnore == (action: .none, onGrabber: false)
+                && cmdLeaveCancel == (action: .cancel, onGrabber: false),
+            "focusTopDwellStep arms only on the centered grabber in commandPill mode"
+        )
         assert(
             CanvasView.effectiveStageLiveWanted(baseLiveWanted: 1, activeCutoutSourceCount: 0) == 1
                 && CanvasView.effectiveStageLiveWanted(baseLiveWanted: 1, activeCutoutSourceCount: 1) == 2

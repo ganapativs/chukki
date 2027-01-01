@@ -1261,6 +1261,7 @@ extension CanvasView {
         addSubview(overlay)
         window?.makeFirstResponder(overlay)
         host.cropOverlay = overlay
+        syncFocusGrabber()
     }
 
     func cancelCutoutCrop() {
@@ -1274,7 +1275,10 @@ extension CanvasView {
         }
         // Always restore floating cutouts whose source tile is still visible and unconcealed.
         syncPageCutouts()
-        if hadOverlay, modal == nil, newWindowPopover == nil { window?.makeFirstResponder(self) }
+        if hadOverlay {
+            syncFocusGrabber()
+            if modal == nil, newWindowPopover == nil { window?.makeFirstResponder(self) }
+        }
     }
 
     var isCutoutCropActive: Bool {
