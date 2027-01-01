@@ -938,6 +938,7 @@ extension CanvasView {
     // MARK: right-click a tile or its strip: Rename…, Colour, Close Window; several selected: what acts on them all
     // Right-click empty canvas: New Window Here, Arrange, Go to Window.
     override func rightMouseDown(with e: NSEvent) {
+        clearForeignOverlayGrace()
         clearStaleShotGuardOnCanvasClick()
         let p = convert(e.locationInWindow, from: nil)
         if let pop = newWindowPopover, !pop.frame.contains(p) {

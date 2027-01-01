@@ -466,7 +466,9 @@ extension CanvasView {
     /// A new hidden display for the live windows, in `stages`. Another number than the one before it has: both are on
     /// for some seconds in setLive, and macOS keeps a display's place by its number.
     private func newStage() {
-        for n in Set([liveWanted, 1]).sorted(by: >) {  // too wide for this Mac: one window
+        let want = stageLiveWanted
+        let candidates = Set([want, 2, 1]).filter { $0 <= want }.sorted(by: >)
+        for n in candidates {  // too wide for this Mac: fall back cleanly
             let s = stageWhole(n)
             let before = realScreens()
             guard let d = makeHiddenDisplay(Int(s.width), Int(s.height), n * 2 + (stageTurn ? 0 : 1)) else { continue }
@@ -477,7 +479,7 @@ extension CanvasView {
             stageParts = n
             stageNarrow = false
             return log(
-                "stage: \(Int(s.width))x\(Int(s.height)) points, \(n) places, \(stageHz) Hz\(n < liveWanted ? ", NOT the \(liveWanted) asked" : "")"
+                "stage: \(Int(s.width))x\(Int(s.height)) points, \(n) places, \(stageHz) Hz\(n < want ? ", NOT the \(want) asked" : "")"
             )
         }
     }
@@ -590,6 +592,37 @@ extension CanvasView {
     }
 
     var liveWanted: Int { Int(Settings.shared.string(.liveWindows)) ?? 2 }
+
+    /// Effective stage live slot count: temporarily lifts `liveWanted == 1` to 2 (and `<= 2` to 4 when 2+ unique
+    /// cutout sources exist) so pinned Live Cutouts keep painting in Focus Mode, shrinking back once closed.
+    static func effectiveStageLiveWanted(baseLiveWanted: Int, activeCutoutSourceCount: Int) -> Int {
+        let base = max(1, baseLiveWanted)
+        guard activeCutoutSourceCount > 0 else { return base }
+        let needed = min(4, max(base, 1 + activeCutoutSourceCount))
+        return needed == 3 ? 4 : needed
+    }
+
+    var stageLiveWanted: Int {
+        Self.effectiveStageLiveWanted(
+            baseLiveWanted: liveWanted, activeCutoutSourceCount: activeCutoutSourceIDs().count)
+    }
+
+    /// Rebalances live slots and expands/shrinks the hidden display when pinned Live Cutouts change.
+    func syncCutoutLiveSlots() {
+        rebalancePinnedSlots()
+        for id in protectedLiveTileIDs() {
+            if let t = tiles[id], t.paused == .shared, t.staged {
+                setPaused(t, nil)
+                t.region = place(t)
+            }
+        }
+        pausedLooks()
+        updateLOD(force: true)
+        syncPageCutouts()
+        if !stages.isEmpty, stageParts != stageLiveWanted {
+            setLiveNow()
+        }
+    }
     /// Pure gate for `setLive()`: defers stage swaps during sleep, inactive GUI sessions, lock screen, recent Space
     /// switches or trackpad swipes, or automatic `stageNarrow` widening while Chukki is out of sight.
     static func shouldDeferSetLive(
@@ -672,12 +705,13 @@ extension CanvasView {
         guard !stages.isEmpty, !growing, !Tile.quitting else { return }  // no stage: makeStage reads the setting
         trimPinnedLive()
         let scaleChanged = currentStagePixelScale(slotWidth: CanvasView.tileSize.width) != currentStageScale
-        let wantWhole = stageWhole(liveWanted)
+        let want = stageLiveWanted
+        let wantWhole = stageWhole(want)
         let sizeChanged =
             stageBounds.each.first.map {
                 abs($0.width - wantWhole.width) >= 2 || abs($0.height - wantWhole.height) >= 2
             } ?? false
-        guard stageParts != liveWanted || scaleChanged || sizeChanged else { return }
+        guard stageParts != want || scaleChanged || sizeChanged else { return }
         let later = { [weak self] (s: Double) in
             guard let self else { return }
             self.growing = true
@@ -728,7 +762,7 @@ extension CanvasView {
         newStage()
         // no new one: the old one goes on as it is
         guard stages.first !== old.first else {
-            return log("stage: no new hidden display, \(was) of \(liveWanted) live")
+            return log("stage: no new hidden display, \(was) of \(want) live")
         }
         dying = old
         stageAt = CACurrentMediaTime()
@@ -1119,6 +1153,9 @@ extension CanvasView {
         // Keep open Split Focus halves on distinct slots before moving windows when 2+ places exist.
         if let sp = splitPair, let l = tiles[sp.left], let r = tiles[sp.right] {
             separateSplitSlots(l, r)
+        }
+        if places.count >= 2, !activeCutoutSourceIDs().isEmpty || !pinnedLive.isEmpty {
+            rebalancePinnedSlots()
         }
         log(
             "stage: \(stageBounds.each.map { "\(Int($0.width))x\(Int($0.height))@\(Int($0.minX)),\(Int($0.minY))" }.joined(separator: " ")) | \(places.count) places of \(Int(s.width))x\(Int(s.height))"

@@ -128,6 +128,11 @@ extension CanvasView {
         return maxHz
     }
 
+    /// Battery-conscious offscreen capture rate for source tiles backing visible Live Cutouts.
+    static func cutoutOffscreenLOD(onBattery: Bool, maxHz: Int) -> LOD {
+        LOD(res: 0.75, fps: min(maxHz, onBattery ? 12 : 24))
+    }
+
     /// Caps quiet Overview tiles after 3 s without direct input (10 fps on battery, 15 fps on AC) while leaving
     /// live-video, recording, and actively used tiles untouched.
     static func overviewIdleFPS(
@@ -747,10 +752,11 @@ extension CanvasView {
                 best = LOD(res: max(best.res, w.res), fps: max(best.fps, w.fps))
             }  // hover() asks for this pass; dwell/cooldown prevents reconfig thrashing
             let isMini = t === mini?.tile
+            let hasCutout = hasVisibleCutout(for: t.id)
             let inFocusGrace =
                 away === t && t.focusLeftInsideAt > 0 && now - t.focusLeftInsideAt < Self.focusInsideGrace
             if inside == nil, self.full == nil, splitPair == nil, page == nil, t !== hovered, part > 0, !isMini,
-                !inFocusGrace
+                !hasCutout, !inFocusGrace
             {
                 let hasLiveVideo = t.videoAt > 0 && t.media == .audio
                 best.fps = Self.overviewIdleFPS(
@@ -758,9 +764,13 @@ extension CanvasView {
                     inputIdle: Tile.secondsSinceDirectInput(now: now), hasLiveVideo: hasLiveVideo,
                     isRecording: t.isRecording)
             }
-            let protectFromShed = t === hovered || t === inside || isMini
+            let protectFromShed = t === hovered || t === inside || isMini || hasCutout
             best.fps = SystemPressure.shedFPS(
                 best.fps, focused: t === focus && focusActive, hovered: protectFromShed, underPressure: underPressure)
+            if hasCutout, part == 0 {
+                let cLod = Self.cutoutOffscreenLOD(onBattery: unplugged, maxHz: maxHz)
+                best = LOD(res: max(best.res, cLod.res), fps: max(best.fps, cLod.fps))
+            }
             if isMini {
                 let m = miniLOD(t)
                 best = LOD(res: max(best.res, m.res), fps: max(best.fps, m.fps))
@@ -779,7 +789,7 @@ extension CanvasView {
             }
             let batteryPeripheral =
                 part > 0 && inside != nil && unplugged && t !== focus && t !== inside && !inSplit(t) && !isMini
-                && !isPinnedLive(t) && t.media == .quiet && !t.isRecording
+                && !hasCutout && !isPinnedLive(t) && t.media == .quiet && !t.isRecording
             best.res = Self.resWithHysteresis(
                 bestRes: best.res, currentRes: t.lod.res, bestFps: best.fps, part: part,
                 underPressure: underPressure, saver: saver)
@@ -821,8 +831,8 @@ extension CanvasView {
                 best.fps = max(best.fps, min(maxHz, recTarget))
                 best.res = 1.0
             }
-            if singleFull, focusHasLiveStream, part == 0, t !== focus, !isMini, !keepRec, !probingAudioVideo,
-                !t.rests,
+            if singleFull, focusHasLiveStream, part == 0, t !== focus, !isMini, !hasCutout, !keepRec,
+                !probingAudioVideo, !t.rests,
                 t.window != nil
             {
                 let keepRes = max(t.lod.res, 0.25)
@@ -865,13 +875,14 @@ extension CanvasView {
                     resumedAnchorID = t.id
                 }
             }
-            if full, fly == nil, steering == nil, !Tile.held, !t.rests, part > 0 || isMini,
+            if full, fly == nil, steering == nil, !Tile.held, !t.rests, part > 0 || isMini || hasCutout,
                 t.lod.fps == 0 || (wasOffSpaceSlow && (t.wanted != t.lod || t.offSpaceSlow)), t.wanted.fps > 0,
                 t.wanted.res > 0
             {
                 resumeTiles.append(t)
             }
-            if full, part == 0, t !== focus, t !== mini?.tile, !t.isRecording, !probingAudioVideo, t.staged,
+            if full, part == 0, t !== focus, t !== mini?.tile, !hasCutout, !t.isRecording, !probingAudioVideo,
+                t.staged,
                 t.window != nil,
                 painted(t),
                 mayCover(
@@ -937,7 +948,7 @@ extension CanvasView {
         let keepCovered = Set(
             lids.keys.filter { id in
                 guard let t = tiles[id] else { return false }
-                if t === focus || t === mini?.tile { return false }
+                if t === focus || t === mini?.tile || hasVisibleCutout(for: t.id) { return false }
                 return !cam.toView(t.layer.frame).intersects(bounds)
             })
         if keepCovered.count != lids.count { lid(keepCovered) }
@@ -963,7 +974,7 @@ extension CanvasView {
     /// Maximum waiting covers kept in `lidPool` at rest: capped at `max(1, places.count)` (falling back to
     /// `max(1, liveWanted)` when no virtual displays exist in offscreen unit tests) so 50+ covered tiles never pin
     /// 1.5 GB of WindowServer backing stores.
-    var lidPoolCap: Int { places.isEmpty ? max(1, liveWanted) : max(1, places.count) }
+    var lidPoolCap: Int { places.isEmpty ? max(1, stageLiveWanted) : max(1, places.count) }
 
     func recycleLidWindow(_ w: NSWindow) {
         w.alphaValue = 0

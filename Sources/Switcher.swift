@@ -2093,6 +2093,7 @@ extension CanvasView {
         leavePip()
         hideNearShade()
         hideHead()
+        syncFocusGrabber()
         motion = .rest  // locked: the blur is over still content
         held = false
         rawL = nil
@@ -2202,6 +2203,7 @@ extension CanvasView {
     func closeModal(animated: Bool = true, restoreFocus: Bool = true) {
         guard let m = modal else { return }
         modal = nil
+        syncFocusGrabber()
         let cachedPreviews = switcher?.modalPreviewCache ?? [:]
         switcher?.modalPreviewCache.removeAll()
         switcher = nil

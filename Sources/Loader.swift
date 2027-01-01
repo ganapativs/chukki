@@ -1507,7 +1507,7 @@ extension CanvasView {
         // the main thread).
         var front: [Int: CGWindowID] = [:]
         if !places.isEmpty, tiles.count > places.count {
-            for id in pinnedLive + [splitPair?.left, splitPair?.right].compactMap({ $0 }) {
+            for id in protectedLiveTileIDs() + [splitPair?.left, splitPair?.right].compactMap({ $0 }) {
                 if let t = tiles[id], t.staged { front[t.slot % places.count] = id }
             }  // the halves of an open split last: both are live, also at a pinned window's place
             if let f = focus, f.staged, front[f.slot % places.count] == nil { front[f.slot % places.count] = f.id }
@@ -1524,17 +1524,21 @@ extension CanvasView {
                 if front[slot] == nil { front[slot] = t.id }
             }
         }
+        let cutoutSources = Set(activeCutoutSourceIDs())
+        var cutoutChanged = false
         for t in tiles.values where t.window != nil && !t.forced && t.paused != .stale {
             stayConcealed(t)
             let m = mini.map { $0.contains(t.id) } ?? (t.paused == .minimized)
-            setPaused(
-                t,
+            let next: Paused? =
                 m
-                    ? .minimized
-                    : t.staged && t.region == nil && !inSplit(t) && sharesPlace(t)
-                        && front[t.slot % places.count] != t.id
-                        ? .shared : nil)
+                ? .minimized
+                : t.staged && t.region == nil && !inSplit(t) && sharesPlace(t)
+                    && front[t.slot % places.count] != t.id
+                    ? .shared : nil
+            if cutoutSources.contains(t.id), t.paused != next { cutoutChanged = true }
+            setPaused(t, next)
         }
+        if cutoutChanged { syncPageCutouts() }
     }
     /// After Stop sharing (Tile.held) no tile gets a stream until a click on a Stale tile. A window that came
     /// after it had no stream to stop, so no Stale look and nothing to click: it stayed blank for the run once

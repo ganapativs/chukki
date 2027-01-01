@@ -11,14 +11,229 @@ func handStep(_ dx: CGFloat, _ dy: CGFloat, jumped: Bool) -> CGPoint {
     jumped || hypot(dx, dy) > 200 ? .zero : CGPoint(x: dx, y: dy)
 }
 
+/// Dual-tone top-center Focus Mode grabber (iOS Home Indicator optics).
+/// Sits inside the empty 8 pt seam above browser tab favicons with zero idle timers or blur sampling.
+final class FocusGrabberView: NSView {
+    static let hitSize = NSSize(width: 96, height: 8)
+    static let pillSize = NSSize(width: 48, height: 3.5)
+
+    private let pillLayer = CALayer()
+    private let fillClipLayer = CALayer()
+    private let fillLayer = CALayer()
+    var onActivate: (() -> Void)?
+    private var restingOpacity: Float = 0.46
+    private var isDwelling = false
+    private var isApproached = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = false
+
+        let pillX = ((Self.hitSize.width - Self.pillSize.width) / 2).rounded()
+        pillLayer.frame = CGRect(
+            x: pillX, y: 1.5, width: Self.pillSize.width, height: Self.pillSize.height)
+        pillLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        pillLayer.position = CGPoint(
+            x: pillX + Self.pillSize.width / 2, y: 1.5 + Self.pillSize.height / 2)
+        pillLayer.cornerRadius = Self.pillSize.height / 2
+        pillLayer.cornerCurve = .continuous
+        pillLayer.opacity = restingOpacity
+        pillLayer.actions = [
+            "position": NSNull(), "bounds": NSNull(), "backgroundColor": NSNull(),
+            "borderColor": NSNull(), "shadowOpacity": NSNull(), "transform": NSNull(),
+            "opacity": NSNull(),
+        ]
+
+        fillClipLayer.frame = pillLayer.bounds
+        fillClipLayer.cornerRadius = Self.pillSize.height / 2
+        fillClipLayer.cornerCurve = .continuous
+        fillClipLayer.masksToBounds = true
+        fillClipLayer.actions = ["bounds": NSNull(), "position": NSNull()]
+
+        fillLayer.bounds = fillClipLayer.bounds
+        fillLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        fillLayer.position = CGPoint(
+            x: fillClipLayer.bounds.midX, y: fillClipLayer.bounds.midY)
+        fillLayer.opacity = 0
+        fillLayer.actions = ["transform": NSNull(), "opacity": NSNull(), "backgroundColor": NSNull()]
+
+        fillClipLayer.addSublayer(fillLayer)
+        pillLayer.addSublayer(fillClipLayer)
+        layer?.addSublayer(pillLayer)
+        restyle(light: Settings.shared.theme.light)
+        toolTip = "Show Focus Controls"
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    func restyle(light: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if light {
+            pillLayer.backgroundColor =
+                solidMaterials ? Tokens.solid(light: true).cgColor : hex(0x1C1C1F, 0.34).cgColor
+            pillLayer.borderWidth = highContrast ? 1.0 : 0.5
+            pillLayer.borderColor =
+                highContrast
+                ? NSColor.black.withAlphaComponent(0.60).cgColor
+                : NSColor.white.withAlphaComponent(0.72).cgColor
+            pillLayer.shadowColor = NSColor.black.cgColor
+            pillLayer.shadowOpacity = solidMaterials ? 0 : 0.12
+            pillLayer.shadowRadius = 1.5
+            pillLayer.shadowOffset = CGSize(width: 0, height: -0.5)
+            fillLayer.backgroundColor = hex(0x1D1D1F, 0.90).cgColor
+        } else {
+            pillLayer.backgroundColor =
+                solidMaterials ? Tokens.solid(light: false).cgColor : NSColor.white.withAlphaComponent(0.44).cgColor
+            pillLayer.borderWidth = highContrast ? 1.0 : 0.5
+            pillLayer.borderColor = NSColor.black.withAlphaComponent(highContrast ? 0.85 : 0.44).cgColor
+            pillLayer.shadowColor = NSColor.black.cgColor
+            pillLayer.shadowOpacity = solidMaterials ? 0 : 0.25
+            pillLayer.shadowRadius = 2.0
+            pillLayer.shadowOffset = CGSize(width: 0, height: -1.0)
+            fillLayer.backgroundColor = NSColor.white.withAlphaComponent(0.95).cgColor
+        }
+        CATransaction.commit()
+    }
+
+    private func animatePill(toOpacity targetOpacity: Float, transform: CATransform3D, duration: Double) {
+        let dur = calm ? Tokens.time(duration) : duration
+        let fromOpacity = pillLayer.presentation()?.opacity ?? pillLayer.opacity
+        let fromTransform = pillLayer.presentation()?.transform ?? pillLayer.transform
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        pillLayer.opacity = targetOpacity
+        pillLayer.transform = transform
+        if !calm {
+            let op = CABasicAnimation(keyPath: "opacity")
+            op.fromValue = fromOpacity
+            op.toValue = targetOpacity
+            op.duration = dur
+            op.timingFunction = Tokens.uiEaseOut
+            pillLayer.add(op, forKey: "pillOpacity")
+
+            let tr = CABasicAnimation(keyPath: "transform")
+            tr.fromValue = NSValue(caTransform3D: fromTransform)
+            tr.toValue = NSValue(caTransform3D: transform)
+            tr.duration = dur
+            tr.timingFunction = Tokens.uiEaseOut
+            pillLayer.add(tr, forKey: "pillTransform")
+        } else {
+            pillLayer.removeAnimation(forKey: "pillOpacity")
+            pillLayer.removeAnimation(forKey: "pillTransform")
+        }
+        CATransaction.commit()
+    }
+
+    func setRest(breadcrumb: Bool) {
+        restingOpacity = breadcrumb ? 0.85 : 0.46
+        isApproached = false
+        guard !isDwelling else { return }
+        cancelFill()
+        animatePill(toOpacity: restingOpacity, transform: CATransform3DIdentity, duration: 0.18)
+    }
+
+    func setApproach(nudgeX: CGFloat) {
+        guard !isDwelling else { return }
+        isApproached = true
+        let tr = calm ? CATransform3DIdentity : CATransform3DMakeTranslation(nudgeX, 0, 0)
+        animatePill(toOpacity: 0.88, transform: tr, duration: 0.12)
+    }
+
+    func clearApproach() {
+        guard isApproached, !isDwelling else { return }
+        isApproached = false
+        animatePill(toOpacity: restingOpacity, transform: CATransform3DIdentity, duration: 0.14)
+    }
+
+    func startDwell(duration: Double) {
+        isDwelling = true
+        let tr = calm ? CATransform3DIdentity : CATransform3DMakeScale(1.33, 1.25, 1)
+        animatePill(toOpacity: 1.0, transform: tr, duration: 0.13)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fillLayer.removeAnimation(forKey: "dwellFill")
+        if calm {
+            fillLayer.opacity = 0.85
+            fillLayer.transform = CATransform3DIdentity
+        } else {
+            fillLayer.opacity = 1.0
+            fillLayer.transform = CATransform3DIdentity
+            let grow = CABasicAnimation(keyPath: "transform.scale.x")
+            grow.fromValue = 0.001
+            grow.toValue = 1.0
+            grow.duration = max(duration, 0.05)
+            grow.timingFunction = CAMediaTimingFunction(name: .linear)
+            fillLayer.add(grow, forKey: "dwellFill")
+        }
+        CATransaction.commit()
+    }
+
+    private func cancelFill() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fillLayer.removeAnimation(forKey: "dwellFill")
+        fillLayer.opacity = 0
+        fillLayer.transform = CATransform3DIdentity
+        CATransaction.commit()
+    }
+
+    func cancelDwell() {
+        guard isDwelling else { return }
+        isDwelling = false
+        cancelFill()
+        animatePill(toOpacity: isApproached ? 0.88 : restingOpacity, transform: CATransform3DIdentity, duration: 0.12)
+    }
+
+    override func mouseDown(with e: NSEvent) {
+        if !calm {
+            animatePill(toOpacity: 1.0, transform: CATransform3DMakeScale(0.94, 0.94, 1), duration: 0.06)
+        }
+        onActivate?()
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? { "Show Focus Controls" }
+    override func accessibilityPerformPress() -> Bool {
+        onActivate?()
+        return true
+    }
+}
+
 extension CanvasView {
     private static var snapInFlight = Set<UInt64>()
 
     /// In Focus Mode the bottom edge belongs exclusively to the macOS Dock and Chrome pages; only resting
-    /// stationary at the top edge for 0.50 s reveals the unified Focus Bar.
+    /// stationary at the top edge for 0.50 s (or 0.22 s directly on the top-center grabber) reveals the Focus Bar.
     static let topEdgeDwell: CFTimeInterval = 0.50
+    static let focusGrabberDwell: CFTimeInterval = 0.22
 
     enum TopEdgeDwellAction: Equatable { case none, cancel, arm(anchorX: CGFloat), keep }
+
+    /// Pure top offset for the Focus Mode grabber: clears the hardware notch (or revealed full-screen menu bar),
+    /// while sitting flush at `0` on notchless displays with the menu bar hidden.
+    static func focusGrabberTopOffset(
+        fullScreen: Bool, notchOverlap: CGFloat, menuReveal: CGFloat = 0
+    ) -> CGFloat {
+        max(notchOverlap, fullScreen ? menuReveal : 0)
+    }
+
+    /// Centered `96 × 8 pt` hit zone hugging the top edge inside Chrome's empty margin above tab favicons.
+    static func focusGrabberFrame(bounds: CGRect, topOffset: CGFloat) -> CGRect {
+        let size = FocusGrabberView.hitSize
+        return CGRect(
+            x: ((bounds.width - size.width) / 2).rounded(),
+            y: bounds.height - topOffset - size.height,
+            width: size.width, height: size.height)
+    }
+
+    static func shouldShowFocusGrabber(
+        immersed: Bool, headUp: Bool, pageFull: Bool, splitOpen: Bool, modalOpen: Bool, hideForShot: Bool
+    ) -> Bool {
+        immersed && !headUp && !pageFull && !splitOpen && !modalOpen && !hideForShot
+    }
 
     /// Pure top-edge Focus Bar dwell decision: requires stationary rest within `stillTolerance` pt at the top
     /// 2 pt edge so sweeping horizontally across Chrome's top tab bar never pops the Focus Bar or macOS Menu Bar.
@@ -34,6 +249,24 @@ extension CanvasView {
             return .arm(anchorX: at.x)
         }
         return .keep
+    }
+
+    /// Extended dwell step that recognizes both the centered `96 × 8 pt` grabber (`0.22 s`) and the full top `2 pt`
+    /// edge (`0.50 s`).
+    static func focusTopDwellStep(
+        at: CGPoint, bounds: CGRect, grabberZone: CGRect?, immersed: Bool, headUp: Bool, dwellAt: Double,
+        anchorX: CGFloat, stillTolerance: CGFloat = 12
+    ) -> (action: TopEdgeDwellAction, onGrabber: Bool) {
+        let onGrabber = immersed && (grabberZone?.contains(at) == true)
+        let onTopEdge = immersed && at.y >= bounds.maxY - 2 && at.x >= bounds.minX - 60 && at.x <= bounds.maxX + 60
+        guard onGrabber || onTopEdge else {
+            return (dwellAt != 0 ? .cancel : .none, false)
+        }
+        if dwellAt < 0 || headUp { return (.none, onGrabber) }
+        if dwellAt == 0 || abs(at.x - anchorX) > stillTolerance {
+            return (.arm(anchorX: at.x), onGrabber)
+        }
+        return (.keep, onGrabber)
     }
 
     /// The window in focus; the rest of the canvas is not seen.
@@ -374,6 +607,7 @@ extension CanvasView {
         dwellAnchorX = 0
         log("focus: over for window \(f.id)")
         hideHead()
+        syncFocusGrabber()
         if page?.id != f.id {
             solid(false)
             if !skipNearShade { updateNearShade() }
@@ -439,29 +673,45 @@ extension CanvasView {
         return true
     }
 
-    /// Top edge only: after resting stationary for 0.50 s at the top 2 pt edge the unified Focus Bar (Exit focus,
-    /// window menu, compact Now Playing when audio plays, `⋯` overflow, Close) slides down. The bottom edge belongs
-    /// to the macOS Dock and Chrome pages so Chukki never pops bottom chrome over your work in Focus Mode.
+    /// Top edge only: after resting stationary for 0.50 s at the top 2 pt edge (or 0.22 s on the top-center
+    /// grabber) the unified Focus Bar slides down. The bottom edge belongs to the macOS Dock and Chrome pages.
     func dwell(_ at: CGPoint) {
         if window?.styleMask.contains(.fullScreen) == true, at.y >= bounds.maxY - 120 || fullScreenMenuReveal > 0 {
             refreshFullScreenMenuReveal(animated: true)
             armFullScreenMenuRevealWatch(for: 0.9)
         }
         if let h = headZone, at.y < h.minY - 28 || (!h.contains(at) && at.y < bounds.maxY - 4) { hideHead() }
-        switch Self.topEdgeDwellStep(
-            at: at, bounds: bounds, immersed: immersed, headUp: headUp, dwellAt: dwellAt, anchorX: dwellAnchorX)
-        {
+        if let g = focusGrabber, !g.isHidden, g.alphaValue > 0.01, !headUp, dwellAt == 0 {
+            let dx = at.x - bounds.midX
+            if abs(dx) <= 160 && at.y >= g.frame.minY - 36 {
+                g.setApproach(nudgeX: max(-5, min(5, dx * 0.04)))
+            } else {
+                g.clearApproach()
+            }
+        }
+        let grabberZone = focusGrabber.flatMap { !$0.isHidden && $0.alphaValue > 0.01 ? $0.frame : nil }
+        let step = Self.focusTopDwellStep(
+            at: at, bounds: bounds, grabberZone: grabberZone, immersed: immersed, headUp: headUp,
+            dwellAt: dwellAt, anchorX: dwellAnchorX)
+        switch step.action {
         case .none, .keep:
             return
         case .cancel:
             dwellAt = 0
             dwellAnchorX = 0
+            focusGrabber?.cancelDwell()
             return
         case .arm(let anchorX):
             dwellAnchorX = anchorX
             let now = CACurrentMediaTime()
             dwellAt = now
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.topEdgeDwell) { [weak self] in
+            let delay = step.onGrabber ? Self.focusGrabberDwell : Self.topEdgeDwell
+            if step.onGrabber {
+                focusGrabber?.startDwell(duration: delay)
+            } else {
+                focusGrabber?.cancelDwell()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let s = self, s.dwellAt == now, s.immersed, !s.headUp, s.modal == nil,
                     NSEvent.pressedMouseButtons == 0, s.window?.isOnActiveSpace == true,
                     NSApp.isActive || s.familyFront, let t = s.focus
@@ -474,6 +724,7 @@ extension CanvasView {
     /// A press in the page: the bars go, and do not come for this visit to the edge.
     func pressedPage() {
         hideHead()
+        focusGrabber?.cancelDwell()
         if dwellAt != 0 {
             dwellAt = -1
             dwellAnchorX = 0
@@ -588,6 +839,7 @@ extension CanvasView {
         }
         layoutRing()
         syncSteadyLightForDirectScanout()
+        syncFocusGrabber(breadcrumb: on && immersed && page == nil && splitPair == nil)
     }
     /// The pointer is back on the page, not on a bar: the Focus Bar goes after a moment unless it rests at the top edge.
     func linger() {
@@ -618,6 +870,7 @@ extension CanvasView {
         layoutHeadBar()
         headUp = true
         headGenState &+= 1
+        syncFocusGrabber()
         setGlassActive(bar, true)
         layoutCaptureOverlays()
         log("title: over the page")
@@ -629,6 +882,7 @@ extension CanvasView {
         headUp = false
         headGenState &+= 1
         let gen = headGenState
+        syncFocusGrabber()
         layoutCaptureOverlays()
         log("title: gone")
         let finish: () -> Void = { [weak self] in
@@ -769,6 +1023,102 @@ extension CanvasView {
             notchOverlap: notchOverlap,
             menuReveal: fullScreenMenuReveal)
     }
+    var focusGrabberTopOffset: CGFloat {
+        Self.focusGrabberTopOffset(
+            fullScreen: window?.styleMask.contains(.fullScreen) == true,
+            notchOverlap: notchOverlap,
+            menuReveal: fullScreenMenuReveal)
+    }
+    func layoutFocusGrabber() {
+        guard let g = focusGrabber else { return }
+        let target = Self.focusGrabberFrame(bounds: bounds, topOffset: focusGrabberTopOffset)
+        if g.frame != target { g.frame = target }
+    }
+    func syncFocusGrabber(breadcrumb: Bool = false) {
+        let hideForShot =
+            shotSuppressesBars && (shotCornerActive || CACurrentMediaTime() < shotGuardUntil || shotKeysDown())
+        let show = Self.shouldShowFocusGrabber(
+            immersed: immersed, headUp: headUp, pageFull: page != nil,
+            splitOpen: splitPair != nil, modalOpen: modal != nil, hideForShot: hideForShot)
+        if show {
+            focusGrabberGen &+= 1
+            let isNew = focusGrabber == nil
+            let g =
+                focusGrabber
+                ?? {
+                    let v = FocusGrabberView(
+                        frame: Self.focusGrabberFrame(bounds: bounds, topOffset: focusGrabberTopOffset))
+                    v.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin]
+                    v.onActivate = { [weak self] in
+                        guard let self, let t = self.focus else { return }
+                        self.showHead(t)
+                    }
+                    focusGrabber = v
+                    return v
+                }()
+            if g.superview == nil {
+                g.alphaValue = 0
+                addSubview(g)
+            }
+            let wasHidden = g.isHidden
+            layoutFocusGrabber()
+            if isNew { g.restyle(light: Settings.shared.theme.light) }
+            g.isHidden = false
+            if isNew || wasHidden || breadcrumb {
+                g.cancelDwell()
+                if g.alphaValue < 0.99 {
+                    let dur = calm ? Tokens.calmFade : Tokens.barIn
+                    NSAnimationContext.runAnimationGroup {
+                        $0.duration = dur
+                        $0.timingFunction = Tokens.uiEaseOut
+                        g.animator().alphaValue = 1
+                    }
+                }
+                if breadcrumb || isNew {
+                    focusGrabberSettleWork?.cancel()
+                    g.setRest(breadcrumb: true)
+                    let work = DispatchWorkItem { [weak self, weak g] in
+                        guard let self, let g, self.focusGrabber === g, !g.isHidden, self.dwellAt == 0 else { return }
+                        self.focusGrabberSettleWork = nil
+                        g.setRest(breadcrumb: false)
+                    }
+                    focusGrabberSettleWork = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: work)
+                } else {
+                    g.setRest(breadcrumb: false)
+                }
+            }
+        } else {
+            focusGrabberSettleWork?.cancel()
+            focusGrabberSettleWork = nil
+            guard let g = focusGrabber else { return }
+            g.cancelDwell()
+            focusGrabberGen &+= 1
+            let gen = focusGrabberGen
+            let removeAfterFade = !immersed || page != nil || splitPair != nil
+            let finish: () -> Void = { [weak self, weak g] in
+                guard let self, let g, self.focusGrabberGen == gen else { return }
+                g.isHidden = true
+                if removeAfterFade {
+                    g.removeFromSuperview()
+                    if self.focusGrabber === g { self.focusGrabber = nil }
+                }
+            }
+            if g.alphaValue > 0.01 {
+                let dur = calm ? Tokens.calmFade : Tokens.barOut
+                NSAnimationContext.runAnimationGroup(
+                    {
+                        $0.duration = dur
+                        $0.timingFunction = Tokens.uiEaseOut
+                        g.animator().alphaValue = 0
+                    },
+                    completionHandler: finish)
+                DispatchQueue.main.asyncAfter(deadline: .now() + dur + 0.05, execute: finish)
+            } else {
+                finish()
+            }
+        }
+    }
     /// Synchronizes the Focus Bar's compact play/pause control with the active `PlayBar` track and disables it
     /// when the track cannot be reached directly.
     func syncFocusBarPlayState() {
@@ -793,6 +1143,7 @@ extension CanvasView {
     }
     /// Repositions the Focus Bar vertically so notch vs notchless menu-bar clearance stays exact across displays.
     func layoutHeadBar() {
+        layoutFocusGrabber()
         guard let bar = focusBar else { return }
         let menuBar = focusHeadBarTopOffset
         let origin = NSPoint(

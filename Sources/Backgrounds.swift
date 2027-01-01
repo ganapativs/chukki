@@ -2544,6 +2544,7 @@ extension CanvasView {
                 }
             }
         }
+        focusGrabber?.restyle(light: th.light)
         if haloed != nil { halo.borderColor = th.ink(highContrast ? 0.9 : 0.5).cgColor }
         captureCard?.restyle(light: th.light)
         recordingPill?.restyle(light: th.light)

@@ -497,6 +497,7 @@ final class PageCutoutView: NSView {
     private let closeBtn = Press()
     private var hoverOutWork: DispatchWorkItem?
     private var barShown = false
+    private var sourcePaused = false
     private var barSlideGen: UInt64 = 0
     private var dragCursorPushed = false
     private var grab: (start: CGPoint, originFrame: CGRect, dx: CGFloat, dy: CGFloat)?
@@ -785,7 +786,7 @@ final class PageCutoutView: NSView {
             NSColor(white: light ? 0 : 1, alpha: highContrast ? (light ? 0.36 : 0.50) : (light ? 0.14 : 0.20)).cgColor
         bar.layer?.borderWidth = highContrast ? 1.0 : Tokens.hairline
         bar.layer?.shadowOpacity = solidMaterials ? 0 : (light ? 0.18 : 0.35)
-        liveDot.backgroundColor = (Tokens.tileColour(named: "Green") ?? Tokens.accent).cgColor
+        applyLiveDotColor()
         titleLabel.textColor = NSColor(white: light ? 0.10 : 1, alpha: Tokens.inkPrimary)
         divider.layer?.backgroundColor = NSColor(white: light ? 0 : 1, alpha: light ? 0.14 : 0.18).cgColor
         let tint = NSColor(white: light ? 0.10 : 1, alpha: 0.92)
@@ -793,6 +794,11 @@ final class PageCutoutView: NSView {
             b.contentTintColor = tint
             b.hoverInk = ink
         }
+    }
+
+    private func applyLiveDotColor() {
+        let key = sourcePaused ? "Orange" : "Green"
+        liveDot.backgroundColor = (Tokens.tileColour(named: key) ?? Tokens.accent).cgColor
     }
 
     private func updateMinificationFilter() {
@@ -839,11 +845,20 @@ final class PageCutoutView: NSView {
             cutout.isPrivate
             ? "\(BrowserRegistry.shared.privateLabel(for: tile.app?.bundleIdentifier)) Window"
             : (canvas?.title(tile, profile: false) ?? cutout.title)
-        if !title.isEmpty, title != cutout.title {
+        let pausedNow = tile.paused != nil
+        let pausedChanged = pausedNow != sourcePaused
+        if pausedChanged {
+            sourcePaused = pausedNow
+            applyLiveDotColor()
+        }
+        let titleChanged = !title.isEmpty && title != cutout.title
+        if titleChanged {
             cutout.title = title
             titleLabel.stringValue = title
-            setAccessibilityLabel("Live cutout of \(title)")
-            layoutParts()
+        }
+        if pausedChanged || titleChanged {
+            setAccessibilityLabel("\(sourcePaused ? "Paused" : "Live") cutout of \(cutout.title)")
+            if titleChanged { layoutParts() }
         }
     }
 
@@ -1266,6 +1281,21 @@ extension CanvasView {
         cutoutHost(for: self).cropOverlay != nil
     }
 
+    /// Deduplicated source tile IDs (newest-first) backing active non-closing, non-concealed cutouts.
+    /// Does not depend on `view.isHidden` so `Adjust Crop` temporarily hiding cutouts never churns stage slots.
+    func activeCutoutSourceIDs() -> [CGWindowID] {
+        guard let host = cutoutHosts.object(forKey: self), !host.order.isEmpty else { return [] }
+        var seen = Set<CGWindowID>()
+        var out: [CGWindowID] = []
+        for id in host.order.reversed() {
+            guard let c = host.cutouts[id], seen.insert(c.tileID).inserted,
+                let tile = tiles[c.tileID], !tile.closing, !isConcealed(tile), tile.paused != .concealed
+            else { continue }
+            out.append(c.tileID)
+        }
+        return out
+    }
+
     /// O(1) check used by `Presenter` and `updateLOD` so tiles backing a visible cutout never bypass `showPictures()`.
     func hasVisibleCutout(for tileID: CGWindowID) -> Bool {
         guard let host = cutoutHosts.object(forKey: self), !host.order.isEmpty else { return false }
@@ -1350,6 +1380,7 @@ extension CanvasView {
         }
         persistCutouts(host)
         haptic(.land)
+        syncCutoutLiveSlots()
         return cutout
     }
 
@@ -1391,6 +1422,7 @@ extension CanvasView {
         host.order.removeAll { $0 == id }
         host.views.removeValue(forKey: id)?.removeFromSuperview()
         persistCutouts(host)
+        syncCutoutLiveSlots()
     }
 
     /// Updates every floating cutout from its source tile's existing IOSurface and auto-hides closed/concealed ones.
@@ -1450,6 +1482,7 @@ extension CanvasView {
             host.pendingRestore = host.store.load()
         }
         guard !host.pendingRestore.isEmpty else { return }
+        let prevCount = host.order.count
         var remaining: [PageCutout] = []
         for saved in host.pendingRestore {
             guard host.cutouts[saved.id] == nil else { continue }
@@ -1482,6 +1515,7 @@ extension CanvasView {
             host.views[restored.id] = view
         }
         host.pendingRestore = remaining
+        if host.order.count > prevCount { syncCutoutLiveSlots() }
     }
 
     fileprivate func persistCutoutFrame(_ cutout: PageCutout) {
