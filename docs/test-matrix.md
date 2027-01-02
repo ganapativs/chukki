@@ -16,7 +16,7 @@ A case that `DESIGN.md` says nothing about has the result its neighbours have. H
 | seam-4 | Out of the split while the seam still glides | Both windows get the ratio that is kept. | "left in the middle of a drag, a window gets back the size that is kept" | 1.16.0 ok, in the app |
 | seam-5 | New split x page that stands still | The new layout within 0.1 s. | "a new half shows the browser's first picture at once" | 1.16.0: 70 and 76 ms |
 | seam-6 | Window Size smaller x page that stands still | The same. | "the old page cut off is told from one laid out anew, with one picture" | 1.16.0: 61 and 97 ms |
-| seam-7 | Closed split x start on another screen | The halves have this screen's sizes and lie over no neighbour. | "a closed split takes this screen's sizes" | |
+| seam-7 | Closed split x start on another screen | A split larger than this screen takes its sizes, a smaller one keeps its own until you open it. It lies over no neighbour. | "a closed split larger than this screen takes its sizes", "a closed split smaller than this screen keeps its size" | |
 | seam-8 | Dock icon x canvas on another desktop, Chukki in front | The canvas comes. | by hand | |
 
 ## Ways in and out

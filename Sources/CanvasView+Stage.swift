@@ -1425,8 +1425,9 @@ extension CanvasView {
         for i in splits.indices {
             splits[i].leftWas = clampWork(splits[i].leftWas)
             splits[i].rightWas = clampWork(splits[i].rightWas)
-            askHalves(splits[i])
         }
+        if let p = splitPair { askHalves(p) }  // an open one fills your screen
+        fitHalves()
         if var f = full {
             f.was = clampWork(f.was)
             full = f

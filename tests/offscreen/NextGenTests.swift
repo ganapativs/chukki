@@ -7221,15 +7221,19 @@ func seamInHand() {
                 && SurfaceProbe.isOldLayout(small, old, oldSize: was, newSize: now) == nil)
     }
 
-    // a start on another screen: the halves come with the sizes of the last one
-    if let p = v.splits.first, let l = v.tiles[p.left] {
-        let (open, was) = (v.splitPair, l.size)
+    // the canvas is on another screen: the halves come with the sizes of the last one
+    if let p = v.splits.first, let l = v.tiles[p.left], let r = v.tiles[p.right] {
+        let (open, was) = (v.splitPair, (l.size, r.size))
         v.splitPair = nil
-        l.want = nil
-        l.size = CGSize(width: 1728, height: 1085)
+        (l.want, r.want) = (nil, nil)
+        (l.size, r.size) = (CGSize(width: 1728, height: 1085), CGSize(width: 1728, height: 1085))
         v.fitHalves()
-        ok("a closed split takes this screen's sizes", l.want == v.halves(p.ratio).left)
-        (v.splitPair, l.want, l.size) = (open, nil, was)
+        ok("a closed split larger than this screen takes its sizes", l.want == v.halves(p.ratio).left)
+        (l.want, r.want) = (nil, nil)
+        (l.size, r.size) = (CGSize(width: 500, height: 400), CGSize(width: 500, height: 400))
+        v.fitHalves()
+        ok("a closed split smaller than this screen keeps its size", l.want == nil && r.want == nil)
+        (v.splitPair, l.want, r.want, l.size, r.size) = (open, nil, nil, was.0, was.1)
     }
 
     // the screen a start goes to
