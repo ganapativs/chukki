@@ -59,8 +59,9 @@ enum Tokens {
         static let band: CGFloat = 0.04, dots: CGFloat = 0.14, bar: CGFloat = 0.025, field: CGFloat = 0.06,
             track: CGFloat = 0.04, sweep: CGFloat = 0.9, mark: CGFloat = 0.10, sweepPeriod = 1.2
     }
-    /// Over the modal blur: black 0.30 (Paper 0.10), so the panel reads as the one thing in focus.
-    static func veil(light: Bool) -> NSColor { NSColor(white: 0, alpha: light ? 0.10 : 0.30) }
+    /// Over the modal blur: black 0.55 (Paper 0.10), so the panel reads as the one thing in focus. At 0.30 a white page
+    /// behind the glass left its small words at 2.9:1.
+    static func veil(light: Bool) -> NSColor { NSColor(white: 0, alpha: light ? 0.10 : 0.55) }
     /// Pre-live launch ("waking") veil over a static launch placeholder before its live stream lands.
     static func wakingVeil(light: Bool) -> CGFloat {
         light ? 0.16 : 0.30

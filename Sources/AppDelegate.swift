@@ -168,7 +168,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             options: [.userInitiatedAllowingIdleSystemSleep], reason: "live windows on the canvas")
         // Precompile Presenter's Metal shader off the main thread after launch UI paints so the first focus entry
         // never hits a ~280 ms synchronous MTLCompilerService stall inside a frame tick.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { Presenter.warmPipeline() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            Presenter.warmPipeline()
+            NewWindowPopoverView.warmIcons(
+                browsers: BrowserRegistry.shared.installedBrowsers().map(\.url),
+                webApps: BrowserRegistry.shared.webAppURLs())
+        }
         // The log starts fresh where logURL is first read (Support.swift): a delete here was a no-op, or
         // dropped any row written before it
         log("start: screen recording=\(CGPreflightScreenCaptureAccess()) accessibility=\(AXIsProcessTrusted())")
@@ -310,7 +315,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 it("screenshot", #selector(screenshotWindow)),
                 {
                     let item = NSMenuItem(
-                        title: "Capture Screen (Real Display)", action: #selector(screenshotPrimaryScreen),
+                        title: "Capture Screen", action: #selector(screenshotPrimaryScreen),
                         keyEquivalent: "")
                     item.image = Copy.icon("screenshot")
                     return item
@@ -1515,6 +1520,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc func toggleMeter() { canvas?.toggleMeter() }
     @objc func toggleGuides() { Settings.shared.set(.guides, !Settings.shared.bool(.guides)) }
     func validateMenuItem(_ i: NSMenuItem) -> Bool {
+        // as hotKey: no key of the menu bar acts while you hold a window, an edge or a zone
+        if let c = canvas, c.drag != nil || c.resizing != nil || c.isDraggingZone { return false }
         let s = Settings.shared
         let u = window?.undoManager
         switch i.action {
@@ -1741,6 +1748,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             log("canvas window shown again from the Dock")
             window.alphaValue = 1
             window.makeKeyAndOrderFront(nil)
+        } else if !window.isOnActiveSpace {
+            back()  // this app is in front already, so macOS changes no desktop by itself
         }
         return true
     }

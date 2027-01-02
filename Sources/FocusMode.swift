@@ -152,7 +152,7 @@ final class FocusGrabberView: NSView {
     }
 
     func setRest(breadcrumb: Bool) {
-        restingOpacity = breadcrumb ? 0.92 : 0.38
+        restingOpacity = breadcrumb || highContrast ? 0.92 : 0.38
         isApproached = false
         guard !isDwelling else { return }
         cancelFill()
@@ -561,9 +561,10 @@ extension CanvasView {
         startOptimisticMorph(
             t, target: target, snap: TileSnap(image: p, px: (0, 0), size: target, title: "", appName: nil, at: 0))
         guard t.morphHold?.target == target else { return }
+        t.morphHold?.part = true
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        t.layer.contentsRect = part(all.rect, fillPart(all.size, into: target))
+        t.cut(to: part(all.rect, fillPart(all.size, into: target)))
         CATransaction.commit()
     }
     private func releaseMorphHold(_ t: Tile, gen: Int) {
@@ -1425,7 +1426,6 @@ extension CanvasView {
         }
         focusBarRecBtn = recBtn
         styleFocusBarRecButton(recBtn, tileID: id)
-        if !recHere { recBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary) }
         rx -= shotW
         let shotBtn = button(
             rx, shotW, Copy.tip(Copy.Capture.screenshotWindow, "screenshot"),

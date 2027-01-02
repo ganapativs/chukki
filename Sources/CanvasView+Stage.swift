@@ -37,6 +37,7 @@ struct SavedLayoutSnapshot: Codable, Equatable {
     var stacks: [[UInt32]]
     var view: [Double]?
     var splits: [[Double]]?  // SplitPair.saved; a file from before has none
+    var splitShares: [String: Double]?
     var launchMeta: [String: LaunchMeta]?
     var concealed: [String]?
 }
@@ -58,6 +59,21 @@ private struct PendingTearOff {
 struct CachedAppIcon {
     let image: NSImage
     let layerContents: Any?
+}
+
+/// An app's icon as finished pixels, drawn off the main thread. `layerContents(forContentsScale:)` only promises
+/// them: the first commit drew them, 17 to 33 ms of a frame for each new app. 64: twice what the 16 point mark needs.
+private func iconPicture(_ img: NSImage, px: Int = 64) -> CGImage? {
+    guard
+        let c = CGContext(
+            data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: px * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { return nil }
+    NSGraphicsContext.saveGraphicsState()
+    defer { NSGraphicsContext.restoreGraphicsState() }
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false)
+    img.draw(in: CGRect(x: 0, y: 0, width: px, height: px))
+    return c.makeImage()
 }
 
 extension CanvasView {
@@ -144,7 +160,7 @@ extension CanvasView {
         DispatchQueue.global(qos: .utility).async {
             let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
             let img = url.map { NSWorkspace.shared.icon(forFile: $0.path) }
-            let entry = img.map { CachedAppIcon(image: $0, layerContents: $0.layerContents(forContentsScale: 2)) }
+            let entry = img.map { CachedAppIcon(image: $0, layerContents: iconPicture($0)) }
             if let entry {
                 iconCacheLock.lock()
                 appIconCache[bundleID] = entry
@@ -163,7 +179,7 @@ extension CanvasView {
         }
         iconCacheLock.unlock()
         guard let img = app.icon else { return nil }
-        let entry = CachedAppIcon(image: img, layerContents: img.layerContents(forContentsScale: 2))
+        let entry = CachedAppIcon(image: img, layerContents: iconPicture(img))
         iconCacheLock.lock()
         appIconCache[key] = entry
         iconCacheLock.unlock()
@@ -236,7 +252,7 @@ extension CanvasView {
         if piles.isEmpty, !snap.stacks.isEmpty {
             piles = snap.stacks.map { $0.map { CGWindowID($0) } }.filter { $0.count > 1 }
             UserDefaults.standard.set(snap.stacks, forKey: "stacks")
-            splits = (snap.splits ?? []).compactMap(SplitPair.init(saved:)).filter { piles.contains($0.pile) }
+            splits = SplitPair.read(snap.splits, snap.splitShares).filter { piles.contains($0.pile) }
         }
         if UserDefaults.standard.array(forKey: "view") == nil, let v = snap.view, v.count == 3 {
             UserDefaults.standard.set(v, forKey: "view")
@@ -294,7 +310,7 @@ extension CanvasView {
             mix(0xff01)
             for id in p { mix(UInt64(id)) }
         }
-        for v in splits.flatMap(\.saved) { mix(v.bitPattern) }
+        for p in splits { for v in p.saved + [p.ratio.rawValue] { mix(v.bitPattern) } }
         return h
     }
 
@@ -319,7 +335,7 @@ extension CanvasView {
             stacks: piles.map { $0.map { UInt32($0) } },
             view: !tiles.isEmpty
                 ? [Double(savedCam.scale), Double(savedCam.offset.x), Double(savedCam.offset.y)] : nil,
-            splits: splits.map(\.saved),
+            splits: splits.map(\.saved), splitShares: SplitPair.shares(splits),
             launchMeta: launchMeta, concealed: Array(concealed))
         let url = Self.defaultLayoutSnapshotURL
         if force {
@@ -809,7 +825,7 @@ extension CanvasView {
         let scaleChanged = currentStagePixelScale(slotWidth: nextTileSize.width) != currentStageScale
         let hzUpgradeNeeded =
             !CommandLine.arguments.contains("--stage60") && stageHz < 100
-            && (canvasScreen()?.maximumFramesPerSecond ?? 0) >= 100
+            && (fastestScreen()?.maximumFramesPerSecond ?? 0) >= 100
         let want = stageLiveWanted
         let nextPart = CGSize(width: stageSize(nextTileSize).width + testRoom, height: stageSize(nextTileSize).height)
         let nextGrid = stageGrid(want, nextPart.width)
@@ -870,7 +886,6 @@ extension CanvasView {
             let old = self.stages
             let was = self.stageParts
             let oldTileSize = CanvasView.tileSize
-            let oldWorkSize = CanvasView.workSize
             if let target = targetTileSize {
                 CanvasView.setTileSize(target)
                 self.stageCutsCache = nil
@@ -885,7 +900,7 @@ extension CanvasView {
                 return log("stage: no new hidden display, \(was) of \(want) live")
             }
             if targetTileSize != nil {
-                self.pendingAdaptWorkSize = (from: oldWorkSize, to: CanvasView.workSize)
+                self.fitSizesPending = true
                 self.relayoutForDisplay()
             }
             self.dying = old
@@ -1137,6 +1152,20 @@ extension CanvasView {
         }
     }
 
+    /// Your pointer is in a window on the hidden display: back to its corner once you have left it.
+    private func homeLater() {
+        guard !stageHomeDue else { return }
+        stageHomeDue = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self else { return }
+            self.stageHomeDue = false
+            guard !Tile.quitting, !self.stages.isEmpty, self.dying.isEmpty,
+                self.stageIDs.map({ CGDisplayBounds($0).origin }) != self.stageHomes
+            else { return }
+            self.layoutStage(move: true, fromScreenChange: true)
+        }
+    }
+
     func layoutStage(
         move: Bool = false, settled: Bool = false, fromScreenChange: Bool = false, initialPlacement: Bool = false,
         bypassGateCheck: Bool = false
@@ -1145,6 +1174,7 @@ extension CanvasView {
         let ids = stageIDs
         stageMain = ids.contains(id)
         guard !stages.isEmpty, !Tile.quitting else { return }
+        var along = false  // the windows go where the display is now: it goes back to its corner later
         // the real screen went away (lid closed or waking): do not leave the Mac with only a display nobody can see
         if ids.contains(id) {
             // Stop every active capture stream immediately so zero SCStreams target a headless virtual main display.
@@ -1221,14 +1251,23 @@ extension CanvasView {
                 let gateReady =
                     bypassGateCheck
                     || (isInitial ? DisplayGate.isHardwareQuiet(at: now) : DisplayGate.isQuiet(at: now))
-                let blocked =
+                let nobody =
                     systemAsleep || sessionInactive || lidClosed() || lidAway || isLockedOrSaver || screenLocked()
-                    || !gateReady || now - Tile.lastSpaceChangeAt < 0.5
-                    || now - fingersAt < 1.5
+                // macOS moved a display that holds your windows. Left at their old places, where no screen was any more,
+                // they came up on the next real one for the 3 s until it was back, and a tap threw you out again.
+                let theirs = !places.isEmpty && dying.isEmpty && !nobody
+                let stays =
+                    theirs && inside != nil
+                    && ids.allSatisfy { touchesCornersOnly(CGDisplayBounds($0), realDisplays(not: hiddenIDs)) }
+                let blocked =
+                    nobody || stays || !gateReady || now - Tile.lastSpaceChangeAt < 0.5 || now - fingersAt < 1.5
                 if blocked {
                     stageLayoutNeeded = true
+                    along = theirs
                     whereStages()
-                    if !stageMoveDeferred {
+                    if stays {
+                        homeLater()
+                    } else if !stageMoveDeferred {
                         stageMoveDeferred = true
                         let enqueued = DisplayGate.enqueue(
                             kind: .stageMove,
@@ -1267,20 +1306,24 @@ extension CanvasView {
                         }
                         if !enqueued { stageMoveDeferred = false }
                     }
-                    return
+                    guard along else { return }
+                } else {
+                    if inside != nil { releaseInsidePreservingSeenAt(why: "off the stage") }
+                    lid([])  // clear lids before moving displays so macOS never clamps one onto the main screen
+                    // theirs: macOS keeps a place for this set of displays, and it is not this one. Kept, or it moves the
+                    // display there again each time the set comes back.
+                    placeDisplays(
+                        Array(zip(ids, at)), size: stageWhole(stageParts), markAsStageCreate: isInitial, keep: theirs)
                 }
-                if inside != nil { releaseInsidePreservingSeenAt(why: "off the stage") }
-                lid([])  // clear lids before moving displays so macOS never clamps one onto the main screen
-                placeDisplays(Array(zip(ids, at)), markAsStageCreate: isInitial)
             }
-            for i in ids {
+            for i in ids where !along {
                 if let m = CGDisplayCopyDisplayMode(i) {
                     log(
                         "stage: \(m.pixelWidth)x\(m.pixelHeight) pixels\(m.pixelWidth == 2 * m.width ? ", Retina" : ", NOT Retina")\(moved ? ", moved to its corner" : ", in its corner")"
                     )
                 }
             }
-            if moved {
+            if moved, !along {
                 stageMoveWaiting = true
                 return waitForStageMove(ids: ids, target: at, gen: stageGen, attempt: 0)
             }
@@ -1334,7 +1377,11 @@ extension CanvasView {
             DispatchQueue.main.async { [weak self] in self?.refresh() }
         }
         places = new
-        stageLayoutNeeded = false
+        stageLayoutNeeded = along
+        if along {
+            log("stage: macOS moved it, the windows go along")
+            DispatchQueue.main.async { [weak self] in self?.restreamStage(force: true) }
+        }
         lid([])  // drop lids placed against old stage coordinates; the next rest pass re-places them safely
         // Windows that got slots before the places were known can share one: each window
         // that shares one moves to a free one.
@@ -1360,9 +1407,9 @@ extension CanvasView {
             t.staged = false
             stageIt(t)
         }  // a window whose place did not change stays put
-        if let adapt = pendingAdaptWorkSize {
-            pendingAdaptWorkSize = nil
-            adaptWindowSizesAfterDisplayChange(from: adapt.from, to: adapt.to)
+        if fitSizesPending {
+            fitSizesPending = false
+            fitSizesToScreen()
         }
         if wasEmpty && Tile.stages.count != ids.count {
             restreamStage(force: true)
@@ -1400,17 +1447,19 @@ extension CanvasView {
         layoutWorkingScopeChip()
     }
 
-    /// Adapts browser window sizes cleanly once a new stage's places land after moving between differently sized
-    /// displays (e.g. MacBook <-> 4K), keeping full-work windows matched to the new display and clamping oversized ones.
-    func adaptWindowSizesAfterDisplayChange(from oldWork: CGSize, to newWork: CGSize) {
+    /// The canvas is on a screen of another size and the new places are there. A window keeps its size: one that grew in
+    /// place lay over its neighbours. Only one that is larger than the new screen gets smaller.
+    func fitSizesToScreen() {
+        let newWork = CanvasView.workSize
         let clampWork = { (sz: CGSize) -> CGSize in
             CGSize(width: min(sz.width, newWork.width).rounded(), height: min(sz.height, newWork.height).rounded())
         }
         for i in splits.indices {
             splits[i].leftWas = clampWork(splits[i].leftWas)
             splits[i].rightWas = clampWork(splits[i].rightWas)
-            askHalves(splits[i])
         }
+        if let p = splitPair { askHalves(p) }  // an open one fills your screen
+        fitHalves()
         if var f = full {
             f.was = clampWork(f.was)
             full = f
@@ -1422,12 +1471,8 @@ extension CanvasView {
         for t in tiles.values
         where t.window != nil && !t.closing && split(of: t) == nil && full?.id != t.id && page?.id != t.id {
             let cur = t.want ?? t.size
-            let nearOldWork = abs(cur.width - oldWork.width) <= 24 && abs(cur.height - oldWork.height) <= 24
-            let oversized = cur.width > newWork.width + 2 || cur.height > newWork.height + 2
-            guard nearOldWork || oversized else { continue }
-            let target = nearOldWork ? newWork : clampWork(cur)
-            if abs(cur.width - target.width) > 2 || abs(cur.height - target.height) > 2 {
-                sizeLanded(t, target, immediate: false)
+            if cur.width > newWork.width + 2 || cur.height > newWork.height + 2 {
+                sizeLanded(t, clampWork(cur), immediate: false)
             }
         }
     }
@@ -2127,7 +2172,9 @@ extension CanvasView {
         guard (fly == nil && steering == nil) || window?.occlusionState.contains(.visible) != true else { return }
         let callbacks = landingCallbacks
         landingCallbacks.removeAll(keepingCapacity: true)
+        let t0 = CACurrentMediaTime()
         for go in callbacks { go() }
+        slow("landing", t0)
     }
 
     func scheduleLandingDrainFallback() {
@@ -3234,7 +3281,8 @@ extension CanvasView {
                                     }
                                     continue
                                 }
-                                if t.staged, t0 - readAt >= 0.1, let r = self.place(t),
+                                // in a room the seam decides its size (Tile.room)
+                                if t.staged, t.room == nil, t0 - readAt >= 0.1, let r = self.place(t),
                                     !(frames[w.windowID].map { near($0, r) } ?? true)
                                 {
                                     self.lookDue = true
@@ -3246,7 +3294,8 @@ extension CanvasView {
                                     log("stage: nobody looked for window \(t.id) any more, again")
                                     self.stageIt(t)
                                 }
-                                if t.staged, t0 - readAt < 0.1, w.windowID != nativeTestID, w.windowID != self.peeking,
+                                if t.staged, t.room == nil, t0 - readAt < 0.1, w.windowID != nativeTestID,
+                                    w.windowID != self.peeking,
                                     NSEvent.pressedMouseButtons == 0, let r = self.place(t), !mini.contains(w.windowID),
                                     full.contains(w.windowID) || !(frames[w.windowID].map { near($0, r) } ?? true)
                                 {
@@ -3555,8 +3604,7 @@ extension CanvasView {
         let rawTitle = t.window?.title
         let title = (rawTitle?.isEmpty == false ? rawTitle : t.tabTitle) ?? ""
         let pos = centres()[t.id] ?? CGPoint(x: t.layer.frame.midX, y: t.layer.frame.midY)
-        let size = split(of: t)?.was(t.id) ?? sizeKept(t)
-        let zoom = ownZoom(t)
+        let (size, zoom) = unsplit(t)
         graveyard.append(
             (
                 title: title, bundleID: t.app?.bundleIdentifier, centre: pos, zoom: zoom, size: size,
@@ -3783,6 +3831,7 @@ extension CanvasView {
         if pileChange { settlePiles() }
         zOrder = z
         let listChanged = alive != was
+        if listChanged { fitHalves() }
         let stagedChanged = Set(tiles.values.filter(\.staged).map(\.id)) != prevStaged
         let miniChanged = Set(tiles.values.filter { $0.paused == .minimized }.map(\.id)) != prevMini
         if !prevSeeded || listChanged || stagedChanged || miniChanged || z != prevZ || !mini.isEmpty {
@@ -4400,6 +4449,9 @@ extension CanvasView {
     /// it is back (reached). Every question to Chrome here waits on axQueue: on the main thread the window
     /// number alone was a round trip to a busy Chrome, with gaps of 113 to 373 ms.
     func chromeResized(_ e: AXUIElement) {
+        // The seam of a split moves: each size is this app's own. Asked five things for each of hundreds, a browser had
+        // less time to draw, and a half that grew by 80 points looked like full screen and held its picture for a second.
+        guard !SeamRun.moving else { return }
         axQueue.async { [weak self] in
             guard let self, let id = axWindowID(e) else { return }
             // Use `axFull` so an AX timeout (`nil`) is never stored as `false` in `axFullScreenCache`.
@@ -4424,7 +4476,7 @@ extension CanvasView {
                         }
                         self.pageCheck(t)
                     } else if self.page == nil, let f, self.keepsPage(t), t.want == nil, t.sizing == nil,
-                        !self.isResizeInFlight(id), !self.held(t),
+                        t.room == nil, !self.isResizeInFlight(id), !self.held(t),
                         f.width > t.size.width + 80 || f.height > t.size.height + 80
                     {
                         t.hold(1.0)
@@ -4488,7 +4540,7 @@ extension CanvasView {
     func chromeSized(_ id: CGWindowID, _ size: CGSize) {
         // no places: macOS threw it onto your screen as the hidden display went
         guard !Tile.quitting, !places.isEmpty, let t = tiles[id], t.window != nil, t.staged, t.id != nativeTestID,
-            !held(t),
+            !held(t), t.room == nil,
             page?.id != id, abs(size.width - t.size.width) > 2 || abs(size.height - t.size.height) > 2
         else { return }
         log("size: window \(id) sized by Chrome to \(Int(size.width))x\(Int(size.height))")

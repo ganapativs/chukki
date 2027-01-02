@@ -111,6 +111,13 @@ func renderFirstRun() {
             return v.toast
         }
         let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+        if theme == "Graphite" {
+            v.setLock(.all)
+            v.lockedTry(.arrange)
+            let said = v.toast != nil
+            v.setLock([])
+            ok("an unlocked layout is not called locked any more", said && v.toast == nil)
+        }
         let b = Press(title: "x") {}
         v.wantsLayer = true
         b.wantsLayer = true

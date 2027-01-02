@@ -499,6 +499,11 @@ import ScreenCaptureKit
                 )
             }
             var rest = Array(a.dropFirst(2))
+            var moves = 48  // a stretch of a drag; "slow 240": that many, 2 s of it
+            if let i = rest.firstIndex(of: "slow"), rest.indices.contains(i + 1), let n = Int(rest[i + 1]) {
+                moves = min(max(n, 48), 1200)
+                rest.removeSubrange(i...(i + 1))
+            }
             var flags: CGEventFlags = []
             while let m = rest.last,
                 let f: CGEventFlags = ["cmd": .maskCommand, "opt": .maskAlternate, "shift": .maskShift][m]
@@ -568,12 +573,13 @@ import ScreenCaptureKit
             case "drag":
                 steps.append((.leftMouseDown, p, 1))
                 for (s, e) in zip([p] + path, path) {
-                    for i in 1...48 {
-                        let k = CGFloat(i) / 48
+                    for i in 1...moves {
+                        let k = CGFloat(i) / CGFloat(moves)
                         steps.append(
                             (.leftMouseDragged, CGPoint(x: s.x + (e.x - s.x) * k, y: s.y + (e.y - s.y) * k), 1))
                     }
                 }
+                if moves > 48 { for _ in 0..<24 { steps.append((.leftMouseDragged, q!, 1)) } }  // a hand that stops
                 steps.append((.leftMouseUp, q!, 1))
             default: break
             }
@@ -1479,6 +1485,13 @@ import ScreenCaptureKit
                 if inside != nil { leaveTile() }
                 stack(Array(ts.dropLast()), onto: ts.last!)
                 log("do: stack \(ts.map(\.id)), pile now \(pile(ts[0])?.map(\.id) ?? [])")
+            // do=toscreen: the canvas, as a window (--windowed), fills your other screen, as a drag over to it does
+            case "toscreen":
+                guard let w = window, !w.styleMask.contains(.fullScreen),
+                    let s = NSScreen.screens.first(where: { $0 != w.screen && !isChukkiStage($0.displayID) })
+                else { return refuse("toscreen: a windowed canvas and a second real screen") }
+                w.setFrame(s.visibleFrame, display: true)
+                log("do: toscreen, \(Int(s.frame.width))x\(Int(s.frame.height)) at \(s.backingScaleFactor)")
             case "fan":
                 guard let t, pile(t) != nil, fan == nil else {
                     return refuse("fan <jump number of a tile in a pile>, no fan open")

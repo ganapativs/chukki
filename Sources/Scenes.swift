@@ -26,6 +26,14 @@ struct TileFingerprint: Codable, Equatable {
         self.titleTokens = titleTokens
         self.incognito = incognito
     }
+
+    /// As savePlaces: no title and no site of a private page goes to disk.
+    var forDisk: TileFingerprint {
+        guard incognito else { return self }
+        return TileFingerprint(
+            lastWindowID: lastWindowID, appName: appName, profile: profile, domain: nil, customName: customName,
+            titleTokens: [], incognito: true, bundleID: bundleID)
+    }
 }
 
 struct SceneTile: Codable, Equatable {
@@ -344,15 +352,16 @@ func matchSceneTiles(
     }
     var usedSaved = Set<Int>()
     var usedLive = Set<CGWindowID>()
-    var matched: [(SceneTile, Tile)] = []
+    var matched: [(si: Int, tile: Tile)] = []
     for c in candidates {
         let lt = live[c.li]
         guard !usedSaved.contains(c.si), !usedLive.contains(lt.id) else { continue }
         usedSaved.insert(c.si)
         usedLive.insert(lt.id)
-        matched.append((saved[c.si], lt))
+        matched.append((c.si, lt))
     }
-    return matched
+    // in the scene's own order, which is how the cards of a stack lie
+    return matched.sorted { $0.si < $1.si }.map { (saved[$0.si], $0.tile) }
 }
 
 final class SceneStore {
@@ -382,9 +391,9 @@ final class SceneStore {
                 st.width > 0, st.height > 0
             else { return nil }
             let clampedZoom = min(max(st.zoom, 0.1), 2.0)
-            let safeRatio = st.splitRatio.flatMap { $0.isFinite ? min(max($0, 0.25), 0.75) : nil }
+            let safeRatio = st.splitRatio.flatMap { SplitRatio(rawValue: $0).map { Double($0.rawValue) } }
             return SceneTile(
-                fingerprint: st.fingerprint, x: st.x, y: st.y, zoom: clampedZoom, width: st.width,
+                fingerprint: st.fingerprint.forDisk, x: st.x, y: st.y, zoom: clampedZoom, width: st.width,
                 height: st.height, colour: st.colour, customName: st.customName, pinnedLive: st.pinnedLive,
                 stackGroup: st.stackGroup, url: st.url, splitGroup: st.splitGroup, splitSide: st.splitSide,
                 splitRatio: safeRatio, zoneID: st.zoneID)
@@ -392,7 +401,7 @@ final class SceneStore {
         return CanvasScene(
             id: scene.id, name: scene.name, icon: scene.icon, updatedAt: safeUpdated,
             camera: SavedCamera(scale: camScale, offsetX: camX, offsetY: camY), tiles: safeTiles,
-            parked: scene.parked, skippedPrivateOrHidden: max(0, scene.skippedPrivateOrHidden))
+            parked: scene.parked, skippedPrivateOrHidden: max(0, scene.skippedPrivateOrHidden), zones: scene.zones)
     }
 
     func load() {
@@ -1129,10 +1138,13 @@ extension CanvasView {
         let pileIndex: [CGWindowID: Int] = piles.enumerated().reduce(into: [:]) { acc, entry in
             for wid in entry.element { acc[wid] = entry.offset }
         }
-        let savedTiles: [SceneTile] = ordered.compactMap { t in
-            guard let fp = fps[t.id] else { return nil }
+        // the cards of each stack as they lie, top first: the left half of a split is the first
+        let piled = piles.joined().compactMap { tiles[$0] }
+        let savedTiles: [SceneTile] = (piled + ordered.filter { pileIndex[$0.id] == nil }).compactMap { t in
+            guard let fp = fps[t.id]?.forDisk else { return nil }
             let pos = at[t.id] ?? t.layer.position
-            let sz = sizeKept(t)
+            let split = split(of: t)
+            let sz = split?.was(t.id) ?? sizeKept(t)  // not the half's
             return SceneTile(
                 fingerprint: fp,
                 x: Double(pos.x), y: Double(pos.y),
@@ -1141,7 +1153,9 @@ extension CanvasView {
                 colour: tileColours[String(t.id)],
                 customName: tileNames[String(t.id)],
                 pinnedLive: pinnedLive.contains(t.id),
-                stackGroup: pileIndex[t.id])
+                stackGroup: pileIndex[t.id],
+                splitGroup: split == nil ? nil : pileIndex[t.id],
+                splitRatio: split.map { Double($0.ratio.rawValue) })
         }
         let view = viewToSave
         let scene = CanvasScene(
@@ -1214,7 +1228,12 @@ extension CanvasView {
         }
         keptPiles.append(contentsOf: scenePiles)
         piles = keptPiles
-        setSplits(splits)  // a split the scene takes apart gets its own scales back before the scene sets them
+        let sides = Dictionary(grouping: matches.filter { $0.0.splitGroup != nil }, by: { $0.0.splitGroup! }).values
+        let pairs = sides.filter { $0.count == 2 }.map { h in
+            newPair(h[0].1, h[1].1, SplitRatio(rawValue: CGFloat(h[0].0.splitRatio ?? 0.5)) ?? .even)
+        }
+        // a split the scene takes apart gets its own scales back before the scene sets them
+        setSplits(splits.filter { s in !pairs.contains(where: s.same) } + pairs)
         UserDefaults.standard.set(tileColours, forKey: "colours")
         UserDefaults.standard.set(tileNames, forKey: "names")
         morph(targets)
@@ -1254,6 +1273,7 @@ extension CanvasView {
     ) {
         undoStep(actionName) {
             $0.registerUndo(withTarget: self) { v in
+                v.endLooks()
                 let curPos = v.centres()
                 let curZoom = v.zooms()
                 let curPiles = v.piles
@@ -1385,7 +1405,7 @@ extension CanvasView {
             let savedTiles: [SceneTile] = eligible.compactMap { t in
                 guard let fp = fps[t.id] else { return nil }
                 let pos = at[t.id] ?? t.layer.position
-                let sz = self.sizeKept(t)
+                let sz = self.split(of: t)?.was(t.id) ?? self.sizeKept(t)  // not the half's
                 let sm = splitMeta[t.id]
                 let resolvedURL =
                     resolvedURLs[t.id]?.absoluteString

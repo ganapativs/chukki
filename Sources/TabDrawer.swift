@@ -372,6 +372,7 @@ final class TabDrawerPopover: NSView {
         closeDupesBtn.layer!.cornerRadius = 6
         closeDupesBtn.layer!.cornerCurve = .continuous
         closeDupesBtn.ground = amber.withAlphaComponent(0.14)
+        closeDupesBtn.hoverInk = amber
         closeDupesBtn.contentTintColor = amber
         closeDupesBtn.attributedTitle = NSAttributedString(
             string: "Close Dupes",
@@ -387,6 +388,7 @@ final class TabDrawerPopover: NSView {
         sleepIdleBtn.layer!.cornerRadius = 6
         sleepIdleBtn.layer!.cornerCurve = .continuous
         sleepIdleBtn.ground = green.withAlphaComponent(0.14)
+        sleepIdleBtn.hoverInk = green
         sleepIdleBtn.contentTintColor = green
         sleepIdleBtn.attributedTitle = NSAttributedString(
             string: "Sleep Idle",

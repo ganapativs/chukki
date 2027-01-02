@@ -5,7 +5,12 @@ import AppKit
 /// VoiceOver needs it, from the camera then, so nothing is set per frame. Press: the view flies there and the
 /// window gets the keyboard, as a click on its map block does.
 final class AXItem: NSAccessibilityElement {
-    var frameNow: () -> NSRect = { .zero }, press: () -> Void = {}
+    var frameNow: () -> NSRect = { .zero }, press: () -> Void = {}, menu: (() -> Void)?
+    override func accessibilityPerformShowMenu() -> Bool {
+        guard let menu else { return false }
+        DispatchQueue.main.async(execute: menu)  // a menu waits for a choice, and VoiceOver for this answer
+        return true
+    }
     override func accessibilityFrame() -> NSRect { frameNow() }
     override func accessibilityPerformPress() -> Bool {
         press()
@@ -96,7 +101,7 @@ extension CanvasView {
             ),
             ("magnifyingglass", Copy.Tip.goTo, { [weak self] in self?.openSwitcher() }),
             ("lock.open", Copy.Tip.lock, { [weak self] in self?.toggleLock() }),  // Lock.swift; its chevron follows it
-            ("eye.slash", Copy.Tip.zen, { [weak self] in self?.toggleZenMode() }),
+            ("menubar.arrow.up.rectangle", Copy.Tip.zen, { [weak self] in self?.toggleZenMode() }),
             ("ellipsis", Copy.Tip.more, { [weak self] in self?.moreMenu() }),
         ]
         let xs: [CGFloat] = [8, 40, 72, 104, 145, 194, 226]
@@ -698,6 +703,10 @@ extension CanvasView {
                         guard let s = self, let t else { return }
                         s.leaveTile()
                         s.jump(to: t)
+                    }
+                    e.menu = { [weak self, weak t] in
+                        guard let s = self, let t else { return }
+                        s.popTileMoreMenu(t)
                     }
                     // Expose hover-only strip actions as VoiceOver custom actions using the menu bar names.
                     // Fit is the item's own press (above).

@@ -981,7 +981,13 @@ extension Tile {
 extension CanvasView {
     /// What moves the view or a window now, for the rows of Debug Mode.
     var doing: String? {
-        fly != nil ? "flight" : resizing != nil ? "resize" : drag != nil ? "drag" : steering != nil ? "pan" : nil
+        fly != nil
+            ? "flight"
+            : resizing != nil
+                ? "resize"
+                : drag != nil
+                    ? "drag"
+                    : steering != nil ? "pan" : splitState.draggingSeam || splitState.glide != nil ? "seam" : nil
     }
     /// The sec row. tiles: takeSecond's, by window number.
     func perfSecond(_ taken: [CGWindowID: [String: Any]], shown: Int, repeats: Int, mpx: Double, streams: Int) {

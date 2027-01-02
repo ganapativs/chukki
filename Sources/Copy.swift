@@ -101,7 +101,7 @@ enum Copy {
         g("g.rename", "Rename", "Double-click name", "cursorarrow.click.2", windows),
         g("g.drag", "Move Window", "Drag name", "hand.draw", arrange),
         g("g.free", "No Snapping", "Command-drag", "command", arrange),
-        g("g.stack", "Stack, Split, Swap", "Drag onto tile", "square.stack", stacks),
+        g("g.stack", "Stack, Split, Swap", "Drag onto window", "square.stack", stacks),
         g("g.tear", "Tear Off", "Option-drag name", "option", stacks),
     ]
     static func key(_ id: String) -> Key { keys.first { $0.id == id }! }  // selfCheck lists every id the code asks for
@@ -182,7 +182,8 @@ enum Copy {
         "swapSplit": "arrow.left.arrow.right", "linkedScroll": "link.circle", "reloadBoth": "arrow.clockwise",
         "filterLenses": "line.3.horizontal.decrease.circle", "applyRules": "checklist",
         "tour": "sparkles.rectangle.stack",
-        "pinLive": "bolt.circle.fill", "zen": "eye.slash", "conceal": "eye.slash.fill", "reveal": "eye.fill",
+        "pinLive": "bolt.circle.fill", "zen": "menubar.arrow.up.rectangle", "conceal": "eye.slash.fill",
+        "reveal": "eye.fill",
         "eqSmall": "chart.bar", "goto": "magnifyingglass", "all": "rectangle.3.group", "shortcuts": "keyboard",
         "settings": "gearshape", "update": "arrow.down.circle", "meter": "speedometer", "miniVideo": "pip",
         "copyLink": "link", "share": "square.and.arrow.up", "reopen": "arrow.uturn.backward",

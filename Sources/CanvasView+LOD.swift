@@ -889,6 +889,7 @@ extension CanvasView {
                 }
                 continue
             }
+            if t.room != nil { best.fps = maxHz }  // a half whose seam moves: at 60 it lagged behind the other one
             if full || t.lod.res == 0 {
                 t.wanted = best
             }  // at rest, and a tile with no stream yet

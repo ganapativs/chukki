@@ -355,6 +355,7 @@ extension CanvasView {
     ) {
         undoStep(actionName) {
             $0.registerUndo(withTarget: self) { v in
+                v.endLooks()
                 let curPos = v.centres()
                 let curZoom = v.zooms()
                 let curPiles = v.piles

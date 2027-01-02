@@ -7,7 +7,7 @@ import AppKit
 /// fresh 120 Hz stage on dock/undock or lid open gives 119 to 121 fps. Lock-guarded for off-main stream readers.
 private let stageHzLock = NSLock()
 private var _stageHz: Int =
-    CommandLine.arguments.contains("--stage60") || (canvasScreen()?.maximumFramesPerSecond ?? 120) < 100 ? 60 : 120
+    CommandLine.arguments.contains("--stage60") || (fastestScreen()?.maximumFramesPerSecond ?? 120) < 100 ? 60 : 120
 var stageHz: Int {
     get {
         stageHzLock.lock()
@@ -46,14 +46,31 @@ extension NSScreen {
     var displayID: CGDirectDisplayID {
         (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID) ?? 0
     }
+    /// The same after a restart and another port, where displayID is a new number. nil: one of this app's own.
+    var uuid: String? {
+        guard !isChukkiStage(displayID), let u = CGDisplayCreateUUIDFromDisplayID(displayID)?.takeRetainedValue() else {
+            return nil
+        }
+        return CFUUIDCreateString(nil, u) as String
+    }
 }
 
-/// The screen the canvas lives on: your fastest real screen (a 120 Hz built-in beats a 60 Hz external), the
-/// menu-bar screen on a tie. Never falls back to a 0x7AB stage display.
-func canvasScreen() -> NSScreen? {
+/// Your fastest real screen (a 120 Hz built-in beats a 60 Hz external), the menu-bar screen on a tie: what the hidden
+/// display's rate is made for. Never falls back to a 0x7AB stage display.
+func fastestScreen() -> NSScreen? {
     let real = NSScreen.screens.filter { !isChukkiStage($0.displayID) }
     // max keeps the first of equals: screens[0] has the menu bar
     return real.max { $0.maximumFramesPerSecond < $1.maximumFramesPerSecond }
+}
+/// The screen the canvas lives on: the one you put it on last, while that is attached, else the fastest.
+func canvasScreen() -> NSScreen? {
+    let last = UserDefaults.standard.string(forKey: "canvasScreen")
+    return last.flatMap { id in NSScreen.screens.first { $0.uuid == id } } ?? fastestScreen()
+}
+/// You moved the canvas from one screen to the other. With the first one gone macOS moved it: back at your desk a start
+/// goes to the screen there again.
+func movedByHand(from: String?, to: String, attached: [String]) -> Bool {
+    from.map { $0 != to && attached.contains($0) } ?? false
 }
 /// Pure pixel-scale rule for a hidden display given all real displays `(width, backing)` and the canvas's per-slot
 /// point width (`slotWidth`). Keeps 1x when a single logical slot is already >= 3400 pt (native 1x 4K+) and no
@@ -774,10 +791,13 @@ func setScreens(
     }
     return CGCompleteDisplayConfiguration(cfg, .permanently) == .success
 }
-/// Puts displays at the given top-left points, for this app's lifetime only. Corner to corner, so the pointer
+/// Puts displays at the given top-left points, for this app's lifetime only. keep: macOS keeps them for this set of
+/// displays. Corner to corner, so the pointer
 /// cannot wander from one to the next. Marks DisplayGate on success so concurrent display reconfigurations never overlap.
+/// size: what a hidden display was made for. Without HiDPI macOS starts it in a mode of its own choice (1344x1512 for
+/// 3920x4410, beside a 4K screen), and every window stopped at that height. Set here, in the one change that moves it.
 @discardableResult func placeDisplays(
-    _ at: [(CGDirectDisplayID, CGPoint)], markAsStageCreate: Bool = false
+    _ at: [(CGDirectDisplayID, CGPoint)], size: CGSize? = nil, markAsStageCreate: Bool = false, keep: Bool = false
 ) -> Bool {
     guard !at.isEmpty else { return false }
     var cfg: CGDisplayConfigRef?
@@ -788,9 +808,16 @@ func setScreens(
             return false
         }
         CGConfigureDisplayMirrorOfDisplay(cfg, id, kCGNullDirectDisplay)
+        if let size, CGDisplayBounds(id).size != size,
+            let mode = (CGDisplayCopyAllDisplayModes(id, nil) as? [CGDisplayMode])?.first(where: {
+                $0.width == Int(size.width) && $0.height == Int(size.height)
+            })
+        {
+            CGConfigureDisplayWithDisplayMode(cfg, id, mode, nil)
+        }
         CGConfigureDisplayOrigin(cfg, id, Int32(clamping: Int(p.x.rounded())), Int32(clamping: Int(p.y.rounded())))
     }
-    let ok = CGCompleteDisplayConfiguration(cfg, .forAppOnly) == .success
+    let ok = CGCompleteDisplayConfiguration(cfg, keep ? .permanently : .forAppOnly) == .success
     if ok {
         if markAsStageCreate {
             DisplayGate.markStageCreated()

@@ -435,6 +435,32 @@ func renderNextGen() {
         named: "Deep Coding", icon: "chevron.left.forwardslash.chevron.right", store: sceneStore)
     _ = scView.saveScene(named: "Research & Docs", icon: "book", store: sceneStore)
     ok("Scenes persists to disk and reloads cleanly", SceneStore(url: scenesURL).scenes.count == 2)
+    // A scene on disk: its zones over a restart, and nothing of a private page (Scenes.swift).
+    do {
+        let (win, v, ts) = makeCanvas(theme: "Graphite")
+        v.setZoneStore(CanvasZoneStore(defaults: MemoryDefaults()))
+        _ = v.createZone(named: "Work", around: [ts[0]])
+        ts[1].incognito = true
+        ts[1].tabTitle = "Secret clinic"
+        let url = tmpDir.appendingPathComponent("scenes-disk.json")
+        _ = v.saveScene(named: "Disk", store: SceneStore(url: url))
+        ok("a scene keeps its zones over a restart", SceneStore(url: url).scenes.first?.zones?.count == 1)
+        let disk = String(decoding: (try? Data(contentsOf: url)) ?? Data(), as: UTF8.self)
+        ok("a scene keeps no word of a private page", !disk.isEmpty && !disk.lowercased().contains("clinic"))
+        let words = TileFingerprint(
+            lastWindowID: 1, appName: nil, profile: nil, domain: "clinic.example", customName: nil,
+            titleTokens: ["clinic"], incognito: true)
+        let card = SceneTile(
+            fingerprint: words, x: 0, y: 0, zoom: 1, width: 900, height: 600, colour: nil, customName: nil,
+            pinnedLive: false, stackGroup: nil)
+        let old = CanvasScene(
+            id: "old", name: "Old", icon: "book", updatedAt: 1, camera: SavedCamera(scale: 1, offsetX: 0, offsetY: 0),
+            tiles: [card])
+        try? JSONEncoder().encode([old]).write(to: url)
+        let read = SceneStore(url: url).scenes.first?.tiles.first?.fingerprint
+        ok("a private page's words in an older scene are not read back", read?.titleTokens == [] && read?.domain == nil)
+        win.contentView = nil
+    }
     // Simulate reboot with completely new CGWindowIDs.
     let rebooted = [
         Tile(id: 901, window: nil2(), size: CGSize(width: 1200, height: 780), origin: .zero),
@@ -734,6 +760,117 @@ func renderNextGen() {
         ok(
             "\(tag): a half pulled out ends it",
             v.splits.isEmpty && v.piles.isEmpty && a.want?.width == 1200 && b.want?.width == 1200)
+        win.contentView = nil
+    }
+    // A scene puts splits and stacks back as they lay (Scenes.swift).
+    do {
+        let (win, v, ts) = makeCanvas(theme: "Graphite")
+        win.undoManager?.removeAllActions()
+        let store = SceneStore(url: tmpDir.appendingPathComponent("scenes-split.json"))
+        let (a, b) = (ts[0], ts[1])  // the left one is the weaker match, so not the first by score
+        let own = [a.size, b.size]
+        _ = v.makeSplit(a, b, mid: .zero)
+        answer(v, ts)
+        let split = v.saveScene(named: "Split", store: store)
+        v.applyScene(split)
+        answer(v, ts)
+        ok("a scene puts a split back as a split, each window on its side", v.split(of: a)?.left == a.id)
+        ok(
+            "a scene keeps a split window's own size, not the half's",
+            split.tiles.prefix(2).map(\.width) == own.map { Double($0.width) })
+        v.unstack(a)
+        answer(v, ts)
+        v.applyScene(split)
+        answer(v, ts)
+        let back = v.split(of: a)
+        ok(
+            "a split taken apart since comes back, with each window's own size behind it",
+            back?.left == a.id && back?.leftWas == own[0] && back?.rightWas == own[1])
+        v.piles = [[ts[2].id, ts[0].id, ts[1].id]]
+        v.setSplits([])
+        v.settlePiles()
+        let three = v.saveScene(named: "Three", store: store)
+        v.applyScene(three)
+        ok("a scene keeps the order of a stack, the top card on top", v.piles == [[ts[2].id, ts[0].id, ts[1].id]])
+        win.contentView = nil
+    }
+    // Undo of a scene or of Smart Rules under an open stack (Scenes.swift, SmartRules.swift).
+    do {
+        let (win, v, ts) = makeCanvas(theme: "Graphite")
+        win.undoManager?.removeAllActions()
+        v.piles = [[ts[0].id, ts[1].id]]
+        v.settlePiles()
+        v.applyScene(v.saveScene(named: "Open", store: SceneStore(url: tmpDir.appendingPathComponent("open.json"))))
+        v.fanOut(ts[0])
+        var open = v.fan != nil
+        win.undoManager?.undo()
+        ok("Undo of a scene closes an open stack first", open && v.fan == nil && v.shade.isHidden)
+        win.contentView = nil
+        let (win2, v2, ts2) = makeCanvas(theme: "Graphite")
+        win2.undoManager?.removeAllActions()
+        v2.piles = [[ts2[0].id, ts2[1].id]]
+        v2.settlePiles()
+        v2.applySmartRules(store: rulesStore)  // a pin and colours: a step to undo
+        v2.fanOut(ts2[0])
+        open = v2.fan != nil
+        win2.undoManager?.undo()
+        ok("Undo of Smart Rules closes an open stack first", open && v2.fan == nil && v2.shade.isHidden)
+        win2.contentView = nil
+    }
+    // Escape in a window drag, and a window that closes in your hand (Guides.swift).
+    do {
+        let esc = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: UInt16(kVK_Escape))!
+        /// a is held over b, the hand in the middle or at b's right edge
+        func over(_ v: CanvasView, _ a: Tile, _ b: Tile, right: Bool = false) {
+            let on = v.cam.toView(b.layer.frame)
+            v.dragBy(
+                CGPoint(x: (b.layer.position.x - a.layer.position.x) * v.cam.scale, y: 0), free: false,
+                hand: CGPoint(x: on.midX + (right ? on.width : 0), y: on.midY))
+        }
+        let (win, v, ts) = makeCanvas(theme: "Graphite")
+        win.undoManager?.removeAllActions()
+        let (a, b) = (ts[0], ts[1])
+        var (home, was) = (a.layer.position, b.layer.position)
+        v.dragBegin(a)
+        over(v, a, b)
+        let aimed = v.target === b
+        v.keyDown(with: esc)
+        ok(
+            "Escape in a drag drops nothing and puts the window back",
+            aimed && v.drag == nil && v.piles.isEmpty && a.layer.position == home && b.layer.position == was)
+        v.piles = [[a.id, b.id]]
+        v.settlePiles()
+        v.dragBegin(b, tear: true)
+        v.dragBy(CGPoint(x: 500, y: 300), free: false)
+        let torn = v.drag?.torn == true
+        v.keyDown(with: esc)
+        ok("Escape after a card came off its stack puts it back", torn && v.piles == [[a.id, b.id]])
+        win.contentView = nil
+        let (win2, v2, ts2) = makeCanvas(theme: "Graphite")
+        let (c, d) = (ts2[0], ts2[1])
+        (home, was) = (c.layer.position, d.layer.position)
+        v2.dragBegin(c)
+        over(v2, c, d, right: true)
+        v2.forget(c)
+        over(v2, c, d, right: true)
+        v2.dragEnd(free: false)
+        ok("a window that closes in your hand moves no other", d.layer.position == was && v2.piles.isEmpty)
+        win2.contentView = nil
+    }
+    // Undo after one half of a split closed (Stacks.swift).
+    do {
+        let (win, v, ts) = makeCanvas(theme: "Graphite")
+        win.undoManager?.removeAllActions()
+        v.launchIDs = []  // none of these is a window of a last run, still on its way
+        _ = v.makeSplit(ts[0], ts[1], mid: .zero)
+        answer(v, ts)
+        v.unstack(ts[0])
+        answer(v, ts)
+        v.forget(ts[1])
+        win.undoManager?.undo()
+        ok("Undo of Separate with one window gone asks nothing of the other", ts[0].want == nil && v.piles.isEmpty)
         win.contentView = nil
     }
     // MARK: 7c. A drop: each thing you can hold over each thing it can lie on, each choice, and Undo
@@ -1398,7 +1535,7 @@ func renderNextGen() {
         ok(
             "and nonsense does not",
             SplitPair(saved: [1, 2, 0.5]) == nil && SplitPair(saved: [-1, 2, 0.5, 800, 600, 800, 600, 1, 1]) == nil
-                && SplitPair(saved: [1, 2, 0.4, 800, 600, 800, 600, 1, 1]) == nil
+                && SplitPair(saved: [1, 2, 0.04, 800, 600, 800, 600, 1, 1]) == nil
                 && SplitPair(saved: [1, 2, 0.5, .nan, 600, 800, 600, 1, 1]) == nil
                 && SplitPair(saved: [1, 2, 0.5, 800, 600, 800, 600, 1, 1]) != nil)
         win.contentView = nil
@@ -1485,10 +1622,11 @@ func renderNextGen() {
         ok("a pointer that still rests does not bring it back", !seam.shown)
         seam.pointer(at: NSPoint(x: line.x, y: 104), 21)
         ok("one that moves does", seam.shown)
-        seam.pointer(at: NSPoint(x: line.x + 40, y: 450), 21.2)
-        seam.pointer(at: NSPoint(x: line.x + 40, y: 450), 26)
+        let onBar = NSPoint(x: line.x + 40, y: seam.testPill.frame.midY)
+        seam.pointer(at: onBar, 21.2)
+        seam.pointer(at: onBar, 26)
         ok("on its buttons it waits longer", seam.shown)
-        seam.pointer(at: NSPoint(x: line.x + 40, y: 450), 26.3)
+        seam.pointer(at: onBar, 26.3)
         ok("but not for ever: they are the middle of the line", !seam.shown)
         seam.pointer(at: line, 30)
         seam.pointer(at: nil, 30.1)
@@ -1497,9 +1635,20 @@ func renderNextGen() {
         let page = NSPoint(x: line.x + 80, y: 100)
         ok(
             "with the bar out, only the line and the bar take the pointer, not the page above and below",
-            seam.shown && seam.takes(line) && seam.takes(NSPoint(x: page.x, y: 450)) && !seam.takes(page))
+            seam.shown && seam.takes(line) && seam.takes(NSPoint(x: page.x, y: seam.testPill.frame.midY))
+                && !seam.takes(page))
         seam.pointer(at: page, 31.1)
         ok("and a hand in the page does not hold the bar", !seam.shown)
+
+        // the handle and the seam in your hand
+        let middle = NSPoint(x: seam.bounds.midX, y: seam.bounds.midY)
+        ok("the handle rests in the middle, in sight", seam.hold == .rest && seam.takes(middle))
+        seam.pointer(at: middle, 40)
+        ok(
+            "the handle grows under the pointer, and no button lies on it",
+            seam.hold == .near && seam.testPill.frame.maxY < middle.y - SplitSeamView.Hold.held.size.height / 2
+                && seam.testLeftTitlePill.frame.maxY < middle.y - SplitSeamView.Hold.held.size.height / 2)
+        seamInHand()
 
         let before = (v.piles, v.splits)
         v.rekey(String(a.id), to: "777")
@@ -3092,6 +3241,13 @@ func renderNextGen() {
                 && closedSides == [true, false]
                 && seam.takes(NSPoint(x: seam.testLeftTitlePill.frame.midX, y: seam.testLeftTitlePill.frame.midY))
                 && !seam.takes(NSPoint(x: 10, y: 10))
+            var under = false
+            seam.whileMenu {
+                seam.pointer(at: nil, CACurrentMediaTime() + 10)
+                under = seam.shown
+            }
+            ok("the split's bar stays while its menu is open in \(theme)", under)
+            seam.testSetShown(true)
             seam.resetForReuse()
             ok(
                 "SplitSeamView hover title pills & quick-close work in \(theme) and reset cleanly",
@@ -6939,7 +7095,616 @@ func renderNextGen() {
             tokensSnappy && afterFlightOK)
     }
 
+    polishRows()
+    coldPathRows()
+
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+}
+
+/// The seam of an open split in your hand: any ratio, drawn to three, and pictures that are never scaled.
+func seamInHand() {
+    func ok(_ name: String, _ cond: Bool) { print(cond ? "PASS" : "FAIL", "seam:", name) }
+    let win = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 1728, height: 1085), styleMask: [.borderless], backing: .buffered,
+        defer: false)
+    win.isReleasedWhenClosed = false
+    let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1085))
+    win.contentView = v
+    defer {
+        win.contentView = nil
+        win.close()
+    }
+    v.piles = []
+    v.places = [
+        CGRect(x: 4000, y: 4000, width: 1728, height: 1085), CGRect(x: 6000, y: 4000, width: 1728, height: 1085),
+    ]
+    let ts = (0..<2).map { i in
+        v.add(
+            id: CGWindowID(9811 + i), window: nil2(), size: CGSize(width: 900, height: 700),
+            centre: CGPoint(x: 1000 * CGFloat(i), y: 0), appearing: false)
+    }
+    for t in ts { t.staged = true }
+    guard let pair = v.makeSplit(ts[0], ts[1], .even, mid: ts[0].layer.position) else {
+        return ok("a split to pull the seam of", false)
+    }
+    v.openSplit(pair, on: ts[0])
+    v.fly = nil
+    v.layoutSplitPair(pair, animated: false)
+    let (a, b) = (ts[0], ts[1])
+    let all = v.halves(.even).left.width + v.halves(.even).right.width
+    let seamX = { (share: CGFloat) in all * share + SplitSeamView.seamWidth / 2 }
+    func letGo() { for _ in 0..<240 where !v.testStepSplitGlide(dt: 1.0 / 120.0) {} }
+
+    v.dragSplitSeam(to: seamX(0.58))
+    ok(
+        "the seam goes with the hand, one half grows as the other shrinks",
+        abs(a.layer.bounds.width - all * 0.58) <= 1 && abs(a.layer.bounds.width + b.layer.bounds.width - all) <= 1
+            && a.layer.frame.maxX + SplitSeamView.seamWidth == b.layer.frame.minX)
+    v.endSplitSeamDrag(at: seamX(0.58), velocityX: 0)
+    letGo()
+    ok(
+        "it stays where you leave it, and the ratio says so",
+        abs(a.layer.bounds.width - all * 0.58) <= 1 && v.splitSeam?.testRatioLabel == "58 / 42"
+            && v.splits.first?.ratio == v.splitPair?.ratio)
+    ok(
+        "and is kept as it is for the next start",
+        SplitPair.kept().first?.ratio == v.splitPair?.ratio
+            && v.splitPair.flatMap { p in SplitPair(saved: p.saved) }?.ratio == .wideLeft
+            && SplitRatio(rawValue: 0) == nil && SplitRatio(rawValue: .nan) == nil)
+    v.dragSplitSeam(to: seamX(0.5) + 3)
+    v.endSplitSeamDrag(at: seamX(0.5) + 3, velocityX: 0)
+    letGo()
+    ok("close to the middle it goes to the middle", v.splitPair?.ratio == .even)
+    v.dragSplitSeam(to: 40)
+    v.endSplitSeamDrag(at: 40, velocityX: 0)
+    letGo()
+    ok("a browser keeps 500 points", abs(a.layer.bounds.width - 500) <= 1)
+    v.setSplitRatio(.even)
+    letGo()
+    v.dragSplitSeam(to: seamX(0.56))
+    v.layoutSplitPair(v.splitPair!, animated: false)  // a screen settles
+    ok(
+        "nothing else lays out a split whose seam you hold",
+        v.splitState.draggingSeam && a.want != v.halves(v.splitPair!.ratio).left)
+    v.dragSplitSeam(to: seamX(0.52))
+    v.endSplitSeamDrag(at: seamX(0.52), velocityX: 1600)
+    letGo()
+    ok("a throw takes it further", v.splitPair.map { $0.ratio.rawValue > 0.6 } == true)
+
+    // no step where the pull of a ratio begins, and never past your hand
+    var last = CanvasView.drawn(80, to: [100], near: 12).x
+    var smooth = true
+    for i in 1...400 {
+        let x = CanvasView.drawn(80 + CGFloat(i) / 10, to: [100], near: 12).x
+        if x < last - 0.001 || x - last > 0.25 { smooth = false }
+        last = x
+    }
+    ok("a ratio draws the seam with no step", smooth && CanvasView.drawn(101, to: [100], near: 12).on == 100)
+
+    let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
+    let small = v.halfPart((whole, CGSize(width: 2000, height: 2000)), into: CGSize(width: 800, height: 1000))
+    let large = v.halfPart((whole, CGSize(width: 2000, height: 2000)), into: CGSize(width: 1100, height: 1000))
+    ok(
+        "a half smaller than its picture cuts it at the right, at the same scale",
+        small.rect == CGRect(x: 0, y: 0, width: 0.8, height: 1) && small.center == whole && small.scale == 2)
+    let under = v.halfPart(
+        (whole, CGSize(width: 2000, height: 2000)), into: CGSize(width: 800, height: 1000), right: true)
+    ok(
+        "the right half lies still at the right while the seam goes over its left",
+        abs(under.rect.minX - 0.2) < 1e-9 && abs(under.rect.maxX - 1) < 1e-9 && under.scale == 2)
+    ok(
+        "a larger one shows all of it at the same scale and goes on in its edge's colour",
+        large.rect == whole && large.scale == 2 && large.center.width * 2000 == 1 && large.center.maxX < 1)
+
+    // the browser's first picture of a half's size is shown, also on a page that stands still
+    a.want = nil
+    let whole0 = a.size
+    a.size = CGSize(width: 1400, height: whole0.height)
+    v.takeSize(a, CGSize(width: 861, height: whole0.height))
+    a.px = (1722, Int(whole0.height) * 2)
+    if let s = IOSurface(properties: [
+        .width: a.px.w, .height: a.px.h, .bytesPerElement: 4, .pixelFormat: 0x4247_5241,
+    ]) {
+        v.show(a, s)
+        ok("a new half shows the browser's first picture at once", a.sizing == nil)
+    }
+
+    // a smaller window: laid out anew, or the old page cut off
+    func page(_ w: Int, _ ink: (Int, Int) -> UInt8) -> IOSurface? {
+        guard let s = IOSurface(properties: [.width: w, .height: 400, .bytesPerElement: 4, .pixelFormat: 0x4247_5241])
+        else { return nil }
+        s.lock(options: [], seed: nil)
+        defer { s.unlock(options: [], seed: nil) }
+        let p = s.baseAddress.assumingMemoryBound(to: UInt8.self)
+        for y in 0..<400 { for x in 0..<w { memset(p + y * s.bytesPerRow + x * 4, Int32(ink(x, y)), 4) } }
+        return s
+    }
+    let text = { (x: Int, y: Int) in UInt8((x / 7 + y / 9) % 5 * 40) }
+    if let old = page(800, text), let cutOff = page(400, text), let laidOut = page(400, { text($0 + 13, $1) }),
+        let small = page(200, text)
+    {
+        let (was, now) = (CGSize(width: 800, height: 400), CGSize(width: 400, height: 400))
+        ok(
+            "the old page cut off is told from one laid out anew, with one picture",
+            SurfaceProbe.isOldLayout(cutOff, old, oldSize: was, newSize: now) == true
+                && SurfaceProbe.isOldLayout(laidOut, old, oldSize: was, newSize: now) == false
+                && SurfaceProbe.isOldLayout(small, old, oldSize: was, newSize: now) == nil)
+    }
+
+    // the canvas is on another screen: the halves come with the sizes of the last one
+    if let p = v.splits.first, let l = v.tiles[p.left], let r = v.tiles[p.right] {
+        let (open, was) = (v.splitPair, (l.size, r.size))
+        v.splitPair = nil
+        (l.want, r.want) = (nil, nil)
+        (l.size, r.size) = (CGSize(width: 1728, height: 1085), CGSize(width: 1728, height: 1085))
+        v.fitHalves()
+        ok("a closed split larger than this screen takes its sizes", l.want == v.halves(p.ratio).left)
+        (l.want, r.want) = (nil, nil)
+        (l.size, r.size) = (CGSize(width: 500, height: 400), CGSize(width: 500, height: 400))
+        v.fitHalves()
+        ok("a closed split smaller than this screen keeps its size", l.want == nil && r.want == nil)
+        (v.splitPair, l.want, r.want, l.size, r.size) = (open, nil, nil, was.0, was.1)
+    }
+
+    // the screen a start goes to
+    ok(
+        "only your own move of the canvas to another screen is remembered, not an unplugged one",
+        movedByHand(from: "a", to: "b", attached: ["a", "b"]) && !movedByHand(from: "a", to: "b", attached: ["b"])
+            && !movedByHand(from: "a", to: "a", attached: ["a", "b"])
+            && !movedByHand(from: nil, to: "b", attached: ["b"]))
+    UserDefaults.standard.set("gone", forKey: "canvasScreen")
+    ok("a screen that is not there leaves the fastest", canvasScreen() == fastestScreen())
+    let there = NSScreen.screens.last { $0.uuid != nil }
+    UserDefaults.standard.set(there?.uuid, forKey: "canvasScreen")
+    ok("one that is there gets the canvas", canvasScreen() == there)
+    UserDefaults.standard.removeObject(forKey: "canvasScreen")
+
+    // where a split goes: by the real outlines of the windows around it
+    let other = CGRect(x: 900, y: -200, width: 500, height: 300)
+    let wide = CGSize(width: 1100, height: 700)
+    let roomy = freeSpot(near: CGPoint(x: 280, y: 0), clearOf: [other], size: wide)
+    let tight = freeSpot(near: CGPoint(x: 600, y: 0), clearOf: [other], size: wide)
+    ok(
+        "a split stays where you drop it, beside a small window, and moves only as far as it must",
+        roomy == CGPoint(x: 280, y: 0) && abs(tight.x - 310) < 1 && tight.y == 0)
+
+    // a window of 300 in a room of 512 pixels
+    if let s = IOSurface(properties: [.width: 512, .height: 64, .bytesPerElement: 4, .pixelFormat: 0x4247_5241]) {
+        s.lock(options: [], seed: nil)
+        memset(s.baseAddress, 0, s.allocationSize)
+        for y in 0..<64 { memset(s.baseAddress + y * s.bytesPerRow, 255, 300 * 4) }
+        s.unlock(options: [], seed: nil)
+        ok("the picture itself says how wide the browser drew it", Tile.drawnWidth(s) == 300)
+    }
+
+    // ahead of the hand by what the browser's picture is late, and exact again once the hand holds still
+    var lead = SeamLead()
+    var ahead: CGFloat = 0
+    for i in 0...30 { ahead = lead.at(CGFloat(i) * 5, 100 + Double(i) / 120) }  // 600 points a second to the right
+    let moving = ahead
+    let fast = {
+        var l = SeamLead(); return (0...30).map { l.at(CGFloat($0) * 200, 100 + Double($0) / 120) }.last ?? 0
+    }()
+    ok(
+        "the half that grows is asked for what the hand will have reached",
+        abs(moving - 600 * SeamLead.time) < 1 && fast == 160)
+    ok(
+        "a hand that holds still gets the exact size once",
+        !lead.rests(100.26) && lead.rests(100.32) && lead.at(150, 100.32) == 0 && !lead.rests(100.5))
+
+    // the seam goes to your hand on every frame, as far as the pages reach
+    if let p = v.splitPair {
+        var (j, now) = (SeamJoin(x: 503), 100.0)
+        j.drawn = [p.left: 500, p.right: 494]
+        func frames(_ n: Int, _ hand: (Int) -> CGFloat = { _ in 560 }) -> [CGFloat] {
+            (0..<n).map { i in
+                now += 1.0 / 120
+                j.hand = hand(i)
+                j.step(p, 1000, now)
+                return j.x
+            }
+        }
+        let waits = frames(12)
+        j.drawn[p.left] = 620
+        let after = frames(20)
+        ok(
+            "no half is ever wider than its page, and after a wait the seam catches up with no leap",
+            waits.allSatisfy { $0 == 503 } && after.first.map { $0 < 530 } == true && after.last == 560
+                && zip(after, after.dropFirst()).allSatisfy(<=))
+        ok(
+            "it is at your hand on every frame",
+            frames(10) { 560 + CGFloat($0) * 6 }.enumerated().allSatisfy { $1 == 560 + CGFloat($0) * 6 })
+        j.drawn[p.right] = 494
+        ok("the same to the other side", frames(30) { _ in 300 }.last == 503)
+        let dead = [503] + frames(120) { _ in 300 }
+        ok(
+            "a page that does not draw holds the seam for 0.3 s, and then it goes without it, with no leap",
+            dead.last == 300 && dead[5] == 503 && zip(dead, dead.dropFirst()).allSatisfy { $0 - $1 < 32 })
+    }
+
+    // both browsers get a step together, and the pages set the pace
+    do {
+        let (one, two, lock) = (DispatchQueue(label: "l"), DispatchQueue(label: "r"), NSLock())
+        var log: [String] = []
+        func step(_ n: Int) {
+            SeamPace.ask([
+                .init(id: 1, width: CGFloat(n), queue: one) { lock.withLock { log.append("l\(n)") } },
+                .init(id: 2, width: CGFloat(n), queue: two) { lock.withLock { log.append("r\(n)") } },
+            ])
+        }
+        func sent() -> [String] {
+            Thread.sleep(forTimeInterval: 0.03)
+            return lock.withLock { log.sorted() }
+        }
+        let patient = CACurrentMediaTime()
+        SeamPace.start()
+        for n in 1...9 {
+            step(n)
+            Thread.sleep(forTimeInterval: 0.002)
+        }
+        let first = sent()
+        let third = CACurrentMediaTime()
+        SeamPace.drew(1, 1)
+        let half = sent()
+        SeamPace.drew(2, 1)
+        let both = sent()
+        // as slow as a busy Mac may be, the patience of 0.1 s would let one through
+        if CACurrentMediaTime() - patient < 0.1 {
+            ok("two sizes under way at most, and the newest waits", first.filter { $0.hasPrefix("l") }.count == 2)
+            ok(
+                "it goes out once its page has drawn, each at its own pace",
+                half.contains("l9") && !half.contains("r9") && both.contains("r9"))
+        }
+        step(9)
+        ok("the same size is not asked twice", sent() == both)
+        step(10)
+        SeamPace.stop()
+        let inTime = CACurrentMediaTime() - third < 0.1
+        Thread.sleep(forTimeInterval: 0.12)
+        SeamPace.go()
+        if inTime { ok("after the end no size of the seam is sent", !sent().contains("l10")) }
+        step(11)
+        Thread.sleep(forTimeInterval: 0.12)
+        SeamPace.go()
+        ok("a page that draws nothing does not stop the other for good", sent().contains("l11"))
+        SeamPace.start()
+    }
+
+    // a hidden display that macOS moved: the windows may stay there while only corners touch
+    let (mac, above) = (
+        CGRect(x: 0, y: 0, width: 1728, height: 1117), CGRect(x: -1043, y: -2160, width: 3840, height: 2160)
+    )
+    let hidden = { (x: CGFloat, y: CGFloat) in CGRect(x: x, y: y, width: 3616, height: 1135) }
+    ok(
+        "a corner is told from a side the pointer could cross",
+        touchesCornersOnly(hidden(1728, 1117), [mac, above]) && touchesCornersOnly(hidden(-4659, -3295), [mac, above])
+            && !touchesCornersOnly(hidden(1728, 0), [mac, above]) && !touchesCornersOnly(hidden(1728, 1000), [mac]))
+
+    // room: one part of the hidden display for all of a drag, given back at its end
+    a.region = CGRect(x: 4000, y: 4000, width: a.size.width, height: a.size.height)
+    a.room = CGRect(x: 4000, y: 4000, width: 1222, height: a.size.height)
+    v.takeSize(a, CGSize(width: 900, height: a.size.height))
+    ok(
+        "at rest the picture is the window's own part again, with no wait",
+        a.room == nil && a.sizing == nil && a.size.width == 900 && a.region?.width == 900)
+    a.room = CGRect(x: 4000, y: 4000, width: 1222, height: a.size.height)
+    a.region = nil
+    ok("the room goes with the hidden display", a.room == nil)
+    v.setSplitRatio(.even)
+    letGo()
+
+    // a click on the handle: the seam goes by itself, and the pages have drawn nothing yet
+    do {
+        let (from, to) = (seamX(0.5), seamX(0.65))
+        for t in [a, b] { t.room = CGRect(x: 4000, y: 4000, width: 1222, height: t.size.height) }
+        v.splitState.join = SeamJoin(x: from)
+        v.splitState.join?.drawn = [a.id: a.layer.bounds.width, b.id: b.layer.bounds.width]
+        var now = CACurrentMediaTime()
+        v.splitState.glide = CanvasView.SplitGlide(
+            x: from, velocity: 0, targetX: to, leftOrigin: .zero, totalW: all + SplitSeamView.seamWidth,
+            height: a.size.height, k: 1, rimX: 0, leftID: a.id, rightID: b.id, response: 0.24, damping: 1, lastAt: now)
+        func frames(_ s: Double) -> [CGFloat] {
+            (0..<Int(s * 120)).map { _ in
+                now += 1.0 / 120
+                v.stepSplitGlide(now: now)
+                return v.splitState.join?.x ?? a.layer.bounds.width + SplitSeamView.seamWidth / 2
+            }
+        }
+        let still = frames(0.15)
+        v.splitState.join?.drawn[a.id] = to  // its last width, at once
+        let goes = [from] + frames(0.6)
+        let steps = zip(goes.dropFirst(), goes).map { $0 - $1 }
+        ok(
+            "on its way by itself it waits for the page that grows, then goes on every frame to the end",
+            still.allSatisfy { $0 == from } && abs((goes.last ?? 0) - to) < 1 && v.splitState.glide == nil
+                && steps.allSatisfy { $0 >= 0 && $0 < (to - from) * 0.1 }
+                && steps.prefix(30).allSatisfy { $0 > 0 })
+        let box = a.layer.bounds.size
+        if let s = IOSurface(properties: [
+            .width: Int(box.width) + 10, .height: Int(box.height), .bytesPerElement: 4, .pixelFormat: 0x4247_5241,
+        ]) {
+            func holds(_ was: CGFloat) -> Bool {
+                v.splitState.join = SeamJoin(x: to)
+                v.splitState.join?.drawn[a.id] = box.width + was
+                v.splitState.join?.since = 1
+                return v.showHalf(a, s, nil) && v.splitState.join?.since != nil
+            }
+            ok("only the page that grows ends the wait for it", holds(50) && !holds(0))
+        }
+        v.splitState.join = nil
+        (a.room, b.room) = (nil, nil)
+        v.setSplitRatio(.even)
+        letGo()
+    }
+    ok(
+        "a picture never fades into the next by itself: the old one was seen stretched into the new one's cut",
+        ["contents", "contentsRect", "contentsCenter", "contentsScale"].allSatisfy {
+            a.layer.actions?[$0] is NSNull
+        })
+    a.room = CGRect(x: 4000, y: 4000, width: 1222, height: a.size.height)
+    v.dragSplitSeam(to: seamX(0.62))
+    b.room = CGRect(x: 6000, y: 4000, width: 1222, height: b.size.height)
+    v.endSplitPair(animated: false)
+    ok(
+        "left in the middle of a drag, a window gets back the size that is kept",
+        a.room == nil && a.want == v.halves(.even).left && v.splits.first?.ratio == .even && !SeamRun.moving)
+    a.want = nil
+    a.room = CGRect(x: 4000, y: 4000, width: 1222, height: a.size.height)
+    a.region = a.room
+    v.chromeSized(a.id, CGSize(width: 640, height: a.size.height))
+    ok("a size that the seam gave is no size the browser chose", a.room != nil && a.size.width != 640)
+}
+
+/// Hover, menus, key caps and motion of the small surfaces: a button keeps its label and its fill, and answers.
+func polishRows() {
+    func ok(_ name: String, _ cond: Bool) { print(cond ? "PASS" : "FAIL", "polish:", name) }
+    guard let dir = ProcessInfo.processInfo.environment["STACK_OUT"] else { return }
+    let args = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+    defer { UserDefaults.standard.setVolatileDomain(args, forName: UserDefaults.argumentDomain) }
+    let wasSolid = drawSolid
+    drawSolid = true
+    defer { drawSolid = wasSolid }
+
+    func presses(_ v: NSView) -> [Press] { v.descendants.compactMap { $0 as? Press } }
+    /// In and out with the pointer, as mouseEntered and mouseExited do it.
+    func comesBack(_ b: Press) -> Bool {
+        b.fill(0.10, 0)
+        b.fill(0, 0)
+        return b.ground != nil && b.layer?.backgroundColor == b.ground?.cgColor
+    }
+
+    for theme in ["Graphite", "Paper"] {
+        UserDefaults.standard.setVolatileDomain(["theme": theme], forName: UserDefaults.argumentDomain)
+        let th = Settings.shared.theme
+        let ink = th.ink
+        let light = th.light
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 900, height: 620))
+        v.wantsLayer = true
+        v.ink = ink
+        let win = NSWindow(contentRect: v.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        win.isReleasedWhenClosed = false
+        win.contentView = v
+        defer {
+            win.contentView = nil
+            win.close()
+        }
+
+        let see = Press(title: "x") {}
+        see.frame.size = CGSize(width: 60, height: 28)
+        see.wantsLayer = true
+        see.hoverInk = ink
+        see.ground = ink.withAlphaComponent(0.10)
+        see.fill(0.10, 0)
+        let alpha = see.layer!.backgroundColor!.alpha
+        ok("\(theme): a see-through ground gets stronger under the pointer, never solid", alpha > 0.10 && alpha < 0.2)
+
+        let art = CaptureArtifact(
+            kind: .screenshot, filename: "shot.png", title: "Screenshot", pixelSize: CGSize(width: 400, height: 300),
+            duration: 0, thumbnail: nil, fileURL: URL(fileURLWithPath: "/tmp/nonexistent.png"), isTemporary: true,
+            bytes: 1024, copiedToClipboard: false)
+        let card = CaptureCardOverlay(artifact: art, needsFolderChoice: true, light: light)
+        card.frame.origin = NSPoint(x: 20, y: 20)
+        v.addSubview(card)
+        let cardButtons = presses(card)
+        ok(
+            "\(theme): the capture card's buttons keep their fill after the pointer left",
+            cardButtons.count > 3 && cardButtons.allSatisfy(comesBack))
+
+        let pill = CaptureRecordingPill(light: light) { 65 }
+        let dot = pill.layer?.sublayers?.compactMap { $0.animation(forKey: "pulse") }.first
+        pill.stopTimer()  // it takes the pulse off too
+        pill.frame.origin = NSPoint(x: 400, y: 560)
+        v.addSubview(pill)
+        let pillButtons = presses(pill)
+        ok(
+            "\(theme): Pause and Stop answer the pointer",
+            pillButtons.count == 2 && pillButtons.allSatisfy { $0.hoverInk != nil && comesBack($0) })
+        ok(
+            "\(theme): the recording dot does not pulse at the screen's full rate",
+            dot?.preferredFrameRateRange.maximum == Equalizer.pace(0).maximum)
+
+        let hint = FirstRunHintPill(ink: ink, onTour: {}, onShortcuts: {}, onBrowsers: {}, onDismiss: {})
+        hint.frame.origin = NSPoint(x: 20, y: 250)
+        v.addSubview(hint)
+        hint.layoutSubtreeIfNeeded()
+        let hintButtons = presses(hint).filter { !$0.title.isEmpty }
+        ok(
+            "\(theme): the first-run hint's buttons keep their fill after the pointer left",
+            hintButtons.count == 3 && hintButtons.allSatisfy(comesBack))
+
+        let crop = CutoutCropOverlay(
+            frame: NSRect(x: 0, y: 320, width: 300, height: 220), tileID: 1,
+            targetRect: CGRect(x: 10, y: 10, width: 280, height: 200))
+        v.addSubview(crop)
+        crop.layoutSubtreeIfNeeded()
+        ok(
+            "\(theme): the cutout's cross keeps its dark plate after the pointer left",
+            comesBack(crop.closeBtn) && crop.closeBtn.layer?.cornerRadius == 13)
+
+        let drawer = TabDrawerPopover(
+            canvas: v, tileID: 1, windowTitle: "Docs", bundleID: nil, anchorViewRect: .zero,
+            initialTabs: [BrowserTab(id: "a", windowID: 1, index: 0, title: "Reference", active: true)],
+            previousResponder: nil)
+        drawer.frame.origin = NSPoint(x: 560, y: 150)
+        v.addSubview(drawer)
+        let chores = presses(drawer).filter { $0.title == "Close Dupes" || $0.title == "Sleep Idle" }
+        ok(
+            "\(theme): Close Dupes and Sleep Idle answer the pointer",
+            chores.count == 2 && chores.allSatisfy { $0.hoverInk != nil })
+
+        let prompt = GlassPromptView(
+            title: "Rename", subtitle: "A new name for this window", initialText: "Docs", placeholder: "Name",
+            confirmTitle: "Rename", cancelTitle: "Cancel", ink: ink, light: light,
+            accentFill: Tokens.accentFill(v), onAccent: Tokens.onAccent(v), validate: nil, onConfirm: { _ in },
+            onCancel: {})
+        prompt.frame.origin = NSPoint(x: 400, y: 340)
+        v.addSubview(prompt)
+
+        // the look: every first button under the pointer
+        for b in [cardButtons.first, pillButtons.first, hintButtons.first, prompt.cancelButton].compactMap({ $0 }) {
+            b.fill(0.10, 0)
+        }
+        v.layoutSubtreeIfNeeded()
+        v.displayIfNeeded()
+        CATransaction.flush()
+        if let c = CGContext(
+            data: nil, width: 1800, height: 1240, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        {
+            c.scaleBy(x: 2, y: 2)
+            c.setFillColor(th.base.cgColor)
+            c.fill(v.bounds)
+            // glass draws nothing off the screen: its plate in the solid colour, then what stands on it
+            var panels: [(at: CGRect, content: NSView)] = []
+            if #available(macOS 26.0, *) {
+                for g in v.descendants.compactMap({ $0 as? NSGlassEffectView }) {
+                    if let content = g.contentView { panels.append((g.convert(g.bounds, to: v), content)) }
+                    g.isHidden = true
+                }
+            }
+            CATransaction.flush()
+            v.layer?.render(in: c)
+            for (at, content) in panels {
+                c.saveGState()
+                c.setFillColor(Tokens.solid(light: light).cgColor)
+                c.addPath(CGPath(roundedRect: at, cornerWidth: 16, cornerHeight: 16, transform: nil))
+                c.fillPath()
+                c.translateBy(x: at.minX, y: at.minY)
+                content.layer?.render(in: c)
+                c.restoreGState()
+            }
+            try? NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:])?.write(
+                to: URL(fileURLWithPath: "\(dir)/polish-buttons-\(light ? "light" : "dark").png"))
+        }
+        prompt.removeFromSuperview()
+        drawer.removeFromSuperview()
+        hint.removeFromSuperview()
+
+        v.presentCaptureCard(art, needsFolderChoice: false)
+        ok(
+            "\(theme): the capture card comes as a toast does, and moves as it fades",
+            v.captureCard?.layer?.animation(forKey: "rise") != nil)
+        v.dismissCaptureCard(animated: false)
+
+        let rec = Press(title: "") {}
+        v.styleFocusBarRecButton(rec, tileID: 7)
+        ok(
+            "\(theme): the record mark in the focus bar is as quiet as its neighbours",
+            rec.contentTintColor == v.ink.withAlphaComponent(Tokens.inkSecondary))
+    }
+
+    // the window's menu, key caps, VoiceOver, the way back from Zen
+    UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+    let win = CanvasWindow(
+        contentRect: CGRect(x: 0, y: 0, width: 1440, height: 900), styleMask: .borderless, backing: .buffered,
+        defer: false)
+    win.isReleasedWhenClosed = false
+    let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+    win.contentView = v
+    defer {
+        win.contentView = nil
+        win.close()
+    }
+    v.places = [CGRect(x: 4000, y: 4000, width: 1440, height: 900), CGRect(x: 5500, y: 4000, width: 1440, height: 900)]
+    v.makeMap()
+    v.paintInk(Settings.shared.theme)
+    let tiles = [CGWindowID(9901), 9902].enumerated().map { i, id in
+        let t = v.add(
+            id: id, window: nil2(), size: CGSize(width: 1200, height: 780),
+            centre: CGPoint(x: 1340 * CGFloat(i), y: 0), appearing: false)
+        t.staged = true
+        return t
+    }
+
+    let lines = v.tileMenu(tiles[0]).items
+    func parted(_ i: Int?) -> Bool { i.map { $0 > 0 && lines[$0 - 1].isSeparatorItem } ?? false }
+    let live = [Copy.Strip.needMoreLive, Copy.Strip.keepLive(0, v.maxPinnedLive)]
+    ok(
+        "the window's menu parts the window's lines, the browser's and the picture's",
+        parted(lines.firstIndex { live.contains($0.title) })
+            && parted(lines.firstIndex { $0.title == Copy.key("screenshot").title }))
+
+    v.openSwitcher()
+    let caps = (v.switcher?.field.window?.contentView?.descendants ?? [])
+        .compactMap { $0 as? NSTextField }.filter { $0.layer?.cornerRadius == Tokens.Radius.keyCap }
+    ok(
+        "the switcher's key caps hold their text in the middle (\(caps.count))",
+        !caps.isEmpty && caps.allSatisfy { $0.cell is VerticallyCenteredTextFieldCell })
+    v.closeModal(animated: false)
+
+    let item = v.accessibilityChildren()?.compactMap { $0 as? AXItem }.first
+    let menu = item.flatMap { Mirror(reflecting: $0).children.first { $0.label == "menu" }?.value }
+    ok("VoiceOver can open a window's menu", menu.map { "\($0)" != "nil" } ?? false)
+
+    v.layoutToolbar()
+    v.setZen(true, animated: false)
+    v.setZen(false, animated: true)
+    let back = (v.toolbar?.layer?.animation(forKey: "zenExpand") as? CABasicAnimation)?.fromValue as? NSValue
+    ok("the toolbar comes back from above, the way it left", (back?.caTransform3DValue.m42 ?? 0) > 0)
+}
+
+/// Work done ahead or done later, so that no frame waits for it.
+func coldPathRows() {
+    func ok(_ name: String, _ cond: Bool) { print(cond ? "PASS" : "FAIL", "cold path:", name) }
+    func wait(_ done: () -> Bool) {
+        let end = Date().addingTimeInterval(5)
+        while !done(), Date() < end { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+    }
+
+    var icon: Any?
+    CanvasView.loadAppIconAsync(bundleID: "com.apple.finder") { icon = $0?.layerContents }
+    wait { icon != nil }
+    ok(
+        "a window's app icon is finished pixels before the commit that shows it",
+        icon.map { CFGetTypeID($0 as CFTypeRef) == CGImage.typeID } ?? false)
+
+    let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+    v.wantsLayer = true
+    v.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1085)]
+    for i in 0..<2 {
+        v.add(
+            id: CGWindowID(9911 + i), window: nil2(), size: CGSize(width: 900, height: 700),
+            centre: CGPoint(x: 1000 * CGFloat(i), y: 0), appearing: false
+        ).staged = true
+    }
+    v.cam = v.allView()!
+    v.apply()
+    v.boxBegin(CGPoint(x: 1, y: 1), adds: false, flips: false)
+    v.boxTo(CGPoint(x: 1727, y: 1116))
+    ok("a box drag marks its windows and builds no bar", v.chosen.count == 2 && v.pickBar == nil)
+    v.boxEnd()
+    ok("the selection's bar comes when you let go", v.pickBar != nil)
+    ok(
+        "the eye is the mark of Hide Contents alone",
+        Copy.icons.filter { $0.value.hasPrefix("eye.") }.keys.sorted() == ["conceal", "reveal"]
+            && Copy.icon("zen") != nil)
+    v.choose([])
+
+    let app = URL(fileURLWithPath: "/System/Applications/Calculator.app")
+    let key = "\(app.resolvingSymlinksInPath().path)#30" as NSString
+    NewWindowPopoverView.warmIcons(browsers: [app], webApps: [])
+    wait { NewWindowPopoverView.sharedIconCache.object(forKey: key) != nil }
+    ok("the launcher's icons are drawn ahead", NewWindowPopoverView.sharedIconCache.object(forKey: key) != nil)
 }

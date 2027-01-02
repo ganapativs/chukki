@@ -698,6 +698,13 @@ func renderHoverAnyZoom() {
                 v.hovered === top && v.pointed() === top)
             v.fanOut(top)
             land()
+            v.focus = v.tiles[c.last!]
+            v.showPick(top)
+            ok(
+                "\(word), open: only the card that Return opens has a ring",
+                v.pickRing.superlayer != nil && v.ring.isHidden)
+            v.showPick(nil)
+            ok("\(word), open: without a pick the ring is on the window you work in", !v.ring.isHidden)
             let home = v.cam
             for id in c {
                 let x = v.tiles[id]!
@@ -2627,7 +2634,8 @@ func renderLayoutAndDisplayFixes() {
             let centerLeftF = seamOptA.testLeftTitlePill.frame
             let centerStackedOK =
                 seamOptA.shown && centerLeftF.minY >= centerPillF.maxY + 4
-                && abs(centerPillF.midY - seamOptA.bounds.midY) < 1
+                && abs(centerPillF.midX - seamOptA.bounds.midX) < 1
+                && centerLeftF.maxY <= seamOptA.bounds.midY - SplitSeamView.Hold.held.size.height / 2
             let moreA11yOK =
                 seamOptA.testMoreBtn.accessibilityRole() == .button
                 && seamOptA.testMoreBtn.accessibilityLabel() == Copy.Tip.more
@@ -3227,6 +3235,24 @@ func renderLayoutAndDisplayFixes() {
                 ok(
                     "pageCutout: exact inner picture aspect across wide/tall/square/ultra-wide create, drag, anchored resize, free->lock snap, recrop, restore, and uniform appear spring",
                     cutoutAllOK)
+
+                // A cutout whose window is not open yet outlives a change of the others (PageCutout.swift).
+                do {
+                    let store = PageCutoutStore(defaults: MemoryDefaults())
+                    let here = PageCutout(
+                        id: UUID(), tileID: ctA.id, identityKey: "tile:\(ctA.id)", normRect: wideNorm, title: "Here",
+                        frame: CGRect(x: 200, y: 200, width: 300, height: 100), keepAspect: true)
+                    let away = PageCutout(
+                        id: UUID(), tileID: 4_000_000, identityKey: "tile:4000000", normRect: wideNorm, title: "Away",
+                        frame: CGRect(x: 600, y: 200, width: 300, height: 100), keepAspect: true)
+                    store.save([here, away])
+                    let c = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+                    c.wantsLayer = true
+                    c.add(id: ctA.id, window: nil2(), size: ctA.size, centre: .zero, appearing: false).staged = true
+                    c.restorePageCutouts(using: store)
+                    c.updatePageCutout(here.id, normRect: tallNorm)
+                    ok("a change to one cutout keeps the one whose window is not open", store.load().count == 2)
+                }
 
                 // 13. PiP pill visual parity, button order [crop, pip.exit, xmark], sizing, and wing pass-through.
                 let pillCut = cv.addPageCutout(
@@ -5624,7 +5650,7 @@ func renderLayoutAndDisplayFixes() {
                 qv.clearWorkingScope(animated: false)
                 let openerTuck40 = qv.openerY(CGRect(x: 100, y: 200, width: 300, height: 200), 60, belowClearance: 40)
                 let openerFree44 = qv.openerY(CGRect(x: 100, y: 200, width: 300, height: 200), 60, belowClearance: 44)
-                let copyFits = Copy.key("g.stack").key == "Drag onto tile"
+                let copyFits = Copy.key("g.stack").key == "Drag onto window"
                 ok(
                     "Visual P1-6 & P2s: playSmall compacts for WorkingScopeChip, openerY tucks at 40 pt (< 42), and Stack shortcut copy shortened",
                     playSmallForScope && openerTuck40 > 200 && openerFree44 == 200 && copyFits)
@@ -6056,7 +6082,7 @@ func renderLayoutAndDisplayFixes() {
                     undoRestoredSplit = false
                 }
 
-                // 7) adaptWindowSizesAfterDisplayChange: preserve user-chosen sizes, upsize nearOldWork,
+                // 7) fitSizesToScreen: every window keeps its size on a larger screen, also a full-size one;
                 // clamp oversized + Split was, and skip focused tile (`full?.id == t.id`).
                 let savedTileSize = CanvasView.tileSize
                 CanvasView.setTileSize(CGSize(width: 3840, height: 2160))
@@ -6070,15 +6096,15 @@ func renderLayoutAndDisplayFixes() {
                     mv.splits[spIdx].leftWas = CGSize(width: 1920, height: target4KWork.height)
                     mv.splits[spIdx].rightWas = CGSize(width: 1920, height: target4KWork.height)
                 }
-                mv.adaptWindowSizesAfterDisplayChange(from: laptopWorkRef, to: target4KWork)
+                mv.fitSizesToScreen()
                 let keptUserSize = (t1.want ?? t1.size) == CGSize(width: 1100, height: 700)
-                let upsizedFullWork = (t3.want ?? t3.size) == target4KWork
+                let keptFullSize = (t3.want ?? t3.size) == laptopWorkRef
                 t1.want = target4KWork
                 t3.want = target4KWork
                 mv.full = (t1.id, target4KWork)
                 CanvasView.setTileSize(CGSize(width: 1728, height: 1117))
                 let laptopWork = CanvasView.workSize
-                mv.adaptWindowSizesAfterDisplayChange(from: target4KWork, to: laptopWork)
+                mv.fitSizesToScreen()
                 let focusedSkipped = (t1.want ?? t1.size) == target4KWork
                 let clampedToLaptop =
                     (t3.want ?? t3.size).width <= laptopWork.width && (t3.want ?? t3.size).height <= laptopWork.height
@@ -6297,8 +6323,8 @@ func renderLayoutAndDisplayFixes() {
                     focusBlockedExpand && scopeKeptAfterFocus && outsideNotSwallowed && scopeResizeOK
                         && scopeViewportUpdated && soloRefitOK && soloUndoOK)
                 ok(
-                    "Multi-monitor camera scale preservation, display adaptation, focus skip, and revive deferral (grow=\(adaptedGrow) scale=\(resizeScalePreserved) user=\(keptUserSize) up=\(upsizedFullWork) skip=\(focusedSkipped) clamp=\(clampedToLaptop) def=\(deferredDuringRevive) clrDef=\(deferredCleared) clrRetry=\(retryClearedOK))",
-                    adaptedGrow && resizeScalePreserved && keptUserSize && upsizedFullWork && focusedSkipped
+                    "Multi-monitor camera scale preservation, display adaptation, focus skip, and revive deferral (grow=\(adaptedGrow) scale=\(resizeScalePreserved) user=\(keptUserSize) full=\(keptFullSize) skip=\(focusedSkipped) clamp=\(clampedToLaptop) def=\(deferredDuringRevive) clrDef=\(deferredCleared) clrRetry=\(retryClearedOK))",
+                    adaptedGrow && resizeScalePreserved && keptUserSize && keptFullSize && focusedSkipped
                         && clampedToLaptop && deferredDuringRevive && deferredCleared && retryClearedOK)
                 ok(
                     "Split pair 4-corner/3-edge lockstep resize and Undo",

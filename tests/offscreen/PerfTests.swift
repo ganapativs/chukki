@@ -363,6 +363,12 @@ func renderPerf() {
             standaloneVid.wanted.fps == ov.effectiveMaxHz
             && splitVid.wanted.fps == ov.effectiveMaxHz
             && staticTile.wanted.fps <= 15
+        staticTile.room = CGRect(x: 4000, y: 4000, width: 1222, height: 800)
+        ov.updateLOD(force: true)
+        ok(
+            "a quiet half has the full rate while the seam beside it moves",
+            staticTile.wanted.fps == ov.effectiveMaxHz)
+        staticTile.room = nil
         ov.testOnBatteryOverride = true
         ov.updateLOD(force: true)
         let batVideoSmooth =

@@ -72,7 +72,7 @@ def report(who, rs):
     print(f"\n== {who}: {clock(rs[0]['t'])} to {clock(rs[-1]['t'])}, {len(sec)} s recorded")
 
     for name, some in [("swipes between desktops", kinds["swipe"])] + [
-        (w + "s", [m for m in kinds["move"] if m["what"] == w]) for w in ("flight", "pan", "drag", "resize")
+        (w + "s", [m for m in kinds["move"] if m["what"] == w]) for w in ("flight", "pan", "drag", "resize", "seam")
     ]:
         if not some:
             continue

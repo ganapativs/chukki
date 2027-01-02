@@ -45,6 +45,8 @@ struct MorphHold {
     var firstSig: [UInt8]?
     let at: Double
     var last: Any?  // the window's newest real picture, which waits: a hold you end early goes back to it
+    /// What you see is a cut of the old picture, not a saved one of the new size (holdPart).
+    var part = false
 }
 
 extension IOSurface {
@@ -268,7 +270,7 @@ final class Tile: NSObject, SCStreamOutput {
     }
     // set = the picture is this part of the hidden display, so Chrome's menus and the pointer show. nil = the
     // window alone.
-    var region: CGRect?
+    var region: CGRect? { didSet { if region == nil { room = nil } } }
     // a drag of a side (Sizes.swift sideBy): the size it asks and its outline; sizePin: the side that stays
     // when the next size lands (sized)
     var sideAsk: (size: CGSize, frame: CGRect)?, sizePin: (a: CGPoint, dx: CGFloat, dy: CGFloat)?
@@ -402,9 +404,12 @@ final class Tile: NSObject, SCStreamOutput {
             _needsReflowProbe = sizing != nil
             if let s = sizing {
                 _reflowSizes = (s.oldSize, size)
+                // under a saved picture (startOptimisticMorph) the last real one waits in the hold
+                _reflowOld = (morphHold?.last as? IOSurface) ?? displayedSurface
                 directFeed = nil
             } else {
                 _reflowProbe = nil
+                _reflowOld = nil
             }
             Tile.lock.unlock()
         }
@@ -413,7 +418,8 @@ final class Tile: NSObject, SCStreamOutput {
     // CanvasView.show() never locks an IOSurface on the main thread.
     private var _needsReflowProbe = false
     private var _reflowSizes: (old: CGSize, new: CGSize) = (.zero, .zero)
-    private var _reflowProbe: (isGutter: Bool, signature: [UInt8])?
+    private var _reflowProbe: (isGutter: Bool, signature: [UInt8], old: Bool?)?
+    private var _reflowOld: IOSurface?  // what the tile showed when the size changed
     #if HOOKS
         var reflowSizes: (old: CGSize, new: CGSize) {
             Tile.lock.lock()
@@ -434,7 +440,7 @@ final class Tile: NSObject, SCStreamOutput {
             Tile.lock.unlock()
         }
     }
-    func takeReflowProbe() -> (isGutter: Bool, signature: [UInt8])? {
+    func takeReflowProbe() -> (isGutter: Bool, signature: [UInt8], old: Bool?)? {
         Tile.lock.lock()
         let out = _reflowProbe
         _reflowProbe = nil
@@ -543,7 +549,9 @@ final class Tile: NSObject, SCStreamOutput {
         displayedSampleBuffer = nil
     }
 
-    func setDisplayedContents(_ content: Any?, sampleBuffer: CMSampleBuffer? = nil, rect: CGRect? = nil) {
+    func setDisplayedContents(
+        _ content: Any?, sampleBuffer: CMSampleBuffer? = nil, rect: CGRect? = nil, center: CGRect = Tile.unitRect
+    ) {
         let nextSurf = content as? IOSurface
         if nextSurf !== displayedSurface {
             nextSurf?.incrementUseCount()
@@ -558,9 +566,13 @@ final class Tile: NSObject, SCStreamOutput {
         if content != nil, !layer.isOpaque, layer.backgroundColor != nil {
             layer.backgroundColor = nil
         }
-        if let rect, layer.contentsRect != rect {
-            layer.contentsRect = rect
-        }
+        if let rect { cut(to: rect, center: center) }
+    }
+    static let unitRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+    /// The part of the picture the tile shows. center: the part of that which fills what the picture leaves open.
+    func cut(to rect: CGRect, center: CGRect = Tile.unitRect) {
+        if layer.contentsRect != rect { layer.contentsRect = rect }
+        if layer.contentsCenter != center { layer.contentsCenter = center }
     }
 
     /// Capture queue: latches `exposeFrozen` on the first gapped frame, drops queued pre-gap frames so vsync
@@ -822,6 +834,9 @@ final class Tile: NSObject, SCStreamOutput {
         // until the first picture comes
         layer.backgroundColor = Tokens.placeholder(light: Settings.shared.theme.light).cgColor
         layer.cornerRadius = Chrome.radius
+        // Never a fade by itself: a picture that came in a frame's own commit faded in over 0.25 s, with the new cut on the
+        // old picture, and a page showed stretched, with the canvas beside it.
+        layer.actions = Chrome.still("contents", "contentsRect", "contentsCenter", "contentsScale")
         layer.cornerCurve = .continuous
         layer.masksToBounds = true
         layer.staysSharpWhenSmaller()
@@ -1049,6 +1064,18 @@ final class Tile: NSObject, SCStreamOutput {
     /// The reach a picture of this size was grown to, or nil: a picture of the window alone. 2 pixels of give,
     /// in case the system rounds a size.
     func grown(_ w: Int, _ h: Int) -> CGRect? { shapes.last { pictureFits(w, h, ($0.w, $0.h)) }?.g }
+    /// The seam of an open split moves: the picture is all of this part of the stage, so the window changes its size in
+    /// it with no change of the stream (each costs 3 to 6 frames).
+    var room: CGRect? {
+        didSet {
+            guard room != nil else { return }
+            Tile.lock.lock()
+            directFeed = nil
+            Tile.lock.unlock()
+        }
+    }
+    /// Under Tile.lock: how large the pictures of the newest room are. They go on for a moment after the room is gone.
+    private var roomPx: (w: Int, h: Int)?
     // the canvas: the other tiles' windows, which a picture of a part of the stage leaves out
     static var others: ((Tile) -> [SCWindow])?
     // the stream before a source change. Read on the capture queue, like `stream`: both under Tile.lock there
@@ -1104,7 +1131,7 @@ final class Tile: NSObject, SCStreamOutput {
     var part: CGRect? {
         guard !preferWindowCapture || wide || reach != nil || pipOnly || miniCrop != nil else { return nil }
         return staged || reach != nil
-            ? region.map { reach ?? $0 }.flatMap { Tile.stage(at: $0) == nil ? nil : $0 } : nil
+            ? region.map { reach ?? room ?? $0 }.flatMap { Tile.stage(at: $0) == nil ? nil : $0 } : nil
     }
     var shown: CGRect?  // what the running stream shows
     // note: what the strip says in place of the name (a wait, a paused look, a close Chrome refused). paused:
@@ -1353,6 +1380,12 @@ final class Tile: NSObject, SCStreamOutput {
             cfg.width = Int((CGFloat(w) * g.width / r.width).rounded())
             cfg.height = Int((CGFloat(h) * g.height / r.height).rounded())
             shapes = shapes.suffix(3) + [(cfg.width, cfg.height, g)]
+        } else if let room, part != nil {
+            cfg.width = max(64, Int(room.width * pxScale * l.res))
+            cfg.height = h
+            Tile.lock.lock()
+            roomPx = (cfg.width, cfg.height)
+            Tile.lock.unlock()
         } else {
             cfg.width = w
             cfg.height = h
@@ -1394,7 +1427,7 @@ final class Tile: NSObject, SCStreamOutput {
             cfg.sourceRect = part.offsetBy(dx: -o.x, dy: -o.y)
         }
         let sides: [CGPoint]? =
-            pipOnly || cropSubRect != nil
+            pipOnly || cropSubRect != nil || room != nil  // in a room the window leaves its right side open
             ? nil
             : part.flatMap { p in
                 region.map { r in Tile.edgeProbes(window: r, in: p) }
@@ -1906,7 +1939,9 @@ final class Tile: NSObject, SCStreamOutput {
         let timed = Tile.recording && (fast || _priority)
         let needProbe = _needsReflowProbe
         let probeSizes = _reflowSizes
+        let probeOld = needProbe ? _reflowOld : nil
         let wait = partWait
+        let roomSize = roomPx
         let cropTarget = miniCropTarget
         let staleCropTarget = staleMiniCropTarget
         let resetGen = captureResetGen
@@ -2119,6 +2154,7 @@ final class Tile: NSObject, SCStreamOutput {
                 videoDigestValid = false
             }
             hasPartCrop = mark.bypassDirect
+            if isPartStream, let roomSize, pictureFits(bw, bh, roomSize) { markRoom(surface) }
         }
         captureStateLock.unlock()
 
@@ -2141,9 +2177,16 @@ final class Tile: NSObject, SCStreamOutput {
         }
         if hooks, old != nil, mine { log("picture: window \(id), first of the new stream") }
         // Off-main reflow probe while resizing so CanvasView.show() never calls IOSurfaceLock on main.
-        let reflowResult: (isGutter: Bool, signature: [UInt8])? =
+        let reflowResult: (isGutter: Bool, signature: [UInt8], old: Bool?)? =
             (mine && showFrame && needProbe)
-            ? (isGutterFrame(surface, oldSize: probeSizes.old, newSize: probeSizes.new), surfaceSignature(surface))
+            ? (
+                isGutterFrame(surface, oldSize: probeSizes.old, newSize: probeSizes.new), surfaceSignature(surface),
+                probeOld.flatMap {
+                    SurfaceProbe.isOldLayout(
+                        unsafeBitCast(surface, to: IOSurface.self), $0, oldSize: probeSizes.old, newSize: probeSizes.new
+                    )
+                }
+            )
             : nil
 
         if timed, mine, showFrame { Perf.shared.came(at: now, in: id) }  // Debug Mode: a key's picture
@@ -2451,6 +2494,29 @@ final class Tile: NSObject, SCStreamOutput {
             height: r.height / CGFloat(s.height))
     }
     static var poked: ((Tile) -> Void)?  // the canvas: look now for Chrome's windows over this tile (markPart)
+    /// How wide the window is in a picture of its room, read from the picture itself: the browser draws a new size when
+    /// it can, and only the picture knows which size that was. Its left edge is the picture's, the rest is clear.
+    private func markRoom(_ s: IOSurface) {
+        parted = true  // markPart takes the mark off every later picture that has none
+        let w = Tile.drawnWidth(s)
+        if w < s.width, w >= 64 {
+            IOSurfaceSetValue(s, Tile.partKey, [0, 0, CGFloat(w), CGFloat(s.height)] as CFArray)
+        } else {
+            IOSurfaceRemoveValue(s, Tile.partKey)
+        }
+    }
+    /// The first clear pixel of the middle row, by halves: 12 reads.
+    static func drawnWidth(_ s: IOSurface) -> Int {
+        guard s.width > 0, s.height > 0, let p = s.lockedPixels() else { return s.width }
+        defer { s.unlock(options: .readOnly, seed: nil) }
+        let row = p + s.height / 2 * s.bytesPerRow
+        var (drawn, clear) = (0, s.width)
+        while clear - drawn > 1 {
+            let x = (drawn + clear) / 2
+            if row[x * 4 + 3] > 127 { drawn = x } else { clear = x }
+        }
+        return clear
+    }
     /// The window's own picture also holds its small windows (the address bar's list 15 pt above it, the link
     /// bubble at its bottom edge), and the system draws that whole 1.4% smaller in the picture's top left.
     /// `windowPart` runs synchronously only when the content geometry changes (or retries every 150 ms after a

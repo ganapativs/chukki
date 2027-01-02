@@ -1150,10 +1150,17 @@ extension CanvasView {
         if let desktopSharing { rt.desktopSharing = desktopSharing }
         let browserShare = tiles.values.contains { $0.media == .recording }
         let activeShare = isSharing ?? (browserShare || rt.desktopSharing)
+        let starts = activeShare && !rt.lastShareState
         rt.lastShareState = activeShare
         if !activeShare { rt.manuallyRevealedDuringShare.removeAll() }
+        var zones = rt.store.zones
+        // hidden by hand, and one window shown again since: not hidden. At the start only: what you show in a share stays
+        for i in zones.indices
+        where starts && zones[i].autoHideOnShare && !zones[i].autoHiddenByShare && zones[i].concealed
+            && tilesInZone(zones[i].id).contains(where: { !isConcealed($0) })
+        { zones[i].concealed = false }
         let result = reconcileZonesForScreenShare(
-            zones: rt.store.zones, isSharing: activeShare, skipHideIDs: rt.manuallyRevealedDuringShare)
+            zones: zones, isSharing: activeShare, skipHideIDs: rt.manuallyRevealedDuringShare)
         guard !result.toHideIDs.isEmpty || !result.toShowIDs.isEmpty else {
             return ([], [])
         }
@@ -1645,7 +1652,7 @@ extension CanvasView {
         }
         arrangeMenu.addItem(.separator())
         let fitCam = arrangeMenu.addItem(
-            withTitle: "Fit Camera Only", action: #selector(zoneFitCameraItem(_:)), keyEquivalent: "")
+            withTitle: "Fit Zone", action: #selector(zoneFitCameraItem(_:)), keyEquivalent: "")
         fitCam.target = self
         fitCam.representedObject = zone.id
         let arrangeRoot = NSMenuItem(title: "Arrange", action: nil, keyEquivalent: "")
@@ -2148,7 +2155,7 @@ extension CanvasView {
                 }
                 m.addItem(.separator())
                 let fit = m.addItem(
-                    withTitle: "Fit Camera Only", action: #selector(self.zoneFitCameraItem(_:)), keyEquivalent: "")
+                    withTitle: "Fit Zone", action: #selector(self.zoneFitCameraItem(_:)), keyEquivalent: "")
                 fit.target = self
                 fit.representedObject = zid
                 popUp(m, from: b)

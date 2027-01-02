@@ -997,14 +997,20 @@ extension CanvasView {
                 return
             }
             let probe = t.takeReflowProbe()
-            let expanding = t.size.width > w.oldSize.width * 1.25 || t.size.height > w.oldSize.height * 1.25
-            let shrinking = t.size.width < w.oldSize.width * 0.80 || t.size.height < w.oldSize.height * 0.80
-            if expanding, probe?.isGutter ?? SurfaceProbe.isGutterFrame(s, oldSize: w.oldSize, newSize: t.size) {
+            // A half you look at is the old layout already, cut to fit. The browser's first picture is at least as good, and
+            // on a page that stands still no second one comes: the old one stayed for 0.55 s.
+            let part = t.morphHold?.part ?? (split(of: t) != nil)
+            let expanding = !part && (t.size.width > w.oldSize.width * 1.25 || t.size.height > w.oldSize.height * 1.25)
+            let shrinking =
+                !part && (t.size.width < w.oldSize.width * 0.80 || t.size.height < w.oldSize.height * 0.80)
+            if expanding && (probe?.isGutter ?? SurfaceProbe.isGutterFrame(s, oldSize: w.oldSize, newSize: t.size))
+                || shrinking && probe?.old == true
+            {
                 Self.lastProbedSurface[t.id] = (surfID, surfSeed)
                 t.sizing?.last = surface
                 return
             }
-            if shrinking {
+            if shrinking, probe?.old == nil {
                 let sig = probe?.signature ?? SurfaceProbe.surfaceSignature(s)
                 if let first = w.firstSig {
                     if SurfaceProbe.signatureDelta(first, sig) <= 12 {
@@ -1024,6 +1030,7 @@ extension CanvasView {
             t.morphHold = nil
             sized(t)  // the caller's commit (showPictures): frame and picture on the same frame of your screen
         }
+        if let s = surface as? IOSurface, showHalf(t, s, sampleBuffer) { return }
         // the new one takes its place in the same commit
         if t.heldPicture != nil { t.heldPicture = t.lidded ? surface as? IOSurface : nil }
         guard let s = surface as? IOSurface, let g = t.grown(s.width, s.height) else {
@@ -1037,17 +1044,21 @@ extension CanvasView {
                     x: rect.minX + r.minX * rect.width, y: rect.minY + (1 - r.maxY) * rect.height,
                     width: r.width * rect.width, height: r.height * rect.height)
             }  // MiniPlayer.swift: compose partKey with video crop so popups never bleed in
-            let displayRect =
-                (splitPair != nil && inSplit(t))
-                ? (pictureWhole(surface, t).map { part($0.rect, fillPart($0.size, into: t.layer.bounds.size)) } ?? rect)
-                : rect
-            if let s,
+            let half =
+                splitPair != nil && inSplit(t)
+                ? pictureWhole(surface, t).map {
+                    halfPart($0, into: t.layer.bounds.size, right: t.room != nil && t.id == splitPair?.right)
+                } : nil
+            let displayRect = half?.rect ?? rect
+            if let s, half == nil || !isSplitGliding(t) && t.room == nil,
                 direct(
                     t, s, crop: cut.map { $0.integral } ?? CGRect(x: 0, y: 0, width: s.width, height: s.height),
                     rect: displayRect, sampleBuffer: sampleBuffer)
             {
             } else {
-                t.setDisplayedContents(surface, sampleBuffer: sampleBuffer, rect: displayRect)
+                if let half { t.layer.contentsScale = half.scale }
+                t.setDisplayedContents(
+                    surface, sampleBuffer: sampleBuffer, rect: displayRect, center: half?.center ?? Tile.unitRect)
             }
             // the window alone again: the spill goes in the same frame as the tile's new picture comes,
             // so nothing flickers
