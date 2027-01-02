@@ -2103,8 +2103,8 @@ extension CanvasView {
         if splitState.join == nil { splitState.join = SeamJoin(x: at, hand: at) }
         splitState.join?.land = nil
         SeamRun.start()
-        // Both on top at their places on the hidden display. Now and then one of them drew nothing while it changed size, in
-        // 3 of 6 tries after a start, and in none since they are raised here. The seam waits for both.
+        // Both on top at their places on the hidden display. Now and then one of them drew nothing while it changed size, and
+        // not once since they are raised here. Why is not known. The seam waits for both.
         let halves = focus === lt ? [rt, lt] : [lt, rt]  // the one with the keyboard last
         if Perf.on || hooks { logCovered(halves) }
         for t in halves {
