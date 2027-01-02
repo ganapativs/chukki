@@ -946,6 +946,7 @@ final class CaptureRecordingPill: NSView {
         anim.autoreverses = true
         anim.repeatCount = .infinity
         anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        anim.preferredFrameRateRange = Equalizer.pace(0)
         dotLayer.add(anim, forKey: "pulse")
     }
 
@@ -1413,24 +1414,7 @@ extension CanvasView {
         captureCard = card
         addSubview(card)
         layoutCaptureOverlays()
-        if !calm {
-            card.alphaValue = 0
-            if let l = card.layer {
-                l.setAffineTransform(CGAffineTransform(translationX: 0, y: -10).scaledBy(x: 0.94, y: 0.94))
-            }
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.28
-                ctx.timingFunction = easeOut
-                card.animator().alphaValue = 1
-                card.layer?.setAffineTransform(.identity)
-            }
-        } else {
-            card.alphaValue = 0
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.14
-                card.animator().alphaValue = 1
-            }
-        }
+        rise(card)
     }
 
     func dismissCaptureCard(animated: Bool) {
@@ -1440,15 +1424,7 @@ extension CanvasView {
             card.removeFromSuperview()
             return
         }
-        NSAnimationContext.runAnimationGroup(
-            { ctx in
-                ctx.duration = calm ? 0.12 : 0.18
-                ctx.timingFunction = easeOut
-                card.animator().alphaValue = 0
-            },
-            completionHandler: {
-                card.removeFromSuperview()
-            })
+        sink(card, Tokens.panelClose)
     }
 
     func flashStripScreenshotStatus(on t: Tile) {
@@ -1548,6 +1524,7 @@ extension CanvasView {
                     anim.autoreverses = true
                     anim.repeatCount = .infinity
                     anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    anim.preferredFrameRateRange = Equalizer.pace(0)
                     t.recDot.add(anim, forKey: "pulse")
                 }
             } else {
@@ -1595,12 +1572,14 @@ extension CanvasView {
         recordingPill = pill
         addSubview(pill)
         layoutCaptureOverlays()
+        rise(pill)
     }
 
     private func removeRecordingPill() {
-        recordingPill?.stopTimer()
-        recordingPill?.removeFromSuperview()
+        guard let pill = recordingPill else { return }
+        pill.stopTimer()
         recordingPill = nil
+        sink(pill, Tokens.panelClose)
     }
 
     func layoutCaptureOverlays() {

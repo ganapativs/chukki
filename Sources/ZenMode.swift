@@ -372,7 +372,8 @@ extension CanvasView {
                         let expand = Tokens.spring("transform", Tokens.panelOpen)
                         let fallback = CATransform3DConcat(
                             CATransform3DMakeScale(0.88, 0.88, 1),
-                            CATransform3DMakeTranslation(dx * 0.4, -4, 0))
+                            CATransform3DMakeTranslation(
+                                dx * 0.4, Settings.shared.string(.toolbarPlace) == "Left" ? -4 : 6, 0))
                         let fromT = wasCollapsing ? (fromNow ?? fallback) : fallback
                         expand.fromValue = NSValue(caTransform3D: fromT)
                         expand.toValue = NSValue(caTransform3D: CATransform3DIdentity)
