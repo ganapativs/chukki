@@ -7232,6 +7232,19 @@ func seamInHand() {
         (v.splitPair, l.want, l.size) = (open, nil, was)
     }
 
+    // the screen a start goes to
+    ok(
+        "only your own move of the canvas to another screen is remembered, not an unplugged one",
+        movedByHand(from: "a", to: "b", attached: ["a", "b"]) && !movedByHand(from: "a", to: "b", attached: ["b"])
+            && !movedByHand(from: "a", to: "a", attached: ["a", "b"])
+            && !movedByHand(from: nil, to: "b", attached: ["b"]))
+    UserDefaults.standard.set("gone", forKey: "canvasScreen")
+    ok("a screen that is not there leaves the fastest", canvasScreen() == fastestScreen())
+    let there = NSScreen.screens.last { $0.uuid != nil }
+    UserDefaults.standard.set(there?.uuid, forKey: "canvasScreen")
+    ok("one that is there gets the canvas", canvasScreen() == there)
+    UserDefaults.standard.removeObject(forKey: "canvasScreen")
+
     // where a split goes: by the real outlines of the windows around it
     let other = CGRect(x: 900, y: -200, width: 500, height: 300)
     let wide = CGSize(width: 1100, height: 700)

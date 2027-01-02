@@ -342,6 +342,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var pendingAdaptWorkSize: (from: CGSize, to: CGSize)?
     var savePlacesPending = false
     var screenSettleNeeded = false
+    // the screen the canvas was on when the screens last settled (noteScreen); a start goes to canvasScreen
+    private var onScreen = canvasScreen()?.uuid
     private var screenSettleWork: DispatchWorkItem?
     var hasPendingScreenSettle: Bool { screenSettleWork != nil }
     #if HOOKS
@@ -1026,7 +1028,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         var rateTold = false
         let offerRate = { [weak self] in
             guard let s = self, stageHz == 60, !rateTold, s.window?.occlusionState.contains(.visible) == true,
-                let hz = canvasScreen()?.maximumFramesPerSecond, hz >= 100
+                let hz = fastestScreen()?.maximumFramesPerSecond, hz >= 100
             else { return }
             rateTold = true
             log("stage: the canvas screen does \(hz) Hz, the stage stays at 60 until a restart")
@@ -1988,6 +1990,14 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         }
     }
 
+    private func noteScreen() {
+        guard let now = window?.screen?.uuid else { return }
+        if movedByHand(from: onScreen, to: now, attached: NSScreen.screens.compactMap(\.uuid)) {
+            UserDefaults.standard.set(now, forKey: "canvasScreen")
+        }
+        onScreen = now
+    }
+
     /// Coalesces screen-change, backing-scale, and frame-size reactions into one debounced 0.55 s pass well clear
     /// of WindowServer's cross-display Space-move and MenuBarAgent fence windows, skipping work while out of sight.
     func scheduleScreenSettle(delay: Double = 0.55) {
@@ -2008,6 +2018,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 return
             }
             let activeTile = self.full.flatMap { self.tiles[$0.id] } ?? self.viewed
+            self.noteScreen()
             self.updateBackingScale()
             self.layoutZones()
             self.adaptToCurrentDisplay()

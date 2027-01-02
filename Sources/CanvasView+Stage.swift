@@ -825,7 +825,7 @@ extension CanvasView {
         let scaleChanged = currentStagePixelScale(slotWidth: nextTileSize.width) != currentStageScale
         let hzUpgradeNeeded =
             !CommandLine.arguments.contains("--stage60") && stageHz < 100
-            && (canvasScreen()?.maximumFramesPerSecond ?? 0) >= 100
+            && (fastestScreen()?.maximumFramesPerSecond ?? 0) >= 100
         let want = stageLiveWanted
         let nextPart = CGSize(width: stageSize(nextTileSize).width + testRoom, height: stageSize(nextTileSize).height)
         let nextGrid = stageGrid(want, nextPart.width)
