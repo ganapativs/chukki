@@ -1411,7 +1411,7 @@ extension CanvasView {
             let savedTiles: [SceneTile] = eligible.compactMap { t in
                 guard let fp = fps[t.id] else { return nil }
                 let pos = at[t.id] ?? t.layer.position
-                let sz = self.sizeKept(t)
+                let sz = self.split(of: t)?.was(t.id) ?? self.sizeKept(t)  // not the half's
                 let sm = splitMeta[t.id]
                 let resolvedURL =
                     resolvedURLs[t.id]?.absoluteString

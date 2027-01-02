@@ -94,8 +94,10 @@ extension CanvasView {
             CompanionAppStore.shared.releasePulledWindow(id: t.id)
             movedOut[t.id] = ax
             if focus === t { focus = nil }  // no jump to the next window: you go with this one
-            let size = split(of: t)?.was(t.id) ?? sizeKept(t)  // not the half's
-            let zoom = ownZoom(t)
+            // not the half's. Not split(of:): the other half may have gone out one step ago
+            let pair = splits.first { $0.has(t.id) }
+            let size = pair?.was(t.id) ?? sizeKept(t)
+            let zoom = pair?.zoom(t.id) ?? ownZoom(t)
             let to = outFrame(home: home(t), size: size, on: screen)
             let name = isConcealed(t) ? baseName(t) : tileNames[String(t.id)] ?? t.tabTitle ?? t.window?.title ?? ""
             let own = CGSize(width: size.width * zoom, height: size.height * zoom)

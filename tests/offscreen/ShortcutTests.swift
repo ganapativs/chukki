@@ -4663,6 +4663,35 @@ private func scenarioMatrixTests(_ ok: (String, Bool) -> Void) {
             clampedOK && belowShade && restoredOnGather && exitedFocusClean)
     }
 
+    // Both halves of a split that leave, one after the other, keep their own sizes (MoveOut.swift, recordGraveyard).
+    do {
+        let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 2560, height: 1440))
+        v.wantsLayer = true
+        v.places = [CGRect(x: 4000, y: 4000, width: 1440, height: 900)]
+        let own = CGSize(width: 1000, height: 700)
+        func pair(_ ids: [CGWindowID]) -> [Tile] {
+            v.splits = []
+            v.piles = []
+            let ts = ids.map { v.add(id: $0, window: nil2(), size: own, centre: .zero, appearing: false) }
+            for c in ts {
+                c.staged = true
+                c.ax = AXUIElementCreateApplication(0)
+                c.ownerPid = 1
+            }
+            _ = v.makeSplit(ts[0], ts[1], mid: .zero)
+            return ts
+        }
+        for t in pair([99521, 99522]) {  // a pair that closes
+            v.recordGraveyard(t)
+            v.forget(t)
+        }
+        ok("both halves closed are kept with their own sizes", v.graveyard.suffix(2).map(\.size) == [own, own])
+        v.moveOut(pair([99523, 99524]))
+        ok("both halves moved out have their own sizes", v.outMarks.map(\.size) == [own, own])
+        v.movedOut.removeAll()
+        v.fly = nil
+    }
+
     // bringBack during Focus Mode and Fanned Stack exits active modes cleanly and glides to tileView(mark).
     do {
         let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
