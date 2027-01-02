@@ -435,6 +435,32 @@ func renderNextGen() {
         named: "Deep Coding", icon: "chevron.left.forwardslash.chevron.right", store: sceneStore)
     _ = scView.saveScene(named: "Research & Docs", icon: "book", store: sceneStore)
     ok("Scenes persists to disk and reloads cleanly", SceneStore(url: scenesURL).scenes.count == 2)
+    // A scene on disk: its zones over a restart, and nothing of a private page (Scenes.swift).
+    do {
+        let (win, v, ts) = makeCanvas(theme: "Graphite")
+        v.setZoneStore(CanvasZoneStore(defaults: MemoryDefaults()))
+        _ = v.createZone(named: "Work", around: [ts[0]])
+        ts[1].incognito = true
+        ts[1].tabTitle = "Secret clinic"
+        let url = tmpDir.appendingPathComponent("scenes-disk.json")
+        _ = v.saveScene(named: "Disk", store: SceneStore(url: url))
+        ok("a scene keeps its zones over a restart", SceneStore(url: url).scenes.first?.zones?.count == 1)
+        let disk = String(decoding: (try? Data(contentsOf: url)) ?? Data(), as: UTF8.self)
+        ok("a scene keeps no word of a private page", !disk.isEmpty && !disk.lowercased().contains("clinic"))
+        let words = TileFingerprint(
+            lastWindowID: 1, appName: nil, profile: nil, domain: "clinic.example", customName: nil,
+            titleTokens: ["clinic"], incognito: true)
+        let card = SceneTile(
+            fingerprint: words, x: 0, y: 0, zoom: 1, width: 900, height: 600, colour: nil, customName: nil,
+            pinnedLive: false, stackGroup: nil)
+        let old = CanvasScene(
+            id: "old", name: "Old", icon: "book", updatedAt: 1, camera: SavedCamera(scale: 1, offsetX: 0, offsetY: 0),
+            tiles: [card])
+        try? JSONEncoder().encode([old]).write(to: url)
+        let read = SceneStore(url: url).scenes.first?.tiles.first?.fingerprint
+        ok("a private page's words in an older scene are not read back", read?.titleTokens == [] && read?.domain == nil)
+        win.contentView = nil
+    }
     // Simulate reboot with completely new CGWindowIDs.
     let rebooted = [
         Tile(id: 901, window: nil2(), size: CGSize(width: 1200, height: 780), origin: .zero),
@@ -734,6 +760,38 @@ func renderNextGen() {
         ok(
             "\(tag): a half pulled out ends it",
             v.splits.isEmpty && v.piles.isEmpty && a.want?.width == 1200 && b.want?.width == 1200)
+        win.contentView = nil
+    }
+    // A scene puts splits and stacks back as they lay (Scenes.swift).
+    do {
+        let (win, v, ts) = makeCanvas(theme: "Graphite")
+        win.undoManager?.removeAllActions()
+        let store = SceneStore(url: tmpDir.appendingPathComponent("scenes-split.json"))
+        let (a, b) = (ts[0], ts[1])  // the left one is the weaker match, so not the first by score
+        let own = [a.size, b.size]
+        _ = v.makeSplit(a, b, mid: .zero)
+        answer(v, ts)
+        let split = v.saveScene(named: "Split", store: store)
+        v.applyScene(split)
+        answer(v, ts)
+        ok("a scene puts a split back as a split, each window on its side", v.split(of: a)?.left == a.id)
+        ok(
+            "a scene keeps a split window's own size, not the half's",
+            split.tiles.prefix(2).map(\.width) == own.map { Double($0.width) })
+        v.unstack(a)
+        answer(v, ts)
+        v.applyScene(split)
+        answer(v, ts)
+        let back = v.split(of: a)
+        ok(
+            "a split taken apart since comes back, with each window's own size behind it",
+            back?.left == a.id && back?.leftWas == own[0] && back?.rightWas == own[1])
+        v.piles = [[ts[2].id, ts[0].id, ts[1].id]]
+        v.setSplits([])
+        v.settlePiles()
+        let three = v.saveScene(named: "Three", store: store)
+        v.applyScene(three)
+        ok("a scene keeps the order of a stack, the top card on top", v.piles == [[ts[2].id, ts[0].id, ts[1].id]])
         win.contentView = nil
     }
     // MARK: 7c. A drop: each thing you can hold over each thing it can lie on, each choice, and Undo
