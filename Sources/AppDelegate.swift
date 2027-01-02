@@ -168,7 +168,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             options: [.userInitiatedAllowingIdleSystemSleep], reason: "live windows on the canvas")
         // Precompile Presenter's Metal shader off the main thread after launch UI paints so the first focus entry
         // never hits a ~280 ms synchronous MTLCompilerService stall inside a frame tick.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { Presenter.warmPipeline() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            Presenter.warmPipeline()
+            NewWindowPopoverView.warmIcons(
+                browsers: BrowserRegistry.shared.installedBrowsers().map(\.url),
+                webApps: BrowserRegistry.shared.webAppURLs())
+        }
         // The log starts fresh where logURL is first read (Support.swift): a delete here was a no-op, or
         // dropped any row written before it
         log("start: screen recording=\(CGPreflightScreenCaptureAccess()) accessibility=\(AXIsProcessTrusted())")
