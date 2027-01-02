@@ -6,6 +6,19 @@ The column "Covered by" says what checks a case today: the start of a row's name
 
 A case that `DESIGN.md` says nothing about has the result its neighbours have. How to run the rows: [development.md](development.md).
 
+## The seam, and screens
+
+| Id | State x action | Expected | Covered by | Result |
+| --- | --- | --- | --- | --- |
+| seam-1 | Seam in your hand x 120 Hz screen | No frame late, and both pages laid out anew on the way. | Debug Mode, `scripts/perf.py`: "seams" | 1.16.0: 3 of 890 late; 120 to 132 widths a half in 2.8 s |
+| seam-2 | Seam in your hand x 4K screen at 60 Hz, native scale | The same, and the pages use the full height. | by hand | 1.16.0: 2 of 620 late; 1917 x 2130 |
+| seam-3 | Seam x one half hidden | The other one follows live. | by hand | 1.16.0 ok, in the app |
+| seam-4 | Out of the split while the seam still glides | Both windows get the ratio that is kept. | "left in the middle of a drag, a window gets back the size that is kept" | 1.16.0 ok, in the app |
+| seam-5 | New split x page that stands still | The new layout within 0.1 s. | "a new half shows the browser's first picture at once" | 1.16.0: 70 and 76 ms |
+| seam-6 | Window Size smaller x page that stands still | The same. | "the old page cut off is told from one laid out anew, with one picture" | 1.16.0: 61 and 97 ms |
+| seam-7 | Closed split x start on another screen | The halves have this screen's sizes and lie over no neighbour. | "a closed split takes this screen's sizes" | |
+| seam-8 | Dock icon x canvas on another desktop, Chukki in front | The canvas comes. | by hand | |
+
 ## Ways in and out
 
 State x the way you go. The size of the real window changes only between near full and focus.
@@ -16,9 +29,9 @@ State x the way you go. The size of the real window changes only between near fu
 | ways-2 | Overview x click in a page | The click is the page's and the view stays. | F38, X16 | |
 | ways-3 | Overview x four-finger tap on a window | The window under the pointer comes near full; again goes back to the same view. | "into a window and out: the same view", F35 | |
 | ways-4 | Overview x Option-Tab with no window under the pointer | All windows, and again back to the window you worked in. | "with none under the pointer it goes to no window", K06 | |
-| ways-5 | Near full x focus mark | The window fills the screen, black behind it, no name. | S02 | |
+| ways-5 | Near full x focus mark | The window fills the screen, black behind it, no name. | S02 | 1.16.0 ok, in the app |
 | ways-6 | Near full x click on the margin | The window stays yours. | "Near-Full margin click keeps focus and high-angle lid-fall ..." | |
-| ways-7 | Focus x Control-Option-Return | Back to near full, the window has its own size. | "Return again leaves focus" | |
+| ways-7 | Focus x Control-Option-Return | Back to near full, the window has its own size. | "Return again leaves focus" | 1.16.0 ok, in the app |
 | ways-8 | Focus x number key of another window | Focus stays, the other window fills the screen. | "Focus Mode switch preserves original zoomed/panned Overview ..." | |
 | ways-9 | Focus x drag of a corner | Focus ends and the window gets its own size when you let go. | by hand | |
 | ways-10 | Focus x rename | Focus ends first and the field opens in sight. | E31 | |
@@ -38,7 +51,7 @@ What you hold x what lies under it, and what stops you.
 
 | Id | State x action | Expected | Covered by | Result |
 | --- | --- | --- | --- | --- |
-| drag-1 | Window x window, middle | Split: each window on the side it was on, both at half size. | "the middle picks Split, its frame with the seam round the window" | |
+| drag-1 | Window x window, middle | Split: each window on the side it was on, both at half size. | "the middle picks Split, its frame with the seam round the window" | 1.16.0 ok, in the app |
 | drag-2 | Window x window, right third | Swap: each has the other's place; a second swap puts both back. | "Swap: each has the other's place and size, no stack, the same view" | |
 | drag-3 | Window x half of a split | Stack and Swap only; Swap takes the place of that half. | "a window over a split ..." | |
 | drag-4 | Window x window with Command held | No choice shows, it lies where you put it. | "Command held: no offer" | |
@@ -50,7 +63,7 @@ What you hold x what lies under it, and what stops you.
 | drag-10 | Card of an open stack x drag past 64 points | It lifts, the stack closes, and the card takes its own size. | S13 | |
 | drag-11 | Selection x drag of one of them | All selected windows move, and nothing stacks. | C37 | |
 | drag-12 | Header of the browser x drag | The tile moves, and the browser's own window stays in its place. | "the window goes with the hand: a header drag" | |
-| drag-13 | Drag x Escape | Nothing is dropped, and the window goes back to where you took it. | by hand | |
+| drag-13 | Drag x Escape | Nothing is dropped, and the window goes back to where you took it. | "Escape in a drag drops nothing and puts the window back" | 1.16.0 ok, in the app |
 | drag-14 | Selection box x Escape | The box goes, and the next movement does not pan. | "a cancelled Split seam drag returns to the committed ratio ..." | |
 | drag-15 | Side of a window x drag | The real window gets the size of the outline, the other side stays put. | R27 | |
 | drag-16 | Corner of a closed split x drag | Both halves scale together; Undo brings the size back. | "Split pair 4-corner/3-edge lockstep resize and Undo" | |
@@ -63,13 +76,13 @@ Each line x the state the window is in.
 | Id | State x action | Expected | Covered by | Result |
 | --- | --- | --- | --- | --- |
 | menu-1 | Rename x zoomed out | The view goes to the window, then the field opens with the keyboard. | K04 | |
-| menu-2 | Window Size x near full | The window takes the size and the view fits it. | "Sizes.sized refits Near-Full camera when resizing Desktop to ..." | |
+| menu-2 | Window Size x near full | The window takes the size and the view fits it. | "Sizes.sized refits Near-Full camera when resizing Desktop to ..." | 1.16.0 ok, in the app |
 | menu-3 | Window Size x focus | Focus ends at that size. | by hand | |
 | menu-4 | Stack With x open split | The split closes and the stack forms. | "Stack With in an open split closes it" | |
 | menu-5 | Take Out of Stack x three cards | The card goes to the free spot at the right, the others stay. | "a stack of three offers Take Out, Unstack and Whole Stack" | |
 | menu-6 | Separate x split | Each window has the size and the scale it had before. | "Unstack gives two windows and their own sizes" | |
 | menu-7 | Hide Contents x whole stack | All cards get hidden; again shows all. | "Whole Stack hides all its cards" | |
-| menu-8 | Move Out x both halves of a split | Both windows are on the desktop at their own sizes. | by hand | |
+| menu-8 | Move Out x both halves of a split | Both windows are on the desktop at their own sizes. | "both halves moved out have their own sizes" | |
 | menu-9 | Move Out x focus | The canvas shows all windows, none of them in focus. | "outFrame clamps oversized homes, markOut layers below fan shade, ..." | |
 | menu-10 | Close Window x window that fills the view | The view goes to all windows, never to an empty canvas. | C24 | |
 | menu-11 | Close Window x page that asks before it closes | The tile comes back with the keyboard and a toast says why. | Y08 | |
@@ -81,16 +94,16 @@ Each control x what is open when you press it.
 
 | Id | State x action | Expected | Covered by | Result |
 | --- | --- | --- | --- | --- |
-| bar-1 | Seam x drag | Both halves follow the hand, and the ratio is kept. | "the seam goes with the hand, one half grows as the other shrinks" | |
+| bar-1 | Seam x drag | Both halves follow the hand, and the ratio is kept. | "the seam goes with the hand, one half grows as the other shrinks" | 1.16.0 ok, in the app |
 | bar-2 | Seam x drag, then Command-Tab | The seam goes back to the ratio the windows have. | "a cancelled Split seam drag returns to the committed ratio ..." | |
-| bar-3 | Seam menu x Hide Left | Only the left window is hidden, the split stays open. | "the left eye hides the left window alone, the split stays open" | |
+| bar-3 | Seam menu x Hide Left | Only the left window is hidden, the split stays open. | "the left eye hides the left window alone, the split stays open" | 1.16.0 ok, in the app |
 | bar-4 | Seam menu x Close Left | The other window gets its own size back. | "a half that closes leaves the other at its scale" | |
 | bar-5 | Seam menu x one half hidden | Wipe Compare is grey. | "Interactions P1-7: tileMenu hides Wipe Compare on concealed Split ..." | |
 | bar-6 | Magic Fit x open split | The split closes and lies in the layout as one. | "arrange clears active splitPair and splitSeam cleanly" | |
-| bar-7 | Magic Fit x locked | Nothing moves, and the toast offers Unlock. | H01 | |
+| bar-7 | Magic Fit x locked | Nothing moves, and the toast offers Unlock. | H01 | 1.16.0 ok, in the app |
 | bar-8 | Fit All x focus | Focus ends and all windows show. | "Interactions P1-4: fitAll() exits Focus Mode (solid off) and ..." | |
 | bar-9 | Hot key x window in your hand | The key is not taken. | B13 | |
-| bar-10 | Menu key (Command-Z, Command-N, Command-0) x window in your hand | The key is not taken. | by hand | |
+| bar-10 | Menu key (Command-Z, Command-N, Command-0) x window in your hand | The key is not taken. | "no menu key acts during a drag" | |
 | bar-11 | Toolbar x pointer in a window that covers it | It fades out, and a click there is the page's. | B53 | |
 
 ## Undo and Redo
@@ -100,15 +113,15 @@ Each action x what happened since. One action is one step.
 | Id | State x action | Expected | Covered by | Result |
 | --- | --- | --- | --- | --- |
 | undo-1 | Move x nothing since | The window is back; Redo moves it again. | S07 | |
-| undo-2 | Any layout x nothing since | Every window is back at its place and scale. | "and undo puts every window back", U05 | |
-| undo-3 | Split x nothing since | Both windows have the place and size from before. | "and Undo to the start leaves every window where it was" | |
+| undo-2 | Any layout x nothing since | Every window is back at its place and scale. | "and undo puts every window back", U05 | 1.16.0 ok, in the app |
+| undo-3 | Split x nothing since | Both windows have the place and size from before. | "and Undo to the start leaves every window where it was" | 1.16.0 ok, in the app |
 | undo-4 | Swap Sides x closed split | It is turned back. | "and Undo turns it back" | |
 | undo-5 | Size by a side x nothing since | The real window has the old size, its middle at the old point. | by hand | |
 | undo-6 | Magic Fit x zones | The windows and the frames of the zones are back. | "Arrange and Magic Fit preserve Zone membership and Undo restores ..." | |
 | undo-7 | Move x a stack opened since | The stack closes first, then the window goes back. | by hand | |
-| undo-8 | Scene x a stack opened since | The stack closes first, then all is as before the scene. | by hand | |
-| undo-9 | Smart Rules x a split opened since | The split closes first, then the stacks are as before. | by hand | |
-| undo-10 | Separate x one of the two closed since | The one left keeps its size. | by hand | |
+| undo-8 | Scene x a stack opened since | The stack closes first, then all is as before the scene. | "Undo of a scene closes an open stack first" | |
+| undo-9 | Smart Rules x a split opened since | The split closes first, then the stacks are as before. | "Undo of Smart Rules closes an open stack first" | |
+| undo-10 | Separate x one of the two closed since | The one left keeps its size. | "Undo of Separate with one window gone asks nothing of the other" | |
 
 ## Scenes, zones and the working view
 
@@ -116,11 +129,11 @@ What a saved layout holds x what the canvas holds now.
 
 | Id | State x action | Expected | Covered by | Result |
 | --- | --- | --- | --- | --- |
-| scene-1 | Scene x closed split | It comes back as a split, each window on its side. | by hand | |
-| scene-2 | Scene x stack of three | The same card is on top. | by hand | |
+| scene-1 | Scene x closed split | It comes back as a split, each window on its side. | "a scene puts a split back as a split, each window on its side" | |
+| scene-2 | Scene x stack of three | The same card is on top. | "a scene keeps the order of a stack, the top card on top" | |
 | scene-3 | Scene x zones, same run | The zones are back with their names and frames. | by hand | |
-| scene-4 | Scene x zones, after a restart | The same. | by hand | |
-| scene-5 | Scene x private window | No word of its title and no address is in the saved file. | by hand | |
+| scene-4 | Scene x zones, after a restart | The same. | "a scene keeps its zones over a restart" | |
+| scene-5 | Scene x private window | No word of its title and no address is in the saved file. | "a scene keeps no word of a private page" | |
 | scene-6 | Scene saved in focus or an open stack | What is kept is the view of the canvas. | "Scenes save overview geometry from Focus/Fan, adapt off-screen ..." | |
 | scene-7 | Scene x locked layout | Nothing moves, and the toast names the part. | by hand | |
 | scene-8 | Park x private and hidden windows | They stay open and are not saved. | "parkableTiles strictly skips Private/Incognito and Concealed windows" | |
@@ -138,7 +151,7 @@ No readable picture and no title is left, whatever the window does.
 | hide-1 | Hidden x near full by key | The glass shows near full, and no key goes in. | "the pointer does not go in" | |
 | hide-2 | Hidden x focus key | It comes near full, still hidden. | by hand | |
 | hide-3 | Hidden x card of a stack | The glass has the size of the card. | "a card of a stack keeps its frost at its size" | |
-| hide-4 | Hidden x open split | The glass stays on its half at each ratio. | "State x Mode: Both-hidden & 1-hidden Split Focus keep frost 1:1 ..." | |
+| hide-4 | Hidden x open split | The glass stays on its half at each ratio. | "State x Mode: Both-hidden & 1-hidden Split Focus keep frost 1:1 ..." | 1.16.0 ok, in the app |
 | hide-5 | Hidden x screenshot, text copy | Refused, with a toast. | by hand | |
 | hide-6 | Hidden x running recording | No frame of the page after that is in the film. | by hand | |
 | hide-7 | Hidden x live cutout | The cutout goes and comes back with the window. | "page cutout normalizes y-down crops ..." | |
@@ -146,7 +159,7 @@ No readable picture and no title is left, whatever the window does.
 | hide-9 | Hidden x restart of Chukki | Hidden from the first frame. | "a window hidden in the last run is hidden from the first frame, ..." | |
 | hide-10 | Hidden x page in full screen | A toast says it cannot be hidden now. | "toggleZoneConceal rejects before mutating when member is in Page Full" | |
 | hide-11 | Zone that hides for a share x share starts and ends | Its windows hide, and only those come back. | "zone auto-hide reveals only share-hidden tiles and keeps manually ..." | |
-| hide-12 | Zone hidden by hand, one window shown again x share starts | That window hides too. | by hand | |
+| hide-12 | Zone hidden by hand, one window shown again x share starts | That window hides too. | "a window you showed in a hidden zone is hidden for a share" | |
 | hide-13 | Zone hidden for a share x a window is dropped into it | To be decided: hide it, or leave it as dropped. | by hand | |
 
 ## Cutouts, small video, capture and music
@@ -156,7 +169,7 @@ Things that float over the canvas x what lies below.
 | Id | State x action | Expected | Covered by | Result |
 | --- | --- | --- | --- | --- |
 | float-1 | Cutout x source closes | The cutout goes. | "pageCutout: crop hides all floating cutouts, survives sync, ..." | |
-| float-2 | Cutout x restart, its browser not open yet | It is kept and comes when the window comes. | by hand | |
+| float-2 | Cutout x restart, its browser not open yet | It is kept and comes when the window comes. | "a change to one cutout keeps the one whose window is not open" | |
 | float-3 | Cutout x Zen Mode or a page in full screen | All cutouts go and come back. | "incognito capture title and PageCutout never persist private ..." | |
 | float-4 | Crop in progress x pinch or jump | The crop is cancelled. | "CutoutCropOverlay cancels immediately on glide/zoom or Focus ..." | |
 | float-5 | Small video x its window comes into view | The small video goes. | P01 | |
@@ -187,15 +200,15 @@ System gesture or panel x what you do in Chukki.
 
 | Id | State x action | Expected | Covered by | Result |
 | --- | --- | --- | --- | --- |
-| mac-1 | Space swipe x window in focus | No old picture on the way back; the pointer is yours. | by hand | |
+| mac-1 | Space swipe x window in focus | No old picture on the way back; the pointer is yours. | by hand | 1.16.0 ok, in the app |
 | mac-2 | Space swipe x running small video or music | Sound goes on, and no frame is drawn meanwhile. | by hand | |
 | mac-3 | Space swipe x window in your hand | The drag ends where the finger lifts, and no key is blocked after. | by hand | |
-| mac-4 | Mission Control x live page | The picture stays whole while the windows shrink. | "Mission Control Exposé frames never leak through 5-of-7 unread ..." | |
+| mac-4 | Mission Control x live page | The picture stays whole while the windows shrink. | "Mission Control Exposé frames never leak through 5-of-7 unread ..." | 1.16.0 ok, in the app |
 | mac-5 | Command-Shift-4 x pointer in a window | The cross shows over the canvas, and the shot is what you see. | F20 | |
 | mac-6 | Command-Shift-5 x focus | Its bar can be used, and after it the window is yours again. | by hand | |
 | mac-7 | Screenshot's small picture x drag over a window | It passes, and goes in only after a rest of 0.15 s. | C26, C27 | |
 | mac-8 | Escape x screenshot cancelled | The pointer goes back into the window. | "clearShotGuardOnEscape clears active guard on Escape when keys ..." | |
-| mac-9 | Notification over the window you work in | Its buttons take the click, and the page keeps its place. | by hand | |
+| mac-9 | Notification over the window you work in | Its buttons take the click, and the page keeps its place. | by hand | 1.16.0 ok, in the app |
 | mac-10 | Menu bar comes down x full screen canvas | The bars move below it. | "fullScreenMenuReveal shifts top chrome below revealed titlebar ..." | |
 | mac-11 | Dock comes up x window near full | It takes the bottom edge; a click in it goes to that app. | by hand | |
 | mac-12 | Hot corner x fast pointer | The corner acts, and the pointer is not lost on the hidden display. | by hand | |
@@ -263,7 +276,7 @@ A browser window closes, or a browser ends, x what your hand is doing.
 
 | Id | State x action | Expected | Covered by | Result |
 | --- | --- | --- | --- | --- |
-| gone-1 | The window in your hand closes | Nothing is dropped, and no other window moves. | by hand | |
+| gone-1 | The window in your hand closes | Nothing is dropped, and no other window moves. | "a window that closes in your hand moves no other" | |
 | gone-2 | The window under it closes | The choices go, and yours lies where you let go. | "a half that closes under your hand leaves the other at its size" | |
 | gone-3 | The window whose corner you pull closes | The outline and the guides go. | by hand | |
 | gone-4 | The window the view flies to closes | The view goes to all windows. | by hand | |
