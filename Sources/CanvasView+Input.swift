@@ -1324,7 +1324,9 @@ extension CanvasView {
             if splitState.draggingSeam { cancelSplitSeamDrag() }
             // clearActivePress ends a marquee too, and aborts the press: boxEnd alone left `dragged` set, so the next
             // mouseDragged panned the canvas by the whole marquee distance.
-            if box != nil || resizing != nil || drag != nil { clearActivePress() }
+            let held = box != nil || resizing != nil || drag != nil
+            dragCancel()  // first: clearActivePress drops what you carry
+            if held { clearActivePress() }
             return
         }
         let hadQuickPeek = quickPeekOverlay != nil

@@ -1515,6 +1515,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc func toggleMeter() { canvas?.toggleMeter() }
     @objc func toggleGuides() { Settings.shared.set(.guides, !Settings.shared.bool(.guides)) }
     func validateMenuItem(_ i: NSMenuItem) -> Bool {
+        // as hotKey: no key of the menu bar acts while you hold a window, an edge or a zone
+        if let c = canvas, c.drag != nil || c.resizing != nil || c.isDraggingZone { return false }
         let s = Settings.shared
         let u = window?.undoManager
         switch i.action {

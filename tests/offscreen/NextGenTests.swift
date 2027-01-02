@@ -435,6 +435,32 @@ func renderNextGen() {
         named: "Deep Coding", icon: "chevron.left.forwardslash.chevron.right", store: sceneStore)
     _ = scView.saveScene(named: "Research & Docs", icon: "book", store: sceneStore)
     ok("Scenes persists to disk and reloads cleanly", SceneStore(url: scenesURL).scenes.count == 2)
+    // A scene on disk: its zones over a restart, and nothing of a private page (Scenes.swift).
+    do {
+        let (win, v, ts) = makeCanvas(theme: "Graphite")
+        v.setZoneStore(CanvasZoneStore(defaults: MemoryDefaults()))
+        _ = v.createZone(named: "Work", around: [ts[0]])
+        ts[1].incognito = true
+        ts[1].tabTitle = "Secret clinic"
+        let url = tmpDir.appendingPathComponent("scenes-disk.json")
+        _ = v.saveScene(named: "Disk", store: SceneStore(url: url))
+        ok("a scene keeps its zones over a restart", SceneStore(url: url).scenes.first?.zones?.count == 1)
+        let disk = String(decoding: (try? Data(contentsOf: url)) ?? Data(), as: UTF8.self)
+        ok("a scene keeps no word of a private page", !disk.isEmpty && !disk.lowercased().contains("clinic"))
+        let words = TileFingerprint(
+            lastWindowID: 1, appName: nil, profile: nil, domain: "clinic.example", customName: nil,
+            titleTokens: ["clinic"], incognito: true)
+        let card = SceneTile(
+            fingerprint: words, x: 0, y: 0, zoom: 1, width: 900, height: 600, colour: nil, customName: nil,
+            pinnedLive: false, stackGroup: nil)
+        let old = CanvasScene(
+            id: "old", name: "Old", icon: "book", updatedAt: 1, camera: SavedCamera(scale: 1, offsetX: 0, offsetY: 0),
+            tiles: [card])
+        try? JSONEncoder().encode([old]).write(to: url)
+        let read = SceneStore(url: url).scenes.first?.tiles.first?.fingerprint
+        ok("a private page's words in an older scene are not read back", read?.titleTokens == [] && read?.domain == nil)
+        win.contentView = nil
+    }
     // Simulate reboot with completely new CGWindowIDs.
     let rebooted = [
         Tile(id: 901, window: nil2(), size: CGSize(width: 1200, height: 780), origin: .zero),
@@ -734,6 +760,117 @@ func renderNextGen() {
         ok(
             "\(tag): a half pulled out ends it",
             v.splits.isEmpty && v.piles.isEmpty && a.want?.width == 1200 && b.want?.width == 1200)
+        win.contentView = nil
+    }
+    // A scene puts splits and stacks back as they lay (Scenes.swift).
+    do {
+        let (win, v, ts) = makeCanvas(theme: "Graphite")
+        win.undoManager?.removeAllActions()
+        let store = SceneStore(url: tmpDir.appendingPathComponent("scenes-split.json"))
+        let (a, b) = (ts[0], ts[1])  // the left one is the weaker match, so not the first by score
+        let own = [a.size, b.size]
+        _ = v.makeSplit(a, b, mid: .zero)
+        answer(v, ts)
+        let split = v.saveScene(named: "Split", store: store)
+        v.applyScene(split)
+        answer(v, ts)
+        ok("a scene puts a split back as a split, each window on its side", v.split(of: a)?.left == a.id)
+        ok(
+            "a scene keeps a split window's own size, not the half's",
+            split.tiles.prefix(2).map(\.width) == own.map { Double($0.width) })
+        v.unstack(a)
+        answer(v, ts)
+        v.applyScene(split)
+        answer(v, ts)
+        let back = v.split(of: a)
+        ok(
+            "a split taken apart since comes back, with each window's own size behind it",
+            back?.left == a.id && back?.leftWas == own[0] && back?.rightWas == own[1])
+        v.piles = [[ts[2].id, ts[0].id, ts[1].id]]
+        v.setSplits([])
+        v.settlePiles()
+        let three = v.saveScene(named: "Three", store: store)
+        v.applyScene(three)
+        ok("a scene keeps the order of a stack, the top card on top", v.piles == [[ts[2].id, ts[0].id, ts[1].id]])
+        win.contentView = nil
+    }
+    // Undo of a scene or of Smart Rules under an open stack (Scenes.swift, SmartRules.swift).
+    do {
+        let (win, v, ts) = makeCanvas(theme: "Graphite")
+        win.undoManager?.removeAllActions()
+        v.piles = [[ts[0].id, ts[1].id]]
+        v.settlePiles()
+        v.applyScene(v.saveScene(named: "Open", store: SceneStore(url: tmpDir.appendingPathComponent("open.json"))))
+        v.fanOut(ts[0])
+        var open = v.fan != nil
+        win.undoManager?.undo()
+        ok("Undo of a scene closes an open stack first", open && v.fan == nil && v.shade.isHidden)
+        win.contentView = nil
+        let (win2, v2, ts2) = makeCanvas(theme: "Graphite")
+        win2.undoManager?.removeAllActions()
+        v2.piles = [[ts2[0].id, ts2[1].id]]
+        v2.settlePiles()
+        v2.applySmartRules(store: rulesStore)  // a pin and colours: a step to undo
+        v2.fanOut(ts2[0])
+        open = v2.fan != nil
+        win2.undoManager?.undo()
+        ok("Undo of Smart Rules closes an open stack first", open && v2.fan == nil && v2.shade.isHidden)
+        win2.contentView = nil
+    }
+    // Escape in a window drag, and a window that closes in your hand (Guides.swift).
+    do {
+        let esc = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: UInt16(kVK_Escape))!
+        /// a is held over b, the hand in the middle or at b's right edge
+        func over(_ v: CanvasView, _ a: Tile, _ b: Tile, right: Bool = false) {
+            let on = v.cam.toView(b.layer.frame)
+            v.dragBy(
+                CGPoint(x: (b.layer.position.x - a.layer.position.x) * v.cam.scale, y: 0), free: false,
+                hand: CGPoint(x: on.midX + (right ? on.width : 0), y: on.midY))
+        }
+        let (win, v, ts) = makeCanvas(theme: "Graphite")
+        win.undoManager?.removeAllActions()
+        let (a, b) = (ts[0], ts[1])
+        var (home, was) = (a.layer.position, b.layer.position)
+        v.dragBegin(a)
+        over(v, a, b)
+        let aimed = v.target === b
+        v.keyDown(with: esc)
+        ok(
+            "Escape in a drag drops nothing and puts the window back",
+            aimed && v.drag == nil && v.piles.isEmpty && a.layer.position == home && b.layer.position == was)
+        v.piles = [[a.id, b.id]]
+        v.settlePiles()
+        v.dragBegin(b, tear: true)
+        v.dragBy(CGPoint(x: 500, y: 300), free: false)
+        let torn = v.drag?.torn == true
+        v.keyDown(with: esc)
+        ok("Escape after a card came off its stack puts it back", torn && v.piles == [[a.id, b.id]])
+        win.contentView = nil
+        let (win2, v2, ts2) = makeCanvas(theme: "Graphite")
+        let (c, d) = (ts2[0], ts2[1])
+        (home, was) = (c.layer.position, d.layer.position)
+        v2.dragBegin(c)
+        over(v2, c, d, right: true)
+        v2.forget(c)
+        over(v2, c, d, right: true)
+        v2.dragEnd(free: false)
+        ok("a window that closes in your hand moves no other", d.layer.position == was && v2.piles.isEmpty)
+        win2.contentView = nil
+    }
+    // Undo after one half of a split closed (Stacks.swift).
+    do {
+        let (win, v, ts) = makeCanvas(theme: "Graphite")
+        win.undoManager?.removeAllActions()
+        v.launchIDs = []  // none of these is a window of a last run, still on its way
+        _ = v.makeSplit(ts[0], ts[1], mid: .zero)
+        answer(v, ts)
+        v.unstack(ts[0])
+        answer(v, ts)
+        v.forget(ts[1])
+        win.undoManager?.undo()
+        ok("Undo of Separate with one window gone asks nothing of the other", ts[0].want == nil && v.piles.isEmpty)
         win.contentView = nil
     }
     // MARK: 7c. A drop: each thing you can hold over each thing it can lie on, each choice, and Undo

@@ -3229,6 +3229,24 @@ func renderLayoutAndDisplayFixes() {
                     "pageCutout: exact inner picture aspect across wide/tall/square/ultra-wide create, drag, anchored resize, free->lock snap, recrop, restore, and uniform appear spring",
                     cutoutAllOK)
 
+                // A cutout whose window is not open yet outlives a change of the others (PageCutout.swift).
+                do {
+                    let store = PageCutoutStore(defaults: MemoryDefaults())
+                    let here = PageCutout(
+                        id: UUID(), tileID: ctA.id, identityKey: "tile:\(ctA.id)", normRect: wideNorm, title: "Here",
+                        frame: CGRect(x: 200, y: 200, width: 300, height: 100), keepAspect: true)
+                    let away = PageCutout(
+                        id: UUID(), tileID: 4_000_000, identityKey: "tile:4000000", normRect: wideNorm, title: "Away",
+                        frame: CGRect(x: 600, y: 200, width: 300, height: 100), keepAspect: true)
+                    store.save([here, away])
+                    let c = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+                    c.wantsLayer = true
+                    c.add(id: ctA.id, window: nil2(), size: ctA.size, centre: .zero, appearing: false).staged = true
+                    c.restorePageCutouts(using: store)
+                    c.updatePageCutout(here.id, normRect: tallNorm)
+                    ok("a change to one cutout keeps the one whose window is not open", store.load().count == 2)
+                }
+
                 // 13. PiP pill visual parity, button order [crop, pip.exit, xmark], sizing, and wing pass-through.
                 let pillCut = cv.addPageCutout(
                     tileID: ctA.id, normRect: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.25), title: "Tab",

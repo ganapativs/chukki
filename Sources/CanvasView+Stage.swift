@@ -3555,8 +3555,9 @@ extension CanvasView {
         let rawTitle = t.window?.title
         let title = (rawTitle?.isEmpty == false ? rawTitle : t.tabTitle) ?? ""
         let pos = centres()[t.id] ?? CGPoint(x: t.layer.frame.midX, y: t.layer.frame.midY)
-        let size = split(of: t)?.was(t.id) ?? sizeKept(t)
-        let zoom = ownZoom(t)
+        let pair = splits.first { $0.has(t.id) }  // as moveOut: the other half may be gone already
+        let size = pair?.was(t.id) ?? sizeKept(t)
+        let zoom = pair?.zoom(t.id) ?? ownZoom(t)
         graveyard.append(
             (
                 title: title, bundleID: t.app?.bundleIdentifier, centre: pos, zoom: zoom, size: size,
