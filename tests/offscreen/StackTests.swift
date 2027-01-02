@@ -5528,6 +5528,506 @@ func renderLayoutAndDisplayFixes() {
                 qWin.close()
             }
 
+            // Multi-monitor 4K Fill Screen, Zone zero-drift idempotence, expandContainingZone Focus/Split guard,
+            // setFrameSize MacBook<->4K camera adaptation, revive deferral, Split pair 4-corner + 3-edge resize,
+            // and 12 public-content visual QA snapshots across resolutions, layouts, scopes, and themes.
+            do {
+                let snapMM: (CanvasView, String) -> Void = { view, name in
+                    guard let outDir = ProcessInfo.processInfo.environment["STACK_OUT"] else { return }
+                    let w = max(1, Int(view.bounds.width.rounded()))
+                    let h = max(1, Int(view.bounds.height.rounded()))
+                    let scale: CGFloat = max(w, h) > 2200 ? 0.5 : 1.0
+                    let pw = max(1, Int((CGFloat(w) * scale).rounded()))
+                    let ph = max(1, Int((CGFloat(h) * scale).rounded()))
+                    guard
+                        let ctx = CGContext(
+                            data: nil, width: pw, height: ph,
+                            bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                    else { return }
+                    ctx.scaleBy(x: scale, y: scale)
+                    ctx.setFillColor(Settings.shared.theme.base.cgColor)
+                    ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+                    let targetCam = view.fly?.to ?? view.cam
+                    let savedCam = view.cam
+                    let savedFly = view.fly
+                    view.fly = nil
+                    view.cam = targetCam
+                    view.apply()
+                    view.layoutZones()
+                    view.world.transform = CATransform3DMakeScale(view.cam.scale, view.cam.scale, 1)
+                    view.world.position = view.cam.offset
+                    func quiet(_ l: CALayer) {
+                        l.removeAllAnimations()
+                        l.sublayers?.forEach(quiet)
+                    }
+                    quiet(view.world)
+                    let host = CALayer()
+                    host.frame = view.bounds
+                    let prevSuper = view.world.superlayer
+                    let prevIdx = prevSuper?.sublayers?.firstIndex(of: view.world)
+                    view.world.removeFromSuperlayer()
+                    host.addSublayer(view.world)
+                    host.render(in: ctx)
+                    view.world.removeFromSuperlayer()
+                    if let s = prevSuper {
+                        if let idx = prevIdx, idx <= (s.sublayers?.count ?? 0) {
+                            s.insertSublayer(view.world, at: UInt32(idx))
+                        } else {
+                            s.addSublayer(view.world)
+                        }
+                    }
+                    if let bar = view.toolbar, !bar.isHidden,
+                        let repBar = bar.bitmapImageRepForCachingDisplay(in: bar.bounds)
+                    {
+                        bar.cacheDisplay(in: bar.bounds, to: repBar)
+                        if let barCG = repBar.cgImage { ctx.draw(barCG, in: bar.frame) }
+                    }
+                    view.cam = savedCam
+                    view.fly = savedFly
+                    if let img = ctx.makeImage(),
+                        let png = NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:])
+                    {
+                        try? png.write(to: URL(fileURLWithPath: outDir).appendingPathComponent(name))
+                    }
+                }
+                let styleTile: (Tile, String, NSColor) -> Void = { t, title, color in
+                    t.label.string = title
+                    t.layer.backgroundColor = color.cgColor
+                    t.layer.borderColor = NSColor(white: 1, alpha: 0.22).cgColor
+                    t.layer.borderWidth = 1
+                    t.layer.cornerRadius = 10
+                }
+                let ptToView: (Camera, CGPoint) -> CGPoint = { c, p in
+                    CGPoint(x: p.x * c.scale + c.offset.x, y: p.y * c.scale + c.offset.y)
+                }
+
+                let mWin = NSWindow(
+                    contentRect: CGRect(x: 0, y: 0, width: 1728, height: 1117), styleMask: .borderless,
+                    backing: .buffered, defer: true)
+                mWin.isReleasedWhenClosed = false
+                let mv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+                mv.wantsLayer = true
+                mv.piles = []
+                mWin.contentView = mv
+                mv.setZoneStore(CanvasZoneStore(defaults: MemoryDefaults()))
+                let t1 = mv.add(
+                    id: 99101, window: nil2(), size: CGSize(width: 1704, height: 1085),
+                    centre: CGPoint(x: 0, y: 0), appearing: false)
+                let t2 = mv.add(
+                    id: 99102, window: nil2(), size: CGSize(width: 850, height: 1085),
+                    centre: CGPoint(x: 1900, y: 0), appearing: false)
+                let t5 = mv.add(
+                    id: 99105, window: nil2(), size: CGSize(width: 850, height: 1085),
+                    centre: CGPoint(x: 2756, y: 0), appearing: false)
+                let t3 = mv.add(
+                    id: 99103, window: nil2(), size: CGSize(width: 1704, height: 1085),
+                    centre: CGPoint(x: 0, y: -1500), appearing: false)
+                let t4 = mv.add(
+                    id: 99104, window: nil2(), size: CGSize(width: 1704, height: 1085),
+                    centre: CGPoint(x: 1900, y: -1500), appearing: false)
+                styleTile(t1, "Docs", NSColor(calibratedRed: 0.16, green: 0.30, blue: 0.56, alpha: 1))
+                styleTile(t2, "Code", NSColor(calibratedRed: 0.15, green: 0.42, blue: 0.36, alpha: 1))
+                styleTile(t5, "Music", NSColor(calibratedRed: 0.46, green: 0.22, blue: 0.44, alpha: 1))
+                styleTile(t3, "Notes", NSColor(calibratedRed: 0.52, green: 0.34, blue: 0.16, alpha: 1))
+                styleTile(t4, "Board", NSColor(calibratedRed: 0.30, green: 0.26, blue: 0.52, alpha: 1))
+                for t in [t1, t2, t5, t3, t4] { t.staged = true }
+                _ = mv.makeSplit(t2, t5, .even, mid: CGPoint(x: 2328, y: 0))
+                let z = mv.createZone(named: "Zone 1", colorIndex: 0, around: [t1, t2, t5])
+
+                // Shot 01: MacBook 1728x1117 Fill Screen with Zone + Split + standalone.
+                mv.fillScreen()
+                mv.fly.map { mv.cam = $0.to }
+                mv.fly = nil
+                mv.apply()
+                snapMM(mv, "mm_01_macbook_fill_zone_split.png")
+
+                // Shot 02: Move directly from MacBook to 4K 3840x2160.
+                mv.setFrameSize(NSSize(width: 3840, height: 2160))
+                mWin.setContentSize(NSSize(width: 3840, height: 2160))
+                mv.apply()
+                let mm02Box = mv.cam.toView(
+                    [t3, t4].map { mv.block($0) }.reduce(mv.zoneStore.zone(id: z.id)!.worldRect) { $0.union($1) })
+                let mm02Centered = abs(mm02Box.midX - 1920) < 40 && abs(mm02Box.midY - 1080) < 80
+                snapMM(mv, "mm_02_move_macbook_to_4k.png")
+
+                // 1) 4K Fill Screen fits cleanly inside clearRoom with zero drift on 3x repeat clicks.
+                mv.fillScreen()
+                let zAfterFill1 = mv.zoneStore.zone(id: z.id)!.worldRect
+                let t1AfterFill1 = t1.layer.position
+                mv.cam = mv.fly?.to ?? mv.cam
+                mv.fly = nil
+                mv.apply()
+                snapMM(mv, "mm_03_4k_fill_zone_split.png")
+                let clear4K = mv.clearRoom(Tokens.fillGap)
+                let allInView4K = [t1, t2, t3, t4].allSatisfy { tile in
+                    let vr = mv.cam.toView(mv.block(tile))
+                    return vr.minY >= clear4K.minY - 2 && vr.maxY <= clear4K.maxY + 2
+                }
+                mv.fillScreen()
+                mv.fly = nil
+                mv.fillScreen()
+                let zAfterFill2 = mv.zoneStore.zone(id: z.id)!.worldRect
+                mv.fly = nil
+                mv.apply()
+                snapMM(mv, "mm_04_4k_repeat_fill_zero_drift.png")
+                let fillZeroDrift =
+                    abs(zAfterFill2.midY - zAfterFill1.midY) < 0.5
+                    && abs(zAfterFill2.midX - zAfterFill1.midX) < 0.5
+                    && hypot(t1.layer.position.x - t1AfterFill1.x, t1.layer.position.y - t1AfterFill1.y) < 0.5
+
+                // Shot 05: Shrink back 4K -> MacBook 1728x1117.
+                mv.setFrameSize(NSSize(width: 1728, height: 1117))
+                mWin.setContentSize(NSSize(width: 1728, height: 1117))
+                mv.apply()
+                snapMM(mv, "mm_05_move_4k_to_macbook.png")
+
+                // Shot 06: Ultrawide 3440x1440 Fill Screen.
+                mv.setFrameSize(NSSize(width: 3440, height: 1440))
+                mWin.setContentSize(NSSize(width: 3440, height: 1440))
+                mv.fillScreen()
+                mv.cam = mv.fly?.to ?? mv.cam
+                mv.fly = nil
+                mv.apply()
+                snapMM(mv, "mm_06_ultrawide_3440_fill.png")
+
+                // Shot 07: Portrait 1080x1920 Fill Screen.
+                mv.setFrameSize(NSSize(width: 1080, height: 1920))
+                mWin.setContentSize(NSSize(width: 1080, height: 1920))
+                mv.fillScreen()
+                mv.cam = mv.fly?.to ?? mv.cam
+                mv.fly = nil
+                mv.apply()
+                snapMM(mv, "mm_07_portrait_1080_fill.png")
+
+                // Restore 4K for remaining layout & interaction checks.
+                mv.setFrameSize(NSSize(width: 3840, height: 2160))
+                mWin.setContentSize(NSSize(width: 3840, height: 2160))
+
+                // 2) Repeated arrange(.grid) with Zone has zero upward drift.
+                mv.arrange(.grid)
+                let zGrid1 = mv.zoneStore.zone(id: z.id)!.worldRect
+                mv.fly = nil
+                mv.arrange(.grid)
+                let zGrid2 = mv.zoneStore.zone(id: z.id)!.worldRect
+                let gridZeroDrift =
+                    abs(zGrid2.midY - zGrid1.midY) < 0.5 && abs(zGrid2.midX - zGrid1.midX) < 0.5
+                if !gridZeroDrift {
+                    print("DIAG gridDrift zGrid1=", zGrid1, "zGrid2=", zGrid2)
+                }
+
+                // Shot 08: fillZone -> Focus [t1] -> exit Focus -> outside tiles NOT swallowed, scope intact.
+                mv.fillZone(id: z.id)
+                let zBeforeFocus = mv.zoneStore.zone(id: z.id)!.worldRect
+                let scopeBeforeFocus = mv.activeWorkingScope?.kind
+                let t1FrameBeforeFocus = t1.layer.frame
+                mv.full = (t1.id, t1.size)
+                mv.frameTile(t1, CGRect(x: -2000, y: -2000, width: 5000, height: 4000))
+                mv.expandContainingZone(for: t1)
+                let focusBlockedExpand = mv.zoneStore.zone(id: z.id)!.worldRect == zBeforeFocus
+                mv.full = nil
+                mv.frameTile(t1, t1FrameBeforeFocus)
+                mv.cam = mv.fly?.to ?? mv.cam
+                mv.fly = nil
+                mv.apply()
+                let scopeKeptAfterFocus = mv.activeWorkingScope?.kind == scopeBeforeFocus
+                let zRectAfter = mv.zoneStore.zone(id: z.id)!.worldRect
+                let outsideNotSwallowed = !zRectAfter.intersects(mv.block(t3)) && !zRectAfter.intersects(mv.block(t4))
+                snapMM(mv, "mm_08_zone_fill_focus_back.png")
+
+                // Shot 12: Active WorkingScope moved MacBook -> 4K -> MacBook re-fits cleanly.
+                mv.setFrameSize(NSSize(width: 1728, height: 1117))
+                mv.setFrameSize(NSSize(width: 3840, height: 2160))
+                let scope4KScale = mv.cam.scale
+                mv.apply()
+                snapMM(mv, "mm_12_scope_move_macbook_to_4k.png")
+                mv.setFrameSize(NSSize(width: 1728, height: 1117))
+                let scopeBackLaptopScale = mv.cam.scale
+                let scopeResizeOK = scope4KScale > scopeBackLaptopScale * 1.4 && mv.showsVisibleTile(at: mv.cam)
+                mv.activeWorkingScope = nil
+                mv.setFrameSize(NSSize(width: 3840, height: 2160))
+
+                // 4) setFrameSize MacBook <-> 4K adapts allView camera cleanly & redirects in-flight fly.
+                mv.activeWorkingScope = nil
+                mv.fly = nil
+                mv.setFrameSize(NSSize(width: 1728, height: 1117))
+                mv.cam = mv.allView()!
+                let camLaptop = mv.cam
+                mv.glide(to: mv.allView()!)
+                mv.setFrameSize(NSSize(width: 3840, height: 2160))
+                let cam4K = mv.fly?.to ?? mv.cam
+                let adaptedGrow = cam4K.scale > camLaptop.scale * 1.4 && mv.showsVisibleTile(at: cam4K)
+
+                // 5) deferStageForFullScreenLaunch blocks adaptToCurrentDisplay during revive full screen.
+                let savedDefer = AppDelegate.deferStageForFullScreenLaunch
+                AppDelegate.deferStageForFullScreenLaunch = true
+                mv.deferredSetLive = false
+                mv.adaptToCurrentDisplay()
+                let deferredDuringRevive = mv.deferredSetLive
+                AppDelegate.deferStageForFullScreenLaunch = savedDefer
+                mv.deferredSetLive = false
+
+                // 6) Split pair 4 outer corners + 3 outer edges resize both halves in lockstep; inner seam inert; Undo restores both.
+                mv.setSize(t2, zoom: 0.5, centre: CGPoint(x: 0, y: 0))
+                if let b = mv.besideLeft(mv.split(of: t2)!) { mv.setSize(t5, zoom: b.zoom, centre: b.at) }
+                mv.cam = Camera(scale: 1, offset: CGPoint(x: 1920, y: 1080))
+                mv.apply()
+                let sb = mv.cam.toView(mv.block(t2))
+                let hitTL = mv.corner(at: CGPoint(x: sb.minX + 1, y: sb.maxY - 1))
+                let hitBL = mv.corner(at: CGPoint(x: sb.minX + 1, y: sb.minY + 1))
+                let hitTR = mv.corner(at: CGPoint(x: sb.maxX - 1, y: sb.maxY - 1))
+                let hitBR = mv.corner(at: CGPoint(x: sb.maxX - 1, y: sb.minY + 1))
+                let hitL = mv.corner(at: CGPoint(x: sb.minX + 1, y: sb.midY))
+                let hitR = mv.corner(at: CGPoint(x: sb.maxX - 1, y: sb.midY))
+                let hitB = mv.corner(at: CGPoint(x: sb.midX + 60, y: sb.minY + 1))
+                let hitSeam = mv.corner(at: CGPoint(x: sb.midX, y: sb.midY))
+                let splitGripsOK =
+                    hitTL != nil && hitBL != nil && hitTR != nil && hitBR != nil
+                    && hitL != nil && hitR != nil && hitB != nil && hitSeam == nil
+                let zSplitStart = t2.zoom
+                var splitScaleLockstep = false
+                if let c = hitR {
+                    let f0 = mv.block(t2)
+                    mv.resizing = (
+                        c.tile, c.anchor, c.dx, c.dy, mv.centres(), mv.zooms(),
+                        CGPoint(x: c.anchor.x + c.dx * f0.width - f0.maxX, y: 0)
+                    )
+                    mv.resizeBy(ptToView(mv.cam, CGPoint(x: f0.maxX + 180, y: f0.midY)))
+                    splitScaleLockstep = t2.zoom > zSplitStart && abs(t2.zoom - t5.zoom) < 0.001
+                    mv.resizeEnd()
+                }
+                mv.apply()
+                snapMM(mv, "mm_09_split_resize_drag.png")
+                let undoRestoredSplit: Bool
+                if let um = mWin.undoManager, um.canUndo {
+                    um.undo()
+                    undoRestoredSplit = abs(t2.zoom - zSplitStart) < 0.002 && abs(t5.zoom - zSplitStart) < 0.002
+                } else {
+                    undoRestoredSplit = false
+                }
+
+                // 7) adaptWindowSizesAfterDisplayChange: preserve user-chosen sizes, upsize nearOldWork,
+                // clamp oversized + Split was, and skip focused tile (`full?.id == t.id`).
+                let savedTileSize = CanvasView.tileSize
+                CanvasView.setTileSize(CGSize(width: 3840, height: 2160))
+                let target4KWork = CanvasView.workSize
+                let laptopWorkRef = CGSize(width: 1704, height: 1085)
+                mv.setSize(t1, zoom: 1, centre: t1.layer.position)
+                t1.want = CGSize(width: 1100, height: 700)
+                t3.want = laptopWorkRef
+                mv.full = nil
+                if let spIdx = mv.splits.firstIndex(where: { $0.left == t2.id || $0.right == t2.id }) {
+                    mv.splits[spIdx].leftWas = CGSize(width: 1920, height: target4KWork.height)
+                    mv.splits[spIdx].rightWas = CGSize(width: 1920, height: target4KWork.height)
+                }
+                mv.adaptWindowSizesAfterDisplayChange(from: laptopWorkRef, to: target4KWork)
+                let keptUserSize = (t1.want ?? t1.size) == CGSize(width: 1100, height: 700)
+                let upsizedFullWork = (t3.want ?? t3.size) == target4KWork
+                t1.want = target4KWork
+                t3.want = target4KWork
+                mv.full = (t1.id, target4KWork)
+                CanvasView.setTileSize(CGSize(width: 1728, height: 1117))
+                let laptopWork = CanvasView.workSize
+                mv.adaptWindowSizesAfterDisplayChange(from: target4KWork, to: laptopWork)
+                let focusedSkipped = (t1.want ?? t1.size) == target4KWork
+                let clampedToLaptop =
+                    (t3.want ?? t3.size).width <= laptopWork.width && (t3.want ?? t3.size).height <= laptopWork.height
+                    && (mv.full?.was.width ?? 9999) <= laptopWork.width
+                    && mv.splits.allSatisfy {
+                        $0.leftWas.width <= laptopWork.width && $0.rightWas.height <= laptopWork.height
+                    }
+                mv.full = nil
+                CanvasView.setTileSize(savedTileSize)
+                let notchClamped =
+                    CanvasView.computeNotchOverlap(contentScreenMaxY: 2160, screenMaxY: 1117, safeAreaTop: 32) == 32
+
+                // 7b) P1-1: 4x shrink-and-restore cycles keep custom cam.scale unchanged (no permanent zoom-out).
+                var cResize0 = Camera(scale: 0.70, offset: .zero)
+                cResize0.look(at: t1.layer.position, in: mv.bounds.size)
+                mv.cam = cResize0
+                mv.fly = nil
+                for _ in 0..<4 {
+                    mv.setFrameSize(NSSize(width: 1200, height: 800))
+                    mv.setFrameSize(NSSize(width: 1728, height: 1117))
+                }
+                let resizeScalePreserved = abs(mv.cam.scale - 0.70) < 0.001
+                mv.setFrameSize(NSSize(width: 3840, height: 2160))
+
+                // 7c) P2-1: WorkingScope viewportSize updates alongside camera on resize.
+                mv.activeWorkingScope = WorkingScope(
+                    kind: .zone(z.id), camera: mv.allView(z.worldRect), worldRect: z.worldRect, label: "Zone 1")
+                mv.cam = mv.adaptCamera(mv.activeWorkingScope!.camera)
+                mv.fly = nil
+                mv.setFrameSize(NSSize(width: 1728, height: 1117))
+                mv.setFrameSize(NSSize(width: 3840, height: 2160))
+                let scopeViewportUpdated = mv.activeWorkingScope?.viewportSize == CGSize(width: 3840, height: 2160)
+                mv.activeWorkingScope = nil
+
+                // 7d) P2-2: deferredSetLive clears when adaptToCurrentDisplay sees no swap needed.
+                mv.deferredSetLive = true
+                if let scr = NSScreen.screens.first(where: { !isChukkiStage($0.displayID) }) {
+                    CanvasView.setTileSize(
+                        CGSize(width: scr.frame.width, height: scr.frame.height - scr.safeAreaInsets.top))
+                    mv.adaptToCurrentDisplay(screen: scr)
+                    CanvasView.setTileSize(savedTileSize)
+                }
+                let deferredCleared = !mv.deferredSetLive
+
+                // 7e) P1-4: repeated non-Zone Fill Screen has 0.0 pt drift on 1728x1117 and 3840x2160.
+                var noZoneFillZeroDrift = true
+                for sz in [CGSize(width: 1728, height: 1117), CGSize(width: 3840, height: 2160)] {
+                    let nzWin = NSWindow(
+                        contentRect: CGRect(origin: .zero, size: sz), styleMask: .borderless,
+                        backing: .buffered, defer: true)
+                    nzWin.isReleasedWhenClosed = false
+                    let nzv = CanvasView(frame: CGRect(origin: .zero, size: sz))
+                    nzv.wantsLayer = true
+                    nzv.piles = []
+                    nzWin.contentView = nzv
+                    let n1 = nzv.add(
+                        id: 99201, window: nil2(), size: CGSize(width: 1200, height: 800),
+                        centre: CGPoint(x: 0, y: 0), appearing: false)
+                    let n2 = nzv.add(
+                        id: 99202, window: nil2(), size: CGSize(width: 1200, height: 800),
+                        centre: CGPoint(x: 1300, y: 0), appearing: false)
+                    let n3 = nzv.add(
+                        id: 99203, window: nil2(), size: CGSize(width: 1200, height: 800),
+                        centre: CGPoint(x: 0, y: -900), appearing: false)
+                    for t in [n1, n2, n3] { t.staged = true }
+                    nzv.fillScreen()
+                    nzv.fly = nil
+                    let p1 = nzv.centres()
+                    nzv.fillScreen()
+                    nzv.fly = nil
+                    let p2 = nzv.centres()
+                    for (id, a) in p1 {
+                        if let b = p2[id], hypot(a.x - b.x, a.y - b.y) >= 0.5 { noZoneFillZeroDrift = false }
+                    }
+                    nzWin.contentView = nil
+                    nzWin.close()
+                }
+
+                // 8) packCompactInZone subtracts fixed headers/gaps before computing k (no overflow).
+                let packed = CanvasView.packCompactInZone(
+                    Array(repeating: CGSize(width: 1200, height: 800), count: 6),
+                    in: CGSize(width: 1200, height: 800), gap: 16, header: 28)
+                let packNoOverflow = packed.allSatisfy {
+                    $0.minX >= -0.5 && $0.maxX <= 1200.5 && $0.minY >= -0.5 && $0.maxY <= 800.5
+                }
+
+                // 9) Single-window Zone fillZone refit + Undo (P2-3) + clearRoom determinism.
+                let tSolo = mv.add(
+                    id: 99106, window: nil2(), size: CGSize(width: 1704, height: 1085),
+                    centre: CGPoint(x: 4200, y: 0), appearing: false)
+                tSolo.staged = true
+                styleTile(tSolo, "Solo", NSColor(calibratedRed: 0.24, green: 0.40, blue: 0.50, alpha: 1))
+                let zSolo = mv.createZone(named: "Solo", colorIndex: 1, around: [tSolo])
+                let origSoloRect = mv.block(tSolo).insetBy(dx: -300, dy: -300)
+                mv.restoreZoneRectSnapshot([zSolo.id: origSoloRect])
+                mv.fillZone(id: zSolo.id)
+                let soloRefitOK = mv.zoneStore.zone(id: zSolo.id)?.worldRect.contains(mv.block(tSolo)) == true
+                let soloUndoOK: Bool
+                if let um = mWin.undoManager, um.canUndo {
+                    um.undo()
+                    soloUndoOK = mv.zoneStore.zone(id: zSolo.id)?.worldRect == origSoloRect
+                } else {
+                    soloUndoOK = false
+                }
+                let clearA = mv.clearRoom(Tokens.fillGap)
+                mv.toolbar?.isHidden = true
+                let clearB = mv.clearRoom(Tokens.fillGap)
+                mv.toolbar?.isHidden = false
+                let clearDeterministic = abs(clearA.height - clearB.height) <= 44
+
+                // Shot 10: 4K arrange(.grid) with Zone + Split + Stack + standalone.
+                mv.removeZone(id: zSolo.id)
+                mv.piles.append([t3.id, tSolo.id])
+                mv.arrange(.grid)
+                mv.cam = mv.fly?.to ?? mv.cam
+                mv.fly = nil
+                mv.apply()
+                snapMM(mv, "mm_10_4k_grid_with_zone_and_stack.png")
+
+                // Shot 11: 4K Zone + Split Fill Screen in Paper (Light) theme, then restore Graphite.
+                mv.piles.removeAll { $0 == [t3.id, tSolo.id] }
+                UserDefaults.standard.setVolatileDomain(["theme": "Paper"], forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+                mv.paintInk(Settings.shared.theme)
+                mv.fillScreen()
+                mv.cam = mv.fly?.to ?? mv.cam
+                mv.fly = nil
+                mv.apply()
+                snapMM(mv, "mm_11_4k_light_theme_fill.png")
+                UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+                mv.paintInk(Settings.shared.theme)
+
+                // 10) Minimap focus click (inside Zone & standalone) hides minimap with zero re-show flicker across
+                // repeated layoutMap/stepMap/fadeBars ticks, and returning to overview restores it cleanly.
+                let prevShowMap = UserDefaults.standard.bool(forKey: "showMap")
+                UserDefaults.standard.setVolatileDomain(
+                    ["theme": "Graphite", "showMap": true], forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+                mv.makeMap()
+                mv.cam = mv.allView()!
+                mv.fly = nil
+                mv.fadeBars()
+                mv.layoutMap()
+                let mapOKInOverview = mv.map.map { !$0.isHidden } == true
+                mv.jump(to: t1)
+                mv.fadeBars()
+                mv.stepMap(1.0 / 60.0)
+                mv.layoutMap()
+                mv.fadeBars()
+                let mapHiddenInZoneFocus = mv.map.map { $0.isHidden && $0.alphaValue == 0 } == true
+                mv.fitAll()
+                mv.cam = mv.fly?.to ?? mv.cam
+                mv.fly = nil
+                mv.fadeBars()
+                mv.layoutMap()
+                let mapBackAfterZone = mv.map.map { !$0.isHidden } == true
+                mv.jump(to: t3)
+                mv.fadeBars()
+                mv.stepMap(1.0 / 60.0)
+                mv.layoutMap()
+                mv.fadeBars()
+                let mapHiddenInStandaloneFocus = mv.map.map { $0.isHidden && $0.alphaValue == 0 } == true
+                mv.fitAll()
+                mv.cam = mv.fly?.to ?? mv.cam
+                mv.fly = nil
+                mv.fadeBars()
+                mv.layoutMap()
+                let mapBackAfterStandalone = mv.map.map { !$0.isHidden } == true
+                let mapFocusNoFlicker =
+                    mapOKInOverview && mapHiddenInZoneFocus && mapBackAfterZone && mapHiddenInStandaloneFocus
+                    && mapBackAfterStandalone
+                UserDefaults.standard.setVolatileDomain(
+                    ["theme": "Graphite", "showMap": prevShowMap], forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+
+                mWin.contentView = nil
+                mWin.close()
+                ok(
+                    "Multi-monitor Fill/Arrange zero-drift (with & without Zone) and MacBook->4K recentering (mm02=\(mm02Centered) box=\(mm02Box) in4K=\(allInView4K) fillZ=\(fillZeroDrift) gridZ=\(gridZeroDrift) noZ=\(noZoneFillZeroDrift) notch=\(notchClamped) pack=\(packNoOverflow) clr=\(clearDeterministic))",
+                    mm02Centered && allInView4K && fillZeroDrift && gridZeroDrift && noZoneFillZeroDrift
+                        && notchClamped && packNoOverflow && clearDeterministic)
+                ok(
+                    "Multi-monitor Zone fill/focus guard, single-window Zone Undo, and WorkingScope viewportSize resize",
+                    focusBlockedExpand && scopeKeptAfterFocus && outsideNotSwallowed && scopeResizeOK
+                        && scopeViewportUpdated && soloRefitOK && soloUndoOK)
+                ok(
+                    "Multi-monitor camera scale preservation, display adaptation, focus skip, and revive deferral (grow=\(adaptedGrow) scale=\(resizeScalePreserved) user=\(keptUserSize) up=\(upsizedFullWork) skip=\(focusedSkipped) clamp=\(clampedToLaptop) def=\(deferredDuringRevive) clrDef=\(deferredCleared))",
+                    adaptedGrow && resizeScalePreserved && keptUserSize && upsizedFullWork && focusedSkipped
+                        && clampedToLaptop && deferredDuringRevive && deferredCleared)
+                ok(
+                    "Split pair 4-corner/3-edge lockstep resize and Undo",
+                    splitGripsOK && splitScaleLockstep && undoRestoredSplit)
+                ok(
+                    "Minimap focus click hides cleanly with zero re-show flicker inside Zone and standalone",
+                    mapFocusNoFlicker)
+            }
+
             lWin.contentView = nil
             lWin.close()
         }

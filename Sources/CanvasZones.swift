@@ -747,19 +747,65 @@ extension CanvasView {
         Dictionary(uniqueKeysWithValues: zoneStore.zones.map { ($0.id, $0.worldRect) })
     }
 
-    /// Restores saved zone rectangles without dropping zone metadata.
-    func restoreZoneRectSnapshot(_ snapshot: [String: CGRect]) {
+    /// Restores saved zone rectangles without dropping zone metadata. When `animated` is true and motion is on,
+    /// springs changed zone frames alongside morphing tiles instead of snapping on frame 0.
+    func restoreZoneRectSnapshot(_ snapshot: [String: CGRect], animated: Bool = false) {
         guard !snapshot.isEmpty else { return }
+        let rt = zoneRuntime()
+        var oldRects: [String: CGRect] = [:]
         var changed = false
         var updated = zoneStore.zones
         for i in updated.indices {
             if let r = snapshot[updated[i].id], updated[i].worldRect != r {
+                if animated, !calm, let layer = rt.layers[updated[i].id] {
+                    oldRects[updated[i].id] = layer.frame
+                }
                 updated[i].worldRect = r
                 changed = true
             }
         }
         if changed { zoneStore.replaceAll(updated) }
         layoutZones()
+        guard animated, !calm, !oldRects.isEmpty else { return }
+        for (id, oldFrame) in oldRects {
+            guard let layer = rt.layers[id] else { continue }
+            let newFrame = layer.frame
+            let dx = oldFrame.midX - newFrame.midX
+            let dy = oldFrame.midY - newFrame.midY
+            let dw = oldFrame.width - newFrame.width
+            let dh = oldFrame.height - newFrame.height
+            guard abs(dx) > 0.5 || abs(dy) > 0.5 || abs(dw) > 0.5 || abs(dh) > 0.5 else { continue }
+            let posAnim = Tokens.spring("position", Tokens.arrange)
+            posAnim.isAdditive = true
+            posAnim.fromValue = NSValue(point: CGPoint(x: dx, y: dy))
+            posAnim.toValue = NSValue(point: .zero)
+            layer.add(posAnim, forKey: "zoneMorphPos")
+            if abs(dw) > 0.5 || abs(dh) > 0.5 {
+                let szAnim = Tokens.spring("bounds.size", Tokens.arrange)
+                szAnim.isAdditive = true
+                szAnim.fromValue = NSValue(size: CGSize(width: dw, height: dh))
+                szAnim.toValue = NSValue(size: .zero)
+                layer.add(szAnim, forKey: "zoneMorphSize")
+                let subPos = Tokens.spring("position", Tokens.arrange)
+                subPos.isAdditive = true
+                subPos.fromValue = NSValue(point: CGPoint(x: dw / 2, y: dh / 2))
+                subPos.toValue = NSValue(point: .zero)
+                for sub in [layer.fillLayer, layer.borderLayer] {
+                    sub.add(szAnim.copy() as! CAAnimation, forKey: "zoneSubSize")
+                    sub.add(subPos.copy() as! CAAnimation, forKey: "zoneSubPos")
+                }
+                if let newPath = layer.borderLayer.path {
+                    let oldBounds = CGRect(origin: .zero, size: oldFrame.size)
+                    let oldPath = CGPath(
+                        roundedRect: oldBounds, cornerWidth: CanvasZone.cornerRadius,
+                        cornerHeight: CanvasZone.cornerRadius, transform: nil)
+                    let pAnim = Tokens.spring("path", Tokens.arrange)
+                    pAnim.fromValue = oldPath
+                    pAnim.toValue = newPath
+                    layer.borderLayer.add(pAnim, forKey: "zoneMorphPath")
+                }
+            }
+        }
     }
 
     /// Replaces active zones (used by Scene restore/undo).
@@ -785,7 +831,9 @@ extension CanvasView {
     }
 
     /// Expands any zone containing `tile` minimally when resizing makes the tile extend beyond the zone edge.
+    /// Skipped while Focus, Split Focus, or PageFull owns the tile so full-screen frames never swallow neighbors.
     func expandContainingZone(for tile: Tile) {
+        guard !bg.isHidden && full?.id != tile.id && !inSplit(tile) && page?.id != tile.id else { return }
         let rt = zoneRuntime()
         guard !rt.store.zones.isEmpty else { return }
         let frame = block(tile)
@@ -1239,8 +1287,9 @@ extension CanvasView {
     private func displayZone(for zone: CanvasZone, members: [Tile]? = nil) -> CanvasZone {
         let list = members ?? tilesInZone(zone.id)
         let presence = memberStripPresence(for: list)
+        let targetScale = fly?.to.scale ?? cam.scale
         return zone.visualZone(
-            memberMaxY: list.map(\.layer.frame.maxY).max(), camScale: cam.scale,
+            memberMaxY: list.map(\.layer.frame.maxY).max(), camScale: targetScale,
             memberStripsVisible: presence > 0.01, stripPresence: presence)
     }
 
@@ -1780,9 +1829,17 @@ extension CanvasView {
             return
         }
         if leaders.count == 1, let single = leaders.first {
+            let beforeZones = zoneRectSnapshot()
+            let refit = CanvasZone.enclosingRect(for: [block(single)])
+            if refit != zone.worldRect {
+                var next = beforeZones
+                next[id] = refit
+                restoreZoneRectSnapshot(next, animated: true)
+                registerUndo("Fill Zone", centres(), zooms: zooms(), zones: beforeZones)
+            }
             let tv = tileView(single)
             activeWorkingScope = WorkingScope(
-                kind: .zone(id), camera: tv, worldRect: zone.worldRect, label: zone.name)
+                kind: .zone(id), camera: tv, worldRect: refit, label: zone.name)
             glide(to: tv)
             haptic(.land)
             return
@@ -1790,7 +1847,7 @@ extension CanvasView {
         let gap = Tokens.fillGap
         let clear = clearRoom(gap)
         let innerW = max(160, clear.width - CanvasZone.sidePadding * 2)
-        let innerH = max(120, clear.height - CanvasZone.bottomPadding - CanvasZone.topPadding)
+        let innerH = max(120, clear.height - CanvasZone.bottomPadding - CanvasZone.topPadding + CanvasView.header)
         let whole = { (t: Tile) -> CGSize in self.layoutNaturalSize(t) }
         let big = (leaders.first { $0 === focus } ?? leaders.max { ($0.used, $1.id) < ($1.used, $0.id) }).flatMap { f in
             leaders.firstIndex { $0 === f }
@@ -1831,48 +1888,75 @@ extension CanvasView {
         let innerTop = mid.y + (planMinY + planMaxY) / 2 - (CanvasZone.topPadding - CanvasZone.bottomPadding) / 2
 
         var to: [CGWindowID: (CGPoint, CGFloat)] = [:]
+        var toCentresOnly: [CGWindowID: CGPoint] = [:]
+        var toZoomsOnly: [CGWindowID: CGFloat] = [:]
         var memberRects: [CGRect] = []
+        var pendingFitted: [CGWindowID: (CGFloat, CGFloat)] = [:]
         for (t, r) in zip(leaders, plan) {
             if let p = split(of: t) {
                 let k = r.width / max(whole(t).width, 1)
                 let mPt = CGPoint(x: innerLeft + r.midX, y: innerTop - r.midY)
                 to[t.id] = (leftSpot(p, mid: mPt, zoom: k), k)
+                toCentresOnly[t.id] = mPt
+                toZoomsOnly[t.id] = k
                 memberRects.append(
                     CGRect(x: innerLeft + r.minX, y: innerTop - r.maxY, width: r.width, height: r.height))
             } else {
                 let c = pile(t) ?? [t]
-                let own = { (m: Tile) in min(r.width / m.size.width, r.height / m.size.height, 1) }
+                let own = { (m: Tile) -> CGFloat in
+                    let sz = m.size
+                    return min(r.width / max(sz.width, 1), r.height / max(sz.height, 1), 1)
+                }
                 let out = pileReach(
-                    c.map { m in CGSize(width: m.size.width * own(m), height: m.size.height * own(m)) },
+                    c.map { m in
+                        let sz = m.size
+                        let oz = own(m)
+                        return CGSize(width: sz.width * oz, height: sz.height * oz)
+                    },
                     step: pileOffset(1), snug: Tokens.pileSnug)
                 let k = max(min((r.width - out.width) / r.width, (r.height - out.height) / r.height), 0.5)
                 let w = r.width * k
                 let h = r.height * k
                 let ox = innerLeft + r.minX
                 let oy = innerTop - r.minY - h
-                to[t.id] = (CGPoint(x: ox + w / 2, y: oy + h / 2), w / t.size.width)
+                let tSz = t.size
+                let z = w / max(tSz.width, 1)
+                let cPt = CGPoint(x: ox + w / 2, y: oy + h / 2)
+                to[t.id] = (cPt, z)
+                toCentresOnly[t.id] = cPt
+                toZoomsOnly[t.id] = z
                 memberRects.append(
                     CGRect(x: innerLeft + r.minX, y: innerTop - r.maxY, width: r.width, height: r.height))
-                for m in c.dropFirst() { fitted[m.id] = (own(m), m.zoom) }
+                for m in c.dropFirst() { pendingFitted[m.id] = (own(m), m.zoom) }
             }
         }
         let refitRect = CanvasZone.enclosingRect(for: memberRects)
         var nextZones = beforeZones
         nextZones[id] = refitRect
 
+        var targetCam = cam
+        targetCam.scale = 1
+        targetCam.look(at: CGPoint(x: refitRect.midX, y: refitRect.midY), in: bounds.size)
+        targetCam.offset.y += clear.midY - bounds.height / 2
+        targetCam.pin(refitRect)
+        if isLayoutNoOp(
+            leaders: leaders, toCentres: toCentresOnly, toZooms: toZoomsOnly,
+            nextZones: nextZones, beforeZones: beforeZones)
+        {
+            activeWorkingScope = WorkingScope(
+                kind: .zone(id), camera: targetCam, worldRect: refitRect, label: zone.name)
+            if !cam.near(targetCam) { glide(to: targetCam) }
+            return
+        }
+        for (mid, val) in pendingFitted { fitted[mid] = val }
         layPiles(Tokens.arrange, step: pileOffset(1), after: morph(to))
-        restoreZoneRectSnapshot(nextZones)
+        restoreZoneRectSnapshot(nextZones, animated: true)
         registerUndo("Fill Zone", before, zooms: beforeZooms, zones: beforeZones)
         haptic(.land)
         syncLastLayout(.fill)
         layoutMap()
         savePlaces()
 
-        var targetCam = cam
-        targetCam.scale = 1
-        targetCam.look(at: CGPoint(x: refitRect.midX, y: refitRect.midY), in: bounds.size)
-        targetCam.offset.y += clear.midY - bounds.height / 2
-        targetCam.pin(refitRect)
         activeWorkingScope = WorkingScope(
             kind: .zone(id), camera: targetCam, worldRect: refitRect, label: zone.name)
         glide(to: targetCam)
@@ -1926,9 +2010,17 @@ extension CanvasView {
         }
         var nextZones = beforeZones
         nextZones[id] = refit
-        let waits = applyNormalizedLayout(to, leaders: leaders, from: mid)
-        restoreZoneRectSnapshot(nextZones)
         let targetCam = allView(refit)
+        if isLayoutNoOp(leaders: leaders, toCentres: to, nextZones: nextZones, beforeZones: beforeZones) {
+            if activeWorkingScope?.kind == .zone(id) {
+                activeWorkingScope = WorkingScope(
+                    kind: .zone(id), camera: targetCam, worldRect: refit, label: zone.name)
+            }
+            if !cam.near(targetCam) { glide(to: targetCam) }
+            return
+        }
+        let waits = applyNormalizedLayout(to, leaders: leaders, from: mid)
+        restoreZoneRectSnapshot(nextZones, animated: true)
         layPiles(Tokens.arrange, step: pileOffset(targetCam.scale), after: waits)
         let zoomsChanged = zooms() != beforeZooms
         registerUndo(

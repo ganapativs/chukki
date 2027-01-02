@@ -700,6 +700,11 @@ extension CanvasView {
     /// Adapts canvas `tileSize` and effective 60/120 Hz stage rate when moving or docking between laptop Retina
     /// and external 4K monitors, obeying `DisplayGate` 2.6 s quiet intervals and preventing concurrent display swaps.
     func adaptToCurrentDisplay(screen explicit: NSScreen? = nil, bypassGateCheck: Bool = false) {
+        // Never race a launch/revive full-screen entry with a display-adapt stage swap.
+        guard !AppDelegate.deferStageForFullScreenLaunch else {
+            deferredSetLive = true
+            return
+        }
         let candidate = explicit ?? window?.screen
         guard let screen = (candidate.flatMap { isChukkiStage($0.displayID) ? nil : $0 }) ?? canvasScreen() else {
             return
@@ -719,9 +724,21 @@ extension CanvasView {
             Tile.activeMaxHz = plan.maxHz
             syncDisplayLinkRate()
         }
-        guard plan.needsStageSwap else { return }
+        guard plan.needsStageSwap else {
+            deferredSetLive = false
+            relayoutForDisplay()
+            return
+        }
         let displayQuiet = bypassGateCheck || DisplayGate.isQuiet()
         let hasStage = !stages.isEmpty
+        if !hasStage {
+            // No live virtual stage yet: update tileSize immediately so the next makeStage() builds at the right size.
+            deferredSetLive = false
+            CanvasView.setTileSize(plan.tileSize)
+            stageCutsCache = nil
+            relayoutForDisplay()
+            return
+        }
         if canAdaptDisplayStage(
             displayQuiet: displayQuiet,
             dyingEmpty: dying.isEmpty,
@@ -734,27 +751,27 @@ extension CanvasView {
             inInteraction: inside != nil || fly != nil || steering != nil || drag != nil)
         {
             deferredSetLive = false
-            CanvasView.setTileSize(plan.tileSize)
-            stageCutsCache = nil
-            setLive(bypassGateCheck: bypassGateCheck)
-        } else if hasStage {
+            // Commit tileSize atomically inside setLive's swap so layoutStage never positions new-size windows on the old stage.
+            setLive(bypassGateCheck: bypassGateCheck, targetTileSize: plan.tileSize)
+        } else {
             guard !deferredSetLive else { return }
             deferredSetLive = true
             let genKey = ObjectIdentifier(self)
             let gen = (Self.adaptDisplayGens[genKey] ?? 0) &+ 1
             Self.adaptDisplayGens[genKey] = gen
             if !displayQuiet {
-                let enqueued = DisplayGate.enqueue(
+                DisplayGate.enqueue(
                     kind: .adaptDisplay,
                     coalesceKey: "adaptDisplay",
                     shouldRun: { [weak self] in
                         guard let self, Self.adaptDisplayGens[genKey] == gen, self.deferredSetLive, !Tile.quitting
                         else { return false }
                         return !self.systemAsleep && !self.sessionInactive && !lidClosed() && !self.lidAway
+                            && !AppDelegate.deferStageForFullScreenLaunch
                     },
                     onDrop: { [weak self] in
                         guard let self, Self.adaptDisplayGens[genKey] == gen else { return }
-                        self.deferredSetLive = false
+                        self.deferredSetLive = true
                     }
                 ) { [weak self] in
                     guard let self, Self.adaptDisplayGens[genKey] == gen, self.deferredSetLive, !Tile.quitting else {
@@ -763,7 +780,6 @@ extension CanvasView {
                     self.deferredSetLive = false
                     self.adaptToCurrentDisplay(bypassGateCheck: true)
                 }
-                if !enqueued, Self.adaptDisplayGens[genKey] == gen { deferredSetLive = false }
             } else {
                 // Retry asynchronously when another condition (e.g. `growing` or an active interaction) blocked now.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
@@ -777,15 +793,23 @@ extension CanvasView {
         }
     }
 
-    func setLive(bypassGateCheck: Bool = false) {
+    func setLive(bypassGateCheck: Bool = false, targetTileSize: CGSize? = nil) {
         guard !stages.isEmpty, !growing, !Tile.quitting else { return }  // no stage: makeStage reads the setting
+        if AppDelegate.deferStageForFullScreenLaunch {
+            deferredSetLive = true
+            return
+        }
         trimPinnedLive()
-        let scaleChanged = currentStagePixelScale(slotWidth: CanvasView.tileSize.width) != currentStageScale
+        let nextTileSize = targetTileSize ?? CanvasView.tileSize
+        let scaleChanged = currentStagePixelScale(slotWidth: nextTileSize.width) != currentStageScale
         let hzUpgradeNeeded =
             !CommandLine.arguments.contains("--stage60") && stageHz < 100
             && (canvasScreen()?.maximumFramesPerSecond ?? 0) >= 100
         let want = stageLiveWanted
-        let wantWhole = stageWhole(want)
+        let nextPart = CGSize(width: stageSize(nextTileSize).width + testRoom, height: stageSize(nextTileSize).height)
+        let nextGrid = stageGrid(want, nextPart.width)
+        let wantWhole = CGSize(
+            width: nextPart.width * CGFloat(nextGrid.across), height: nextPart.height * CGFloat(nextGrid.down))
         let sizeChanged =
             stageBounds.each.first.map {
                 abs($0.width - wantWhole.width) >= 2 || abs($0.height - wantWhole.height) >= 2
@@ -798,7 +822,7 @@ extension CanvasView {
             DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self] in
                 guard let self, ask == self.liveAsk else { return }
                 self.growing = false
-                self.setLive()
+                self.setLive(targetTileSize: targetTileSize)
             }
         }
         if stageNarrow, outOfSight {
@@ -840,10 +864,24 @@ extension CanvasView {
             guard let self else { return }
             let old = self.stages
             let was = self.stageParts
+            let oldTileSize = CanvasView.tileSize
+            let oldWorkSize = CanvasView.workSize
+            if let target = targetTileSize {
+                CanvasView.setTileSize(target)
+                self.stageCutsCache = nil
+            }
             self.newStage()
-            // no new one: the old one goes on as it is
+            // no new one: roll back tileSize so geometry stays matched to the surviving stage
             guard self.stages.first !== old.first else {
+                if targetTileSize != nil {
+                    CanvasView.setTileSize(oldTileSize)
+                    self.stageCutsCache = nil
+                }
                 return log("stage: no new hidden display, \(was) of \(want) live")
+            }
+            if targetTileSize != nil {
+                self.pendingAdaptWorkSize = (from: oldWorkSize, to: CanvasView.workSize)
+                self.relayoutForDisplay()
             }
             self.dying = old
             self.stageAt = CACurrentMediaTime()
@@ -867,10 +905,14 @@ extension CanvasView {
                 guard let self, !Tile.quitting, !self.stages.isEmpty, self.dying.isEmpty,
                     !self.systemAsleep, !self.sessionInactive, !self.lidAway, !lidClosed(),
                     !self.isLockedOrSaver, !screenLocked(), !self.pageUp,
+                    !AppDelegate.deferStageForFullScreenLaunch,
                     self.inside == nil, self.page == nil, self.fly == nil, self.steering == nil, self.drag == nil,
                     !self.stageIDs.contains(CGMainDisplayID())
                 else { return false }
                 return true
+            },
+            onDrop: { [weak self] in
+                self?.deferredSetLive = true
             },
             work: performSwap)
     }
@@ -1267,10 +1309,13 @@ extension CanvasView {
         // bars are seen past the window's edge. Never under the menu bar: Chrome's window would not go
         // there.
         let bar = screens.first.map { flipY($0.visibleFrame).minY } ?? 0
-        let new = stageCuts.map { b in
-            CGRect(
-                x: b.maxX - s.width - 8 - testRoom, y: max(b.maxY - s.height - 8, bar), width: s.width,
-                height: s.height)
+        let new = stageCuts.map { b -> CGRect in
+            // Clamp every place to the actual stage cut so a macOS virtual-display fallback can never trap
+            // windows in an endless "did not reach its place" loop.
+            let pw = min(s.width, max(320, b.width - 16 - testRoom))
+            let ph = min(s.height, max(320, b.height - 16))
+            return CGRect(
+                x: b.maxX - pw - 8 - testRoom, y: max(b.maxY - ph - 8, bar), width: pw, height: ph)
         }
         if let p = page, let t = tiles[p.id] { t.region = place(t) }
         guard new != places else {
@@ -1310,6 +1355,10 @@ extension CanvasView {
             t.staged = false
             stageIt(t)
         }  // a window whose place did not change stays put
+        if let adapt = pendingAdaptWorkSize {
+            pendingAdaptWorkSize = nil
+            adaptWindowSizesAfterDisplayChange(from: adapt.from, to: adapt.to)
+        }
         if wasEmpty && Tile.stages.count != ids.count {
             restreamStage(force: true)
         }
@@ -1327,6 +1376,54 @@ extension CanvasView {
         }
         if window?.occlusionState.contains(.visible) == true, window?.isOnActiveSpace == true {
             pipsHome()
+        }
+    }
+
+    /// Unified UI/camera relayout after `CanvasView.tileSize` commits for a display change.
+    func relayoutForDisplay() {
+        let nextMaxScale = max(nearReach, (full == nil && splitPair == nil ? nearReach : reach) / (focus?.zoom ?? 1))
+        if Camera.maxScale != nextMaxScale, !held || nextMaxScale > Camera.maxScale {
+            Camera.maxScale = nextMaxScale
+        }
+        if let sp = splitPair {
+            layoutSplitPair(sp, animated: false)
+        } else if let t = full.flatMap({ tiles[$0.id] }) {
+            refill(t)
+        }
+        layoutZones()
+        layoutZoneActionBar()
+        layoutWorkingScopeChip()
+    }
+
+    /// Adapts browser window sizes cleanly once a new stage's places land after moving between differently sized
+    /// displays (e.g. MacBook <-> 4K), keeping full-work windows matched to the new display and clamping oversized ones.
+    func adaptWindowSizesAfterDisplayChange(from oldWork: CGSize, to newWork: CGSize) {
+        let clampWork = { (sz: CGSize) -> CGSize in
+            CGSize(width: min(sz.width, newWork.width).rounded(), height: min(sz.height, newWork.height).rounded())
+        }
+        for i in splits.indices {
+            splits[i].leftWas = clampWork(splits[i].leftWas)
+            splits[i].rightWas = clampWork(splits[i].rightWas)
+            askHalves(splits[i])
+        }
+        if var f = full {
+            f.was = clampWork(f.was)
+            full = f
+        }
+        if var p = page {
+            p.was = clampWork(p.was)
+            page = p
+        }
+        for t in tiles.values
+        where t.window != nil && !t.closing && split(of: t) == nil && full?.id != t.id && page?.id != t.id {
+            let cur = t.want ?? t.size
+            let nearOldWork = abs(cur.width - oldWork.width) <= 24 && abs(cur.height - oldWork.height) <= 24
+            let oversized = cur.width > newWork.width + 2 || cur.height > newWork.height + 2
+            guard nearOldWork || oversized else { continue }
+            let target = nearOldWork ? newWork : clampWork(cur)
+            if abs(cur.width - target.width) > 2 || abs(cur.height - target.height) > 2 {
+                sizeLanded(t, target, immediate: false)
+            }
         }
     }
 

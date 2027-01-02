@@ -734,16 +734,21 @@ extension CanvasView {
         }  // a stack's handle (Stacks.swift)
         if headerTile(at: convert(downAt, from: nil)) == nil, let c = corner(at: convert(downAt, from: nil)) {
             clearPendingZoneSelect()
-            let f = c.tile.layer.frame
+            let f = split(of: c.tile) != nil ? block(c.tile) : c.tile.layer.frame
             let w = cam.toWorld(convert(downAt, from: nil))
             resizing = (
                 c.tile, c.anchor, c.dx, c.dy, centres(), zooms(),
                 CGPoint(x: c.anchor.x + c.dx * f.width - w.x, y: c.anchor.y + c.dy * f.height - w.y)
             )
             dragTile = nil
-            raise(c.tile)
+            if let sp = split(of: c.tile), let lt = tiles[sp.left], let rt = tiles[sp.right] {
+                raise(lt)
+                raise(rt)
+            } else {
+                raise(c.tile)
+            }
             return
-        }  // Sizes.swift: a corner scales the tile
+        }  // Sizes.swift: a corner or outer edge scales the tile or split pair
         if fan != nil, nearCard == nil, tile(at: convert(downAt, from: nil)) == nil,
             headerTile(at: convert(downAt, from: nil)) == nil
         {  // outside the open stack: it closes, and the press is spent on that, as a click beside a menu

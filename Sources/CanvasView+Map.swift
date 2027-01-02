@@ -475,6 +475,13 @@ extension CanvasView {
     /// morph frames so 120 Hz open/close avoids recomputing tile bounds/piles/labels/a11y per frame.
     func stepMap(_ dt: CGFloat) {
         guard mapPart != mapWant else { return }
+        if map?.isHidden == true, mapWant == 0 {
+            mapPart = 0
+            mapSpeed = 0
+            Self.mapMorphCache = nil
+            shapeMap(settled: true)
+            return
+        }
         #if HOOKS
             if hooks, mapSpeed != 0 {
                 for l in [mapBox.layer!, mapTitle, mapZoom, mapRing] {
@@ -548,7 +555,7 @@ extension CanvasView {
         }
         let morph = mapPart != mapWant  // on its way open or closed: whoever asks, nothing eases on its own
         let real = tiles.values.filter { $0.window != nil }
-        let shouldShow = !real.isEmpty && !zenMode && !immersed && splitPair == nil
+        let shouldShow = !real.isEmpty && !isFocusedOrSingleTileView()
         guard let box = allTiles, shouldShow else {
             if !map.isHidden, map.alphaValue > 0.01 {
                 mapFadeGenState &+= 1
@@ -561,8 +568,11 @@ extension CanvasView {
                 }) { [weak self] in
                     guard let self, self.mapFadeGenState == gen else { return }
                     let nowEmpty = self.tiles.values.filter { $0.window != nil }.isEmpty
-                    if nowEmpty || self.allTiles == nil || self.zenMode || self.immersed || self.splitPair != nil {
-                        self.map?.isHidden = true
+                    if nowEmpty || self.allTiles == nil || self.isFocusedOrSingleTileView() {
+                        if let m = self.map {
+                            m.isHidden = true
+                            setGlassActive(m, false)
+                        }
                         self.layoutShelf()
                     }
                 }

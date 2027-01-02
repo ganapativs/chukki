@@ -889,12 +889,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         quitAt = 0
         NSApp.setActivationPolicy(.regular)
         let wantsFullScreen = fillsAtStart && !window.styleMask.contains(.fullScreen)
-        Self.deferStageForFullScreenLaunch = wantsFullScreen && c.stages.isEmpty
+        // Defer stage swaps too when reviving with an existing stage, so a display-adapt swap never resets
+        // DisplayGate in front of window.toggleFullScreen.
+        Self.deferStageForFullScreenLaunch = wantsFullScreen
         // Clear Tile.quitting and re-arm visibility observers BEFORE ordering the window front so any synchronous
         // occlusion notification wakes media, refresh, and timers cleanly instead of bailing on Tile.quitting.
         let has = c.comeBack(deferStageResume: wantsFullScreen)
         window.alphaValue = 1
-        if let fallback = canvasScreen() ?? NSScreen.main ?? NSScreen.screens.first {
+        let preferredScreen = window.screen.flatMap { isChukkiStage($0.displayID) ? nil : $0 }
+        if let fallback = preferredScreen ?? canvasScreen() ?? NSScreen.main ?? NSScreen.screens.first {
             window.setFrame(fillsAtStart ? fallback.frame : fallback.visibleFrame, display: true)
         }
         window.makeKeyAndOrderFront(nil)

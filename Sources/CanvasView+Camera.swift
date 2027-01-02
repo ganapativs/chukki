@@ -736,7 +736,7 @@ extension CanvasView {
         contentScreenMaxY: CGFloat, screenMaxY: CGFloat, safeAreaTop: CGFloat
     ) -> CGFloat {
         guard safeAreaTop > 0 else { return 0 }
-        return max(0, contentScreenMaxY - (screenMaxY - safeAreaTop))
+        return min(safeAreaTop, max(0, contentScreenMaxY - (screenMaxY - safeAreaTop)))
     }
 
     /// Exact overlap between `CanvasView`'s top edge and the screen's camera-notch inset (0 in below-notch
@@ -1142,11 +1142,13 @@ extension CanvasView {
         }
     }
 
-    /// Every window's place, with the marks of the windows you moved out (MoveOut.swift).
+    /// Every window's place, with moved-out marks and visible zone rects so overview never clips zone headers.
     var allPlaces: CGRect? {
-        (tiles.values.filter { !$0.closing }.map(\.layer.frame) + outMarks.map(place)).reduce(nil as CGRect?) {
-            $0?.union($1) ?? $1
-        }
+        let base = (tiles.values.filter { !$0.closing }.map(\.layer.frame) + outMarks.map(place)).reduce(
+            nil as CGRect?
+        ) { $0?.union($1) ?? $1 }
+        guard let b = base else { return visibleZonesUnionRect() }
+        return visibleZonesUnionRect().map { b.union($0) } ?? b
     }
     /// All windows at the zoom you had, so going into a window and out again does not change scale; only a
     /// manual zoom should. This is the view you went in from, moved only as far as a window is cut. Another
@@ -1195,14 +1197,18 @@ extension CanvasView {
                     toolbar.map { !$0.isHidden ? bounds.height - $0.frame.minY + 14 : 0 } ?? 0)
                 : 48) + filterH
         let topClear = topBarClear + notchFallback
-        let bottomClear = !isTop ? CanvasView.aboveBar + 8 : 48
+        let bottomClear = !isTop ? CanvasView.aboveBar + 8 : 52
         let room = CGRect(
             x: 48, y: bottomClear, width: max(bounds.width - 96, 120),
             height: max(bounds.height - topClear - bottomClear, 120))
         let padded = r.insetBy(dx: -40, dy: -40)
         let stripRoom = CanvasView.header + 4
-        let zooms = (tiles.isEmpty ? loaders : Array(tiles.values)).map(\.zoom)
-        let maxS = min(1, 0.6 / min(zooms.max() ?? 1, 1))
+        let framed = tiles.values.filter { !$0.closing && !isHiddenCard($0) && r.intersects($0.layer.frame) }
+        let zooms =
+            (tiles.isEmpty ? loaders.map(\.zoom) : (framed.isEmpty ? Array(tiles.values) : framed).map(\.zoom))
+        // Keep the classic 60% overview cap on laptop screens while allowing larger 4K/ultrawide displays to breathe.
+        let baseCap: CGFloat = bounds.width >= 2400 ? min(nearReach, 0.9) : 0.6
+        let maxS = min(1, baseCap / min(zooms.max() ?? 1, 1))
         var c = cam
         c.scale = min(maxS, room.width / padded.width, max(room.height - stripRoom, 40) / padded.height)
         c.offset = CGPoint(

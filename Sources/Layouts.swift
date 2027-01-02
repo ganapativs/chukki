@@ -114,15 +114,66 @@ extension CanvasView {
     }
 
     /// Unscaled footprint of a leader tile (standalone, stack top, or split pair) at zoom = 1.0.
+    /// Uses `t.size` (matching `t.shown2`) so planned rects never overflow while Chrome resizes toward `t.want`.
     func layoutNaturalSize(_ t: Tile) -> CGSize {
         guard let p = split(of: t), let l = tiles[p.left], let r = tiles[p.right] else {
             return t.size
         }
-        let ls = l.want ?? l.size
-        let rs = r.want ?? r.size
         return CGSize(
-            width: ls.width + SplitSeamView.seamWidth + rs.width,
-            height: max(ls.height, rs.height))
+            width: l.size.width + SplitSeamView.seamWidth + r.size.width,
+            height: max(l.size.height, r.size.height))
+    }
+
+    /// Composite bounding box of unzoned leader blocks unioned with participating zone rectangles.
+    /// Using the exact same definition before and after layout eliminates asymmetric header/zone drift.
+    func compositeLayoutBox(
+        leaders: [Tile], zones: [String: CGRect], participatingZoneIDs: Set<String>
+    ) -> CGRect? {
+        var box: CGRect?
+        for zid in participatingZoneIDs {
+            guard let zr = zones[zid] else { continue }
+            box = box?.union(zr) ?? zr
+        }
+        for t in leaders {
+            let f = block(t)
+            let inZone = participatingZoneIDs.contains { zid in
+                zones[zid]?.contains(CGPoint(x: f.midX, y: f.midY)) == true
+            }
+            if !inZone {
+                box = box?.union(f) ?? f
+            }
+        }
+        return box
+    }
+
+    /// True when every target leader centre/zoom and zone rect already matches the current canvas state.
+    func isLayoutNoOp(
+        leaders: [Tile],
+        toCentres: [CGWindowID: CGPoint],
+        toZooms: [CGWindowID: CGFloat]? = nil,
+        nextZones: [String: CGRect],
+        beforeZones: [String: CGRect]
+    ) -> Bool {
+        for (id, nr) in nextZones {
+            guard let br = beforeZones[id] else { return false }
+            if abs(nr.minX - br.minX) > 0.5 || abs(nr.minY - br.minY) > 0.5
+                || abs(nr.width - br.width) > 0.5 || abs(nr.height - br.height) > 0.5
+            {
+                return false
+            }
+        }
+        for t in leaders {
+            guard let tc = toCentres[t.id] else { continue }
+            let targetZ = toZooms?[t.id] ?? 1.0
+            let expectedPos = split(of: t).map { leftSpot($0, mid: tc, zoom: targetZ) } ?? tc
+            if hypot(t.layer.position.x - expectedPos.x, t.layer.position.y - expectedPos.y) > 0.5 {
+                return false
+            }
+            if abs(t.zoom - targetZ) > 0.002 {
+                return false
+            }
+        }
+        return true
     }
 
     /// Syncs the Magic Fit wand button's remembered layout style, Settings, and tooltips.
@@ -219,7 +270,7 @@ extension CanvasView {
                             id: $0.id, profile: $0.profile, incognito: $0.incognito, used: $0.used,
                             size: layoutNaturalSize($0))
                     }
-                    let localMid = CGPoint(x: zone.worldRect.midX, y: zone.worldRect.midY)
+                    let localMid = CGPoint(x: zone.worldRect.midX.rounded(), y: zone.worldRect.midY.rounded())
                     let localPos = arrangement(kind, zItems, around: localMid, focus: f?.id)
                     let memberRects = members.compactMap { t -> CGRect? in
                         guard let c = localPos[t.id] else { return nil }
@@ -252,23 +303,13 @@ extension CanvasView {
                     return fid
                 }()
                 let superPos = arrangement(kind, superItems, around: mid, focus: focusSuperID)
-                var planned = CGRect.null
-                for item in superItems {
-                    if let c = superPos[item.id] {
-                        planned = planned.union(
-                            CGRect(
-                                x: c.x - item.size.width / 2, y: c.y - item.size.height / 2,
-                                width: item.size.width, height: item.size.height))
-                    }
-                }
-                let d = clearBy(planned, others)
                 var zoneTo: [CGWindowID: CGPoint] = [:]
                 var nextZones = beforeZones
                 for (idx, entry) in zoneEntries.enumerated() {
                     let tok = zoneTokenBase + CGWindowID(idx)
                     guard let targetMid = superPos[tok] else { continue }
-                    let dx = (targetMid.x + d.x - entry.rect.midX).rounded()
-                    let dy = (targetMid.y + d.y - entry.rect.midY).rounded()
+                    let dx = (targetMid.x - entry.rect.midX).rounded()
+                    let dy = (targetMid.y - entry.rect.midY).rounded()
                     nextZones[entry.zone.id] = entry.rect.offsetBy(dx: dx, dy: dy)
                     for t in entry.leaders {
                         guard let lp = entry.internalPos[t.id] else { continue }
@@ -277,10 +318,52 @@ extension CanvasView {
                 }
                 for t in remaining {
                     guard let c = superPos[t.id] else { continue }
-                    zoneTo[t.id] = CGPoint(x: c.x + d.x, y: c.y + d.y)
+                    zoneTo[t.id] = c
+                }
+                var plannedBox = CGRect.null
+                for entry in zoneEntries {
+                    if let zr = nextZones[entry.zone.id] { plannedBox = plannedBox.union(zr) }
+                }
+                for t in remaining {
+                    if let c = zoneTo[t.id] {
+                        let s = layoutNaturalSize(t)
+                        plannedBox = plannedBox.union(
+                            CGRect(x: c.x - s.width / 2, y: c.y - s.height / 2, width: s.width, height: s.height))
+                    }
+                }
+                let oldBox =
+                    compositeLayoutBox(leaders: o, zones: beforeZones, participatingZoneIDs: completeZoneIDs) ?? box
+                let recenter: CGPoint = {
+                    if kind == .around, let f, let fc = zoneTo[f.id] {
+                        return CGPoint(x: (block(f).midX - fc.x).rounded(), y: (block(f).midY - fc.y).rounded())
+                    }
+                    guard !plannedBox.isNull else { return .zero }
+                    return CGPoint(
+                        x: (oldBox.midX - plannedBox.midX).rounded(),
+                        y: (oldBox.midY - plannedBox.midY).rounded())
+                }()
+                let d = clearBy(plannedBox.offsetBy(dx: recenter.x, dy: recenter.y), others)
+                let shift = CGPoint(x: recenter.x + d.x, y: recenter.y + d.y)
+                if shift != .zero {
+                    zoneTo = zoneTo.mapValues { CGPoint(x: $0.x + shift.x, y: $0.y + shift.y) }
+                    for entry in zoneEntries {
+                        if let zr = nextZones[entry.zone.id] {
+                            nextZones[entry.zone.id] = zr.offsetBy(dx: shift.x, dy: shift.y)
+                        }
+                    }
+                }
+                let boundsAfterZ = around(o).map { r in
+                    zoneEntries.compactMap { nextZones[$0.zone.id] }.reduce(r) { $0.union($1) }
+                }
+                let camAfterZ = boundsAfterZ.map(allView)
+                if isLayoutNoOp(
+                    leaders: o, toCentres: zoneTo, nextZones: nextZones, beforeZones: beforeZones)
+                {
+                    if let camAfterZ, !cam.near(camAfterZ) { glide(to: camAfterZ) }
+                    return
                 }
                 waits = applyNormalizedLayout(zoneTo, leaders: o, from: mid)
-                restoreZoneRectSnapshot(nextZones)
+                restoreZoneRectSnapshot(nextZones, animated: true)
             } else {
                 var to = arrangement(
                     kind,
@@ -295,8 +378,31 @@ extension CanvasView {
                         CGRect(x: $0.x - s.width / 2, y: $0.y - s.height / 2, width: s.width, height: s.height)
                     }
                 }.reduce(CGRect.null) { $0.union($1) }
-                let d = clearBy(planned, others)
+                if kind == .around, let f, let fc = to[f.id] {
+                    let dx = (block(f).midX - fc.x).rounded()
+                    let dy = (block(f).midY - fc.y).rounded()
+                    to = to.mapValues { CGPoint(x: $0.x + dx, y: $0.y + dy) }
+                } else if !planned.isNull {
+                    let dx = (box.midX - planned.midX).rounded()
+                    let dy = (box.midY - planned.midY).rounded()
+                    to = to.mapValues { CGPoint(x: $0.x + dx, y: $0.y + dy) }
+                }
+                let shiftedPlanned = o.compactMap { t -> CGRect? in
+                    let s = layoutNaturalSize(t)
+                    return to[t.id].map {
+                        CGRect(x: $0.x - s.width / 2, y: $0.y - s.height / 2, width: s.width, height: s.height)
+                    }
+                }.reduce(CGRect.null) { $0.union($1) }
+                let d = clearBy(shiftedPlanned, others)
                 to = to.mapValues { CGPoint(x: $0.x + d.x, y: $0.y + d.y) }
+                let boundsAfterNoZone = around(o)
+                let camAfterNoZone = boundsAfterNoZone.map(allView)
+                if isLayoutNoOp(
+                    leaders: o, toCentres: to, nextZones: beforeZones, beforeZones: beforeZones)
+                {
+                    if let camAfterNoZone, !cam.near(camAfterNoZone) { glide(to: camAfterNoZone) }
+                    return
+                }
                 waits = applyNormalizedLayout(to, leaders: o, from: mid)
                 if !canvasZones.isEmpty { layoutZones() }
             }
@@ -354,7 +460,7 @@ extension CanvasView {
                         id: $0.id, profile: $0.profile, incognito: $0.incognito, used: $0.used,
                         size: layoutNaturalSize($0))
                 }
-                let localMid = CGPoint(x: zone.worldRect.midX, y: zone.worldRect.midY)
+                let localMid = CGPoint(x: zone.worldRect.midX.rounded(), y: zone.worldRect.midY.rounded())
                 let localPos = arrangement(kind, zItems, around: localMid, focus: f?.id)
                 let memberRects = members.compactMap { t -> CGRect? in
                     guard let c = localPos[t.id] else { return nil }
@@ -405,16 +511,75 @@ extension CanvasView {
                 guard let c = superPos[t.id] else { continue }
                 zoneTo[t.id] = c
             }
+            var plannedBox = CGRect.null
+            for entry in zoneEntries {
+                if let zr = nextZones[entry.zone.id] { plannedBox = plannedBox.union(zr) }
+            }
+            for t in remaining {
+                if let c = zoneTo[t.id] {
+                    let s = layoutNaturalSize(t)
+                    plannedBox = plannedBox.union(
+                        CGRect(x: c.x - s.width / 2, y: c.y - s.height / 2, width: s.width, height: s.height))
+                }
+            }
+            let partIDs = Set(zoneEntries.map(\.zone.id))
+            let oldBox = compositeLayoutBox(leaders: o, zones: beforeZones, participatingZoneIDs: partIDs) ?? box
+            let shift: CGPoint = {
+                if kind == .around, let f, let fc = zoneTo[f.id] {
+                    return CGPoint(x: (block(f).midX - fc.x).rounded(), y: (block(f).midY - fc.y).rounded())
+                }
+                guard !plannedBox.isNull else { return .zero }
+                return CGPoint(
+                    x: (oldBox.midX - plannedBox.midX).rounded(),
+                    y: (oldBox.midY - plannedBox.midY).rounded())
+            }()
+            if shift != .zero {
+                zoneTo = zoneTo.mapValues { CGPoint(x: $0.x + shift.x, y: $0.y + shift.y) }
+                for entry in zoneEntries {
+                    if let zr = nextZones[entry.zone.id] {
+                        nextZones[entry.zone.id] = zr.offsetBy(dx: shift.x, dy: shift.y)
+                    }
+                }
+            }
+            let afterBox = around(o).map { r in
+                zoneEntries.compactMap { nextZones[$0.zone.id] }.reduce(r) { $0.union($1) }
+            }
+            let camAfter = afterBox.map(allView)
+            if isLayoutNoOp(leaders: o, toCentres: zoneTo, nextZones: nextZones, beforeZones: beforeZones) {
+                if let camAfter, !cam.near(camAfter) { glide(to: camAfter) }
+                return
+            }
             waits = applyNormalizedLayout(zoneTo, leaders: o, from: mid)
-            restoreZoneRectSnapshot(nextZones)
+            restoreZoneRectSnapshot(nextZones, animated: true)
         } else {
-            let to = arrangement(
+            var to = arrangement(
                 kind,
                 o.map {
                     LayoutItem(
                         id: $0.id, profile: $0.profile, incognito: $0.incognito, used: $0.used,
                         size: layoutNaturalSize($0))
                 }, around: mid, focus: f?.id)
+            let plannedBox = o.compactMap { t -> CGRect? in
+                let s = layoutNaturalSize(t)
+                return to[t.id].map {
+                    CGRect(x: $0.x - s.width / 2, y: $0.y - s.height / 2, width: s.width, height: s.height)
+                }
+            }.reduce(CGRect.null) { $0.union($1) }
+            let shift: CGPoint = {
+                if kind == .around, let f, let fc = to[f.id] {
+                    return CGPoint(x: (block(f).midX - fc.x).rounded(), y: (block(f).midY - fc.y).rounded())
+                }
+                guard !plannedBox.isNull else { return .zero }
+                return CGPoint(x: (box.midX - plannedBox.midX).rounded(), y: (box.midY - plannedBox.midY).rounded())
+            }()
+            if shift != .zero {
+                to = to.mapValues { CGPoint(x: $0.x + shift.x, y: $0.y + shift.y) }
+            }
+            let camAfter = around(o).map(allView)
+            if isLayoutNoOp(leaders: o, toCentres: to, nextZones: beforeZones, beforeZones: beforeZones) {
+                if let camAfter, !cam.near(camAfter) { glide(to: camAfter) }
+                return
+            }
             waits = applyNormalizedLayout(to, leaders: o, from: mid)
         }
         let tops = around(o).map(allView)

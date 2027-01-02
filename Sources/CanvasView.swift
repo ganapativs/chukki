@@ -337,6 +337,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var stageMoveDeferred = false
     var stageLayoutNeeded = false
     var deferredSetLive = false
+    var pendingAdaptWorkSize: (from: CGSize, to: CGSize)?
     var savePlacesPending = false
     var screenSettleNeeded = false
     private var screenSettleWork: DispatchWorkItem?
@@ -2006,6 +2007,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             }
             let activeTile = self.full.flatMap { self.tiles[$0.id] } ?? self.viewed
             self.updateBackingScale()
+            self.layoutZones()
             self.adaptToCurrentDisplay()
             self.syncDisplayLinkRate()
             self.steadyLight(now: self.window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1)

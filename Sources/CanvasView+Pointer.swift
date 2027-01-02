@@ -1851,12 +1851,24 @@ extension CanvasView {
         for v in [toolbar, map, playBar] {
             guard let v else { continue }
             if v === map && (!showMap || tiles.isEmpty || singleFocused) {
-                v.isHidden = true
-                v.alphaValue = 0
-                setGlassActive(v, false)
+                mapFadeGenState &+= 1
+                mapHiddenForEmpty = true
+                overMap(nil)
+                if !v.isHidden || v.alphaValue > 0 {
+                    v.isHidden = true
+                    v.alphaValue = 0
+                    setGlassActive(v, false)
+                    layoutShelf()
+                }
                 continue
             }
-            if v.isHidden { v.isHidden = false }
+            if v.isHidden {
+                if v === map {
+                    mapFadeGenState &+= 1
+                    mapHiddenForEmpty = false
+                }
+                v.isHidden = false
+            }
             if v.layer?.animation(forKey: "zenCollapse") != nil {
                 v.layer?.removeAnimation(forKey: "zenCollapse")
                 if let l = v.layer, !CATransform3DEqualToTransform(l.transform, CATransform3DIdentity) {

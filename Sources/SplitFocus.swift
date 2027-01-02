@@ -1176,7 +1176,7 @@ extension CanvasView {
         }
         for p in splits where !old.contains(where: p.same) { askHalves(p) }
     }
-    private func askHalves(_ p: SplitPair) {
+    func askHalves(_ p: SplitPair) {
         let s = halves(p.ratio)
         if let l = tiles[p.left], l.want != s.left { sizeLanded(l, s.left, immediate: true) }
         if let r = tiles[p.right], r.want != s.right { sizeLanded(r, s.right, immediate: true) }

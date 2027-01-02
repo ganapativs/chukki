@@ -2865,23 +2865,63 @@ extension CanvasView {
         let fanZoomed = splitPair == nil && resized && fan != nil ? nearCard : nil
         let was = splitPair == nil && resized ? (viewed ?? fanZoomed) : nil
         let flyingFull = splitPair == nil && resized && fly != nil ? full.flatMap { tiles[$0.id] } : nil
+        let canReframe =
+            resized && splitPair == nil && fan == nil && full == nil && !tiles.isEmpty
+            && oldBounds.width > 0 && oldBounds.height > 0
+        let wasScopeView =
+            canReframe
+            && (activeWorkingScope.map { (fly?.to ?? cam).near(adaptCamera($0.camera)) } ?? false)
+        let wasAllView =
+            canReframe && !wasScopeView && (allView().map { (fly?.to ?? cam).near($0) } ?? false)
+        let oldWorldCenter = canReframe ? cam.toWorld(CGPoint(x: oldBounds.width / 2, y: oldBounds.height / 2)) : .zero
         super.setFrameSize(s)
+        if resized {
+            layoutToolbar()
+            shapeMap()
+        }
         if let was {
             refill(was)
         } else if let t = flyingFull {
             refill(t)
-        } else if resized, splitPair == nil, fan == nil, fly == nil, steering == nil, !tiles.isEmpty,
-            oldBounds.width > 0, oldBounds.height > 0,
-            full == nil
-                && (inLiveResize || s.width < oldBounds.width || s.height < oldBounds.height || cam.scale > nearReach
-                    || !showsVisibleTile(at: cam))
-        {
-            // Keep the viewport's world center anchored symmetrically during interactive resizes and when
-            // shrinking, clamping stale scales, or recovering off-screen tiles.
-            cam.offset.x += (s.width - oldBounds.width) / 2
-            cam.offset.y += (s.height - oldBounds.height) / 2
-            cam = adaptCamera(cam)
-            apply()
+        } else if canReframe {
+            if wasScopeView, let scope = activeWorkingScope {
+                let target = adaptCamera(allView(scope.worldRect))
+                activeWorkingScope?.camera = target
+                activeWorkingScope?.viewportSize = s
+                cam = target
+                fly = nil
+                steering = nil
+                apply()
+            } else if wasAllView, let target = allView() {
+                cam = target
+                fly = nil
+                steering = nil
+                apply()
+            } else if inLiveResize || s.width < oldBounds.width || s.height < oldBounds.height
+                || cam.scale > nearReach || cam.scale >= 0.99 || !showsVisibleTile(at: cam)
+                || fly != nil || steering != nil
+            {
+                let convertCam = { (src: Camera, worldMid: CGPoint) -> Camera in
+                    var next = src
+                    next.scale = min(max(src.scale, Camera.minScale), self.nearReach)
+                    next.look(at: worldMid, in: s)
+                    return self.adaptCamera(next)
+                }
+                cam = convertCam(cam, oldWorldCenter)
+                if let f = fly {
+                    let mid = f.to.toWorld(CGPoint(x: oldBounds.width / 2, y: oldBounds.height / 2))
+                    let target = convertCam(f.to, mid)
+                    fly = nil
+                    glide(to: target)
+                }
+                if let st = steering {
+                    let mid = st.to.toWorld(CGPoint(x: oldBounds.width / 2, y: oldBounds.height / 2))
+                    let target = convertCam(st.to, mid)
+                    steering = nil
+                    glide(to: target)
+                }
+                apply()
+            }
         }
         launchView()  // a start gets the whole screen after its first frame
         settled = false
@@ -2976,6 +3016,7 @@ extension CanvasView {
         lastGridScale = 0
         gridP = -1
         layoutGrid()
+        layoutZones()
         // Route backing-scale LOD and theme re-baking through the debounced 0.55 s screen-settle pass so
         // cross-display Space drags never decode HEIC or mutate SCStreams inside MenuBarAgent fence windows.
         if !inLiveResize, !outOfSight, !enteringFullScreen, !systemAsleep, !lidClosed(),

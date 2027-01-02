@@ -682,15 +682,21 @@ extension CanvasView {
     /// Resizes Chrome for focus entry/exit. When `immediate` is true, starts on axQueue right away so Chrome
     /// delivers its new aspect-ratio frame during the flight rather than causing a double-jump after landing.
     func sizeLanded(_ t: Tile, _ s: CGSize, immediate: Bool = false) {
-        guard abs(t.size.width - s.width) > 2 || abs(t.size.height - s.height) > 2 || t.want != nil else { return }
-        t.want = s
+        let cap = (fills(t) || split(of: t) != nil) ? CanvasView.tileSize : CanvasView.workSize
+        let clamped = CGSize(
+            width: min(max(s.width, 64), cap.width).rounded(),
+            height: min(max(s.height, 64), cap.height).rounded())
+        guard abs(t.size.width - clamped.width) > 2 || abs(t.size.height - clamped.height) > 2 || t.want != nil else {
+            return
+        }
+        t.want = clamped
         func go() {
-            guard t.want == s, tiles[t.id] === t else { return }
+            guard t.want == clamped, tiles[t.id] === t else { return }
             let later = places.isEmpty || t.ax == nil  // no hidden display for now (lid closed)
             if later || (!immediate && (fly.map({ !$0.near }) ?? false)) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + (later ? 0.5 : 0.03), execute: go)
             } else {
-                resizeWindow(t, to: s)
+                resizeWindow(t, to: clamped)
             }
         }
         DispatchQueue.main.async(execute: go)

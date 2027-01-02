@@ -14,6 +14,7 @@ struct WorkingScope: Equatable {
     var camera: Camera
     var worldRect: CGRect
     var label: String
+    var viewportSize: CGSize = .zero
 }
 
 /// Reusable single-capsule PickBar pool eliminating per-tile NSGlassEffectView & Press allocations during marquee select.
@@ -63,8 +64,13 @@ extension CanvasView {
         get { workingScopeHost(for: self).activeWorkingScope }
         set {
             let host = workingScopeHost(for: self)
-            guard host.activeWorkingScope != newValue else { return }
-            host.activeWorkingScope = newValue
+            var next = newValue
+            if var s = next, s.viewportSize == .zero, !bounds.isEmpty {
+                s.viewportSize = bounds.size
+                next = s
+            }
+            guard host.activeWorkingScope != next else { return }
+            host.activeWorkingScope = next
             layoutWorkingScopeChip()
         }
     }
@@ -152,10 +158,15 @@ extension CanvasView {
         }
     }
 
-    /// Returns `activeWorkingScope.camera` adapted to the current viewport bounds.
+    /// Returns `activeWorkingScope.camera` adapted to the current viewport bounds (re-fitting `worldRect` on display resize).
     func adaptedWorkingScopeCamera() -> Camera? {
         pruneWorkingScope()
         guard let scope = activeWorkingScope else { return nil }
+        if scope.viewportSize != .zero, !bounds.isEmpty,
+            abs(scope.viewportSize.width - bounds.width) > 2 || abs(scope.viewportSize.height - bounds.height) > 2
+        {
+            return adaptCamera(allView(scope.worldRect))
+        }
         return adaptCamera(scope.camera)
     }
 

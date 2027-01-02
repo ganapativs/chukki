@@ -234,7 +234,8 @@
                 && mayRetire(places: onNew, on: new, coming: true, looks: 2),
             "nor while a window is on its way, but a browser that hangs keeps it 9 s at most")
         for (n, w, across, down) in [
-            (1, 1808, 1, 1), (4, 1808, 4, 1), (4, 2640, 2, 2), (2, 5200, 1, 2), (4, 5200, 1, 4), (1, 9000, 1, 1),
+            (1, 1808, 1, 1), (4, 1808, 4, 1), (4, 2640, 2, 2), (2, 3920, 1, 2), (2, 5200, 1, 2), (4, 5200, 1, 4),
+            (1, 9000, 1, 1),
         ] as [(Int, CGFloat, Int, Int)] {
             let g = stageGrid(n, w)
             let whole = CGRect(x: 0, y: 0, width: w * CGFloat(g.across), height: 1000 * CGFloat(g.down))
