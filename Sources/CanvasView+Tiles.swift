@@ -561,6 +561,11 @@ extension CanvasView {
     func rename(_ t: Tile) {
         // in focus its strip is off the screen
         if fills(t) { focusWindow(t) } else if !(fly?.to ?? cam).near(tileView(t)) { glide(to: tileView(t)) }
+        if fly == nil && steering == nil {
+            namingSoon = false
+            if modal == nil, tiles[t.id] === t, cam.near(tileView(t)) { openName(t) }
+            return
+        }
         namingSoon = true  // the landing does not give the keyboard to Chrome
         // the field sits on the name strip, so the first click's flight lands first. Not if you went
         // elsewhere meanwhile

@@ -361,9 +361,17 @@ func renderKeys() {
     rest()
     v.cam = v.tileView(t[0])
     v.rename(t[0])
+    let renameFrame0 = v.renaming != nil && t[0].label.opacity == 0
     RunLoop.main.run(until: Date().addingTimeInterval(0.1))
     let under = [t[0].label]
-    ok("renaming: the old title is not behind the field", v.renaming != nil && under.allSatisfy { $0.opacity == 0 })
+    let renameOK = v.renaming != nil && under.allSatisfy { $0.opacity == 0 }
+    if !renameOK {
+        print(
+            "FAIL rename-diag: renaming=\(v.renaming != nil) opacity=\(t[0].label.opacity) cam=\(v.cam) tileView=\(v.tileView(t[0])) fly=\(v.fly != nil) steering=\(v.steering != nil) modal=\(v.modal != nil) bounds=\(v.bounds)"
+        )
+    }
+    ok("renaming: the old title is not behind the field", renameOK)
+    ok("renaming: opens immediately at rest without waiting on an async hop", renameFrame0)
     v.endRename(commit: false)
     ok("and is back after it", v.renaming == nil && under.allSatisfy { $0.opacity == 1 })
     // What can be done is in the sheet.
