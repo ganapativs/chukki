@@ -177,7 +177,7 @@ func switcherFirstPick(rows: Int, query: String, topIsFocus: Bool) -> Int {
 
 enum ModalKind { case switcher, scenes, sheet, tour, issue, firstRun, closeConfirm, prompt }
 
-/// The blur under a modal panel, over the whole window: the full-screen material, dimmed (black 0.30, Paper 0.10),
+/// The blur under a modal panel, over the whole window: the full-screen material, dimmed (Tokens.veil),
 /// so the panel's glass is not glass on grey glass. A click on it closes the panel; scroll and pinch stop here, so
 /// the camera stays still under the blur. Reduce Transparency: a solid scrim (black 0.35).
 final class Backdrop: NSView {

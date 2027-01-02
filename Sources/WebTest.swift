@@ -1485,6 +1485,13 @@ import ScreenCaptureKit
                 if inside != nil { leaveTile() }
                 stack(Array(ts.dropLast()), onto: ts.last!)
                 log("do: stack \(ts.map(\.id)), pile now \(pile(ts[0])?.map(\.id) ?? [])")
+            // do=toscreen: the canvas, as a window (--windowed), fills your other screen, as a drag over to it does
+            case "toscreen":
+                guard let w = window, !w.styleMask.contains(.fullScreen),
+                    let s = NSScreen.screens.first(where: { $0 != w.screen && !isChukkiStage($0.displayID) })
+                else { return refuse("toscreen: a windowed canvas and a second real screen") }
+                w.setFrame(s.visibleFrame, display: true)
+                log("do: toscreen, \(Int(s.frame.width))x\(Int(s.frame.height)) at \(s.backingScaleFactor)")
             case "fan":
                 guard let t, pile(t) != nil, fan == nil else {
                     return refuse("fan <jump number of a tile in a pile>, no fan open")
