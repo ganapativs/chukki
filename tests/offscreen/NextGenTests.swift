@@ -7198,6 +7198,28 @@ func seamInHand() {
         ok("a new half shows the browser's first picture at once", a.sizing == nil)
     }
 
+    // a smaller window: laid out anew, or the old page cut off
+    func page(_ w: Int, _ ink: (Int, Int) -> UInt8) -> IOSurface? {
+        guard let s = IOSurface(properties: [.width: w, .height: 400, .bytesPerElement: 4, .pixelFormat: 0x4247_5241])
+        else { return nil }
+        s.lock(options: [], seed: nil)
+        defer { s.unlock(options: [], seed: nil) }
+        let p = s.baseAddress.assumingMemoryBound(to: UInt8.self)
+        for y in 0..<400 { for x in 0..<w { memset(p + y * s.bytesPerRow + x * 4, Int32(ink(x, y)), 4) } }
+        return s
+    }
+    let text = { (x: Int, y: Int) in UInt8((x / 7 + y / 9) % 5 * 40) }
+    if let old = page(800, text), let cutOff = page(400, text), let laidOut = page(400, { text($0 + 13, $1) }),
+        let small = page(200, text)
+    {
+        let (was, now) = (CGSize(width: 800, height: 400), CGSize(width: 400, height: 400))
+        ok(
+            "the old page cut off is told from one laid out anew, with one picture",
+            SurfaceProbe.isOldLayout(cutOff, old, oldSize: was, newSize: now) == true
+                && SurfaceProbe.isOldLayout(laidOut, old, oldSize: was, newSize: now) == false
+                && SurfaceProbe.isOldLayout(small, old, oldSize: was, newSize: now) == nil)
+    }
+
     // a window of 300 in a room of 512 pixels
     if let s = IOSurface(properties: [.width: 512, .height: 64, .bytesPerElement: 4, .pixelFormat: 0x4247_5241]) {
         s.lock(options: [], seed: nil)

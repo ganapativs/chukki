@@ -1008,7 +1008,13 @@ extension CanvasView {
                 t.sizing?.last = surface
                 return
             }
-            if shrinking {
+            if shrinking, let old = probe?.old {
+                if old {
+                    Self.lastProbedSurface[t.id] = (surfID, surfSeed)
+                    t.sizing?.last = surface
+                    return
+                }
+            } else if shrinking {
                 let sig = probe?.signature ?? SurfaceProbe.surfaceSignature(s)
                 if let first = w.firstSig {
                     if SurfaceProbe.signatureDelta(first, sig) <= 12 {

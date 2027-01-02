@@ -404,9 +404,12 @@ final class Tile: NSObject, SCStreamOutput {
             _needsReflowProbe = sizing != nil
             if let s = sizing {
                 _reflowSizes = (s.oldSize, size)
+                // under a saved picture (startOptimisticMorph) the last real one waits in the hold
+                _reflowOld = (morphHold?.last as? IOSurface) ?? displayedSurface
                 directFeed = nil
             } else {
                 _reflowProbe = nil
+                _reflowOld = nil
             }
             Tile.lock.unlock()
         }
@@ -415,7 +418,8 @@ final class Tile: NSObject, SCStreamOutput {
     // CanvasView.show() never locks an IOSurface on the main thread.
     private var _needsReflowProbe = false
     private var _reflowSizes: (old: CGSize, new: CGSize) = (.zero, .zero)
-    private var _reflowProbe: (isGutter: Bool, signature: [UInt8])?
+    private var _reflowProbe: (isGutter: Bool, signature: [UInt8], old: Bool?)?
+    private var _reflowOld: IOSurface?  // what the tile showed when the size changed
     #if HOOKS
         var reflowSizes: (old: CGSize, new: CGSize) {
             Tile.lock.lock()
@@ -436,7 +440,7 @@ final class Tile: NSObject, SCStreamOutput {
             Tile.lock.unlock()
         }
     }
-    func takeReflowProbe() -> (isGutter: Bool, signature: [UInt8])? {
+    func takeReflowProbe() -> (isGutter: Bool, signature: [UInt8], old: Bool?)? {
         Tile.lock.lock()
         let out = _reflowProbe
         _reflowProbe = nil
@@ -1928,6 +1932,7 @@ final class Tile: NSObject, SCStreamOutput {
         let timed = Tile.recording && (fast || _priority)
         let needProbe = _needsReflowProbe
         let probeSizes = _reflowSizes
+        let probeOld = needProbe ? _reflowOld : nil
         let wait = partWait
         let inRoom = roomy
         let cropTarget = miniCropTarget
@@ -2165,9 +2170,16 @@ final class Tile: NSObject, SCStreamOutput {
         }
         if hooks, old != nil, mine { log("picture: window \(id), first of the new stream") }
         // Off-main reflow probe while resizing so CanvasView.show() never calls IOSurfaceLock on main.
-        let reflowResult: (isGutter: Bool, signature: [UInt8])? =
+        let reflowResult: (isGutter: Bool, signature: [UInt8], old: Bool?)? =
             (mine && showFrame && needProbe)
-            ? (isGutterFrame(surface, oldSize: probeSizes.old, newSize: probeSizes.new), surfaceSignature(surface))
+            ? (
+                isGutterFrame(surface, oldSize: probeSizes.old, newSize: probeSizes.new), surfaceSignature(surface),
+                probeOld.flatMap {
+                    SurfaceProbe.isOldLayout(
+                        unsafeBitCast(surface, to: IOSurface.self), $0, oldSize: probeSizes.old, newSize: probeSizes.new
+                    )
+                }
+            )
             : nil
 
         if timed, mine, showFrame { Perf.shared.came(at: now, in: id) }  // Debug Mode: a key's picture

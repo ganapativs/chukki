@@ -329,6 +329,27 @@ enum SurfaceProbe {
         return Int(maxR - minR) <= 3 && Int(maxG - minG) <= 3 && Int(maxB - minB) <= 3
     }
 
+    /// The browser has the new, smaller size but has not laid the page out for it: the picture is the old one cut off, pixel
+    /// for pixel. 32 rows of the page are compared; a video or a caret may differ in some. nil: the two have not the same
+    /// scale.
+    static func isOldLayout(_ s: IOSurface, _ old: IOSurface, oldSize: CGSize, newSize: CGSize) -> Bool? {
+        guard newSize.width > 1, oldSize.width > 1, s.width > 128, s.height > 64, old.width >= s.width,
+            s.pixelFormat == old.pixelFormat, s.bytesPerElement == 4,
+            abs(CGFloat(old.width) / oldSize.width - CGFloat(s.width) / newSize.width) < 0.01,
+            let a = s.lockedPixels()
+        else { return nil }
+        defer { s.unlock(options: .readOnly, seed: nil) }
+        guard let b = old.lockedPixels() else { return nil }
+        defer { old.unlock(options: .readOnly, seed: nil) }
+        let h = min(s.height, old.height)
+        let n = (s.width - 64) * 4  // the window's own edge is new
+        let same = (0..<32).count { i in
+            let y = h / 4 + h * 2 / 3 * i / 32
+            return memcmp(a + y * s.bytesPerRow, b + y * old.bytesPerRow, n) == 0
+        }
+        return same >= 24
+    }
+
     static func surfaceSignature(_ s: IOSurface) -> [UInt8] {
         let w = s.width
         let h = s.height
