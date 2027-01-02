@@ -699,9 +699,8 @@ extension CanvasView {
                         s.leaveTile()
                         s.jump(to: t)
                     }
-                    // Critique 6: the strip's actions, which show only on hover, as VoiceOver's
-                    // actions of the window (VO-Command-Space), with the menu bar's names. Fit
-                    // is the item's own press (above).
+                    // Expose hover-only strip actions as VoiceOver custom actions using the menu bar names.
+                    // Fit is the item's own press (above).
                     let act = {
                         [weak self, weak t] (name: String, run: @escaping (CanvasView, Tile) -> Void)
                             -> NSAccessibilityCustomAction in

@@ -499,7 +499,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                         isTopBar: isTop, tileViewRect: (fly?.to ?? cam).toView(o.layer.frame),
                         barFrame: bar.frame, exitPoint: pt)
                     {
-                        deferToolbarReveal(delay: isTop ? 0.45 : 0.26, anchorX: pt.x)
+                        deferToolbarReveal(anchorX: pt.x)
                     }
                 }
                 barsNear = inside != nil && (old == nil || barsNear) && nearBars(viewPoint(seenAt))
@@ -670,7 +670,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var link: CADisplayLink?, idle = 0, restAt = 0.0, lastCPU = clock(), hideGen = 0
     var light: SteadyLight?, lastSteadyLight: Bool?  // Presenter.swift
     var swipeFreezeUntil = 0.0  // main thread: freezes Metal/IOSurface commits during macOS Space slides
-    private var returnWork: DispatchWorkItem?  // main thread: deferred phase-2 Space-return work (+250 ms)
+    private var returnWork: DispatchWorkItem?  // main thread: deferred Space-return work (+250 ms)
     private var quietResumeGen: UInt64 = 0  // main thread: cancels stale DisplayGate.whenQuiet resume retries
     private var activeInputMonitors: [Any] = []  // main thread: .keyDown/.scrollWheel monitors active only in sight
     var activeInputMonitorsInstalled: Bool { !activeInputMonitors.isEmpty }
@@ -2546,7 +2546,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 startPeriodicTimers()
                 return false
             }
-            // Phase 1 (+0 ms): lightweight visual resume + anchor/visible LOD so Space landing never stalls on IPC.
+            // Immediate (+0 ms): lightweight visual resume + anchor/visible LOD so Space landing never stalls on IPC.
             fadeBars()
             if headUp { setGlassActive(focusBar, true) }
             for v in [pickBar, toast, launchPill, firstRunHint, filterLensBar, captureCard, recordingPill] as [NSView?]
@@ -2600,7 +2600,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     }
                 }
             }
-            // Phase 2 (+250 ms): resume cheap timers/stage immediately; defer heavy IPC while actively scrolling.
+            // Deferred (+250 ms): resume cheap timers/stage immediately; defer heavy IPC while actively scrolling.
             returnWork?.cancel()
             let myGen = quietResumeGen
             let work = DispatchWorkItem { [weak self] in

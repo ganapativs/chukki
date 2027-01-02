@@ -848,25 +848,7 @@ extension CanvasView {
             }
         }
         window?.makeFirstResponder(popover)
-
-        popover.alphaValue = 0
-        NSAnimationContext.runAnimationGroup {
-            $0.duration = Tokens.time(0.14)
-            $0.timingFunction = easeOut
-            popover.animator().alphaValue = 1
-        }
-        if !calm, let l = popover.layer {
-            // Scale around the anchored corner (top-right when opening below trigger; bottom-right when flipped above).
-            let ax = l.bounds.width
-            let ay = popover.flippedAbove ? 0 : l.bounds.height
-            let s: CGFloat = 0.95
-            var t = CATransform3DMakeTranslation(ax * (1 - s), ay * (1 - s), 0)
-            t = CATransform3DScale(t, s, s, 1)
-            let a = Tokens.spring("transform", Tokens.panelOpen)
-            a.fromValue = NSValue(caTransform3D: t)
-            a.toValue = NSValue(caTransform3D: CATransform3DIdentity)
-            l.add(a, forKey: "open")
-        }
+        popover.alphaValue = 1
         NSAccessibility.post(
             element: popover, notification: .announcementRequested,
             userInfo: [
@@ -919,7 +901,10 @@ extension CanvasView {
             x: parent.layer.position.x + parent.layer.bounds.width + Tokens.fillGap,
             y: parent.layer.position.y)
         if let url = pageLink(tab.url) {
-            openURLInBrowser(url, browserID: parent.app?.bundleIdentifier, incognito: parent.incognito, at: beside)
+            guard
+                openURLInBrowser(
+                    url, browserID: parent.app?.bundleIdentifier, incognito: parent.incognito, at: beside)
+            else { return }
             if tab.id.hasPrefix("ext:"), BrowserRegistry.shared.isBridgeConnected {
                 _ = BrowserRegistry.shared.closeBridgeTab(tab)
             }

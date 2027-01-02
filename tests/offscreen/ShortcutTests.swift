@@ -485,7 +485,7 @@ func renderKeys() {
     if let dir = ProcessInfo.processInfo.environment["STACK_OUT"] {
         renderVisualAudit(in: dir)
     }
-    // Phase 0: IOSurface gutter-frame rejection, shrink reflow detection, and optimistic morph.
+    // IOSurface gutter-frame rejection, shrink reflow detection, and optimistic morph.
     func makeTestSurface(width: Int, height: Int, rightColor: (UInt8, UInt8, UInt8), leftColor: (UInt8, UInt8, UInt8))
         -> IOSurface?
     {
@@ -551,7 +551,42 @@ func renderKeys() {
     v.cancelToolbarDefer()
     ok("cancelToolbarDefer releases toolbar immediately", !v.toolbarDeferred)
     // Focus Mode bottom edge belongs 100% to the macOS Dock and Chrome pages; only stationary top edge reveals the Focus Bar.
-    ok("topEdgeDwell stays 0.50 s", CanvasView.topEdgeDwell == 0.50)
+    ok("topEdgeDwell stays 0.25 s", CanvasView.topEdgeDwell == 0.25)
+    ok(
+        "Option A timing constants match snappy defaults",
+        CanvasView.topToolbarDefer == 0.22 && CanvasView.leftToolbarDefer == 0.20
+            && Tokens.frostIn == 0.18 && Tokens.frostOut == 0.14 && Tokens.staggerArrange == 0)
+    do {
+        let prevTD = CanvasView.testTabDrawerProvider
+        CanvasView.testTabDrawerProvider = { _ in
+            [
+                BrowserTab(
+                    id: "t1", windowID: t[0].id, index: 0, title: "Home", url: "https://example.com", active: true)
+            ]
+        }
+        defer { CanvasView.testTabDrawerProvider = prevTD }
+        v.openTabDrawer(for: t[0])
+        let tdPop = v.tabDrawerPopover
+        ok(
+            "TabDrawer opens instantaneously on frame 0",
+            tdPop != nil && tdPop?.alphaValue == 1 && tdPop?.layer?.animation(forKey: "open") == nil)
+        v.closeTabDrawer(animated: false, restoreFocus: false)
+    }
+    do {
+        let prevProf = Settings.shared.string(.newWindowProfile)
+        Settings.shared.set(.newWindowProfile, "")
+        defer { Settings.shared.set(.newWindowProfile, prevProf) }
+        v.askNewWindow(at: CGPoint(x: 400, y: 400), fromBar: true)
+        if let nwPop = v.newWindowPopover {
+            ok(
+                "NewWindowPopover opens instantaneously on frame 0",
+                nwPop.alphaValue == 1 && nwPop.layer?.animation(forKey: "fadeIn") == nil
+                    && nwPop.layer?.animation(forKey: "scaleIn") == nil)
+            v.closeNewWindowPopover(animated: false, restoreFocus: false)
+        } else {
+            ok("NewWindowPopover opens instantaneously on frame 0", false)
+        }
+    }
     v.fly = nil
     v.focus = t[0]
     v.full = (t[0].id, t[0].size)
@@ -5976,7 +6011,7 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
             singleEdgeAnchored && largeDocShrunkTo160 && pipEdgeClickSuppressed && pipOptionClickSuppressed
                 && nonPipEdgeSafe && nonPipOptionSafe)
 
-        // (f2) Free placement: dragging PiP to an arbitrary center spot keeps it there (no corner snap),
+        // Free placement: dragging PiP to an arbitrary center spot keeps it there (no corner snap),
         // resizing while freely placed stays anchored without snapping to a corner, window resize clamps it
         // inside bounds, and "Move to next corner" clears free placement and resumes corner cycling.
         UserDefaults.standard.set(3, forKey: "miniCorner")
@@ -6195,7 +6230,7 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
                 && rBefore > 29 && rAfter < 20 && abs(boxBefore.width - boxAfter.width) > 10)
     }
 
-    // Wave 1A: removed worlds migration, 7 default flips, idle compute gating, Meter Debug Mode gate,
+    // Removed worlds migration, default flips, idle compute gating, Meter Debug Mode gate,
     // first-run help pill non-overlap + permanent dismiss, and 1-card Browser Picker state.
     do {
         let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
@@ -6353,10 +6388,9 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
     }
 }
 
-/// Regression suite covering Wave 2D: Connected Focus Handoffs (#252), Mouse-Jump Zero-Shift (#265),
-/// Recent 1.10.0 Perf Fixes (#267), Core Keyboard Navigation & A11y (#266), and Focus Ring Suppression (#268).
+/// Checks for Connected Focus Handoffs, Mouse-Jump Zero-Shift, perf paths, keyboard nav/a11y, and focus ring suppression.
 private func renderWave2DRegressions(_ ok: (String, Bool) -> Void) {
-    // 1. Focus Handoff positive matrix (#252).
+    // 1. Focus Handoff positive matrix.
     do {
         let now = 100.0
         ok(
@@ -6835,7 +6869,7 @@ private func renderWave2DRegressions(_ ok: (String, Bool) -> Void) {
                     tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false, hasTargetTile: true)
         )
 
-        // 8. Retained Working View (Decision F): subset fillScreen on 4 of 5 tiles survives clearing selection
+        // 8. Retained Working View: subset fillScreen on 4 of 5 tiles survives clearing selection
         // and focusing Tile 1; 4-finger tap returns to 4-tile Working View; second tap steps out to full 5-tile canvas;
         // pinch-out past 0.80x clears scope naturally.
         do {
@@ -6927,7 +6961,7 @@ private func renderWave2DRegressions(_ ok: (String, Bool) -> Void) {
             wv.steer(CACurrentMediaTime()) { $0.scale = beforePinchScale * 0.72 }
             let pinchClearedScope = wv.activeWorkingScope == nil
 
-            // Interactions P1-6 & P2-14/P2-15: opening a modal closes Wipe Compare, then Escape closes the modal; Cmd -
+            // Opening a modal closes Wipe Compare, then Escape closes the modal; Cmd -
             // releases WorkingScope,
             // and Escape exits activeWorkingScope cleanly.
             wv.choose(Set(tiles5.prefix(4).map(\.id)))

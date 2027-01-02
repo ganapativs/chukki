@@ -1729,10 +1729,8 @@ extension CanvasView {
     private func stepIdle(
         now: Double, budget: Int, most: Int, keysIn: Tile?, mods: Bool, pacing: Bool, parallaxActive: Bool
     ) {
-        // Nothing moved for 4 ticks: stop ticking. 120 wake-ups a second become 0 until a move, your hand
-        // or a stream change wakes it. Pictures do not wake it (showPictures). Before this, at rest with 4
-        // tiles at 30% zoom, ticks/s was 120, because a page that redraws every frame sent a picture every
-        // tick and each one kept the link awake.
+        // Nothing moved for 4 ticks: stop ticking so idle wake-ups drop to zero. Picture updates alone do not
+        // wake the link (showPictures), preventing continuously repainting pages from pinning it at 120 Hz.
         let shotReady = !outOfSight && !stages.isEmpty && NSEvent.modifierFlags.contains([.command, .shift])
         let keys = (keysIn != nil && mods) || shotReady
         let active =
@@ -1791,7 +1789,7 @@ extension CanvasView {
         {
             return
         }
-        // Pillar 1 #7: skip redundant NSCursor.currentSystem reads within 33 ms while seed is unchanged.
+        // Skip redundant NSCursor.currentSystem reads within 33 ms while seed is unchanged.
         if let seed, seed != 0, seed == Self.cursorLastReadSeed, now - Self.cursorLastReadAt < 0.033 {
             return
         }

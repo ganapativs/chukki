@@ -2202,7 +2202,7 @@ extension CanvasView {
         texHost.addSublayer(rows)
     }
 
-    /// Signature move 1, the pour (DESIGN.md 12, item 5).
+    /// Expanding light-reveal ripple across the background.
     func pour(from p: CGPoint) {
         let old = CALayer()
         old.frame = bounds

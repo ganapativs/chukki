@@ -237,8 +237,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 it("reopen", #selector(reopen)), nil, it("copyLink", #selector(copyLink)),
                 it("share", #selector(shareLink)), nil, it("closeWindow", #selector(closeChromeWindow)),
             ])
-        // STRESS ST16: Command-W with Settings in front closes Settings, as on any Mac. Never the canvas:
-        // its close would quit the app (windowShouldClose).
+        // Command-W with Settings in front closes Settings, never the canvas (whose close quits the app).
         let closeKey = NSMenuItem(
             title: Copy.key("closeWindow").title, action: #selector(closeOwnWindow), keyEquivalent: "w")
         closeKey.isHidden = true
@@ -302,7 +301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
         let sizes = NSMenuItem(title: Copy.Strip.sizes, action: nil, keyEquivalent: "")
         sizes.image = Copy.icon("size")
-        sizes.submenu = NSMenu(title: Copy.Strip.sizes)  // critique 6: filled for the window with the keyboard
+        sizes.submenu = NSMenu(title: Copy.Strip.sizes)  // populated on open for the keyboard-focused window
         let wm = sub(
             Copy.Menu.window,
             [
@@ -1585,6 +1584,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             return canvas?.splitPair != nil
         case #selector(toggleFilterLensesItem):
             i.state = canvas?.filterLensBar != nil ? .on : .off
+        case #selector(toggleZen):
+            i.state = canvas?.zenActive == true ? .on : .off
         default: break
         }
         return true
@@ -1699,10 +1700,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         else { return }
         v.restoreFocusAnchorIfNeeded(reactivate: false)
     }
-    /// The system can close the canvas window (a lock or a display change), and the app used to quit after its
-    /// last window. Only your own close quits now; any other close leaves the app running and a Dock click
-    /// shows the canvas again. A quit, not a close: with Settings still open the canvas was not the last
-    /// window, so the app stayed on with no window, its captures and the hidden display too.
+    /// The system can close the canvas window during a lock or display change. Only an explicit close quits;
+    /// any other close leaves the app running so a Dock click reopens the canvas (keeping Settings alive would
+    /// otherwise strand captures and the hidden display with no canvas window).
     func windowShouldClose(_ w: NSWindow) -> Bool {
         if quitBy.isEmpty { quitBy = "the canvas window closing" }
         NSApp.terminate(nil)

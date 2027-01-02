@@ -602,10 +602,9 @@ extension CanvasView {
     /// The tiles a layout of the selection must not cover.
     func unpicked() -> [CGRect] { tiles.values.filter { !chosen.contains($0.id) }.map(\.layer.frame) }
 
-    /// Tiles go to new centres with a spring, the one that lands nearest to `from` first, 12 ms apart (from
-    /// nil: all at once). The model values change now, so the camera's fit, clicks and saved places see the
-    /// end. The motion is an additive render-server animation, so a new move adds to one still running and
-    /// nothing runs per frame.
+    /// Tiles go to new centres with a spring (starting together for immediate response). The model values change now,
+    /// so the camera's fit, clicks and saved places see the end. The motion is an additive render-server animation,
+    /// so a new move adds to one still running and nothing runs per frame.
     @discardableResult func glideTiles(
         _ to: [CGWindowID: CGPoint], from: CGPoint?, spring: Tokens.Spring = Tokens.arrange
     ) -> [CGWindowID: Double] {

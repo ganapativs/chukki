@@ -508,7 +508,7 @@ func renderPerf() {
         "the time between a window's pictures, then from zero",
         (sec["gaps"] as? [Double])?.count == 4 && (next["gaps"] as? [Double])?.isEmpty == true)
 
-    // Pillar 1 regressions: Exposé freeze cap, silent-stream timeout, Presenter drawables/video/teardown,
+    // Exposé freeze cap, silent-stream timeout, Presenter drawables/video/teardown,
     // soft mesh backdrop cap, single-bucket grid eviction, and bounded playerIn AX walk.
     ok(
         "Tile keeps full Retina resolution on focused/Split Exposé freeze while capping background tiles at 1280 px",
@@ -560,7 +560,7 @@ func renderPerf() {
         "playerIn enforces 400-element / 120 ms walk budget and skips walks when media is quiet",
         playerWalkMaxElements == 400 && playerWalkMaxSeconds == 0.12 && quietWalk.asked == 0 && quietWalk.name == nil)
 
-    // Perf P1-1 regression: off-Space deepSleep downscales oversized full-res Exposé freeze CGImages to <= 1280 px,
+    // Off-Space deepSleep downscales oversized full-res Exposé freeze CGImages to <= 1280 px,
     // keeps active focused/Split freeze resolution sharp, and resets deepSleepDone on brief Space peeks.
     do {
         let dv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
@@ -601,7 +601,7 @@ func renderPerf() {
             startedOversized && shrunkOK && resetAfterPeek && schedulePolicyOK)
     }
 
-    // Perf P2 regression: gridCell.contents is released when grid style is .off.
+    // gridCell.contents is released when grid style is .off.
     do {
         let gv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
         gv.gridLook = (style: .dots, color: .white, minor: 0.2, major: 0.4)
@@ -616,7 +616,7 @@ func renderPerf() {
             hadGridContents && gv.gridCell.contents == nil && gv.gridPictures.isEmpty)
     }
 
-    // macOS P1-1 regression: Chrome native popovers (Extensions, Profile, Downloads, Address bar) are never closed
+    // Chrome native popovers (Extensions, Profile, Downloads, Address bar) are never closed
     // by focusOn or whenFocused hammering kAXMain/kAXRaise on the parent browser window.
     do {
         let tracked: Set<CGWindowID> = [101, 102]
@@ -697,7 +697,7 @@ func renderPerf() {
             && CanvasView.shouldDeferStageForMotion(activelyMoving: true, now: 11.2, deferStartedAt: 10)
             && !CanvasView.shouldDeferStageForMotion(activelyMoving: true, now: 11.6, deferStartedAt: 10))
 
-    // Perf P1-2 regression: scripts/perf.py handles quiet sec rows where Perf.trimQuietTileGaps omitted `gaps`.
+    // scripts/perf.py handles quiet sec rows where Perf.trimQuietTileGaps omitted `gaps`.
     do {
         let omittedDir = dir.appendingPathComponent("omitted-gaps", isDirectory: true)
         let writer = Perf(dir: omittedDir)

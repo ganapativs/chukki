@@ -1021,10 +1021,8 @@ func stageManagerIsOn() -> Bool {
     CFPreferencesGetAppBooleanValue("GloballyEnabled" as CFString, "com.apple.WindowManager" as CFString, nil)
 }  // Launch/quit synchronous readback; steady-state watchStageManager reads SystemPrefsCache off-main.
 extension CanvasView {
-    /// Once a second. If Stage Manager is turned on while the app runs, it takes the windows off the hidden
-    /// display: they send no pictures (a small one stays, stretched) and do not take the keyboard (9 clicks
-    /// thrown out in one run). The app used to look only at launch and said nothing. It is not turned off
-    /// without asking, because you turned it on.
+    /// Once a second. Turning on Stage Manager pulls windows off the hidden display, stalling pictures and
+    /// dropping keyboard focus. Poll continuously so toggles are surfaced promptly; never turn it off automatically.
     func watchStageManager() {
         // Trigger a coalesced off-main refresh so Stage Manager toggles surface within 1-2 ticks rather than 30 s.
         SystemPrefsCache.refreshAsync()

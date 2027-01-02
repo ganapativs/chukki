@@ -606,8 +606,7 @@
         assert(
             asked.offset.x != asked.offset.x.rounded() && rested.near(asked) && !panned.near(asked)
                 && !zoomed.near(asked), "a landed view rounded at rest is the same view; a hand's pan or zoom is not")
-        // Item 3: the toolbar (16,16 228x36) and the map fade under a pointer anywhere in a tile that
-        // covers them, the bottom corners too.
+        // The toolbar (16,16 228x36) and the map fade under a pointer anywhere in a tile that covers them.
         let bar = CGRect(x: 16, y: 16, width: 228, height: 36)
         let full = CGRect(x: 0, y: 0, width: 1728, height: 1085)
         assert(
@@ -3064,7 +3063,7 @@
         let barMode: PressMode<Int> = .bar
         assert(mapMode.isMap && !barMode.isMap && barMode.isMapOrBar, "PressMode.isMap separates map and bar presses")
 
-        // 8. Round-2 regressions (AC-01, AC-03, AU-07, AU-14, AU-35, AU-39(b), AU-41).
+        // 8. Sleep, display, and lifecycle invariants.
         let prevAsleep = Tile.isSystemAsleep
         Tile.isSystemAsleep = { true }
         assert(Tile.isSystemAsleep?() == true, "AC-01 Tile.isSystemAsleep hook reports sleep state")
@@ -4298,7 +4297,7 @@
                     sinceSpaceChange: 2.0, sinceFingers: 0.5),
             "CanvasView.shouldDeferSetLive defers OOS stageNarrow widening, sleep, inactive session, lock, Space, and trackpad swipes"
         )
-        // P0/P1 safety gates: fitProbe no sync recursion, narrowStage Space/OOS/lock/swipe, sneakPictures launch
+        // Safety gates: fitProbe no sync recursion, narrowStage Space/OOS/lock/swipe, sneakPictures launch
         // quiet deferral, and Hand progressive rest backoff.
         assert(
             Perf.fitProbeGate(displayQuiet: false, asleep: false, lidAway: false) == .waitDisplayGate
@@ -6130,7 +6129,7 @@
                 "anchored browser bubbles stay on stage at attempt 0, screenshot bar suppression only triggers when exiting a tile or PiP, and only Cmd+Shift+5 activates Chukki"
             )
 
-            // Pillar D: adaptive reading cadence (battery: 120 -> 60 @ 2.5 s -> 30 @ 8.0 s; AC: 120 -> 60 @ 10.0 s),
+            // Adaptive reading cadence (battery: 120 -> 60 @ 2.5 s -> 30 @ 8.0 s; AC: 120 -> 60 @ 10.0 s),
             // keeping live video, recording, PageFull, and active Metal scanout smooth.
             assert(
                 CanvasView.adaptiveReadingFPS(
@@ -6495,8 +6494,8 @@
                 "Settings.canvasApps defaults empty, deduplicates valid bundle IDs, and refuses excluded or malformed values"
             )
 
-            // 13. Pillar 2 safety & native macOS invariants (P0-1..P0-5, P1-1..P1-5, P2-1).
-            // P0-3: SystemPrefsCache off-main refresh, <100 ns cached reads, 30 s lazy interval.
+            // 13. Safety & native macOS invariants.
+            // SystemPrefsCache off-main refresh, <100 ns cached reads, 30 s lazy interval.
             do {
                 let savedReader = SystemPrefsCache.readerForTesting
                 let savedSnap = SystemPrefsCache.snapshot
@@ -6538,7 +6537,7 @@
                     "SystemPrefsCache.refreshAsync runs exclusively off-main on utility queue")
             }
 
-            // P0-2: StageTransactionCoordinator FIFO serialization, >= 2.6 s spacing, atomic pre-stamp, coalescing, sleep/lid reject.
+            // StageTransactionCoordinator FIFO serialization, >= 2.6 s spacing, atomic pre-stamp, coalescing, sleep/lid reject.
             do {
                 var fakeNow = 100.0
                 var lastStamp = 90.0
@@ -6658,7 +6657,7 @@
                 )
             }
 
-            // P0-1: Calm 3.0 s lock teardown, 1.5 s calm drain vs 60 ms lid slam, falling-lid drain preemption, ghost wake latch.
+            // Calm 3.0 s lock teardown, 1.5 s calm drain vs 60 ms lid slam, falling-lid drain preemption, ghost wake latch.
             do {
                 assert(
                     CanvasView.lockStageTeardownDelay == 3.0
@@ -6699,7 +6698,7 @@
                     "Locked ghost screensDidWake keeps systemAsleep latched until unlock or genuine HID wake")
             }
 
-            // P0-4: Non-blocking pageUp, conservative needsPageOutVerification, safe toggleFullScreen on pagesOut failure, hardware-gated quit exit & endStage.
+            // Non-blocking pageUp, conservative needsPageOutVerification, safe toggleFullScreen on pagesOut failure, hardware-gated quit exit & endStage.
             do {
                 assert(
                     CanvasView.isPageUpState(
@@ -6770,7 +6769,7 @@
                 )
             }
 
-            // P2-21: SystemPrefsCache holds completions across _forcePending follow-up read so observers see newest snapshot.
+            // SystemPrefsCache holds completions across _forcePending follow-up read so observers see newest snapshot.
             do {
                 let prevReader = SystemPrefsCache.readerForTesting
                 let prevSnap = SystemPrefsCache.snapshot
@@ -6814,7 +6813,7 @@
                     "SystemPrefsCache holds forced refresh completions until follow-up read finishes")
             }
 
-            // P0-5: Lid-fall 70-95 deg confirmation (ergonomic tilt stop vs slow close vs 400 ms slam).
+            // Lid-fall 70-95 deg confirmation (ergonomic tilt stop vs slow close vs 400 ms slam).
             do {
                 assert(
                     shouldConfirmLidFallVelocity(seen: 68, midAngle: 68, nowAngle: 68)
@@ -6868,7 +6867,7 @@
                 )
             }
 
-            // P1-1 & P2-1: Menu-bar host strip filter, deferred leaveTile, unreachable key, strayAXQueue, shortcut burst, same-slot click retry.
+            // Menu-bar host strip filter, deferred leaveTile, unreachable key, strayAXQueue, shortcut burst, same-slot click retry.
             do {
                 let stage = CGRect(x: 1728, y: -1135, width: 1728, height: 1135)
                 let hiddenArea = Area(each: [stage])
@@ -6932,7 +6931,7 @@
                 )
             }
 
-            // P1-2: Safe stage corners away from bottom-right screenshot thumbnail & non-activating drag hover.
+            // Safe stage corners away from bottom-right screenshot thumbnail & non-activating drag hover.
             do {
                 let mac = CGRect(x: 0, y: 0, width: 1728, height: 1117)
                 let stageSz = CGSize(width: 3456, height: 1135)
@@ -6950,7 +6949,7 @@
                 )
             }
 
-            // P1-3: Notification Center swipe guard & external fullscreen menu bar strip detection.
+            // Notification Center swipe guard & external fullscreen menu bar strip detection.
             do {
                 let screen = CGRect(x: 0, y: 0, width: 1728, height: 1117)
                 let menuBarWin: [String: Any] = [
@@ -7013,7 +7012,7 @@
                 )
             }
 
-            // P1-4: Emoji Picker keysTile IMK target & 1.2 s changeCount-guarded pasteboard restore.
+            // Emoji Picker keysTile IMK target & 1.2 s changeCount-guarded pasteboard restore.
             do {
                 let dummyTile = Tile(
                     id: 9090, window: nil, size: CGSize(width: 800, height: 600), origin: .zero)
@@ -7027,7 +7026,7 @@
                 )
             }
 
-            // P1-5: Dynamic stageHz upgrade on 60 Hz external -> 120 Hz built-in transition.
+            // Dynamic stageHz upgrade on 60 Hz external -> 120 Hz built-in transition.
             do {
                 let upgrade = planDisplayAdaptation(
                     screenSize: CGSize(width: 1728, height: 1117), safeAreaTop: 38,

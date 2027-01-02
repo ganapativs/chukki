@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.16.0
+
+### Better
+
+- Open Tab Drawer and New Window Launcher instantaneously on frame 0 (matching `⌘K` Switcher), keeping fast subtle exit fades
+- Trim daily hover, dwell, and transition waits: Focus top-edge dwell `0.50 → 0.25 s`, Focus bar linger `0.9/1.4 → 0.6 s`, entry breadcrumb settle `1.8 → 0.6 s`, Command Pill overshoot defer `0.45/0.26 → 0.22/0.20 s`, Hide Contents frost `0.40/0.32 → 0.18/0.14 s`, and Arrange stagger `8 → 0 ms`
+- Support `⌥⇧↩` in Switcher Quick Open to open a URL/search in a private Split window when supported
+- Clean up obsolete plan, review, and history comments across `Sources/` and `tests/offscreen/` and align `DESIGN.md` motion notes
+
+### Fixed
+
+- Fix Switcher Quick Open `⇧↩` (Private/Incognito) and `⌥↩` (Split) / `↩` (New Window) opening normal tabs in running browsers: launch with `createsNewApplicationInstance = true` so Chromium/Gecko browsers honor `--incognito` / `--new-window` / `--inprivate` / `-private-window` / `-new-window` flags, handle `insertLineBreak:` in Switcher and New Window Launcher, arm full pending-window state, and never silently downgrade private requests to normal windows or close a source tab/browser swap on a refused private launch
+- Fix Option+Hover and Option+Control+Hover Quick Peek flicker on every mouse move: ignore Quick Peek during its own tile hit-test, preserve the open preview card while moving inside it or its `"Click to open"` strip, preserve crisp shared screenshots, require pure Option (`isPureOptionHeld`) so `⌃⌥`/`⌘⌥`/`⇧⌥` never trigger Quick Peek, guard against `newWindowPopover`, camera flights, and hidden stack cards, dismiss on `hotKey`/`keyDown`, and keep Escape suppression until Option itself is released
+- Fix View menu checkmarks and responder shadowing: remove `@objc` from `CanvasView.toggleMeter()` so `Show Frame Rate` validates through `AppDelegate` with a live tick and debug-mode visibility, add `Zen Mode` checkmark state, and validate `stackPicks` and `goVideo` in `CanvasView.validateMenuItem`
+- Reset `adaptRetryScheduled` before checking `deferredSetLive` in `CanvasView+Stage.swift` so clearing `deferredSetLive` mid-wait never stalls future display-adapt retries
+- Isolate offscreen tests from the host VM's screen size (`1024x768` CI runner) in `tests/offscreen/prepare.py` so `NSWindow.didChangeScreenNotification` never overwrites the canonical `1728x1085` `tileSize`
+
 ## 1.15.0
 
 ### Better

@@ -966,7 +966,7 @@ func axMap(_ pid: pid_t) -> [CGWindowID: AXUIElement] {
     return m
 }
 /// The Accessibility element of window `id`: the known one while it is still that window, else looked up. Any
-/// thread; off the main thread it waits for Chrome there (M4, M5).
+/// thread; off the main thread it waits for Chrome there.
 func axWindow(_ id: CGWindowID, pid: pid_t, known: AXUIElement?) -> AXUIElement? {
     known.flatMap(axWindowID) == id ? known : axMap(pid)[id]
 }
@@ -979,7 +979,7 @@ func popupsOf(_ pid: pid_t?, not ids: Set<CGWindowID>, in list: [[String: Any]])
     .compactMap { w in wsFrame(w).map { ($0, (w[kCGWindowLayer as String] as? Int) ?? 0) } }
 }
 
-/// A Window Server list row's frame (top-left coordinates); nil when the row has no bounds, never a crash (S6).
+/// A Window Server list row's frame (top-left coordinates); nil when the row has no bounds.
 func wsFrame(_ w: [String: Any]) -> CGRect? {
     (w[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }
 }

@@ -807,7 +807,9 @@ extension CanvasView {
         }
         if toolTip != tip { toolTip = tip }
         cornerCursor(t == nil && openerOn == nil ? corner(at: p) : nil)
-        updateQuickPeek(at: p, optionHeld: e.modifierFlags.contains(.option))
+        updateQuickPeek(
+            at: p, optionHeld: QuickPeekPolicy.isPureOptionHeld(e.modifierFlags),
+            rawOptionHeld: e.modifierFlags.contains(.option))
     }
     override func mouseExited(with e: NSEvent) {
         focusGrabber?.clearApproach()
@@ -1256,8 +1258,7 @@ extension CanvasView {
         here.image = Copy.icon("newWindow")
         here.target = self
         here.representedObject = NSValue(point: p)
-        // The profiles go one level in. Picking New Window Here used to close this menu and pop a second
-        // one at the same spot, a blink.
+        // Show profiles in a submenu so picking New Window Here does not dismiss and re-pop a second menu.
         if Settings.shared.string(.newWindowProfile).isEmpty {
             menuSpot = cam.toWorld(p)
             here.submenu = newWindowMenu()

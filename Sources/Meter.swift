@@ -10,7 +10,7 @@ extension CanvasView {
         let s = w.convertPoint(toScreen: convert(p, to: nil))
         return CGPoint(x: s.x, y: mainTop() - s.y)
     }
-    @objc func toggleMeter() {
+    func toggleMeter() {
         if let b = fpsBox {
             sink(b, Tokens.panelClose)
             fpsBox = nil

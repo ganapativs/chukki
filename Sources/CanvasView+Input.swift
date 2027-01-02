@@ -10,6 +10,7 @@ extension CanvasView {
     /// control-option-backtick (the window you worked in last, and back).
     func hotKey(_ id: Int) {
         clearSwipeFreeze()
+        dismissQuickPeek(animated: false)
         // Tooltip-proof capture: run BEFORE sending Escape to Chrome popups or calling leaveTile().
         if id == 47, window?.isOnActiveSpace == true {
             return captureWindowScreenshot()
@@ -29,8 +30,7 @@ extension CanvasView {
             (NSApp.delegate as? AppDelegate)?.quitBy = "the key q in window \(t.id)"
             return RunLoop.main.perform(inModes: [.common]) { NSApp.terminate(nil) }
             // Runs from the run loop, as SIGTERM's quit does (AppDelegate.swift): a quit in full screen
-            // waits for the window, and neither this hot key's handler nor a main-queue block may be
-            // the one waiting (the quit used to wait its full 1.5 s).
+            // waits for the window, so neither this hot key handler nor a main-queue block may block on it.
         }
         // from a window you moved out, on your desktop
         if window?.isOnActiveSpace != true, id >= 60, id - 60 < AppDelegate.menuKeys.count,
@@ -1327,6 +1327,10 @@ extension CanvasView {
             if box != nil || resizing != nil || drag != nil { clearActivePress() }
             return
         }
+        let hadQuickPeek = quickPeekOverlay != nil
+        let suppressOnEsc = Int(e.keyCode) == kVK_Escape && (hadQuickPeek || e.modifierFlags.contains(.option))
+        dismissQuickPeek(animated: false, suppressUntilOptionUp: suppressOnEsc)
+        if hadQuickPeek, Int(e.keyCode) == kVK_Escape { return }
         if newWindowPopover != nil {
             if Int(e.keyCode) == kVK_Escape { closeNewWindowPopover(animated: true) }
             return
@@ -1498,7 +1502,6 @@ extension CanvasView {
         newWindowPreviousResponder = window?.firstResponder
         addSubview(pop)
         newWindowPopover = pop
-        pop.animateIn(instant: !fromBar && NSApp.currentEvent?.type == .keyDown)
         pop.focusField()
         NSAccessibility.post(element: self, notification: .layoutChanged, userInfo: nil)
         log("launcher: opened with \(browsers.count) browser(s)")
@@ -1815,9 +1818,7 @@ extension CanvasView {
                             log("open: no new window taken in 1.5 s, Chrome comes to the front")
                             chrome.activate()
                         }
-                        // Only this open's timer may bring Chrome forward: the last open's
-                        // timer used to fire in the next open and raise the top window
-                        // repeatedly.
+                        // Only this open's timer may bring Chrome forward; stale timers must never raise the top window.
                     }
                     // Chrome can leave the screen on the Space of your own full-screen window,
                     // while the new window is a normal window on the canvas's Space (measured:

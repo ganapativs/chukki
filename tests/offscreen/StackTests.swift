@@ -2319,7 +2319,7 @@ func renderLayoutAndDisplayFixes() {
                 okOverview && blockedZoom && blockedInside && blockedMini && blockedNoOption
                     && peekInBounds && noInstantFlash && peekShown && peekDismissed)
 
-            // 5. Wave 2B: Cross-Browser Switch In Place (geometry preservation, stack/split slot, timeout rollback).
+            // 5. Cross-Browser Switch In Place (geometry preservation, stack/split slot, timeout rollback).
             let swA = v.add(
                 id: 9501, window: nil2(), size: CGSize(width: 1120, height: 760),
                 centre: CGPoint(x: 420, y: -260), appearing: false)
@@ -2377,7 +2377,7 @@ func renderLayoutAndDisplayFixes() {
                 webHidden && concealedHidden && validURL && badJSURL && overlayMounted
                     && pendingCaptured != nil && swapCompleted && geoPreserved && rolledBack)
 
-            // 6. Wave 2B: Proportional linked scroll scaling, loop guard, and SplitSeamView a11y + zero polling timer.
+            // 6. Proportional linked scroll scaling, loop guard, and SplitSeamView a11y + zero polling timer.
             let lsA = v.add(
                 id: 9601, window: nil2(), size: CGSize(width: 800, height: 600), centre: .zero, appearing: false)
             let lsB = v.add(
@@ -2424,7 +2424,7 @@ func renderLayoutAndDisplayFixes() {
                 "linked scroll scales proportionally with re-entrancy guard and SplitSeamView exposes full VO metadata with zero polling timer",
                 abs(scaleUp - 200) < 0.01 && scaleZero == 0 && offIgnored && toggledOn && loopGuarded && a11yOK)
 
-            // 7. Wave 2B: FilterLens matching/dimming, dimmed click clears lens, SmartLinkOpening dedup.
+            // 7. FilterLens matching/dimming, dimmed click clears lens, SmartLinkOpening dedup.
             let fl1 = v.add(
                 id: 9701, window: nil2(), size: CGSize(width: 800, height: 600), centre: CGPoint(x: 0, y: 0),
                 appearing: false)
@@ -2481,7 +2481,7 @@ func renderLayoutAndDisplayFixes() {
                     && dedupHit2?.tileID == fl2.id && dedupMiss == nil
                     && focusHit?.tileID == fl1.id && !openedNew && openedMiss)
 
-            // 8. Wave 3 review P0 regressions: real hitTest/onBars on 5 overlays, FocusHandoff wakeMinimized->stage
+            // 8. Real hitTest/onBars on 5 overlays, FocusHandoff wakeMinimized->stage
             // round-trip & prevBundleID, CanvasZones shadow/strip sync, FilterLens hidden stack cards, SplitSeamView
             // non-clipping stacked title pills, parsePastedURLs order+balanced parens, savedPlaceCompatible domains.
             v.cam = Camera(scale: 0.50, offset: CGPoint(x: 400, y: 400))
@@ -2614,7 +2614,7 @@ func renderLayoutAndDisplayFixes() {
                 "review UI P0 #1: SplitSeamView title pills stack above control pill with zero horizontal clipping",
                 seamNoClip)
 
-            // Option A: SplitSeamView stays center-only (excluding top 14 pt for FocusGrabberView) and keeps
+            // SplitSeamView stays center-only (excluding top 14 pt for FocusGrabberView) and keeps
             // title pills cleanly above the centered control pill, plus exposes moreBtn.
             let seamOptA = SplitSeamView(frame: NSRect(x: 0, y: 0, width: SplitSeamView.viewWidth, height: 800))
             seamOptA.setTitles(left: "Left Pane", right: "Right Pane")
@@ -3473,7 +3473,7 @@ func renderLayoutAndDisplayFixes() {
             "cramped tiles stay ring-only at rest and hover reveals a smart-inset pill that never overlaps upper tile",
             restRingOnlyOK && crampedRestHidden && tightPillOK)
 
-        // Bug 1: hovered non-active colliding floating pill keeps close mark strictly right of label & clip,
+        // Hovered non-active colliding floating pill keeps close mark strictly right of label & clip,
         // caps horizontal overflow, insets inside top edge (zero overlap with upper tile), and remains clickable.
         let winPill = NSWindow(
             contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800), styleMask: .borderless, backing: .buffered,
@@ -3526,7 +3526,7 @@ func renderLayoutAndDisplayFixes() {
             "hovered non-active smart-inset pill keeps close mark right of label, clears upper tile, elevates zPosition above upper tile, and restores on unhover",
             closerClearOK && closeHitOK && unhoverZRestored)
 
-        // Bug 2: empty-title cramped hover pill wraps tightly (no wide dark box) and untruncated floating
+        // Empty-title cramped hover pill wraps tightly (no wide dark box) and untruncated floating
         // pill suppresses redundant native title tooltips.
         collLower.tabTitle = ""
         collLower.titleW = 0
@@ -3566,7 +3566,7 @@ func renderLayoutAndDisplayFixes() {
             "cramped empty-title pill wraps tightly and tooltips show only when title is truncated",
             emptyTightOK && noRedundantTip && snapExpandTipOK && truncatedTipOK)
 
-        // Bug 3: Split AND Stack openers/strips always stay above every card layer in the pile (including
+        // Split AND Stack openers/strips always stay above every card layer in the pile (including
         // after inverted layer order like launch restore) without jumping over unrelated foreground tiles.
         let zv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800))
         zv.wantsLayer = true
@@ -3629,7 +3629,7 @@ func renderLayoutAndDisplayFixes() {
             "split and stack strips/openers stay above all pile card layers without jumping foreground tiles",
             splitRaiseOK && splitRaiseRightOK && splitRecoveredOK && stackRaiseOK && stackRecoveredOK)
 
-        // Bug 4: entering Split Focus from zoomed-out canvas keeps theme backdrop, non-split tiles, and
+        // Entering Split Focus from zoomed-out canvas keeps theme backdrop, non-split tiles, and
         // toolbar state intact during the entry flight (no premature solid(true) black void or grabber pop).
         let prevSolidDomain = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
         UserDefaults.standard.setVolatileDomain(
@@ -3787,7 +3787,7 @@ func renderLayoutAndDisplayFixes() {
             "GlassPrompt shows inline validation error on bad input and closes on valid submit",
             rejected && accepted)
 
-        // MARK: Pillar 3 Zero-Overlap, Zone Fill & Action Bar, Wipe/PlayBar/Watch/Emoji regressions
+        // MARK: Zero-Overlap, Zone Fill & Action Bar, Wipe/PlayBar/Watch/Emoji checks
         do {
             let p3Win = NSWindow(
                 contentRect: CGRect(x: 0, y: 0, width: 1440, height: 900), styleMask: .borderless, backing: .buffered,
@@ -3955,7 +3955,7 @@ func renderLayoutAndDisplayFixes() {
             p3Win.close()
         }
 
-        // Phase 2 Layout Consistency Matrix & Concealed Marquee Regression Tests.
+        // Layout Consistency Matrix & Concealed Marquee Checks.
         do {
             let lWin = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 1728, height: 1117),
@@ -4194,7 +4194,7 @@ func renderLayoutAndDisplayFixes() {
                 interiorDidNotSwallow && dragClearedPending && clickSelectedZone
                     && allConcealedSelected && allStillConcealed && concealedMoved)
 
-            // Round 3 Opus Audit Regressions (#9, #10, #11, #14, #15, #17, #18, #19, #20, #24).
+            // Split, Zone, Working View, and Minimap checks.
             // #9: Tilted lid (lidAway) preserves launchWaiting() past 60 s so saved layout is never wiped.
             do {
                 let lvLid = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
@@ -5206,7 +5206,7 @@ func renderLayoutAndDisplayFixes() {
                         && wipeUnpauseOK && smNoticedQuickly && lidPreemptViaEntryPointOK)
             }
 
-            // Deep QA Visual P1-1..6, Interactions P1-1..5 & P1-7, macOS P1-2 (MenuBarAgent), Perf P1-1 (zero-copy snapshot).
+            // Visual overlap, interaction, MenuBarAgent, and zero-copy snapshot checks.
             do {
                 let qWin = NSWindow(
                     contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800), styleMask: .borderless,
@@ -5232,7 +5232,7 @@ func renderLayoutAndDisplayFixes() {
                 qv.cam = qv.allView()!
                 qv.apply()
 
-                // Visual P1-1: Toast lifts above intersecting PickBar / ZoneActionBar / WorkingScopeChip and drops back.
+                // Toast lifts above intersecting PickBar / ZoneActionBar / WorkingScopeChip and drops back.
                 qv.choose([qTiles[0].id, qTiles[1].id])
                 qv.showToast("Copied link to clipboard")
                 let toastLiftedOverPick =
@@ -5243,7 +5243,7 @@ func renderLayoutAndDisplayFixes() {
                     "Visual P1-1: Toast lifts >= 8 pt above intersecting PickBar and lowers when bar hides",
                     toastLiftedOverPick && toastReturnedAfterPick)
 
-                // Visual P1-2: Zoomed-in Stack [stack N] badge clamps strictly before top-center Command Pill (-12 pt).
+                // Zoomed-in Stack [stack N] badge clamps strictly before top-center Command Pill (-12 pt).
                 qv.stack([qTiles[1]], onto: qTiles[0])
                 let stackTop = qv.pile(qTiles[0])!.first!
                 qv.setSize(stackTop, size: CGSize(width: 1200, height: 760), centre: stackTop.layer.position)
@@ -5268,7 +5268,7 @@ func renderLayoutAndDisplayFixes() {
                     badgeClearOfToolbar)
                 qv.setSize(stackTop, size: CGSize(width: 900, height: 600), centre: stackTop.layer.position)
 
-                // Visual P1-3 & P2-3: Cramped Stack hover (insetPill) keeps opener at tile bottom (zero -28 pt drop) & +4 pt X inset.
+                // Cramped Stack hover (insetPill) keeps opener at tile bottom (zero -28 pt drop) & +4 pt X inset.
                 let upper = qTiles[2]
                 qv.put(stackTop, CGPoint(x: 0, y: 0))
                 qv.put(upper, CGPoint(x: 0, y: 620))
@@ -5293,7 +5293,7 @@ func renderLayoutAndDisplayFixes() {
                     "Visual P1-3/P2-3: Cramped Stack insetPill keeps opener Y stable (0 pt drop) and insets pill +4 pt horizontally",
                     stackTop.opener != nil && abs(openerHoverY - openerRestY) < 0.5 && insetXShifted)
 
-                // Visual P1-4 + #195/#196: Zen Pill, Command Pill, and Focus Bar all share exact `centeredTopSafeInset()`
+                // Zen Pill, Command Pill, and Focus Bar all share exact `centeredTopSafeInset()`
                 // Y parity across Overview, Near-Full Focus, and Fullscreen Focus; grabber hides on menu reveal.
                 qv.cam = qv.tileView(qTiles[3])
                 qv.apply()
@@ -5319,7 +5319,7 @@ func renderLayoutAndDisplayFixes() {
                     "Visual P1-4 & #195/#196: Zen Pill keeps exact 16 pt top inset matching Command Pill/Focus Bar, clears notch & menu reveal, and grabber hides on menu reveal",
                     zenMatchesTopInset && zenClearsReveal && zenClearsNotch && grabberHiddenOnReveal)
 
-                // Visual P1-5: FocusGrabberView.applyDualToneStyle preserves high-contrast ink polarity under solidMaterials.
+                // FocusGrabberView.applyDualToneStyle preserves high-contrast ink polarity under solidMaterials.
                 let lightPillLayer = CALayer()
                 let darkPillLayer = CALayer()
                 FocusGrabberView.applyDualToneStyle(to: lightPillLayer, light: true, solid: true)
@@ -5365,7 +5365,7 @@ func renderLayoutAndDisplayFixes() {
                     "Top bars keep exact 16 pt / 34 pt Y parity across Overview & Near-Full Focus, labels truncate 12 pt before the 16 pt bar, and Zone stripPresence ramps smoothly across 40..56 pt height",
                     overviewBarStaysFixed && nearFullMatchesOverview && truncBefore16Bar && smoothHeightRampOK)
 
-                // Visual P1-6 & P2s: playSmall includes WorkingScopeChip; openerY tucks below 42 pt; ShortcutSheet copy fits.
+                // playSmall includes WorkingScopeChip; openerY tucks below 42 pt; ShortcutSheet copy fits.
                 qv.cam = qv.allView()!
                 qv.apply()
                 qv.activeWorkingScope = WorkingScope(
@@ -5381,7 +5381,7 @@ func renderLayoutAndDisplayFixes() {
                     "Visual P1-6 & P2s: playSmall compacts for WorkingScopeChip, openerY tucks at 40 pt (< 42), and Stack shortcut copy shortened",
                     playSmallForScope && openerTuck40 > 200 && openerFree44 == 200 && copyFits)
 
-                // Interactions P1-1, P1-2, P1-3: Zone pendingSelectZone never steals opener clicks; Lock.positions blocks zone drag; cancelAllOverlayDrags clears stuck drags.
+                // Zone pendingSelectZone never steals opener clicks; Lock.positions blocks zone drag; cancelAllOverlayDrags clears stuck drags.
                 qv.put(upper, CGPoint(x: 2400, y: 0))
                 let zStack = qv.createZone(named: "Opener Zone", colorIndex: 0, around: [stackTop])
                 qv.cam = qv.allView(zStack.worldRect)
@@ -5414,7 +5414,7 @@ func renderLayoutAndDisplayFixes() {
                     "Interactions P1-1/P1-2/P1-3: Zone never steals Stack opener clicks, Lock.positions blocks zone drag/move, and cancelAllOverlayDrags clears stuck drags",
                     openerNotStolen && lockBlockedDrag && cancelClearedZoneDrag)
 
-                // Interactions P1-4: fitAll() cleanly exits Focus Mode and Stack Fan.
+                // fitAll() cleanly exits Focus Mode and Stack Fan.
                 qv.focusWindow(qTiles[3])
                 if let f = qv.fly {
                     qv.cam = f.to
@@ -5436,7 +5436,7 @@ func renderLayoutAndDisplayFixes() {
                     "Interactions P1-4: fitAll() exits Focus Mode (solid off) and Stack Fan cleanly",
                     fitExitedFocus && fitExitedFan)
 
-                // Interactions P1-5: Cmd-A (Select All) and multi-zone partial selection preserve Zones on Arrange & Magic Fit.
+                // Cmd-A (Select All) and multi-zone partial selection preserve Zones on Arrange & Magic Fit.
                 qv.unstack(stackTop)
                 qv.removeZone(id: zStack.id)
                 qv.put(qTiles[0], CGPoint(x: 0, y: 0))
@@ -5479,7 +5479,7 @@ func renderLayoutAndDisplayFixes() {
                     "Interactions P1-5: Select All and multi-zone partial selection preserve Zone membership across Arrange & Magic Fit",
                     selectAllIsCanvas && selectAllPreservedZones && partialGridPreserved && partialFillPreserved)
 
-                // Interactions P1-7: Right-click tileMenu omits Wipe Compare on concealed Split pair.
+                // Right-click tileMenu omits Wipe Compare on concealed Split pair.
                 _ = qv.makeSplit(qTiles[0], qTiles[1], .even, mid: CGPoint(x: 500, y: 0))
                 qv.concealed.insert(String(qTiles[1].id))
                 let menuConcealedHasWipe = qv.tileMenu(qTiles[0]).items.contains { $0.title.contains("Wipe Compare") }
@@ -5489,7 +5489,7 @@ func renderLayoutAndDisplayFixes() {
                     "Interactions P1-7: tileMenu hides Wipe Compare on concealed Split tile and shows it when both halves are visible",
                     !menuConcealedHasWipe && menuVisibleHasWipe)
 
-                // macOS P1-2 (MenuBarAgent) & Perf P1-1 (zero-copy snapshotSurface).
+                // MenuBarAgent & zero-copy snapshotSurface.
                 let screenTD = CGRect(x: 0, y: 0, width: 1728, height: 1117)
                 let belowNotchWinTD = CGRect(x: 0, y: 33, width: 1728, height: 1084)
                 let menuAgentRest: [[String: Any]] = [
@@ -5717,7 +5717,7 @@ func renderLayoutAndDisplayFixes() {
                     print("DIAG gridDrift zGrid1=", zGrid1, "zGrid2=", zGrid2)
                 }
 
-                // Shot 08: fillZone -> Focus [t1] -> exit Focus -> outside tiles NOT swallowed, scope intact.
+                // fillZone -> Focus [t1] -> exit Focus -> outside tiles NOT swallowed, scope intact.
                 mv.fillZone(id: z.id)
                 let zBeforeFocus = mv.zoneStore.zone(id: z.id)!.worldRect
                 let scopeBeforeFocus = mv.activeWorkingScope?.kind
@@ -5843,7 +5843,7 @@ func renderLayoutAndDisplayFixes() {
                 let notchClamped =
                     CanvasView.computeNotchOverlap(contentScreenMaxY: 2160, screenMaxY: 1117, safeAreaTop: 32) == 32
 
-                // 7b) P1-1: 4x shrink-and-restore cycles keep custom cam.scale unchanged (no permanent zoom-out).
+                // 7b) 4x shrink-and-restore cycles keep custom cam.scale unchanged (no permanent zoom-out).
                 var cResize0 = Camera(scale: 0.70, offset: .zero)
                 cResize0.look(at: t1.layer.position, in: mv.bounds.size)
                 mv.cam = cResize0
@@ -5855,7 +5855,7 @@ func renderLayoutAndDisplayFixes() {
                 let resizeScalePreserved = abs(mv.cam.scale - 0.70) < 0.001
                 mv.setFrameSize(NSSize(width: 3840, height: 2160))
 
-                // 7c) Round 2 P1: filled Zone (scale 1.0) shrink+restore stays 1.0 (never clamped to allView's cap),
+                // 7c) Filled Zone (scale 1.0) shrink+restore stays 1.0 (never clamped to allView's cap),
                 // and panning away on 4K returns centered at >= 0.99.
                 mv.setFrameSize(NSSize(width: 1728, height: 1117))
                 mv.fillZone(id: z.id)
@@ -5879,7 +5879,8 @@ func renderLayoutAndDisplayFixes() {
                 let scopeViewportUpdated = fillAfter700 && fillAfter1200 && scopeReturn4KOK
                 mv.activeWorkingScope = nil
 
-                // 7d) P2-2: deferredSetLive clears when adaptToCurrentDisplay sees no swap needed.
+                // 7d) deferredSetLive clears when adaptToCurrentDisplay sees no swap needed, and adaptRetryScheduled
+                // resets even if deferredSetLive is cleared before the 0.5 s fallback retry runs.
                 mv.deferredSetLive = true
                 if let scr = NSScreen.screens.first(where: { !isChukkiStage($0.displayID) }) {
                     CanvasView.setTileSize(
@@ -5888,8 +5889,24 @@ func renderLayoutAndDisplayFixes() {
                     CanvasView.setTileSize(savedTileSize)
                 }
                 let deferredCleared = !mv.deferredSetLive
+                var retryClearedOK = true
+                if let scr = NSScreen.screens.first(where: { !isChukkiStage($0.displayID) }) {
+                    let savedGrowing = mv.growing
+                    let savedTestStage = mv.testStage
+                    mv.growing = true
+                    mv.testStage = true
+                    CanvasView.setTileSize(CGSize(width: 900, height: 600))
+                    mv.adaptToCurrentDisplay(screen: scr, bypassGateCheck: true)
+                    let wasScheduled = mv.adaptRetryScheduled
+                    mv.deferredSetLive = false
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+                    retryClearedOK = wasScheduled && !mv.adaptRetryScheduled
+                    mv.growing = savedGrowing
+                    mv.testStage = savedTestStage
+                    CanvasView.setTileSize(savedTileSize)
+                }
 
-                // 7e) P1-4: repeated non-Zone Fill Screen has 0.0 pt drift on 1728x1117 and 3840x2160.
+                // 7e) Repeated non-Zone Fill Screen has 0.0 pt drift on 1728x1117 and 3840x2160.
                 var noZoneFillZeroDrift = true
                 for sz in [CGSize(width: 1728, height: 1117), CGSize(width: 3840, height: 2160)] {
                     let nzWin = NSWindow(
@@ -5931,7 +5948,7 @@ func renderLayoutAndDisplayFixes() {
                     $0.minX >= -0.5 && $0.maxX <= 1200.5 && $0.minY >= -0.5 && $0.maxY <= 800.5
                 }
 
-                // 9) Single-window Zone fillZone refit + Undo (P2-3) + clearRoom determinism.
+                // 9) Single-window Zone fillZone refit + Undo + clearRoom determinism.
                 let tSolo = mv.add(
                     id: 99106, window: nil2(), size: CGSize(width: 1704, height: 1085),
                     centre: CGPoint(x: 4200, y: 0), appearing: false)
@@ -6032,9 +6049,9 @@ func renderLayoutAndDisplayFixes() {
                     focusBlockedExpand && scopeKeptAfterFocus && outsideNotSwallowed && scopeResizeOK
                         && scopeViewportUpdated && soloRefitOK && soloUndoOK)
                 ok(
-                    "Multi-monitor camera scale preservation, display adaptation, focus skip, and revive deferral (grow=\(adaptedGrow) scale=\(resizeScalePreserved) user=\(keptUserSize) up=\(upsizedFullWork) skip=\(focusedSkipped) clamp=\(clampedToLaptop) def=\(deferredDuringRevive) clrDef=\(deferredCleared))",
+                    "Multi-monitor camera scale preservation, display adaptation, focus skip, and revive deferral (grow=\(adaptedGrow) scale=\(resizeScalePreserved) user=\(keptUserSize) up=\(upsizedFullWork) skip=\(focusedSkipped) clamp=\(clampedToLaptop) def=\(deferredDuringRevive) clrDef=\(deferredCleared) clrRetry=\(retryClearedOK))",
                     adaptedGrow && resizeScalePreserved && keptUserSize && upsizedFullWork && focusedSkipped
-                        && clampedToLaptop && deferredDuringRevive && deferredCleared)
+                        && clampedToLaptop && deferredDuringRevive && deferredCleared && retryClearedOK)
                 ok(
                     "Split pair 4-corner/3-edge lockstep resize and Undo",
                     splitGripsOK && splitScaleLockstep && undoRestoredSplit)

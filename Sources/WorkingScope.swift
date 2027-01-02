@@ -1,6 +1,5 @@
-// WorkingScope: Retained Working View (Decision F), Zone selection & hover state (Decision G),
-// PickBar control pool (Pillar 1 #6), and Micro hover tag swap tracking. Stored in a per-CanvasView
-// weak-key map so CanvasView.swift remains untouched.
+// WorkingScope: Retained Working View, Zone selection & hover state, PickBar control pool,
+// and hover tag swap tracking. Stored in a per-CanvasView weak-key map so CanvasView.swift stays lean.
 import AppKit
 
 /// Persistent subset or Zone working frame activated by Fill Screen (`fillScreen` on a subset, or `fillZone`).

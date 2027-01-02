@@ -56,6 +56,8 @@ extension CanvasView {
     override func selectAll(_ sender: Any?) { if modal == nil, fan == nil { choose(Set(ordered.map(\.id))) } }
     @objc func validateMenuItem(_ i: NSMenuItem) -> Bool {
         if i.action == #selector(paste(_:)) { return canPasteLinksNow() }
+        if i.action == #selector(stackPicks) { return chosen.count > 1 && pickedStack == nil }
+        if i.action == #selector(goVideo) { return videoTile != nil }
         return i.action != #selector(selectAll(_:)) || modal == nil && fan == nil
     }
 
@@ -129,9 +131,8 @@ extension CanvasView {
         CATransaction.commit()
     }
 
-    /// The bar of the selection, bottom centre between the toolbar and the map: how many, what can be done with
-    /// them, and the way out. Reuses one persistent glass capsule and pooled `Press` buttons (Pillar 1 #6 +
-    /// Motion Fix #4) so marquee selection never tears down/rebuilds `NSGlassEffectView` or flashes double-glass seams.
+    /// The selection bar at bottom center between the toolbar and the map. Reuses one persistent glass capsule
+    /// and pooled `Press` buttons so marquee selection never rebuilds `NSGlassEffectView` or flashes double-glass seams.
     func layoutPickBar() {
         defer {
             layoutClock()

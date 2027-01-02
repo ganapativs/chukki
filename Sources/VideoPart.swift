@@ -117,8 +117,8 @@ struct VideoPart {
         } else if part.isNull, rounds == 1, r.width >= 0.40, r.height >= 0.30,
             (1.1...2.4).contains((r.width * CGFloat(w)) / max(r.height * CGFloat(h), 1))
         {
-            // Lock in a clean provisional primary landscape video frame on round 1 so PlayBar and MiniPlayer
-            // frame real players on onset; sidebar loops and portrait card grids must survive 2 matching rounds.
+            // Lock in a clean provisional primary landscape video frame immediately so PlayBar and MiniPlayer
+            // frame real players on onset; sidebar loops and portrait card grids must survive 2 matching looks.
             part = r
             next = r
             stableRounds = 0

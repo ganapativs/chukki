@@ -81,6 +81,11 @@ enum QuickPeekPolicy {
             && !tileConcealed
     }
 
+    /// True only when Option is held without Control, Command, or Shift so `⌃⌥` / `⌘⌥` shortcuts never wake Quick Peek.
+    static func isPureOptionHeld(_ flags: NSEvent.ModifierFlags) -> Bool {
+        flags.intersection([.option, .control, .command, .shift]) == .option
+    }
+
     /// True aspect ratio of the visible portion of a tile's picture (`tile.size` scaled by `contentsRect`).
     static func pictureAspect(tileSize: CGSize, contentsRect: CGRect) -> CGFloat {
         let rw = contentsRect.width.isFinite && contentsRect.width > 0.01 ? contentsRect.width : 1
@@ -636,6 +641,7 @@ private final class WipePeekHost {
     var quickPeekOpenBoundsSize: CGSize = .zero
     var quickPeekPendingWork: DispatchWorkItem?
     var quickPeekPendingTileID: CGWindowID?
+    var quickPeekSuppressedUntilOptionUp = false
     var spaceObserver: NSObjectProtocol?
 
     deinit {
@@ -837,21 +843,36 @@ extension CanvasView {
     /// Evaluates whether Option-hover Quick Peek should show, update, or dismiss at `viewPoint`.
     /// Gates initial appearance behind a cancellable 90 ms hold (zero flash on Option-Tab / Option-drag).
     /// Zero idle timers; uses existing tile layer.contents directly.
-    func updateQuickPeek(at viewPoint: CGPoint, optionHeld: Bool, holdDelay: Double = 0.09) {
+    func updateQuickPeek(
+        at viewPoint: CGPoint, optionHeld: Bool, holdDelay: Double = 0.09, rawOptionHeld: Bool? = nil
+    ) {
         let host = wipePeekHost(for: self)
+        if !(rawOptionHeld ?? optionHeld) { host.quickPeekSuppressedUntilOptionUp = false }
+        if host.quickPeekSuppressedUntilOptionUp {
+            dismissQuickPeek()
+            return
+        }
         let overMini = mini?.takesPointer(at: viewPoint) == true
-        let (_, hitTile) = underPointer(viewPoint)
+        let (_, rawHitTile) = underPointer(viewPoint, ignoreQuickPeek: true)
+        let hitTile: Tile? = {
+            if let existing = host.quickPeek, let existingTile = tiles[existing.tileID],
+                !existingTile.closing, existing.frame.contains(viewPoint)
+            {
+                return existingTile
+            }
+            return rawHitTile
+        }()
         let eligible = QuickPeekPolicy.isEligible(
             optionHeld: optionHeld,
             camScale: cam.scale,
             insideActive: inside != nil,
             overMini: overMini,
             dragging: drag != nil || resizing != nil,
-            modalOpen: modal != nil,
+            modalOpen: modal != nil || newWindowPopover != nil,
             renaming: renaming != nil,
             wipeActive: host.wipeOverlay != nil,
             cutoutCropActive: isCutoutCropActive,
-            tileExists: hitTile != nil,
+            tileExists: hitTile.map { !isHiddenCard($0) } ?? false,
             tileConcealed: hitTile.map { isConcealed($0) || $0.paused == .concealed } ?? true,
             fullActive: full != nil,
             splitActive: splitPair != nil,
@@ -880,10 +901,12 @@ extension CanvasView {
             h.quickPeekPendingWork = nil
             h.quickPeekPendingTileID = nil
             guard let t = self.tiles[tileID], !t.closing, !self.isConcealed(t), t.paused != .concealed,
-                !self.isHiddenCard(t), !self.bg.isHidden,
+                !self.isHiddenCard(t), !self.bg.isHidden, !h.quickPeekSuppressedUntilOptionUp,
                 self.inside == nil, self.full == nil, self.splitPair == nil, self.page == nil,
+                self.fly == nil,
                 self.cam.scale < QuickPeekPolicy.maxOverviewZoom,
-                self.modal == nil, self.renaming == nil, self.drag == nil, self.resizing == nil,
+                self.modal == nil, self.newWindowPopover == nil, self.renaming == nil, self.drag == nil,
+                self.resizing == nil,
                 !self.isDraggingZone, !self.isTabDrawerOpen,
                 h.wipeOverlay == nil, !self.isCutoutCropActive
             else { return }
@@ -902,12 +925,19 @@ extension CanvasView {
         let peekFrame = CGRect(
             x: cardFrame.minX, y: cardFrame.minY, width: cardFrame.width, height: cardFrame.height + 28)
         if let existing = host.quickPeek, existing.tileID == tile.id {
-            existing.frame = peekFrame
+            if existing.frame != peekFrame { existing.frame = peekFrame }
             host.quickPeekOpenCam = cam
             host.quickPeekOpenBoundsSize = bounds.size
-            existing.update(
-                contents: tile.layer.contents, contentsRect: tile.layer.contentsRect,
-                title: title(tile, profile: false))
+            if tile.paused != .shared { host.quickPeekSharedImage = nil }
+            if tile.paused == .shared, let shared = host.quickPeekSharedImage, shared.tileID == tile.id {
+                existing.update(
+                    contents: shared.image, contentsRect: CGRect(x: 0, y: 0, width: 1, height: 1),
+                    title: title(tile, profile: false))
+            } else {
+                existing.update(
+                    contents: tile.layer.contents, contentsRect: tile.layer.contentsRect,
+                    title: title(tile, profile: false))
+            }
             return
         }
         dismissQuickPeek(animated: false)
@@ -978,6 +1008,7 @@ extension CanvasView {
             page == nil,
             !bg.isHidden,
             modal == nil,
+            newWindowPopover == nil,
             renaming == nil,
             !isTabDrawerOpen,
             drag == nil,
@@ -1011,14 +1042,17 @@ extension CanvasView {
         }
     }
 
-    func dismissQuickPeek(animated: Bool = true) {
+    func dismissQuickPeek(animated: Bool = true, suppressUntilOptionUp: Bool = false) {
         let host = wipePeekHost(for: self)
+        if suppressUntilOptionUp { host.quickPeekSuppressedUntilOptionUp = true }
         host.quickPeekPendingWork?.cancel()
         host.quickPeekPendingWork = nil
         host.quickPeekPendingTileID = nil
         host.quickPeekOpenCam = nil
         host.quickPeekOpenBoundsSize = .zero
         guard let peek = host.quickPeek else { return }
+        peek.onJump = nil
+        peek.onScroll = nil
         let tileID = peek.tileID
         host.quickPeek = nil
         host.quickPeekSharedImage = nil

@@ -667,39 +667,13 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
     }
 
     /// Scales about the anchored edge without mutating `layer.anchorPoint`, so AppKit frame resizing never drifts.
-    private func edgeScaleTransform(_ scale: CGFloat, shiftY: CGFloat = 0) -> CATransform3D {
+    private func edgeScaleTransform(_ scale: CGFloat) -> CATransform3D {
         let px = bounds.width / 2
         let py = opensDown ? bounds.height : 0
-        var t = CATransform3DMakeTranslation(px, py + shiftY, 0)
+        var t = CATransform3DMakeTranslation(px, py, 0)
         t = CATransform3DScale(t, scale, scale, 1)
         t = CATransform3DTranslate(t, -px, -py, 0)
         return t
-    }
-
-    func animateIn(instant: Bool) {
-        guard !instant, let l = layer else { return }
-        if calm {
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 0
-            fade.toValue = 1
-            fade.duration = Tokens.hoverIn
-            fade.timingFunction = easeOut
-            l.add(fade, forKey: "in")
-            return
-        }
-        let curve = CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1)
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0
-        fade.toValue = 1
-        fade.duration = 0.14
-        fade.timingFunction = curve
-        let scale = CABasicAnimation(keyPath: "transform")
-        scale.fromValue = edgeScaleTransform(0.96, shiftY: opensDown ? 6 : -6)
-        scale.toValue = CATransform3DIdentity
-        scale.duration = 0.16
-        scale.timingFunction = curve
-        l.add(fade, forKey: "fadeIn")
-        l.add(scale, forKey: "scaleIn")
     }
 
     private var dismissing = false
@@ -729,8 +703,6 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         scale.toValue = NSValue(caTransform3D: edgeScaleTransform(0.97))
         scale.duration = 0.11
         scale.timingFunction = easeOut
-        l.removeAnimation(forKey: "fadeIn")
-        l.removeAnimation(forKey: "scaleIn")
         CATransaction.begin()
         CATransaction.setCompletionBlock { [weak self] in
             self?.removeFromSuperview()
@@ -1218,10 +1190,12 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             }
             return true
         case #selector(NSResponder.insertNewline(_:)),
-            #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+            #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)),
+            #selector(NSResponder.insertLineBreak(_:)):
             guard visibleEntries.indices.contains(pickIndex) else { return true }
             let entry = visibleEntries[pickIndex]
-            let forcePriv = NSEvent.modifierFlags.contains(.option)
+            let mods = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+            let forcePriv = mods.contains(.option)
             if forcePriv, case .browser(let bid, let prof, _) = entry.target {
                 onPick?(.browser(bundleID: bid, profile: prof, incognito: true))
             } else {

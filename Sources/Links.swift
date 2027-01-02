@@ -82,16 +82,138 @@ func planPastedLinksLayout(
     return (Array(repeating: origin, count: count), true)
 }
 
+/// How a URL should be handed to a browser so Private/Incognito and New Window flags take effect even when running.
+enum BrowserURLLaunchPlan: Equatable {
+    case openApplication(arguments: [String], createsNewInstance: Bool)
+    case safariNewWindow
+    case workspaceOpen
+    case unsupportedPrivate
+}
+
+/// Computes the LaunchServices strategy for opening `url` in `bundleID`.
+/// When a Chromium or Gecko browser is already running, LaunchServices ignores `arguments` unless
+/// `createsNewApplicationInstance` is true; the short-lived process forwards the command to the existing instance and exits.
+/// Private requests never downgrade to a normal window/tab.
+func planBrowserURLLaunch(
+    _ url: URL,
+    bundleID: String,
+    incognito: Bool,
+    newWindow: Bool,
+    isRunning: Bool,
+    adapter: BrowserAdapter?
+) -> BrowserURLLaunchPlan {
+    if incognito || newWindow {
+        let coldArgs = adapter?.coldStartArguments(incognito: incognito, bundleID: bundleID) ?? []
+        if !coldArgs.isEmpty {
+            return .openApplication(arguments: coldArgs + [url.absoluteString], createsNewInstance: isRunning)
+        }
+        if incognito {
+            return .unsupportedPrivate
+        }
+        if bundleID == "com.apple.Safari", isRunning {
+            return .safariNewWindow
+        }
+    }
+    return .workspaceOpen
+}
+
+/// Opens `url` in `appURL` according to `planBrowserURLLaunch`.
+/// Never downgrades a private request to a normal window/tab on unsupported browsers or launch errors.
+/// Returns `false` if the request was refused without launching.
+@discardableResult
+func launchBrowserURL(
+    _ url: URL,
+    appURL: URL,
+    bundleID: String,
+    incognito: Bool,
+    newWindow: Bool = true,
+    onFailure: ((String) -> Void)? = nil
+) -> Bool {
+    let adapter = BrowserRegistry.shared.anyAdapter(for: bundleID)
+    let isRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
+    switch planBrowserURLLaunch(
+        url, bundleID: bundleID, incognito: incognito, newWindow: newWindow, isRunning: isRunning, adapter: adapter)
+    {
+    case .openApplication(let args, let createsNewInstance):
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = false
+        cfg.arguments = args
+        cfg.createsNewApplicationInstance = createsNewInstance
+        NSWorkspace.shared.openApplication(at: appURL, configuration: cfg) { _, err in
+            if let err {
+                log("links: openApplication failed (\(bundleID), incognito=\(incognito)): \(err.localizedDescription)")
+                DispatchQueue.main.async {
+                    if incognito {
+                        onFailure?("Could not open a private window in this browser.")
+                    } else {
+                        let fallback = NSWorkspace.OpenConfiguration()
+                        fallback.activates = false
+                        NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: fallback)
+                    }
+                }
+            }
+        }
+        return true
+    case .safariNewWindow:
+        let urlStr = url.absoluteString
+        axQueue.async {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            proc.arguments = [
+                "-e", "on run argv",
+                "-e", "tell application \"Safari\" to make new document with properties {URL:(item 1 of argv)}",
+                "-e", "end run",
+                "--", urlStr,
+            ]
+            if (try? proc.run()) != nil {
+                proc.waitUntilExit()
+                if proc.terminationStatus == 0 { return }
+            }
+            DispatchQueue.main.async {
+                let fallback = NSWorkspace.OpenConfiguration()
+                fallback.activates = false
+                NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: fallback)
+            }
+        }
+        return true
+    case .unsupportedPrivate:
+        log("links: private URL launch unsupported for \(bundleID)")
+        onFailure?("This browser doesn't support opening links in a private window directly.")
+        return false
+    case .workspaceOpen:
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = false
+        NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: cfg)
+        return true
+    }
+}
+
 /// Tracks expected spots/split/stack grouping for URLs recently launched from Quick Open or Paste Links.
 struct PendingLinkExpectation {
     let url: URL
     let domain: String?
     let bundleID: String
     let spot: CGPoint
+    let incognito: Bool
     let stackGroupKey: String?
     let splitAnchorID: CGWindowID?
     let createdAt: Double
     let expiresAt: Double
+
+    init(
+        url: URL, domain: String?, bundleID: String, spot: CGPoint, incognito: Bool = false,
+        stackGroupKey: String?, splitAnchorID: CGWindowID?, createdAt: Double, expiresAt: Double
+    ) {
+        self.url = url
+        self.domain = domain
+        self.bundleID = bundleID
+        self.spot = spot
+        self.incognito = incognito
+        self.stackGroupKey = stackGroupKey
+        self.splitAnchorID = splitAnchorID
+        self.createdAt = createdAt
+        self.expiresAt = expiresAt
+    }
 }
 
 private final class PendingLinkBox {
@@ -143,7 +265,8 @@ extension CanvasView {
 
     /// Opens a URL as a new window/tile in the chosen (or active/remembered) browser across Chrome, Safari,
     /// Firefox, Brave, Edge, Arc, and Dia. Supports side-by-side Split and Private window modes.
-    func openURLInBrowser(
+    /// Returns `false` if the request was refused (for example, an unsupported private URL launch).
+    @discardableResult func openURLInBrowser(
         _ url: URL,
         browserID: String? = nil,
         incognito: Bool = false,
@@ -151,7 +274,7 @@ extension CanvasView {
         at spot: CGPoint? = nil,
         stackGroupKey: String? = nil,
         openHandler: ((URL, String, Bool) -> Void)? = nil
-    ) {
+    ) -> Bool {
         let targetBundle = preferredBrowserForURL(explicit: browserID)
         let targetSpot =
             spot
@@ -159,54 +282,76 @@ extension CanvasView {
                 near: cam.toWorld(CGPoint(x: bounds.midX, y: bounds.midY)),
                 among: ordered.map(\.layer.position), size: CanvasView.workSize)
         let now = CACurrentMediaTime()
+        let adapter = BrowserRegistry.shared.anyAdapter(for: targetBundle)
+        let isRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: targetBundle).isEmpty
+        let plan = planBrowserURLLaunch(
+            url, bundleID: targetBundle, incognito: incognito, newWindow: true,
+            isRunning: isRunning, adapter: adapter)
+        let ttl: Double = plan == .workspaceOpen ? 4.0 : 20.0
         let exp = PendingLinkExpectation(
             url: url,
             domain: normalizedDomain(from: url.absoluteString),
             bundleID: targetBundle,
             spot: targetSpot,
+            incognito: incognito,
             stackGroupKey: stackGroupKey,
             splitAnchorID: anchor?.id,
             createdAt: now,
-            expiresAt: now + 20.0)
+            expiresAt: now + ttl)
         let box = pendingLinksBox()
         box.queue.removeAll { $0.expiresAt < now }
         box.queue.append(exp)
         pendingSpot = targetSpot
+        pendingProfile = nil
         pendingIncognito = incognito
-        pollFast = max(pollFast, now + 10)
+        pendingAfter = lastMaxID
+        pendingTaken = nil
+        pendingProfiles = 0
+        pendingPid =
+            NSRunningApplication.runningApplications(withBundleIdentifier: targetBundle).first?.processIdentifier ?? 0
+        lastAsk = (targetBundle, nil, incognito, targetSpot, nil)
+        pollFast = max(pollFast, now + ttl)
 
         if let openHandler {
             openHandler(url, targetBundle, incognito)
-            return
+            return true
         }
         guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: targetBundle) else {
-            NSWorkspace.shared.open(url)
-            return
-        }
-        let cfg = NSWorkspace.OpenConfiguration()
-        cfg.activates = false
-        let adapter = BrowserRegistry.shared.anyAdapter(for: targetBundle)
-        if incognito {
-            let coldArgs = adapter?.coldStartArguments(incognito: true, bundleID: targetBundle) ?? []
-            if !coldArgs.isEmpty {
-                // Chromium/Gecko browsers accept private-window + URL launch arguments cleanly.
-                cfg.arguments = coldArgs + [url.absoluteString]
-                cfg.createsNewApplicationInstance = false
-                NSWorkspace.shared.openApplication(at: appURL, configuration: cfg) { _, err in
-                    if err != nil {
-                        DispatchQueue.main.async {
-                            NSWorkspace.shared.open(
-                                [url], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration())
-                        }
-                    }
-                }
-                return
+            box.queue.removeAll { $0.url == url && $0.createdAt == now }
+            if pendingSpot == targetSpot {
+                pendingSpot = nil
+                pendingIncognito = false
+                pendingTaken = nil
             }
-            // Browsers without a private-URL CLI flag (e.g. Safari/Dia): open URL in the browser cleanly.
-            NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: cfg)
-            return
+            if incognito {
+                showToast("Could not find browser to open a private window.")
+                return false
+            }
+            NSWorkspace.shared.open(url)
+            return true
         }
-        NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: cfg)
+        let launched = launchBrowserURL(
+            url, appURL: appURL, bundleID: targetBundle, incognito: incognito, newWindow: true
+        ) { [weak self] msg in
+            guard let self else { return }
+            self.pendingLinksBox().queue.removeAll { $0.url == url && $0.createdAt == now }
+            if self.pendingSpot == targetSpot {
+                self.pendingSpot = nil
+                self.pendingIncognito = false
+                self.pendingTaken = nil
+            }
+            self.showToast(msg)
+        }
+        if !launched {
+            box.queue.removeAll { $0.url == url && $0.createdAt == now }
+            if pendingSpot == targetSpot {
+                pendingSpot = nil
+                pendingIncognito = false
+                pendingTaken = nil
+            }
+            return false
+        }
+        return true
     }
 
     /// Integration hook called when a newly arrived tile is adopted: places it at its expected Quick Open / Paste
@@ -219,13 +364,17 @@ extension CanvasView {
         let tileBundle = tile.app?.bundleIdentifier
         let tileTitle = tile.tabTitle ?? tile.window?.title ?? ""
         let tileDomain = urlHint.flatMap(normalizedDomain(from:)) ?? normalizedDomain(from: tileTitle)
-        let idx =
-            box.queue.firstIndex { e in
-                (tileBundle == nil || e.bundleID == tileBundle)
-                    && (tileDomain != nil && e.domain == tileDomain)
-            }
-            ?? box.queue.firstIndex { e in tileBundle == nil || e.bundleID == tileBundle }
-            ?? 0
+        guard
+            let idx =
+                box.queue.firstIndex(where: { e in
+                    (tileBundle == nil || e.bundleID == tileBundle)
+                        && e.incognito == tile.incognito
+                        && (tileDomain != nil && e.domain == tileDomain)
+                })
+                ?? box.queue.firstIndex(where: { e in
+                    (tileBundle == nil || e.bundleID == tileBundle) && e.incognito == tile.incognito
+                })
+        else { return false }
         let exp = box.queue.remove(at: idx)
         CATransaction.begin()
         CATransaction.setDisableActions(true)

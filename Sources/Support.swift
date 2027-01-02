@@ -418,8 +418,7 @@ private func pruneStaleLogs(in dir: URL) {
 // the last run's log stays as run-prev.log: a restart (or a crash dialog's Reopen) no longer wipes what happened
 // before it
 let logURL: URL = {
-    // --selfcheck and --sweep log to their own file: a build's self-check used to push the running app's log
-    // into run-prev.log.
+    // --selfcheck and --sweep log to their own file so builds never rotate the running app's log.
     let kind = ["selfcheck", "sweep"].first { CommandLine.arguments.contains("--" + $0) }
     let fm = FileManager.default
     let u = outDir.appendingPathComponent((kind ?? "run") + ".log")
