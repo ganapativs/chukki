@@ -3340,6 +3340,34 @@
         let touchOn = isCanvasTouchActive()
         setCanvasTouchActive(savedTouchActive)
         assert(touchOff && touchOn, "setCanvasTouchActive toggles and resets touch callback gate")
+        assert(
+            shouldRestartTouchDevices(watchedIDs: [1], currentIDs: [1], allRunning: true, needsRestart: true)
+                && shouldRestartTouchDevices(watchedIDs: [], currentIDs: [1], allRunning: false, needsRestart: false)
+                && shouldRestartTouchDevices(watchedIDs: [1], currentIDs: [1], allRunning: false, needsRestart: false)
+                && shouldRestartTouchDevices(watchedIDs: [1], currentIDs: [2], allRunning: true, needsRestart: false)
+                && !shouldRestartTouchDevices(watchedIDs: [1], currentIDs: [1], allRunning: true, needsRestart: false)
+                && !shouldRestartTouchDevices(watchedIDs: [], currentIDs: [], allRunning: false, needsRestart: false),
+            "shouldRestartTouchDevices restarts after sleep, stop, reconnect, or initial empty attach only")
+        assert(
+            CanvasView.shouldEnableCanvasTouch(
+                outOfSight: false, appHidden: false, systemAsleep: false, sessionInactive: false,
+                lockedOrSaver: false, hasInside: false)
+                && CanvasView.shouldEnableCanvasTouch(
+                    outOfSight: true, appHidden: false, systemAsleep: false, sessionInactive: false,
+                    lockedOrSaver: false, hasInside: true)
+                && !CanvasView.shouldEnableCanvasTouch(
+                    outOfSight: true, appHidden: false, systemAsleep: false, sessionInactive: false,
+                    lockedOrSaver: false, hasInside: false)
+                && !CanvasView.shouldEnableCanvasTouch(
+                    outOfSight: false, appHidden: false, systemAsleep: true, sessionInactive: false,
+                    lockedOrSaver: false, hasInside: true)
+                && !CanvasView.shouldEnableCanvasTouch(
+                    outOfSight: false, appHidden: false, systemAsleep: false, sessionInactive: true,
+                    lockedOrSaver: false, hasInside: true)
+                && !CanvasView.shouldEnableCanvasTouch(
+                    outOfSight: false, appHidden: false, systemAsleep: false, sessionInactive: false,
+                    lockedOrSaver: true, hasInside: true),
+            "shouldEnableCanvasTouch blocks sleep/inactive/locked even when inside a tile")
 
         // 11f. Stage Manager skew/size guards, MediaLookupCache TTLs, coverSampleHash, setCanvasMediaAway.
         if let space = CGColorSpace(name: CGColorSpace.sRGB),

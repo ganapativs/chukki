@@ -476,6 +476,8 @@ extension CanvasView {
         Tile.lock.unlock()
         refreshing = false
         watchSound()  // letGo stopped both
+        ensureFingersAlive(reason: "revive")
+        _ = syncVisibilityState()
         if mediaState.musicHeard {
             NowPlayingBridge.shared.start { [weak self] snap in self?.applyNowPlaying(snap) }
         }

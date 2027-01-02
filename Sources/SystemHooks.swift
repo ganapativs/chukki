@@ -377,6 +377,19 @@ let tapLock = NSLock()
 /// Atomic gate so the 50-120 Hz MultitouchSupport callback exits immediately while Chukki is out of sight and no
 /// tile holds the pointer. Resetting touch state when going inactive ensures instant, clean gesture tracking on return.
 private let canvasTouchActive = OSAllocatedUnfairLock(initialState: true)
+private func resetTouchGestureState() {
+    tapLock.lock()
+    swipeFrom.removeAll(keepingCapacity: true)
+    fingers = 0
+    swipeSent = false
+    gestureSwiped = false
+    pinchSent = false
+    tapMost = 0
+    tapAt.removeAll(keepingCapacity: true)
+    prevTouchAt.removeAll(keepingCapacity: true)
+    pinchFrom = (0, 0)
+    tapLock.unlock()
+}
 func setCanvasTouchActive(_ on: Bool) {
     let changed = canvasTouchActive.withLock { state -> Bool in
         let diff = state != on
@@ -384,17 +397,7 @@ func setCanvasTouchActive(_ on: Bool) {
         return diff
     }
     if changed, !on {
-        tapLock.lock()
-        swipeFrom.removeAll(keepingCapacity: true)
-        fingers = 0
-        swipeSent = false
-        gestureSwiped = false
-        pinchSent = false
-        tapMost = 0
-        tapAt.removeAll(keepingCapacity: true)
-        prevTouchAt.removeAll(keepingCapacity: true)
-        pinchFrom = (0, 0)
-        tapLock.unlock()
+        resetTouchGestureState()
     }
 }
 func isCanvasTouchActive() -> Bool { canvasTouchActive.withLock { $0 } }
@@ -524,145 +527,304 @@ fileprivate func syncSwipeFingersFromCache(builtIn: Int32, bluetooth: Int32) {
 func refreshSwipeFingers() {
     SystemPrefsCache.refreshAsync(force: true)
 }
-func watchFingers() {
-    guard touchDevices.isEmpty else { return }
-    typealias Frame = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, Int32, Double, Int32) -> Int32
-    guard let h = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", RTLD_NOW),
-        let list = dlsym(h, "MTDeviceCreateList"), let reg = dlsym(h, "MTRegisterContactFrameCallback"),
-        let start = dlsym(h, "MTDeviceStart")
-    else { return log("touch: MultitouchSupport not found, the swipe fix is off") }
-    touchDevices =
-        (unsafeBitCast(list, to: (@convention(c) () -> Unmanaged<CFArray>?).self)()?.takeRetainedValue() as? [AnyObject])
-        ?? []
-    let isBuiltInFn = dlsym(h, "MTDeviceIsBuiltIn").map {
-        unsafeBitCast($0, to: (@convention(c) (UnsafeMutableRawPointer?) -> Bool).self)
+private typealias MTFrameCallback =
+    @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, Int32, Double, Int32) -> Int32
+
+private struct MTAPI {
+    let list: @convention(c) () -> Unmanaged<CFArray>?
+    let register: @convention(c) (UnsafeMutableRawPointer?, MTFrameCallback) -> Void
+    let unregister: (@convention(c) (UnsafeMutableRawPointer?, MTFrameCallback) -> Void)?
+    let start: @convention(c) (UnsafeMutableRawPointer?, Int32) -> Int32
+    let stop: (@convention(c) (UnsafeMutableRawPointer?) -> Void)?
+    let isRunning: (@convention(c) (UnsafeMutableRawPointer?) -> Bool)?
+    let isBuiltIn: (@convention(c) (UnsafeMutableRawPointer?) -> Bool)?
+    let getDeviceID: (@convention(c) (UnsafeMutableRawPointer?, UnsafeMutablePointer<UInt64>?) -> Int32)?
+
+    static let shared: MTAPI? = {
+        guard
+            let h = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", RTLD_NOW),
+            let list = dlsym(h, "MTDeviceCreateList"),
+            let reg = dlsym(h, "MTRegisterContactFrameCallback"),
+            let start = dlsym(h, "MTDeviceStart")
+        else { return nil }
+        return MTAPI(
+            list: unsafeBitCast(list, to: (@convention(c) () -> Unmanaged<CFArray>?).self),
+            register: unsafeBitCast(reg, to: (@convention(c) (UnsafeMutableRawPointer?, MTFrameCallback) -> Void).self),
+            unregister: dlsym(h, "MTUnregisterContactFrameCallback").map {
+                unsafeBitCast($0, to: (@convention(c) (UnsafeMutableRawPointer?, MTFrameCallback) -> Void).self)
+            },
+            start: unsafeBitCast(start, to: (@convention(c) (UnsafeMutableRawPointer?, Int32) -> Int32).self),
+            stop: dlsym(h, "MTDeviceStop").map {
+                unsafeBitCast($0, to: (@convention(c) (UnsafeMutableRawPointer?) -> Void).self)
+            },
+            isRunning: dlsym(h, "MTDeviceIsRunning").map {
+                unsafeBitCast($0, to: (@convention(c) (UnsafeMutableRawPointer?) -> Bool).self)
+            },
+            isBuiltIn: dlsym(h, "MTDeviceIsBuiltIn").map {
+                unsafeBitCast($0, to: (@convention(c) (UnsafeMutableRawPointer?) -> Bool).self)
+            },
+            getDeviceID: dlsym(h, "MTDeviceGetDeviceID").map {
+                unsafeBitCast(
+                    $0, to: (@convention(c) (UnsafeMutableRawPointer?, UnsafeMutablePointer<UInt64>?) -> Int32).self)
+            })
+    }()
+}
+
+private let touchLifecycleQueue = DispatchQueue(label: "chukki.touch.lifecycle", qos: .userInteractive)
+private var watchedTouchDeviceIDs: [UInt64] = []
+private var touchNeedsRestart = false
+private var touchWakeWork: DispatchWorkItem?
+private var touchVerifyWork: DispatchWorkItem?
+
+/// Injectable test hook invoked synchronously when touch lifecycle recovery methods run.
+var touchRecoveryHookForTesting: ((String) -> Void)?
+
+/// Pure decision for whether MultitouchSupport trackpad watchers must be torn down and re-attached.
+func shouldRestartTouchDevices(
+    watchedIDs: [UInt64], currentIDs: [UInt64], allRunning: Bool, needsRestart: Bool
+) -> Bool {
+    if needsRestart { return !currentIDs.isEmpty || !watchedIDs.isEmpty }
+    if watchedIDs.isEmpty { return !currentIDs.isEmpty }
+    if !allRunning { return true }
+    return !currentIDs.isEmpty && watchedIDs != currentIDs
+}
+
+private func touchDeviceID(for dev: AnyObject, api: MTAPI) -> UInt64 {
+    let p = Unmanaged.passUnretained(dev).toOpaque()
+    if let getID = api.getDeviceID {
+        var devID: UInt64 = 0
+        if getID(p, &devID) == 0, devID != 0 { return devID }
     }
-    if let isBuiltInFn {
-        var map: [Int: Bool] = [:]
+    return UInt64(UInt(bitPattern: p))
+}
+
+// ponytail: the finger count (`fingers`) and the tap (`tapAt`, `tapMost`) are shared by all trackpads,
+// under tapLock. Two trackpads used at once mix their counts, which can give a second no-op hop or a missed
+// change to 3 fingers. The swipe test is per trackpad already (swipeFrom). Upgrade when that matters: keep
+// the count and the tap per pad too.
+// the trackpad's thread, about 50 times a second: only 3 moving fingers, and a tap of 4, go to the main
+// thread
+private func mtContactFrameCallback(
+    _ dev: UnsafeMutableRawPointer?, _ touches: UnsafeMutableRawPointer?, _ n: Int32, _ at: Double, _ frame: Int32
+) -> Int32 {
+    guard isCanvasTouchActive() else { return 0 }
+    if n > 0 { hand?.wakeFromInput() }
+    let pad = Int(bitPattern: dev)
+    let padNeed = swipeFingersForDevice(pad: pad)
+    tapLock.lock()
+    defer { tapLock.unlock() }
+    if n == 0 { swipeFrom[pad] = nil }
+    if n > 0 {
+        let prevFingers = fingers
+        if fingers == 0 {
+            tapFrom = at
+            tapMost = 0
+            tapMoved = 0
+            tapAt = [:]
+            prevTouchAt.removeAll(keepingCapacity: true)
+            swipeSent = false
+            gestureSwiped = false
+            pinchSent = false
+            pinchFrom = (0, 0)
+        }
+        tapMost = max(tapMost, n)
+        // One touch is 96 bytes: its number at byte 16, its position at 32 and 36 (0...1). The
+        // layout is private, so it is checked: a value outside 0...1 means another macOS layout and
+        // no touch is ever a tap (log row "moved 9"). At most 5 touches are read: a tap has 4, so a
+        // short buffer of another layout is never read past its end.
+        if n > 5 { tapMoved = 9 }
+        let checkSwipe = n >= padNeed
+        var deltas: [(dx: Float, dy: Float)] = []
+        if checkSwipe { deltas.reserveCapacity(min(Int(n), 5)) }
+        var spots: [(x: Float, y: Float)] = []
+        var maxDelta: Float = 0
+        for i in 0..<min(Int(n), 5) {
+            guard let f = touches.map({ $0 + i * 96 }) else {
+                tapMoved = 9
+                break
+            }
+            let id = f.loadUnaligned(fromByteOffset: 16, as: Int32.self)
+            let x = f.loadUnaligned(fromByteOffset: 32, as: Float.self)
+            let y = f.loadUnaligned(fromByteOffset: 36, as: Float.self)
+            guard (0...1).contains(x), (0...1).contains(y) else {
+                tapMoved = 9
+                break
+            }
+            if let prev = prevTouchAt[id] {
+                maxDelta = max(maxDelta, hypot(x - prev.x, y - prev.y))
+            }
+            prevTouchAt[id] = (x, y)
+            if let s = tapAt[id] { tapMoved = max(tapMoved, hypot(x - s.x, y - s.y)) } else { tapAt[id] = (x, y) }
+            if checkSwipe, let delta = swipeDelta(pad: pad, n: n, id: id, x: x, y: y) { deltas.append(delta) }
+            spots.append((x, y))
+        }
+        if shouldStampDirectInput(touchCount: n, prevFingers: prevFingers, padNeed: padNeed, maxDelta: maxDelta) {
+            Tile.noteDirectInput(scroll: n == 2)
+        }
+        // A thumb or palm resting on the trackpad during a two-finger scroll counted as 3 fingers
+        // and took the pointer out of the window. Now only fingers moving together in one direction leave.
+        if checkSwipe {
+            let moving = consistentSwipeMovingCount(deltas)
+            if fingersLeave(moving, need: padNeed), !swipeSent {
+                swipeSent = true
+                gestureSwiped = true
+                DispatchQueue.main.async {
+                    onFingers?(moving)
+                    if Perf.on { Perf.shared.swiping() }
+                }
+            }
+        }
+        if !pinchSent, pinches(spots) {
+            pinchSent = true
+            DispatchQueue.main.async { onPinch?() }
+        }
+        // all fingers up after 4 or more: a row in the log each time, so a tap that did nothing can
+        // be explained
+        if swipeSent, n < padNeed {
+            swipeSent = false
+            DispatchQueue.main.async { onFingersEnd?() }
+        }
+    } else {
+        if swipeSent {
+            swipeSent = false
+            DispatchQueue.main.async { onFingersEnd?() }
+        }
+        if fingers > 0, tapMost >= 4 {
+            let most = tapMost
+            let moved = tapMoved
+            let held = at - tapFrom
+            let swiped = gestureSwiped
+            let tap = isTap4(most: most, moved: moved, held: held, swiped: swiped)
+            DispatchQueue.main.async {
+                log(
+                    "touch: \(most) fingers for \(Int(held * 1000)) ms, moved \(moved) of the trackpad: \(tap ? "a tap, all windows" : "no tap")"
+                )
+                if tap { onTap4?() }
+            }
+        }
+        gestureSwiped = false
+    }
+    fingers = n
+    return 0
+}
+
+private func stopFingersLocked(markNeedsRestart: Bool) {
+    if markNeedsRestart { touchNeedsRestart = true }
+    if let api = MTAPI.shared {
         for d in touchDevices {
             let p = Unmanaged.passUnretained(d).toOpaque()
-            map[Int(bitPattern: p)] = isBuiltInFn(p)
+            api.unregister?(p, mtContactFrameCallback)
+            api.stop?(p)
         }
+    }
+    // ARC owns the CFArray-bridged device objects returned by takeRetainedValue(); never call MTDeviceRelease manually.
+    touchDevices.removeAll()
+    watchedTouchDeviceIDs.removeAll()
+    swipeFingersLock.lock()
+    touchDeviceBuiltIn.removeAll()
+    swipeFingersLock.unlock()
+    resetTouchGestureState()
+}
+
+private func startFingersLocked(reason: String?) {
+    guard let api = MTAPI.shared else {
+        return log("touch: MultitouchSupport not found, the swipe fix is off")
+    }
+    touchDevices = (api.list()?.takeRetainedValue() as? [AnyObject]) ?? []
+    var builtInMap: [Int: Bool] = [:]
+    var ids: [UInt64] = []
+    ids.reserveCapacity(touchDevices.count)
+    for d in touchDevices {
+        let p = Unmanaged.passUnretained(d).toOpaque()
+        if let isBuiltInFn = api.isBuiltIn {
+            builtInMap[Int(bitPattern: p)] = isBuiltInFn(p)
+        }
+        ids.append(touchDeviceID(for: d, api: api))
+    }
+    watchedTouchDeviceIDs = ids
+    if api.isBuiltIn != nil {
         swipeFingersLock.lock()
-        touchDeviceBuiltIn = map
+        touchDeviceBuiltIn = builtInMap
         swipeFingersLock.unlock()
         refreshSwipeFingers()
     }
-    // ponytail: the finger count (`fingers`) and the tap (`tapAt`, `tapMost`) are shared by all trackpads,
-    // under tapLock. Two trackpads used at once mix their counts, which can give a second no-op hop or a missed
-    // change to 3 fingers. The swipe test is per trackpad already (swipeFrom). Upgrade when that matters: keep
-    // the count and the tap per pad too.
-    // the trackpad's thread, about 50 times a second: only 3 moving fingers, and a tap of 4, go to the main
-    // thread
-    let frame: Frame = { dev, touches, n, at, _ in
-        guard isCanvasTouchActive() else { return 0 }
-        if n > 0 { hand?.wakeFromInput() }
-        let pad = Int(bitPattern: dev)
-        let padNeed = swipeFingersForDevice(pad: pad)
-        tapLock.lock()
-        defer { tapLock.unlock() }
-        if n == 0 { swipeFrom[pad] = nil }
-        if n > 0 {
-            let prevFingers = fingers
-            if fingers == 0 {
-                tapFrom = at
-                tapMost = 0
-                tapMoved = 0
-                tapAt = [:]
-                prevTouchAt.removeAll(keepingCapacity: true)
-                swipeSent = false
-                gestureSwiped = false
-                pinchSent = false
-                pinchFrom = (0, 0)
-            }
-            tapMost = max(tapMost, n)
-            // One touch is 96 bytes: its number at byte 16, its position at 32 and 36 (0...1). The
-            // layout is private, so it is checked: a value outside 0...1 means another macOS layout and
-            // no touch is ever a tap (log row "moved 9"). At most 5 touches are read: a tap has 4, so a
-            // short buffer of another layout is never read past its end.
-            if n > 5 { tapMoved = 9 }
-            let checkSwipe = n >= padNeed
-            var deltas: [(dx: Float, dy: Float)] = []
-            if checkSwipe { deltas.reserveCapacity(min(Int(n), 5)) }
-            var spots: [(x: Float, y: Float)] = []
-            var maxDelta: Float = 0
-            for i in 0..<min(Int(n), 5) {
-                guard let f = touches.map({ $0 + i * 96 }) else {
-                    tapMoved = 9
-                    break
-                }
-                let id = f.loadUnaligned(fromByteOffset: 16, as: Int32.self)
-                let x = f.loadUnaligned(fromByteOffset: 32, as: Float.self)
-                let y = f.loadUnaligned(fromByteOffset: 36, as: Float.self)
-                guard (0...1).contains(x), (0...1).contains(y) else {
-                    tapMoved = 9
-                    break
-                }
-                if let prev = prevTouchAt[id] {
-                    maxDelta = max(maxDelta, hypot(x - prev.x, y - prev.y))
-                }
-                prevTouchAt[id] = (x, y)
-                if let s = tapAt[id] { tapMoved = max(tapMoved, hypot(x - s.x, y - s.y)) } else { tapAt[id] = (x, y) }
-                if checkSwipe, let delta = swipeDelta(pad: pad, n: n, id: id, x: x, y: y) { deltas.append(delta) }
-                spots.append((x, y))
-            }
-            if shouldStampDirectInput(touchCount: n, prevFingers: prevFingers, padNeed: padNeed, maxDelta: maxDelta) {
-                Tile.noteDirectInput(scroll: n == 2)
-            }
-            // A thumb or palm resting on the trackpad during a two-finger scroll counted as 3 fingers
-            // and took the pointer out of the window. Now only fingers moving together in one direction leave.
-            if checkSwipe {
-                let moving = consistentSwipeMovingCount(deltas)
-                if fingersLeave(moving, need: padNeed), !swipeSent {
-                    swipeSent = true
-                    gestureSwiped = true
-                    DispatchQueue.main.async {
-                        onFingers?(moving)
-                        if Perf.on { Perf.shared.swiping() }
-                    }
-                }
-            }
-            if !pinchSent, pinches(spots) {
-                pinchSent = true
-                DispatchQueue.main.async { onPinch?() }
-            }
-            // all fingers up after 4 or more: a row in the log each time, so a tap that did nothing can
-            // be explained
-            if swipeSent, n < padNeed {
-                swipeSent = false
-                DispatchQueue.main.async { onFingersEnd?() }
-            }
-        } else {
-            if swipeSent {
-                swipeSent = false
-                DispatchQueue.main.async { onFingersEnd?() }
-            }
-            if fingers > 0, tapMost >= 4 {
-                let most = tapMost
-                let moved = tapMoved
-                let held = at - tapFrom
-                let swiped = gestureSwiped
-                let tap = isTap4(most: most, moved: moved, held: held, swiped: swiped)
-                DispatchQueue.main.async {
-                    log(
-                        "touch: \(most) fingers for \(Int(held * 1000)) ms, moved \(moved) of the trackpad: \(tap ? "a tap, all windows" : "no tap")"
-                    )
-                    if tap { onTap4?() }
-                }
-            }
-            gestureSwiped = false
-        }
-        fingers = n
-        return 0
-    }
     for d in touchDevices {
         let p = Unmanaged.passUnretained(d).toOpaque()
-        unsafeBitCast(reg, to: (@convention(c) (UnsafeMutableRawPointer?, Frame) -> Void).self)(p, frame)
-        _ = unsafeBitCast(start, to: (@convention(c) (UnsafeMutableRawPointer?, Int32) -> Int32).self)(p, 0)
+        api.register(p, mtContactFrameCallback)
+        _ = api.start(p, 0)
     }
+    touchNeedsRestart = touchDevices.isEmpty
+    let suffix = reason.map { " (\($0))" } ?? ""
     log(
-        "touch: watching \(touchDevices.count) trackpad(s) for \(swipeFingers) or more moving fingers and a four-finger tap"
+        "touch: watching \(touchDevices.count) trackpad(s) for \(swipeFingers) or more moving fingers and a four-finger tap\(suffix)"
     )
+}
+
+private func ensureFingersAliveLocked(reason: String) {
+    guard let api = MTAPI.shared else { return }
+    let current = (api.list()?.takeRetainedValue() as? [AnyObject]) ?? []
+    let currentIDs = current.map { touchDeviceID(for: $0, api: api) }
+    let allRunning: Bool = {
+        guard !touchDevices.isEmpty, let isRunning = api.isRunning else { return !touchDevices.isEmpty }
+        return touchDevices.allSatisfy { isRunning(Unmanaged.passUnretained($0).toOpaque()) }
+    }()
+    guard
+        shouldRestartTouchDevices(
+            watchedIDs: watchedTouchDeviceIDs, currentIDs: currentIDs,
+            allRunning: allRunning, needsRestart: touchNeedsRestart)
+    else { return }
+    stopFingersLocked(markNeedsRestart: false)
+    startFingersLocked(reason: reason)
+}
+
+func watchFingers() {
+    touchLifecycleQueue.async {
+        guard touchDevices.isEmpty else { return }
+        startFingersLocked(reason: nil)
+    }
+}
+
+/// Tears down MultitouchSupport watchers before full system sleep so dead HID handles are never held across wake.
+func stopFingers(reason: String, markNeedsRestart: Bool = true) {
+    if let hook = touchRecoveryHookForTesting { return hook("stop:\(reason)") }
+    touchLifecycleQueue.async {
+        touchWakeWork?.cancel()
+        touchWakeWork = nil
+        touchVerifyWork?.cancel()
+        touchVerifyWork = nil
+        stopFingersLocked(markNeedsRestart: markNeedsRestart)
+        log("touch: stopped trackpad watch (\(reason))")
+    }
+}
+
+/// Re-attaches MultitouchSupport watchers after system wake, with a delayed verify pass for slow HID re-enumeration.
+func restartFingersAfterWake(reason: String = "wake") {
+    if let hook = touchRecoveryHookForTesting { return hook("restart:\(reason)") }
+    touchLifecycleQueue.async {
+        touchWakeWork?.cancel()
+        touchVerifyWork?.cancel()
+        let wake = DispatchWorkItem {
+            touchWakeWork = nil
+            stopFingersLocked(markNeedsRestart: false)
+            startFingersLocked(reason: reason)
+        }
+        let verify = DispatchWorkItem {
+            touchVerifyWork = nil
+            ensureFingersAliveLocked(reason: "\(reason)-verify")
+        }
+        touchWakeWork = wake
+        touchVerifyWork = verify
+        touchLifecycleQueue.asyncAfter(deadline: .now() + 0.4, execute: wake)
+        touchLifecycleQueue.asyncAfter(deadline: .now() + 2.0, execute: verify)
+    }
+}
+
+/// Restarts MultitouchSupport watchers if any device stopped, died across sleep, or changed on reconnect.
+func ensureFingersAlive(reason: String) {
+    if let hook = touchRecoveryHookForTesting { return hook("ensure:\(reason)") }
+    touchLifecycleQueue.async {
+        ensureFingersAliveLocked(reason: reason)
+    }
 }
 /// For the log: which display has the active menu bar ("stage", "screen", "?"). Control-arrow probably acts on that
 /// display (GESTURES.md, case b).

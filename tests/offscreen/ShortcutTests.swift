@@ -6982,5 +6982,72 @@ private func renderWave2DRegressions(_ ok: (String, Bool) -> Void) {
                 "Interactions P1-6 & WorkingScope keyboard exits: a modal opened over Wipe Compare closes it first and Escape then closes the modal, Cmd - releases WorkingScope, and Escape exits WorkingScope",
                 cmdMinusClearedScope && escClearedWorkingScope && modalReplacedWipe && escClosedModal)
         }
+        // Sleep/wake touch recovery: locked didWake still restarts MTDevice handles, ghost screensDidWake does not,
+        // plain unlock ensures alive, and exiting Split Focus via toggleFocusOverview returns cleanly.
+        do {
+            var events: [String] = []
+            touchRecoveryHookForTesting = { events.append($0) }
+            let savedAway = testAway
+            let savedGate = DisplayGate.lastChange
+            defer {
+                touchRecoveryHookForTesting = nil
+                testAway = savedAway
+                DisplayGate.lastChange = savedGate
+            }
+            let rv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1200, height: 800))
+            rv.wantsLayer = true
+            rv.wakePending = true
+            rv.isScreenLocked = true
+            rv.systemAsleep = true
+            testAway = true
+            _ = rv.syncVisibilityState()
+            let touchBlockedWhileAsleep = !isCanvasTouchActive()
+            // Ghost screensDidWake while locked must NOT restart touch devices.
+            rv.handleSystemWakeNotification(Notification(name: NSWorkspace.screensDidWakeNotification))
+            let ghostIgnored = events.isEmpty && rv.systemAsleep
+            // Real didWake while still locked MUST restart touch devices before returning early.
+            rv.handleSystemWakeNotification(Notification(name: NSWorkspace.didWakeNotification))
+            let lockedWakeRestarted = events == ["restart:wake"] && !rv.systemAsleep
+            // Unlock must verify touch devices are alive.
+            testAway = false
+            rv.handleSystemWakeNotification(Notification(name: .init("com.apple.screenIsUnlocked")))
+            let unlockEnsured = events.contains("ensure:com.apple.screenIsUnlocked") && isCanvasTouchActive()
+            // toggleFocusOverview exiting Split Focus clears splitPair/splitSeam and flies back to pre-split camera.
+            let sl = rv.add(
+                id: 97001, window: nil2(), size: CGSize(width: 900, height: 700), centre: CGPoint(x: 0, y: 0),
+                appearing: false)
+            let sr = rv.add(
+                id: 97002, window: nil2(), size: CGSize(width: 900, height: 700), centre: CGPoint(x: 920, y: 0),
+                appearing: false)
+            sl.staged = true
+            sr.staged = true
+            let sp = SplitPair(
+                left: sl.id, right: sr.id, leftWas: sl.size, rightWas: sr.size, leftZoom: 1, rightZoom: 1, ratio: .even)
+            rv.piles = [sp.pile]
+            rv.splits = [sp]
+            rv.layPiles()
+            rv.dressStrips()
+            rv.splitPair = sp
+            let preSplit = Camera(scale: 0.45, offset: CGPoint(x: 120, y: 80))
+            rv.splitState.from = preSplit
+            rv.splitState.mid = CGPoint(x: 900, y: 0)
+            rv.splitState.zoom = 1
+            rv.layoutSplitPair(sp, animated: false)
+            rv.toggleFocusOverview()
+            let splitExitOK =
+                rv.splitPair == nil && rv.splitSeam == nil
+                && (rv.fly?.to ?? rv.cam).near(preSplit)
+                && CanvasView.shouldDeferOverviewActivation(flying: true)
+            // Also verify `hold` didSet uses unified touch gate (blocked while locked even if inside a tile).
+            rv.isScreenLocked = true
+            rv.hold = .inside(sl)
+            let insideRespectsLock = !isCanvasTouchActive()
+            rv.hold = .free
+            rv.isScreenLocked = false
+            ok(
+                "MTDevice sleep/wake recovery restarts on locked didWake, skips ghost wake, ensures on unlock, enforces lock gate on inside, and exits Split Focus via 4-finger tap",
+                touchBlockedWhileAsleep && ghostIgnored && lockedWakeRestarted && unlockEnsured
+                    && splitExitOK && insideRespectsLock)
+        }
     }
 }

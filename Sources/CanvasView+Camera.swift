@@ -906,6 +906,16 @@ extension CanvasView {
     /// Four-finger tap: pure `Focus ↔ Zoomed Canvas View` toggle. Never escalates or resets zoom out to
     /// `All Windows` (explicit `All Windows` / `all` shortcut / `"All ↗"` chip / pinch-out handle full-canvas exit).
     func toggleFocusOverview() {
+        func activateAfterToggle() {
+            if Self.shouldDeferOverviewActivation(flying: fly != nil) {
+                enqueueOnLanded { [weak self] in
+                    guard let self, self.fly == nil, self.full == nil, self.inside == nil else { return }
+                    self.activateCanvasIfFamilyFront()
+                }
+            } else {
+                activateCanvasIfFamilyFront()
+            }
+        }
         if isCutoutCropActive { cancelCutoutCrop() }
         if selectedZoneID != nil { selectedZoneID = nil }
         if pipInside { leavePip() }
@@ -915,6 +925,7 @@ extension CanvasView {
             leaveTile(why: "overview")
             fullBefore = nil
             endSplitPair()
+            activateAfterToggle()
             return
         }
         if let p = page, let pt = tiles[p.id] {
@@ -924,6 +935,7 @@ extension CanvasView {
             leaveTile(why: "overview")
             fullBefore = full?.id ?? fullBefore ?? p.id
             exitPageToOverview(pt)
+            activateAfterToggle()
             return
         }
         let now = fly?.to ?? cam
@@ -951,14 +963,7 @@ extension CanvasView {
             if activeWorkingScope == nil, let keepLookout, !keepLookout.near(now) {
                 lookout = keepLookout
             }
-            if Self.shouldDeferOverviewActivation(flying: fly != nil) {
-                enqueueOnLanded { [weak self] in
-                    guard let self, self.fly == nil, self.full == nil, self.inside == nil else { return }
-                    self.activateCanvasIfFamilyFront()
-                }
-            } else {
-                activateCanvasIfFamilyFront()
-            }
+            activateAfterToggle()
             return
         }
         // Currently on the canvas (zoomed view, WorkingScope, or Overview): toggle straight into the pointed or

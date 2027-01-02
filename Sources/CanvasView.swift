@@ -477,7 +477,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 }
                 lookTimer?.invalidate()
                 lookTimer = (inside != nil || !outOfSight) ? startLooks() : nil
-                setCanvasTouchActive(!outOfSight || inside != nil)
+                syncCanvasTouchActive()
                 if !inGoIn { quitHeld() }
             }
             // The tile with the keyboard captures every picture only while the pointer is in it
@@ -1215,6 +1215,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     self.systemAsleep = true
                     self.cancelLockStageTeardown()
                     self.stopWindowRecording()
+                    if n.name == NSWorkspace.willSleepNotification {
+                        stopFingers(reason: "sleep", markNeedsRestart: true)
+                    }
                     DisplayGate.markChanged()
                     suspendStreams()
                     log("sleep: \(n.name.rawValue), rested \(self.tiles.count) stream(s)")
@@ -2293,6 +2296,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             }
         }
         let isPlainUnlock = isUnlockEvent && !systemAsleep
+        let wasAsleep = systemAsleep
         if !isPlainUnlock {
             // Always mark screensDidWakeNotification as a real hardware display change even when didWakeNotification
             // already cleared systemAsleep moments earlier.
@@ -2302,6 +2306,16 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             lookDue = true
         }
         _ = syncVisibilityState()
+        // Restart dead MultitouchSupport handles even if the screen is still locked at didWakeNotification;
+        // ghost screensDidWake cycles already returned above and never touch hardware.
+        if n.name == NSWorkspace.didWakeNotification || (wasAsleep && !isPlainUnlock) {
+            restartFingersAfterWake(reason: n.name == NSWorkspace.didWakeNotification ? "wake" : "screens-wake")
+        } else if n.name == NSWorkspace.screensDidWakeNotification
+            || n.name == NSWorkspace.sessionDidBecomeActiveNotification
+            || n.name.rawValue == "com.apple.screenIsUnlocked"
+        {
+            ensureFingersAlive(reason: n.name.rawValue)
+        }
         if isLockedOrSaver || screenLocked() {
             if !systemAsleep {
                 if lidAway {
@@ -2317,6 +2331,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 // CGSession can lag briefly behind screenIsUnlocked; retry unlocked() once it clears.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                     guard let self, !Tile.quitting, !self.isLockedOrSaver, !screenLocked() else { return }
+                    ensureFingersAlive(reason: "unlock")
                     if self.lidAway {
                         self.nudgeLidBack()
                     } else if self.picturesKept || !self.tucked.isEmpty {
@@ -2446,6 +2461,22 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         cancelContextDrag()
     }
 
+    /// Pure gate for MultitouchSupport callbacks so `inside` updates and `syncVisibilityState()` share one rule.
+    static func shouldEnableCanvasTouch(
+        outOfSight: Bool, appHidden: Bool, systemAsleep: Bool, sessionInactive: Bool,
+        lockedOrSaver: Bool, hasInside: Bool
+    ) -> Bool {
+        let away = outOfSight || appHidden || systemAsleep || sessionInactive || lockedOrSaver
+        return !systemAsleep && !sessionInactive && !lockedOrSaver && (!away || hasInside)
+    }
+
+    func syncCanvasTouchActive() {
+        setCanvasTouchActive(
+            Self.shouldEnableCanvasTouch(
+                outOfSight: outOfSight, appHidden: NSApp.isHidden, systemAsleep: systemAsleep,
+                sessionInactive: sessionInactive, lockedOrSaver: isLockedOrSaver, hasInside: inside != nil))
+    }
+
     /// Suspends non-essential timers, display links, glass blur sampling, touch callbacks, and Debug Mode probes while
     /// the canvas is out of sight, and restores everything immediately upon return. Returns true when transitioning
     /// from suspended to visible so callers avoid running duplicate LOD passes.
@@ -2453,7 +2484,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     func syncVisibilityState() -> Bool {
         let away = outOfSight || NSApp.isHidden || systemAsleep || sessionInactive || isLockedOrSaver
         syncPerfOutOfSight()
-        setCanvasTouchActive(!systemAsleep && !sessionInactive && !isLockedOrSaver && (!away || inside != nil))
+        syncCanvasTouchActive()
         setCanvasMediaAway(away)
         NowPlayingBridge.shared.setSuspended(away)
         syncActiveInputMonitors(active: !away)
