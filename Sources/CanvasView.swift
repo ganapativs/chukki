@@ -2770,10 +2770,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         }
     }
     /// The stacks whose two cards lie side by side (SplitFocus.swift), kept in "splits".
-    var splits: [SplitPair] = ((UserDefaults.standard.array(forKey: "splits") as? [[Double]]) ?? []).compactMap(
-        SplitPair.init(saved:))
-    {
-        didSet { if splits != oldValue { UserDefaults.standard.set(splits.map(\.saved), forKey: "splits") } }
+    var splits = SplitPair.kept() {
+        didSet { if splits != oldValue { SplitPair.keep(splits) } }
     }
     // An open fan owns the stage (Stacks.swift)
     var fan: Fan? { didSet { if (fan == nil) != (oldValue == nil) { dimOthers(fan) } } }

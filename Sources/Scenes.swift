@@ -1233,7 +1233,7 @@ extension CanvasView {
             newPair(h[0].1, h[1].1, SplitRatio(rawValue: CGFloat(h[0].0.splitRatio ?? 0.5)) ?? .even)
         }
         // a split the scene takes apart gets its own scales back before the scene sets them
-        setSplits(splits + pairs.filter { p in !splits.contains(where: p.same) })
+        setSplits(splits.filter { s in !pairs.contains(where: s.same) } + pairs)
         UserDefaults.standard.set(tileColours, forKey: "colours")
         UserDefaults.standard.set(tileNames, forKey: "names")
         morph(targets)

@@ -7143,7 +7143,8 @@ func seamInHand() {
             && v.splits.first?.ratio == v.splitPair?.ratio)
     ok(
         "and is kept as it is for the next start",
-        v.splitPair.flatMap { p in SplitPair(saved: p.saved) }?.ratio == v.splitPair?.ratio
+        SplitPair.kept().first?.ratio == v.splitPair?.ratio
+            && v.splitPair.flatMap { p in SplitPair(saved: p.saved) }?.ratio == .wideLeft
             && SplitRatio(rawValue: 0) == nil && SplitRatio(rawValue: .nan) == nil)
     v.dragSplitSeam(to: seamX(0.5) + 3)
     v.endSplitSeamDrag(at: seamX(0.5) + 3, velocityX: 0)
@@ -7252,6 +7253,7 @@ func seamInHand() {
     letGo()
     a.room = CGRect(x: 4000, y: 4000, width: 1222, height: a.size.height)
     v.dragSplitSeam(to: seamX(0.62))
+    b.room = CGRect(x: 6000, y: 4000, width: 1222, height: b.size.height)
     v.endSplitPair(animated: false)
     ok(
         "left in the middle of a drag, a window gets back the size that is kept",

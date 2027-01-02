@@ -37,6 +37,7 @@ struct SavedLayoutSnapshot: Codable, Equatable {
     var stacks: [[UInt32]]
     var view: [Double]?
     var splits: [[Double]]?  // SplitPair.saved; a file from before has none
+    var splitShares: [String: Double]?
     var launchMeta: [String: LaunchMeta]?
     var concealed: [String]?
 }
@@ -251,7 +252,7 @@ extension CanvasView {
         if piles.isEmpty, !snap.stacks.isEmpty {
             piles = snap.stacks.map { $0.map { CGWindowID($0) } }.filter { $0.count > 1 }
             UserDefaults.standard.set(snap.stacks, forKey: "stacks")
-            splits = (snap.splits ?? []).compactMap(SplitPair.init(saved:)).filter { piles.contains($0.pile) }
+            splits = SplitPair.read(snap.splits, snap.splitShares).filter { piles.contains($0.pile) }
         }
         if UserDefaults.standard.array(forKey: "view") == nil, let v = snap.view, v.count == 3 {
             UserDefaults.standard.set(v, forKey: "view")
@@ -309,7 +310,7 @@ extension CanvasView {
             mix(0xff01)
             for id in p { mix(UInt64(id)) }
         }
-        for v in splits.flatMap(\.saved) { mix(v.bitPattern) }
+        for p in splits { for v in p.saved + [p.ratio.rawValue] { mix(v.bitPattern) } }
         return h
     }
 
@@ -334,7 +335,7 @@ extension CanvasView {
             stacks: piles.map { $0.map { UInt32($0) } },
             view: !tiles.isEmpty
                 ? [Double(savedCam.scale), Double(savedCam.offset.x), Double(savedCam.offset.y)] : nil,
-            splits: splits.map(\.saved),
+            splits: splits.map(\.saved), splitShares: SplitPair.shares(splits),
             launchMeta: launchMeta, concealed: Array(concealed))
         let url = Self.defaultLayoutSnapshotURL
         if force {
@@ -3251,7 +3252,8 @@ extension CanvasView {
                                     }
                                     continue
                                 }
-                                if t.staged, t0 - readAt >= 0.1, let r = self.place(t),
+                                // in a room the seam decides its size (Tile.room)
+                                if t.staged, t.room == nil, t0 - readAt >= 0.1, let r = self.place(t),
                                     !(frames[w.windowID].map { near($0, r) } ?? true)
                                 {
                                     self.lookDue = true
@@ -3263,7 +3265,8 @@ extension CanvasView {
                                     log("stage: nobody looked for window \(t.id) any more, again")
                                     self.stageIt(t)
                                 }
-                                if t.staged, t0 - readAt < 0.1, w.windowID != nativeTestID, w.windowID != self.peeking,
+                                if t.staged, t.room == nil, t0 - readAt < 0.1, w.windowID != nativeTestID,
+                                    w.windowID != self.peeking,
                                     NSEvent.pressedMouseButtons == 0, let r = self.place(t), !mini.contains(w.windowID),
                                     full.contains(w.windowID) || !(frames[w.windowID].map { near($0, r) } ?? true)
                                 {

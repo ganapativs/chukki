@@ -15,6 +15,12 @@
 
 ### Fixed
 
+- Use the full height of a 4K screen at its native scale: macOS started the hidden display at `1344 x 1512` in place of `3920 x 4410`, and every window stopped at that height
+- Keep zones, splits, the order of stacks and each window's own size in a saved Scene, and keep no word of a private page in it
+- Put a window back on Escape in the middle of a drag, hold the menu keys while you drag, close an open Stack or Split before an Undo changes the canvas, and keep Live Cutouts of windows that are not open yet
+- Hide a window for a screen share that you had shown in a hidden Zone
+- Leave a new Split where you drop it, and bring the canvas back with the Dock icon when it is on another desktop
+- Keep the words of Cancel, Park, Update and Stop readable under the pointer, and small words on a sheet over a white page
 - Fix Switcher Quick Open `⇧↩` (Private/Incognito) and `⌥↩` (Split) / `↩` (New Window) opening normal tabs in running browsers: launch with `createsNewApplicationInstance = true` so Chromium/Gecko browsers honor `--incognito` / `--new-window` / `--inprivate` / `-private-window` / `-new-window` flags, handle `insertLineBreak:` in Switcher and New Window Launcher, arm full pending-window state, and never silently downgrade private requests to normal windows or close a source tab/browser swap on a refused private launch
 - Fix Option+Hover and Option+Control+Hover Quick Peek flicker on every mouse move: ignore Quick Peek during its own tile hit-test, preserve the open preview card while moving inside it or its `"Click to open"` strip, preserve crisp shared screenshots, require pure Option (`isPureOptionHeld`) so `⌃⌥`/`⌘⌥`/`⇧⌥` never trigger Quick Peek, guard against `newWindowPopover`, camera flights, and hidden stack cards, dismiss on `hotKey`/`keyDown`, and keep Escape suppression until Option itself is released
 - Fix View menu checkmarks and responder shadowing: remove `@objc` from `CanvasView.toggleMeter()` so `Show Frame Rate` validates through `AppDelegate` with a live tick and debug-mode visibility, add `Zen Mode` checkmark state, and validate `stackPicks` and `goVideo` in `CanvasView.validateMenuItem`

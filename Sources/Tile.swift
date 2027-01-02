@@ -1065,13 +1065,14 @@ final class Tile: NSObject, SCStreamOutput {
     /// it with no change of the stream (each costs 3 to 6 frames).
     var room: CGRect? {
         didSet {
+            guard room != nil else { return }
             Tile.lock.lock()
-            roomy = room != nil
-            if roomy { directFeed = nil }
+            directFeed = nil
             Tile.lock.unlock()
         }
     }
-    private var roomy = false, roomMarked = false  // under Tile.lock; capture queue
+    /// Under Tile.lock: how large the pictures of the newest room are. They go on for a moment after the room is gone.
+    private var roomPx: (w: Int, h: Int)?
     // the canvas: the other tiles' windows, which a picture of a part of the stage leaves out
     static var others: ((Tile) -> [SCWindow])?
     // the stream before a source change. Read on the capture queue, like `stream`: both under Tile.lock there
@@ -1379,6 +1380,9 @@ final class Tile: NSObject, SCStreamOutput {
         } else if let room, part != nil {
             cfg.width = max(64, Int(room.width * pxScale * l.res))
             cfg.height = h
+            Tile.lock.lock()
+            roomPx = (cfg.width, cfg.height)
+            Tile.lock.unlock()
         } else {
             cfg.width = w
             cfg.height = h
@@ -1934,7 +1938,7 @@ final class Tile: NSObject, SCStreamOutput {
         let probeSizes = _reflowSizes
         let probeOld = needProbe ? _reflowOld : nil
         let wait = partWait
-        let inRoom = roomy
+        let roomSize = roomPx
         let cropTarget = miniCropTarget
         let staleCropTarget = staleMiniCropTarget
         let resetGen = captureResetGen
@@ -2147,7 +2151,7 @@ final class Tile: NSObject, SCStreamOutput {
                 videoDigestValid = false
             }
             hasPartCrop = mark.bypassDirect
-            if inRoom || roomMarked { markRoom(surface, inRoom) }
+            if isPartStream, let roomSize, pictureFits(bw, bh, roomSize) { markRoom(surface) }
         }
         captureStateLock.unlock()
 
@@ -2489,9 +2493,9 @@ final class Tile: NSObject, SCStreamOutput {
     static var poked: ((Tile) -> Void)?  // the canvas: look now for Chrome's windows over this tile (markPart)
     /// How wide the window is in a picture of its room, read from the picture itself: the browser draws a new size when
     /// it can, and only the picture knows which size that was. Its left edge is the picture's, the rest is clear.
-    private func markRoom(_ s: IOSurface, _ on: Bool) {
-        roomMarked = on || roomMarked
-        let w = on ? Tile.drawnWidth(s) : s.width
+    private func markRoom(_ s: IOSurface) {
+        parted = true  // markPart takes the mark off every later picture that has none
+        let w = Tile.drawnWidth(s)
         if w < s.width, w >= 64 {
             IOSurfaceSetValue(s, Tile.partKey, [0, 0, CGFloat(w), CGFloat(s.height)] as CFArray)
         } else {

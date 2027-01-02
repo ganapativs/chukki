@@ -46,12 +46,34 @@ struct SplitPair: Equatable {
     }
 }
 extension SplitPair {
-    /// Kept in "splits", beside "stacks".
+    /// Kept in "splits", beside "stacks", with one of the three ratios: older versions know no other, and a split they
+    /// cannot read is lost with the sizes of its windows. The ratio itself is in "splitShares".
     var saved: [Double] {
-        [
-            Double(left), Double(right), ratio.rawValue, leftWas.width, leftWas.height, rightWas.width, rightWas.height,
+        let near = SplitRatio.allCases.min { abs($0.rawValue - ratio.rawValue) < abs($1.rawValue - ratio.rawValue) }!
+        return [
+            Double(left), Double(right), near.rawValue, leftWas.width, leftWas.height, rightWas.width, rightWas.height,
             leftZoom, rightZoom,
         ]
+    }
+    private var key: String { "\(left)-\(right)" }
+    static func shares(_ all: [SplitPair]) -> [String: Double] {
+        Dictionary(all.map { ($0.key, Double($0.ratio.rawValue)) }) { a, _ in a }
+    }
+    static func read(_ rows: [[Double]]?, _ shares: [String: Double]?) -> [SplitPair] {
+        (rows ?? []).compactMap {
+            guard var p = SplitPair(saved: $0) else { return nil }
+            p.ratio = shares?[p.key].flatMap { SplitRatio(rawValue: $0) } ?? p.ratio
+            return p
+        }
+    }
+    static func keep(_ all: [SplitPair]) {
+        UserDefaults.standard.set(all.map(\.saved), forKey: "splits")
+        UserDefaults.standard.set(shares(all), forKey: "splitShares")
+    }
+    static func kept() -> [SplitPair] {
+        read(
+            UserDefaults.standard.array(forKey: "splits") as? [[Double]],
+            UserDefaults.standard.dictionary(forKey: "splitShares") as? [String: Double])
     }
     /// nil: a value nothing here wrote.
     init?(saved v: [Double]) {
@@ -1281,7 +1303,7 @@ extension CanvasView {
                 }
             }
         }
-        for p in splits where !old.contains(where: p.same) { askHalves(p) }
+        for p in splits where !old.contains(p) { askHalves(p) }
     }
     func askHalves(_ p: SplitPair) {
         let s = halves(p.ratio)
@@ -1859,12 +1881,8 @@ extension CanvasView {
         let s = halves(p.ratio)
         for (id, size) in [(p.left, s.left), (p.right, s.right)] {
             guard let t = tiles[id] else { continue }
-            if t.room == nil {
-                sizeLanded(t, size, immediate: true)
-            } else {
-                t.want = size
-                resizeWindow(t, to: size)
-            }
+            if t.room != nil { t.want = size }  // asked in any case: it has a size of the moment
+            sizeLanded(t, size, immediate: true)
         }
         if places.count == 1, let lt = tiles[p.left], let rt = tiles[p.right] { liveHalves(lt, rt) }
         SeamRun.end()
@@ -2042,10 +2060,12 @@ extension CanvasView {
         // left with the seam in motion: the windows have a size of the moment, and get back the one that is kept
         let kept = halves(splits.first { $0.same(p) }?.ratio ?? p.ratio)
         for (id, size) in [(p.left, kept.left), (p.right, kept.right)] {
-            guard let t = tiles[id], t.room != nil else { continue }
-            t.room = nil
-            t.want = size
-            resizeWindow(t, to: size)
+            guard let t = tiles[id] else { continue }
+            if t.room != nil {
+                t.room = nil
+                t.want = size
+            }
+            sizeLanded(t, size, immediate: true)
         }
         SeamRun.end()
         detachSplitSeam()
