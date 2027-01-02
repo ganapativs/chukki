@@ -3629,6 +3629,190 @@ func renderLayoutAndDisplayFixes() {
             "split and stack strips/openers stay above all pile card layers without jumping foreground tiles",
             splitRaiseOK && splitRaiseRightOK && splitRecoveredOK && stackRaiseOK && stackRecoveredOK)
 
+        // Focus, hover, selection, and overview rings stay at zPosition 0 between tile layers and pile strips
+        // so opener pills ("Show all N" / Split) paint over rings, Split rings paint over both halves (even
+        // concealed Frost sublayers), and overlapping foreground tiles cover background focus rings.
+        do {
+            let rvWin = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
+                styleMask: [.borderless], backing: .buffered, defer: false)
+            rvWin.isReleasedWhenClosed = false
+            let rv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800))
+            rv.wantsLayer = true
+            rvWin.contentView = rv
+            let prevVol = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+            UserDefaults.standard.setVolatileDomain(
+                ["theme": "Graphite", "motion": false], forName: UserDefaults.argumentDomain)
+            HotSettings.shared.refresh()
+            defer {
+                UserDefaults.standard.setVolatileDomain(prevVol, forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+                rvWin.contentView = nil
+                rvWin.close()
+            }
+            func renderWorldPixel(_ v: CanvasView, at viewPt: CGPoint) -> (r: Int, g: Int, b: Int)? {
+                let w = Int(v.bounds.width)
+                let h = Int(v.bounds.height)
+                guard w > 0, h > 0,
+                    let ctx = CGContext(
+                        data: nil, width: w, height: h,
+                        bitsPerComponent: 8, bytesPerRow: w * 4,
+                        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                    let base = ctx.data
+                else { return nil }
+                ctx.setFillColor(hex(0x16161A).cgColor)
+                ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                v.world.transform = CATransform3DMakeScale(v.cam.scale, v.cam.scale, 1)
+                v.world.position = v.cam.offset
+                let host = CALayer()
+                host.frame = v.bounds
+                v.world.removeFromSuperlayer()
+                host.addSublayer(v.world)
+                host.render(in: ctx)
+                v.world.removeFromSuperlayer()
+                v.lens.addSublayer(v.world)
+                CATransaction.commit()
+                let px = Int(viewPt.x.rounded())
+                let py = Int(viewPt.y.rounded())
+                guard px >= 0, px < w, py >= 0, py < h else { return nil }
+                let row = h - 1 - py
+                let p = base.advanced(by: (row * w + px) * 4).assumingMemoryBound(to: UInt8.self)
+                return (Int(p[0]), Int(p[1]), Int(p[2]))
+            }
+            let accent = Tokens.accent.usingColorSpace(.sRGB)!
+            let acR = Int((accent.redComponent * 255).rounded())
+            let acG = Int((accent.greenComponent * 255).rounded())
+            let acB = Int((accent.blueComponent * 255).rounded())
+            func isAccentBlue(_ c: (r: Int, g: Int, b: Int)?) -> Bool {
+                guard let c else { return false }
+                return c.b > c.r + 35 && abs(c.r - acR) < 95 && abs(c.g - acG) < 95 && abs(c.b - acB) < 95
+            }
+            func idx(_ v: CanvasView, _ l: CALayer) -> Int {
+                v.world.sublayers?.firstIndex(where: { $0 === l }) ?? -1
+            }
+
+            // 1. Focused Stack with visible & hovered "Show all 2" opener pill.
+            let sTop = rv.add(
+                id: 9881, window: nil2(), size: CGSize(width: 900, height: 600),
+                centre: CGPoint(x: 0, y: 0), appearing: false)
+            let sBack = rv.add(
+                id: 9882, window: nil2(), size: CGSize(width: 900, height: 600),
+                centre: CGPoint(x: 0, y: 0), appearing: false)
+            sTop.staged = true
+            sBack.staged = true
+            rv.piles = [[sTop.id, sBack.id]]
+            rv.cam = Camera(scale: 0.5, offset: CGPoint(x: 640, y: 400))
+            rv.apply()
+            rv.layPiles()
+            rv.dressStrips()
+            rv.focus = sTop
+            rv.layoutRing()
+            rv.hover(nil)
+            rv.openerOn = sTop
+            rv.opener(sTop, 2)
+            sTop.opener?.isHidden = false
+            sTop.opener?.opacity = 1
+            rv.layoutLabel(sTop)
+            rv.paintOpener(sTop)
+            rv.layoutRing()
+            let stackOrderOK =
+                rv.ring.zPosition == 0 && sTop.layer.zPosition == 0 && sTop.strip.zPosition == 0
+                && idx(rv, sTop.layer) < idx(rv, rv.ring) && idx(rv, rv.ring) < idx(rv, sTop.strip)
+            rv.showPick(sTop)
+            let pickOrderOK =
+                rv.pickRing.zPosition == 0
+                && idx(rv, sTop.layer) < idx(rv, rv.pickRing) && idx(rv, rv.pickRing) < idx(rv, sTop.strip)
+            rv.showPick(nil)
+            rv.overviewFocusID = sTop.id
+            rv.layoutOverviewRing()
+            let overviewOrderOK =
+                rv.overviewRing.zPosition == 0
+                && idx(rv, sTop.layer) < idx(rv, rv.overviewRing)
+                && idx(rv, rv.overviewRing) < idx(rv, sTop.strip)
+            rv.overviewFocusID = nil
+            rv.layoutOverviewRing()
+            rv.focus = nil
+            rv.haloed = nil
+            rv.halo.actions = Chrome.ringActions
+            rv.halo.zPosition = 0
+            rv.world.insertSublayer(rv.halo, above: rv.topLayerForRing(sTop))
+            rv.ensurePileStripsAboveLayers([sTop, sBack])
+            let haloOrderOK =
+                rv.halo.zPosition == 0
+                && idx(rv, sTop.layer) < idx(rv, rv.halo) && idx(rv, rv.halo) < idx(rv, sTop.strip)
+            rv.halo.removeFromSuperlayer()
+            rv.focus = sTop
+            rv.layoutRing()
+            let openerViewRect = rv.openerRect(sTop) ?? .zero
+            let ringBottomY = rv.cam.toView(sTop.layer.frame).minY - (2 + rv.ringWidth / 2)
+            let onOpenerPt = CGPoint(x: openerViewRect.midX, y: ringBottomY)
+            let besideOpenerPt = CGPoint(x: openerViewRect.maxX + 40, y: ringBottomY)
+            let stackOpenerPx = renderWorldPixel(rv, at: onOpenerPt)
+            let stackRingPx = renderWorldPixel(rv, at: besideOpenerPt)
+            let stackPixelOK = !isAccentBlue(stackOpenerPx) && isAccentBlue(stackRingPx)
+
+            // 2. Overlapping unrelated foreground tile covers a background focused tile's ring.
+            let fgTile = rv.add(
+                id: 9883, window: nil2(), size: CGSize(width: 500, height: 400),
+                centre: CGPoint(x: 200, y: 0), appearing: false)
+            fgTile.staged = true
+            rv.raise(fgTile)
+            let fgCoversBgRingOK =
+                fgTile.layer.zPosition == 0 && rv.ring.zPosition == 0
+                && idx(rv, fgTile.layer) > idx(rv, rv.ring)
+
+            // 3. Zoomed-out concealed Split: center-seam ring pixel IS accent blue over Frost (zPosition 4),
+            // and Split opener pill pixel along the bottom seam is NOT accent blue.
+            let spL = rv.add(
+                id: 9884, window: nil2(), size: CGSize(width: 900, height: 600),
+                centre: CGPoint(x: 2400, y: 0), appearing: false)
+            let spR = rv.add(
+                id: 9885, window: nil2(), size: CGSize(width: 900, height: 600),
+                centre: CGPoint(x: 2400 + 900 + SplitSeamView.seamWidth, y: 0), appearing: false)
+            spL.staged = true
+            spR.staged = true
+            let spPair = SplitPair(
+                left: spL.id, right: spR.id, leftWas: spL.size, rightWas: spR.size,
+                leftZoom: 1, rightZoom: 1, ratio: .even)
+            rv.piles = [spPair.pile]
+            rv.splits = [spPair]
+            rv.cam = Camera(scale: 0.4, offset: CGPoint(x: 640 - 2850 * 0.4, y: 400))
+            rv.apply()
+            rv.layPiles()
+            rv.dressStrips()
+            for t in [spL, spR] {
+                rv.concealed.insert(String(t.id))
+                rv.frost(t)
+                rv.setPaused(t, .concealed)
+                t.frost?.fit(t.layer.bounds, zoom: t.zoom)
+            }
+            rv.focus = spR
+            rv.layoutRing()
+            rv.hover(nil)
+            spL.opener?.isHidden = false
+            spL.opener?.opacity = 1
+            rv.layoutLabel(spL)
+            rv.paintOpener(spL)
+            let spOpenerRect = rv.openerRect(spL) ?? .zero
+            let spLeftEdge = rv.cam.toView(spR.layer.frame).minX - (2 + rv.ringWidth / 2)
+            let spMidY = rv.cam.toView(spR.layer.frame).midY
+            let spBottomY = rv.cam.toView(spR.layer.frame).minY - (2 + rv.ringWidth / 2)
+            let spSeamBand = (-1...1).compactMap { dx in
+                renderWorldPixel(rv, at: CGPoint(x: spLeftEdge.rounded() + CGFloat(dx), y: spMidY))
+            }
+            let spSeamHasAccent = spSeamBand.contains { c in c.b > c.r + 35 && c.b >= 100 && c.g > c.r }
+            let spOpenerPx = renderWorldPixel(rv, at: CGPoint(x: spOpenerRect.midX, y: spBottomY))
+            let splitPixelOK = spSeamHasAccent && !isAccentBlue(spOpenerPx)
+
+            ok(
+                "ring zPosition 0 keeps Stack/Split opener pills and foreground tiles above rings while Split seam stays visible over Frost",
+                stackOrderOK && pickOrderOK && overviewOrderOK && haloOrderOK
+                    && stackPixelOK && fgCoversBgRingOK && splitPixelOK)
+        }
+
         // Entering Split Focus from zoomed-out canvas keeps theme backdrop, non-split tiles, and
         // toolbar state intact during the entry flight (no premature solid(true) black void or grabber pop).
         let prevSolidDomain = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
@@ -4796,18 +4980,23 @@ func renderLayoutAndDisplayFixes() {
                     let wipeRejectedConcealed = shv.wipeCompareOverlay == nil
                     shv.cam = Camera(scale: 0.4, offset: CGPoint(x: 400, y: 400))
                     shv.apply()
-                    // Zoomed-out Split focus ring sits above BOTH halves (all 4 sides clear along center seam).
+                    // Zoomed-out Split focus ring sits above BOTH halves and strictly below the Split opener strip.
                     shv.cam = Camera(scale: 0.4, offset: CGPoint(x: 400, y: 400))
                     shv.apply()
+                    shv.layoutRing()
                     shv.focus = shR
                     shv.layoutRing()
                     let splitRingAboveBothOK: Bool = {
                         guard let subs = shv.world.sublayers,
                             let ri = subs.firstIndex(where: { $0 === shv.ring }),
                             let li = subs.firstIndex(where: { $0 === shL.layer }),
-                            let rti = subs.firstIndex(where: { $0 === shR.layer })
+                            let rti = subs.firstIndex(where: { $0 === shR.layer }),
+                            let si = subs.firstIndex(where: { $0 === shL.strip })
                         else { return false }
-                        return shv.ring.zPosition >= 2 && ri > li && ri > rti
+                        return shv.ring.zPosition == shL.layer.zPosition
+                            && shv.ring.zPosition == shR.layer.zPosition
+                            && ri > li && ri > rti
+                            && si > ri && shL.strip.zPosition >= shv.ring.zPosition
                     }()
                     if let outDir = ProcessInfo.processInfo.environment["STACK_OUT"] {
                         let c = shv.cam.toView(shL.layer.frame.union(shR.layer.frame))
@@ -5309,6 +5498,62 @@ func renderLayoutAndDisplayFixes() {
                         immersed: false, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
                         hideForShot: false, isTopBar: true, topBarHiddenByTile: true, enteringFull: false,
                         menuRevealActive: true) == .hidden
+                    && CanvasView.topGrabberMode(
+                        immersed: true, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                        hideForShot: false, isTopBar: true, topBarHiddenByTile: false, enteringFull: false,
+                        menuRevealActive: true) == .hidden
+                    && CanvasView.topGrabberMode(
+                        immersed: false, headUp: false, pageFull: false, splitOpen: true, modalOpen: false,
+                        hideForShot: false, isTopBar: true, topBarHiddenByTile: true, enteringFull: false,
+                        menuRevealActive: true) == .hidden
+                let dwellCancelledOnReveal =
+                    CanvasView.focusTopDwellStep(
+                        at: CGPoint(x: 720, y: 899), bounds: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                        grabberZone: CGRect(x: 672, y: 892, width: 96, height: 8), immersed: true, headUp: false,
+                        dwellAt: 1.0, anchorX: 720, menuRevealActive: true
+                    ).action == .cancel
+                    && CanvasView.focusTopDwellStep(
+                        at: CGPoint(x: 720, y: 899), bounds: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                        grabberZone: CGRect(x: 672, y: 892, width: 96, height: 8), immersed: true, headUp: false,
+                        dwellAt: 0, anchorX: 0, menuRevealActive: true
+                    ).action == .none
+                let darkBase = hex(0x141418)
+                let lightBase = hex(0xF3F2EE)
+                let backdropColorsOK =
+                    CanvasView.windowBackdropColor(solid: false, glassOn: false, themeBase: darkBase) == darkBase
+                    && CanvasView.windowBackdropColor(solid: false, glassOn: false, themeBase: lightBase) == lightBase
+                    && CanvasView.windowBackdropColor(solid: false, glassOn: true, themeBase: darkBase) == .clear
+                    && CanvasView.windowBackdropColor(solid: true, glassOn: false, themeBase: lightBase) == .black
+                    && CanvasView.windowBackdropColor(solid: true, glassOn: true, themeBase: darkBase) == .black
+                let fsOptsAD = AppDelegate()
+                defer {
+                    fsOptsAD.onTerm.cancel()
+                    fsOptsAD.onTerm.resume()
+                }
+                let fsWin = CanvasWindow(
+                    contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
+                    styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+                fsWin.isReleasedWhenClosed = false
+                fsOptsAD.window = fsWin
+                let fsOpts = fsOptsAD.window(fsWin, willUseFullScreenPresentationOptions: [.fullScreen])
+                let fsOptsOK = fsOpts == [.fullScreen, .autoHideMenuBar, .autoHideToolbar]
+                let bdWin = NSWindow(
+                    contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
+                    styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+                bdWin.isReleasedWhenClosed = false
+                let bdView = CanvasView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+                bdWin.contentView = bdView
+                bdView.bg.isHidden = false
+                bdView.glassOn = false
+                bdView.syncWindowBackdrop()
+                let bdOverviewOK =
+                    bdWin.backgroundColor == Settings.shared.theme.base && bdWin.titlebarSeparatorStyle == .none
+                bdView.bg.isHidden = true
+                bdView.syncWindowBackdrop()
+                let bdSolidOK = bdWin.backgroundColor == .black && bdWin.titlebarSeparatorStyle == .none
+                bdWin.contentView = nil
+                bdWin.close()
+                fsWin.close()
                 let zenNotchTopY =
                     CanvasView.topToolbarOriginY(
                         boundsHeight: 1117, barHeight: 30, centeredTopInset: Shelf.edge + 33) + 30
@@ -5318,6 +5563,9 @@ func renderLayoutAndDisplayFixes() {
                 ok(
                     "Visual P1-4 & #195/#196: Zen Pill keeps exact 16 pt top inset matching Command Pill/Focus Bar, clears notch & menu reveal, and grabber hides on menu reveal",
                     zenMatchesTopInset && zenClearsReveal && zenClearsNotch && grabberHiddenOnReveal)
+                ok(
+                    "Fullscreen 3-dot titlebar uses auto-hide presentation options, matches theme/solid/glass backdrop with no separator, and cancels top-edge dwell during menu reveal",
+                    dwellCancelledOnReveal && backdropColorsOK && fsOptsOK && bdOverviewOK && bdSolidOK)
 
                 // FocusGrabberView.applyDualToneStyle preserves high-contrast ink polarity under solidMaterials.
                 let lightPillLayer = CALayer()

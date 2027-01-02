@@ -262,11 +262,11 @@ extension CanvasView {
         isTopBar: Bool, topBarHiddenByTile: Bool, enteringFull: Bool,
         indicatorEnabled: Bool = true, overlayBlocks: Bool = false, menuRevealActive: Bool = false
     ) -> TopGrabberMode {
-        guard indicatorEnabled, !pageFull, !modalOpen, !hideForShot, !overlayBlocks else { return .hidden }
+        guard indicatorEnabled, !pageFull, !modalOpen, !hideForShot, !overlayBlocks, !menuRevealActive else {
+            return .hidden
+        }
         if splitOpen { return isTopBar && topBarHiddenByTile ? .commandPill : .hidden }
         if immersed { return headUp ? .hidden : .focusBar }
-        // Hide in Near-Full Focus while macOS reveals the full-screen menu bar so the grabber never pushes down over tabs.
-        if menuRevealActive { return .hidden }
         if isTopBar && !enteringFull && topBarHiddenByTile { return .commandPill }
         return .hidden
     }
@@ -299,8 +299,12 @@ extension CanvasView {
     /// (`0.25 s`, Focus Mode only). In normal zoomed-in mode (`commandGrabber: true`), only the centered grabber arms dwell.
     static func focusTopDwellStep(
         at: CGPoint, bounds: CGRect, grabberZone: CGRect?, immersed: Bool, headUp: Bool, dwellAt: Double,
-        anchorX: CGFloat, stillTolerance: CGFloat = 12, commandGrabber: Bool = false
+        anchorX: CGFloat, stillTolerance: CGFloat = 12, commandGrabber: Bool = false,
+        menuRevealActive: Bool = false
     ) -> (action: TopEdgeDwellAction, onGrabber: Bool) {
+        if menuRevealActive {
+            return (dwellAt != 0 ? .cancel : .none, false)
+        }
         let onGrabber = (immersed || commandGrabber) && (grabberZone?.contains(at) == true)
         let onTopEdge = immersed && at.y >= bounds.maxY - 2 && at.x >= bounds.minX - 60 && at.x <= bounds.maxX + 60
         guard onGrabber || onTopEdge else {
@@ -746,7 +750,8 @@ extension CanvasView {
         let grabberZone = activeGrabber?.frame
         let step = Self.focusTopDwellStep(
             at: at, bounds: bounds, grabberZone: grabberZone, immersed: immersed, headUp: headUp,
-            dwellAt: dwellAt, anchorX: dwellAnchorX, commandGrabber: commandGrabber)
+            dwellAt: dwellAt, anchorX: dwellAnchorX, commandGrabber: commandGrabber,
+            menuRevealActive: fullScreenMenuReveal > 0)
         switch step.action {
         case .none, .keep:
             return
@@ -868,6 +873,7 @@ extension CanvasView {
         layer?.backgroundColor = on ? .black : nil
         layer?.isOpaque = on || !glassOn
         layGlass()  // macOS blurs nothing behind black
+        syncWindowBackdrop()
         for t in tiles.values {
             let kept =
                 page != nil ? t.id == page?.id : (splitPair == nil ? t === focus : inSplit(t))

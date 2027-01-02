@@ -360,6 +360,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         window.appearance = NSAppearance(named: Settings.shared.theme.light ? .aqua : .darkAqua)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
+        window.titlebarSeparatorStyle = .none
+        window.backgroundColor = Settings.shared.theme.base
         window.acceptsMouseMovedEvents = true
         // Stage Manager shows one app's windows at a time. Turning it off keeps the canvas on screen while
         // Chrome is the active app (measured). With one Space for all displays no way into full screen
@@ -1130,6 +1132,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
     }
 
+    func window(
+        _ window: NSWindow,
+        willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions
+    ) -> NSApplication.PresentationOptions {
+        window === self.window ? [.fullScreen, .autoHideMenuBar, .autoHideToolbar] : proposedOptions
+    }
+
     // A full-screen change counts from its start as well as its end: a display change during the animation
     // overlaps it.
     func windowWillEnterFullScreen(_ n: Notification) {
@@ -1155,6 +1164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         DisplayGate.markFullScreenChanged(replacing: window.toggledAt)
         canvas?.refreshFullScreenMenuReveal(animated: false)
         canvas?.applyTheme(animated: false)
+        canvas?.syncWindowBackdrop()
         canvas?.onLaunchFullScreenEntered()
         canvas?.schedulePipsHome()
         if launchStagePending {

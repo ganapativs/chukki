@@ -2160,6 +2160,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             }
             let inProcess = Self.fullScreenTopRevealInset(
                 windowFrame: win.frame, titlebarOverlays: overlays, fullScreen: true)
+            if inProcess > 0 { syncWindowBackdrop() }
             if let screen = win.screen {
                 probeExternalFullScreenMenuBarIfNeeded(screen: screen, animated: animated)
             }
@@ -2175,7 +2176,13 @@ final class CanvasView: NSView, NSTextFieldDelegate {
 
     /// Repositions every top-anchored HUD surface when `fullScreenMenuReveal` changes.
     func relayoutTopChromeForMenuReveal(animated: Bool) {
+        if fullScreenMenuReveal > 0, dwellAt > 0 {
+            dwellAt = 0
+            dwellAnchorX = 0
+            focusGrabber?.cancelDwell()
+        }
         let apply = {
+            self.syncFocusGrabber()
             self.layoutHeadBar()
             self.layoutFocusGrabber()
             self.layoutToolbar()
