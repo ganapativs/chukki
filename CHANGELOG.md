@@ -7,6 +7,7 @@
 - Resize both windows of an open Split live while you drag the seam: one grows as the other shrinks, the pages lay themselves out as you go, and no picture is ever scaled. The seam stays where you leave it, at any ratio, with a soft pull at 35 / 65, 50 / 50 and 65 / 35
 - Show a window at its new size in 40 to 100 ms, not after 0.4 to 0.6 s: a new Split, a smaller Window Size and the way out of Focus waited for a second picture that a still page never sends
 - Start on the screen you put the canvas on last. It always started on the fastest one, also when you work on a 4K screen beside a laptop
+- Keep every window's size when you move the canvas to a larger screen. Full-size windows grew in place and lay over each other
 - Give Zen Mode an icon of its own, a bar that goes up. It had the crossed-out eye of Hide Contents, so a wrong press before a call could leave a page in sight
 - Keep the Split handle in sight and under your hand: it grows under the pointer with a line along the whole seam, the buttons sit below it, and a drag shows the ratio alone. VoiceOver can move the seam
 - Open Tab Drawer and New Window Launcher instantaneously on frame 0 (matching `⌘K` Switcher), keeping fast subtle exit fades

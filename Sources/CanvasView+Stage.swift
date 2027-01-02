@@ -886,7 +886,6 @@ extension CanvasView {
             let old = self.stages
             let was = self.stageParts
             let oldTileSize = CanvasView.tileSize
-            let oldWorkSize = CanvasView.workSize
             if let target = targetTileSize {
                 CanvasView.setTileSize(target)
                 self.stageCutsCache = nil
@@ -901,7 +900,7 @@ extension CanvasView {
                 return log("stage: no new hidden display, \(was) of \(want) live")
             }
             if targetTileSize != nil {
-                self.pendingAdaptWorkSize = (from: oldWorkSize, to: CanvasView.workSize)
+                self.fitSizesPending = true
                 self.relayoutForDisplay()
             }
             self.dying = old
@@ -1376,9 +1375,9 @@ extension CanvasView {
             t.staged = false
             stageIt(t)
         }  // a window whose place did not change stays put
-        if let adapt = pendingAdaptWorkSize {
-            pendingAdaptWorkSize = nil
-            adaptWindowSizesAfterDisplayChange(from: adapt.from, to: adapt.to)
+        if fitSizesPending {
+            fitSizesPending = false
+            fitSizesToScreen()
         }
         if wasEmpty && Tile.stages.count != ids.count {
             restreamStage(force: true)
@@ -1416,9 +1415,10 @@ extension CanvasView {
         layoutWorkingScopeChip()
     }
 
-    /// Adapts browser window sizes cleanly once a new stage's places land after moving between differently sized
-    /// displays (e.g. MacBook <-> 4K), keeping full-work windows matched to the new display and clamping oversized ones.
-    func adaptWindowSizesAfterDisplayChange(from oldWork: CGSize, to newWork: CGSize) {
+    /// The canvas is on a screen of another size and the new places are there. A window keeps its size: one that grew in
+    /// place lay over its neighbours. Only one that is larger than the new screen gets smaller.
+    func fitSizesToScreen() {
+        let newWork = CanvasView.workSize
         let clampWork = { (sz: CGSize) -> CGSize in
             CGSize(width: min(sz.width, newWork.width).rounded(), height: min(sz.height, newWork.height).rounded())
         }
@@ -1438,12 +1438,8 @@ extension CanvasView {
         for t in tiles.values
         where t.window != nil && !t.closing && split(of: t) == nil && full?.id != t.id && page?.id != t.id {
             let cur = t.want ?? t.size
-            let nearOldWork = abs(cur.width - oldWork.width) <= 24 && abs(cur.height - oldWork.height) <= 24
-            let oversized = cur.width > newWork.width + 2 || cur.height > newWork.height + 2
-            guard nearOldWork || oversized else { continue }
-            let target = nearOldWork ? newWork : clampWork(cur)
-            if abs(cur.width - target.width) > 2 || abs(cur.height - target.height) > 2 {
-                sizeLanded(t, target, immediate: false)
+            if cur.width > newWork.width + 2 || cur.height > newWork.height + 2 {
+                sizeLanded(t, clampWork(cur), immediate: false)
             }
         }
     }

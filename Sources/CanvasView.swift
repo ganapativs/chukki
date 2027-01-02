@@ -339,7 +339,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var stageLayoutNeeded = false
     var deferredSetLive = false
     var adaptRetryScheduled = false
-    var pendingAdaptWorkSize: (from: CGSize, to: CGSize)?
+    var fitSizesPending = false
     var savePlacesPending = false
     var screenSettleNeeded = false
     // the screen the canvas was on when the screens last settled (noteScreen); a start goes to canvasScreen

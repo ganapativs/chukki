@@ -6082,7 +6082,7 @@ func renderLayoutAndDisplayFixes() {
                     undoRestoredSplit = false
                 }
 
-                // 7) adaptWindowSizesAfterDisplayChange: preserve user-chosen sizes, upsize nearOldWork,
+                // 7) fitSizesToScreen: every window keeps its size on a larger screen, also a full-size one;
                 // clamp oversized + Split was, and skip focused tile (`full?.id == t.id`).
                 let savedTileSize = CanvasView.tileSize
                 CanvasView.setTileSize(CGSize(width: 3840, height: 2160))
@@ -6096,15 +6096,15 @@ func renderLayoutAndDisplayFixes() {
                     mv.splits[spIdx].leftWas = CGSize(width: 1920, height: target4KWork.height)
                     mv.splits[spIdx].rightWas = CGSize(width: 1920, height: target4KWork.height)
                 }
-                mv.adaptWindowSizesAfterDisplayChange(from: laptopWorkRef, to: target4KWork)
+                mv.fitSizesToScreen()
                 let keptUserSize = (t1.want ?? t1.size) == CGSize(width: 1100, height: 700)
-                let upsizedFullWork = (t3.want ?? t3.size) == target4KWork
+                let keptFullSize = (t3.want ?? t3.size) == laptopWorkRef
                 t1.want = target4KWork
                 t3.want = target4KWork
                 mv.full = (t1.id, target4KWork)
                 CanvasView.setTileSize(CGSize(width: 1728, height: 1117))
                 let laptopWork = CanvasView.workSize
-                mv.adaptWindowSizesAfterDisplayChange(from: target4KWork, to: laptopWork)
+                mv.fitSizesToScreen()
                 let focusedSkipped = (t1.want ?? t1.size) == target4KWork
                 let clampedToLaptop =
                     (t3.want ?? t3.size).width <= laptopWork.width && (t3.want ?? t3.size).height <= laptopWork.height
@@ -6323,8 +6323,8 @@ func renderLayoutAndDisplayFixes() {
                     focusBlockedExpand && scopeKeptAfterFocus && outsideNotSwallowed && scopeResizeOK
                         && scopeViewportUpdated && soloRefitOK && soloUndoOK)
                 ok(
-                    "Multi-monitor camera scale preservation, display adaptation, focus skip, and revive deferral (grow=\(adaptedGrow) scale=\(resizeScalePreserved) user=\(keptUserSize) up=\(upsizedFullWork) skip=\(focusedSkipped) clamp=\(clampedToLaptop) def=\(deferredDuringRevive) clrDef=\(deferredCleared) clrRetry=\(retryClearedOK))",
-                    adaptedGrow && resizeScalePreserved && keptUserSize && upsizedFullWork && focusedSkipped
+                    "Multi-monitor camera scale preservation, display adaptation, focus skip, and revive deferral (grow=\(adaptedGrow) scale=\(resizeScalePreserved) user=\(keptUserSize) full=\(keptFullSize) skip=\(focusedSkipped) clamp=\(clampedToLaptop) def=\(deferredDuringRevive) clrDef=\(deferredCleared) clrRetry=\(retryClearedOK))",
+                    adaptedGrow && resizeScalePreserved && keptUserSize && keptFullSize && focusedSkipped
                         && clampedToLaptop && deferredDuringRevive && deferredCleared && retryClearedOK)
                 ok(
                     "Split pair 4-corner/3-edge lockstep resize and Undo",
