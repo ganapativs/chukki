@@ -817,6 +817,48 @@ func renderNextGen() {
         ok("Undo of Smart Rules closes an open stack first", open && v2.fan == nil && v2.shade.isHidden)
         win2.contentView = nil
     }
+    // Escape in a window drag, and a window that closes in your hand (Guides.swift).
+    do {
+        let esc = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: UInt16(kVK_Escape))!
+        /// a is held over b, the hand in the middle or at b's right edge
+        func over(_ v: CanvasView, _ a: Tile, _ b: Tile, right: Bool = false) {
+            let on = v.cam.toView(b.layer.frame)
+            v.dragBy(
+                CGPoint(x: (b.layer.position.x - a.layer.position.x) * v.cam.scale, y: 0), free: false,
+                hand: CGPoint(x: on.midX + (right ? on.width : 0), y: on.midY))
+        }
+        let (win, v, ts) = makeCanvas(theme: "Graphite")
+        win.undoManager?.removeAllActions()
+        let (a, b) = (ts[0], ts[1])
+        var (home, was) = (a.layer.position, b.layer.position)
+        v.dragBegin(a)
+        over(v, a, b)
+        let aimed = v.target === b
+        v.keyDown(with: esc)
+        ok(
+            "Escape in a drag drops nothing and puts the window back",
+            aimed && v.drag == nil && v.piles.isEmpty && a.layer.position == home && b.layer.position == was)
+        v.piles = [[a.id, b.id]]
+        v.settlePiles()
+        v.dragBegin(b, tear: true)
+        v.dragBy(CGPoint(x: 500, y: 300), free: false)
+        let torn = v.drag?.torn == true
+        v.keyDown(with: esc)
+        ok("Escape after a card came off its stack puts it back", torn && v.piles == [[a.id, b.id]])
+        win.contentView = nil
+        let (win2, v2, ts2) = makeCanvas(theme: "Graphite")
+        let (c, d) = (ts2[0], ts2[1])
+        (home, was) = (c.layer.position, d.layer.position)
+        v2.dragBegin(c)
+        over(v2, c, d, right: true)
+        v2.forget(c)
+        over(v2, c, d, right: true)
+        v2.dragEnd(free: false)
+        ok("a window that closes in your hand moves no other", d.layer.position == was && v2.piles.isEmpty)
+        win2.contentView = nil
+    }
     // Undo after one half of a split closed (Stacks.swift).
     do {
         let (win, v, ts) = makeCanvas(theme: "Graphite")

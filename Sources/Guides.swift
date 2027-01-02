@@ -326,8 +326,9 @@ extension CanvasView {
         let t = g.tile
         let size = t.layer.bounds.size
         let p0 = t.layer.position
-        let tg = target
-        if tg != nil { aim(nil, skip: []) }
+        // one that closed in your hand is dropped on nothing
+        let tg = tiles[t.id] === t && !t.closing ? target : nil
+        if target != nil { aim(nil, skip: []) }
         if !off, let tg {  // a stack forms (Stacks.swift); no grid snap
             lift(t, false)
             CATransaction.begin()
@@ -386,6 +387,23 @@ extension CanvasView {
             registerUndo("Move", g.before)
         }
         layoutMap()
+    }
+    /// Escape: nothing is dropped, and what you carried goes back to where you took it.
+    func dragCancel() {
+        guard let g = drag else { return }
+        aim(nil, skip: [])
+        if g.tear, !g.torn { return dragEnd(free: true) }  // it goes back to its stack by itself
+        drag = nil
+        offer(nil)
+        for id in g.hid { if let u = tiles[id] { layoutLabel(u) } }
+        lift(g.tile, false)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        showGuides([])
+        CATransaction.commit()
+        if g.torn { piles = g.piles }
+        glideTiles(g.before, from: nil, spring: Tokens.snapRelease)
+        settlePiles(Tokens.snapRelease)
     }
     /// Strips have no backing, so a strip that any dragged tile (lead, split mate, or multi-select companion) or its
     /// strip covers fades out (80 ms, opacity only), and back when clear. Only opens an 80 ms fade transaction when at

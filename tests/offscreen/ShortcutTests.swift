@@ -353,6 +353,17 @@ func renderKeys() {
     rest()
     ok("and is back when it is closed", v.validateMenuItem(every))
     ok("and macOS can ask for it", v.responds(to: NSSelectorFromString("validateMenuItem:")))
+    // No key of the menu bar acts while you hold a window (AppDelegate.validateMenuItem).
+    do {
+        let undo = NSMenuItem(title: "", action: #selector(AppDelegate.undo(_:)), keyEquivalent: "")
+        v.registerUndo("Move", v.centres())
+        let before = d.validateMenuItem(undo)
+        v.dragBegin(t[0])
+        let during = d.validateMenuItem(undo)
+        v.dragEnd(free: true)
+        ok("no menu key acts during a drag", before && !during && d.validateMenuItem(undo))
+        win.undoManager?.undo()
+    }
     v.selectAll(nil)
     ok("Select All selects every window", v.chosen.count == 6)
     d.deselectAll()
