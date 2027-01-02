@@ -43,7 +43,8 @@ extension CanvasView {
         CATransaction.setDisableActions(true)
         layoutRing()
         CATransaction.commit()
-        layoutPickBar()
+        // a box drag builds no bar (its glass held a frame): boxEnd does. A bar that is there keeps up.
+        if box == nil || pickBar != nil { layoutPickBar() }
         log("select: \(now.count) windows \(now.sorted())")
     }
     /// Command-click or Shift-click: in or out. A pile at rest is one thing on the canvas: all its cards.
@@ -129,6 +130,7 @@ extension CanvasView {
         CATransaction.setCompletionBlock { b.layer.removeFromSuperlayer() }
         b.layer.opacity = 0
         CATransaction.commit()
+        if !chosen.isEmpty, pickBar == nil { layoutPickBar() }
     }
 
     /// The selection bar at bottom center between the toolbar and the map. Reuses one persistent glass capsule
@@ -136,10 +138,8 @@ extension CanvasView {
     func layoutPickBar() {
         defer {
             layoutClock()
-            layoutWorkingScopeChip()
-            layoutToastAndCoach()
-            playBar?.place()
-        }  // it gives way to this bar
+            layoutWorkingScopeChip()  // the toast and the playing bar too: they give way to this bar
+        }
         let pool = workingScopeHost(for: self).pickPool
         guard !chosen.isEmpty, !isFocusedOrSingleTileView()
         else {
