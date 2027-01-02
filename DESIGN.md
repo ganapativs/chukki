@@ -31,27 +31,27 @@ Tile colours, dark themes: Red #F65A5C, Orange #FA9A1E, Yellow #F7E05A, Green #2
 
 | Token | Spring (response s, damping) or time | Property |
 | --- | --- | --- |
-| camera.flight | damping 0.95 (0.007% past its end: not visible, lands 17% sooner) per part (screen place, ln zoom), per frame (`Fly`, `Tokens.Flight`). Response by distance D (W = view width): 0.2 + 0.04 log2(D / 1.2 W), 0.2 to 0.24 s. The clock starts with the first frame on the screen; the window gets its new size in the last 5%. A new flight keeps the speed the view has. Out is in, backwards: the place in the middle goes straight to where it ends, never away first | world position, transform |
+| camera.flight | damping 0.955 (0.004% past its end: not visible, lands 17% sooner) per part (screen place, ln zoom), per frame (`Fly`, `Tokens.Flight`). Response by distance D (W = view width): 0.16 + 0.035 log2(D / 1.2 W), 0.16 to 0.215 s. The clock starts with the first frame on the screen; the window gets its new size in the last 5%. A new flight keeps the speed the view has. Out is in, backwards: the place in the middle goes straight to where it ends, never away first | world position, transform |
 | camera.arc | flights over 1.2 W with under 2x zoom change: zoom dips by max(0.4, 1.2 W / D) mid-way, on sin(pi p) | world transform |
-| camera.dim | long flights only: others to 0.72 in 140 ms, back in 200 ms from 95% of the way; cubic ease-out, from the value shown now | tile and strip opacity |
-| camera.band | pinch or Command-scroll past 6% or 100%: gives at 0.55 and less, at most 25% past; back on 0.22 s critically damped | world transform |
+| camera.dim | long flights only: others to 0.72 in 90 ms, back in 120 ms from 95% of the way; cubic ease-out, from the value shown now | tile and strip opacity |
+| camera.band | pinch or Command-scroll past 6% or 100%: gives at 0.55 and less, at most 25% past; back on 0.16 s critically damped | world transform |
 | camera.coast | speed over your hand's last 80 ms, none if it stopped for 50 ms. Drag let go over 150 pt/s: decays as e^(-2 t); pinch let go over 0.8 ln/s: 0.12 s of its speed further; a pinch that ends in a window flies in at that speed | world position, transform |
-| tile.appear | square blocks in a diagonal wave, 0.18 s sweep and 0.12 s a block, as the tile grows on 0.24, 0.86. Off the screen, a third one at once, or Reduce Motion: a 120 ms fade | mask, scale 0.98 to 1 |
+| tile.appear | square blocks in a diagonal wave, 0.18 s sweep and 0.12 s a block, as the tile grows on 0.18, 0.92. Off the screen, a third one at once, or Reduce Motion: a 120 ms fade | mask, scale 0.98 to 1 |
 | tile.close | the same blocks, out: 0.12 s sweep and 0.08 s a block. Reduce Motion: a 120 ms fade | mask, scale to 0.96 |
-| focus.ring | 80 ms ease-out | ring opacity |
-| pile.fan / pile.gather | 0.26, 0.9 / 0.22, 0.86 (a drop after a drag: 0.26, 0.72); card turn 0.26, 0.78; stagger 10 ms | position, rotation |
-| pile.peek | 0.22, 0.9 after 250 ms on the badge (no overshoot without momentum; badge pop 0.2, 0.8 from scale 0.8); back on pile.gather | position, rotation |
+| focus.ring | 1 ms | ring opacity |
+| pile.fan / pile.gather | 0.18, 0.94 / 0.16, 0.92 (a drop after a drag: 0.26, 0.72); card turn 0.26, 0.78; stagger 10 ms | position, rotation |
+| pile.peek | 0.16, 0.95 after 250 ms on the badge (no overshoot without momentum; badge pop 0.2, 0.8 from scale 0.8); back on pile.gather | position, rotation |
 | fan.others | 140 ms ease-out in after the deal, 200 ms out; additive, stays while the fan is open | tile, shadow and strip opacity |
-| strip.hide | 80 ms, while a dragged tile covers the strip | strip opacity |
-| snap.release | 0.18, 0.9 | position |
-| arrange | 0.28, 0.9; stagger 0 ms | position |
+| strip.hide | 50 ms, while a dragged tile covers the strip | strip opacity |
+| snap.release | 0.13, 0.95 | position |
+| arrange | 0.20, 0.94; stagger 0 ms | position |
 | stagger cap | a wave takes at most 60 ms: delay = i x min(step, 0.06 / n) | |
-| panel.open | sheet, first-run card and floating chrome reveal: 0.22, 1.0 (`barIn` 200 ms, `barOut` 150 ms, `uiEaseOut`); floating bars combine origin-anchored scale (`0.95`/`0.96`), vertical slide (`12–14 pt`) and transient inner-content Gaussian blur (`4.5 pt`, cleared to `nil` at rest; skipped under Reduce Motion / Reduce Transparency). Switcher, Launcher and Tab Drawer: none on open, whole on frame 0 | scale, transform, opacity |
-| backdrop | 140 ms in, 100 ms out; the switcher: none (keyboard-opened, 100+ a day) | opacity; lens scale 1 to 0.985 |
-| press | on pointer-down: 90 ms to 0.94; back 0.16, 1.0. Close mark: 0.5 on down. Reduce Motion: opacity 0.6 on down | button scale, opacity |
-| hover | 80 ms in, 150 ms out; toolbar: ink 0.10 round fill, 0.16 pressed | fill |
-| toast | in: y -8 to 0 on 0.18, 1.0, opacity 120 ms; out: y -4, 100 ms; a new toast sends the old one out this way | position, opacity |
-| guide | 80 ms in, 150 ms out | opacity |
+| panel.open | sheet, first-run card and floating chrome reveal: 0.15, 1.0 (`barIn` 130 ms, `barOut` 100 ms, `uiEaseOut`); floating bars combine origin-anchored scale (`0.95`/`0.96`), vertical slide (`12–14 pt`) and transient inner-content Gaussian blur (`4.5 pt`, cleared to `nil` at rest; skipped under Reduce Motion / Reduce Transparency). Switcher, Launcher and Tab Drawer: none on open, whole on frame 0 | scale, transform, opacity |
+| backdrop | 90 ms in, 80 ms out; the switcher: none (keyboard-opened, 100+ a day) | opacity; lens scale 1 to 0.985 |
+| press | on pointer-down: 35 ms to 0.94; back 0.12, 1.0. Close mark: 0.5 on down. Reduce Motion: opacity 0.6 on down | button scale, opacity |
+| hover | 1 ms in, 100 ms out; toolbar: ink 0.10 round fill, 0.16 pressed | fill |
+| toast | in: y -4 to 0 on 0.15, 1.0, opacity 80 ms; out: y -4, 90 ms; a new toast sends the old one out this way in 50 ms | position, opacity |
+| guide | 1 ms in, 90 ms out | opacity |
 | theme.change | pour, 360 ms ease-out (section 12, item 5); grid or depth change, and Reduce Motion: 180 ms crossfade | mask path; grid opacity at 60% for 160 ms |
 
 Motion off (Settings > Appearance > Animations, or the Mac's own Reduce Motion; one flag, `calm`): every move, fade and cut is at its end by the next frame. Each length in `Tokens` goes through `Tokens.time`, 1 ms then and never 0, which Core Animation reads as 0.25 s. No springs, sweep, pour, peek, ripple, dim or new-window ring; the equalizer stands still. Where a row of this file says "Reduce Motion: a fade" or a crossfade, it is this 1 ms one. Increase contrast: tertiary ink as secondary, focus ring 2.5 pt, key cap fill 0.22, glass edge a 1 pt line of the ink at 0.5. Reduce transparency: materials become solid (#1C1C1F, light #ECECEA); the finishes stay (a still, opaque picture, dark enough for its text).
