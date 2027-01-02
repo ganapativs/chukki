@@ -751,7 +751,10 @@ extension CanvasView {
                     v.fan = nil
                     v.showPick(nil)
                 }
-                v.piles = before
+                // not a window that closed since: its split would ask the other half for a size
+                let wait = v.launchWaiting()
+                v.piles = without(
+                    before, Set(before.joined().filter { v.tiles[$0] == nil && !wait.contains(String($0)) }))
                 v.setSplits(halves)
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)

@@ -794,6 +794,43 @@ func renderNextGen() {
         ok("a scene keeps the order of a stack, the top card on top", v.piles == [[ts[2].id, ts[0].id, ts[1].id]])
         win.contentView = nil
     }
+    // Undo of a scene or of Smart Rules under an open stack (Scenes.swift, SmartRules.swift).
+    do {
+        let (win, v, ts) = makeCanvas(theme: "Graphite")
+        win.undoManager?.removeAllActions()
+        v.piles = [[ts[0].id, ts[1].id]]
+        v.settlePiles()
+        v.applyScene(v.saveScene(named: "Open", store: SceneStore(url: tmpDir.appendingPathComponent("open.json"))))
+        v.fanOut(ts[0])
+        var open = v.fan != nil
+        win.undoManager?.undo()
+        ok("Undo of a scene closes an open stack first", open && v.fan == nil && v.shade.isHidden)
+        win.contentView = nil
+        let (win2, v2, ts2) = makeCanvas(theme: "Graphite")
+        win2.undoManager?.removeAllActions()
+        v2.piles = [[ts2[0].id, ts2[1].id]]
+        v2.settlePiles()
+        v2.applySmartRules(store: rulesStore)  // a pin and colours: a step to undo
+        v2.fanOut(ts2[0])
+        open = v2.fan != nil
+        win2.undoManager?.undo()
+        ok("Undo of Smart Rules closes an open stack first", open && v2.fan == nil && v2.shade.isHidden)
+        win2.contentView = nil
+    }
+    // Undo after one half of a split closed (Stacks.swift).
+    do {
+        let (win, v, ts) = makeCanvas(theme: "Graphite")
+        win.undoManager?.removeAllActions()
+        v.launchIDs = []  // none of these is a window of a last run, still on its way
+        _ = v.makeSplit(ts[0], ts[1], mid: .zero)
+        answer(v, ts)
+        v.unstack(ts[0])
+        answer(v, ts)
+        v.forget(ts[1])
+        win.undoManager?.undo()
+        ok("Undo of Separate with one window gone asks nothing of the other", ts[0].want == nil && v.piles.isEmpty)
+        win.contentView = nil
+    }
     // MARK: 7c. A drop: each thing you can hold over each thing it can lie on, each choice, and Undo
     do {
         enum Held: String, CaseIterable {
