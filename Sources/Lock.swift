@@ -22,6 +22,7 @@ struct Lock: OptionSet {
     private var lockNow = Lock(rawValue: UserDefaults.standard.integer(forKey: "lock"))
 #endif
 private var lockSaid: CFTimeInterval = 0
+private weak var lockToast: NSView?  // "Arrange and stack are locked": gone once they are not
 private var lockGive: (tile: Tile?, from: CGPoint, at: CGPoint)?
 private var lockHome: Camera?
 
@@ -48,6 +49,7 @@ extension CanvasView {
         }
         if l.isDisjoint(with: .view) { lockHome = nil }
         lockNow = l
+        if let t = lockToast, t === toast { hideToast() }
         haptic(.change)
         #if !HOOKS
             UserDefaults.standard.set(l.rawValue, forKey: "lock")
@@ -152,6 +154,7 @@ extension CanvasView {
         guard now - lockSaid > 2 else { return }
         lockSaid = now
         showToast(Copy.LockText.held(part), action: Copy.LockText.unlock) { [weak self] in self?.setLock([]) }
+        lockToast = toast
     }
 
     /// Pan or Zoom locked: the locked overview camera you return to after exiting a focused window.
