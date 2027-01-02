@@ -2014,9 +2014,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             self.steadyLight(now: self.window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1)
             if let sp = self.splitPair {
                 self.layoutSplitPair(sp, animated: false)
-            } else if let t = activeTile, self.tiles[t.id] === t {
+            } else if self.renaming == nil, let t = activeTile, self.tiles[t.id] === t {
                 self.refill(t)
-            } else if self.full == nil, self.fan == nil, self.fly == nil, self.steering == nil,
+            } else if self.renaming == nil, self.full == nil, self.fan == nil, self.fly == nil, self.steering == nil,
                 !self.tiles.isEmpty, self.cam.scale > self.nearReach
             {
                 let nextCam = self.adaptCamera(self.cam)
