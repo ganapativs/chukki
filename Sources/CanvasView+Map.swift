@@ -101,7 +101,7 @@ extension CanvasView {
             ),
             ("magnifyingglass", Copy.Tip.goTo, { [weak self] in self?.openSwitcher() }),
             ("lock.open", Copy.Tip.lock, { [weak self] in self?.toggleLock() }),  // Lock.swift; its chevron follows it
-            ("eye.slash", Copy.Tip.zen, { [weak self] in self?.toggleZenMode() }),
+            ("menubar.arrow.up.rectangle", Copy.Tip.zen, { [weak self] in self?.toggleZenMode() }),
             ("ellipsis", Copy.Tip.more, { [weak self] in self?.moreMenu() }),
         ]
         let xs: [CGFloat] = [8, 40, 72, 104, 145, 194, 226]

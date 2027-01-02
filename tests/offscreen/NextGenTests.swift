@@ -7515,6 +7515,10 @@ func coldPathRows() {
     ok("a box drag marks its windows and builds no bar", v.chosen.count == 2 && v.pickBar == nil)
     v.boxEnd()
     ok("the selection's bar comes when you let go", v.pickBar != nil)
+    ok(
+        "the eye is the mark of Hide Contents alone",
+        Copy.icons.filter { $0.value.hasPrefix("eye.") }.keys.sorted() == ["conceal", "reveal"]
+            && Copy.icon("zen") != nil)
     v.choose([])
 
     let app = URL(fileURLWithPath: "/System/Applications/Calculator.app")
