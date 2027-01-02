@@ -726,6 +726,7 @@ extension CanvasView {
         }
         guard plan.needsStageSwap else {
             deferredSetLive = false
+            adaptRetryScheduled = false
             relayoutForDisplay()
             return
         }
@@ -734,6 +735,7 @@ extension CanvasView {
         if !hasStage {
             // No live virtual stage yet: update tileSize immediately so the next makeStage() builds at the right size.
             deferredSetLive = false
+            adaptRetryScheduled = false
             CanvasView.setTileSize(plan.tileSize)
             stageCutsCache = nil
             relayoutForDisplay()
@@ -751,10 +753,12 @@ extension CanvasView {
             inInteraction: inside != nil || fly != nil || steering != nil || drag != nil)
         {
             deferredSetLive = false
+            adaptRetryScheduled = false
             // Commit tileSize atomically inside setLive's swap so layoutStage never positions new-size windows on the old stage.
             setLive(bypassGateCheck: bypassGateCheck, targetTileSize: plan.tileSize)
         } else {
-            guard !deferredSetLive else { return }
+            guard !adaptRetryScheduled else { return }
+            adaptRetryScheduled = true
             deferredSetLive = true
             let genKey = ObjectIdentifier(self)
             let gen = (Self.adaptDisplayGens[genKey] ?? 0) &+ 1
@@ -771,12 +775,14 @@ extension CanvasView {
                     },
                     onDrop: { [weak self] in
                         guard let self, Self.adaptDisplayGens[genKey] == gen else { return }
+                        self.adaptRetryScheduled = false
                         self.deferredSetLive = true
                     }
                 ) { [weak self] in
                     guard let self, Self.adaptDisplayGens[genKey] == gen, self.deferredSetLive, !Tile.quitting else {
                         return
                     }
+                    self.adaptRetryScheduled = false
                     self.deferredSetLive = false
                     self.adaptToCurrentDisplay(bypassGateCheck: true)
                 }
@@ -786,6 +792,7 @@ extension CanvasView {
                     guard let self, Self.adaptDisplayGens[genKey] == gen, self.deferredSetLive, !Tile.quitting else {
                         return
                     }
+                    self.adaptRetryScheduled = false
                     self.deferredSetLive = false
                     self.adaptToCurrentDisplay()
                 }

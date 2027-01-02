@@ -5744,7 +5744,8 @@ func renderLayoutAndDisplayFixes() {
                 snapMM(mv, "mm_12_scope_move_macbook_to_4k.png")
                 mv.setFrameSize(NSSize(width: 1728, height: 1117))
                 let scopeBackLaptopScale = mv.cam.scale
-                let scopeResizeOK = scope4KScale > scopeBackLaptopScale * 1.4 && mv.showsVisibleTile(at: mv.cam)
+                let scopeResizeOK =
+                    scope4KScale >= 0.99 && scopeBackLaptopScale >= 0.99 && mv.showsVisibleTile(at: mv.cam)
                 mv.activeWorkingScope = nil
                 mv.setFrameSize(NSSize(width: 3840, height: 2160))
 
@@ -5854,14 +5855,28 @@ func renderLayoutAndDisplayFixes() {
                 let resizeScalePreserved = abs(mv.cam.scale - 0.70) < 0.001
                 mv.setFrameSize(NSSize(width: 3840, height: 2160))
 
-                // 7c) P2-1: WorkingScope viewportSize updates alongside camera on resize.
-                mv.activeWorkingScope = WorkingScope(
-                    kind: .zone(z.id), camera: mv.allView(z.worldRect), worldRect: z.worldRect, label: "Zone 1")
-                mv.cam = mv.adaptCamera(mv.activeWorkingScope!.camera)
-                mv.fly = nil
+                // 7c) Round 2 P1: filled Zone (scale 1.0) shrink+restore stays 1.0 (never clamped to allView's cap),
+                // and panning away on 4K returns centered at >= 0.99.
                 mv.setFrameSize(NSSize(width: 1728, height: 1117))
+                mv.fillZone(id: z.id)
+                mv.cam = mv.fly?.to ?? mv.cam
+                mv.fly = nil
+                let fillScale0 = mv.cam.scale
+                mv.setFrameSize(NSSize(width: 700, height: 500))
+                mv.setFrameSize(NSSize(width: 1728, height: 1117))
+                let fillAfter700 = abs(mv.cam.scale - fillScale0) < 0.001
+                mv.setFrameSize(NSSize(width: 1200, height: 800))
+                mv.setFrameSize(NSSize(width: 1728, height: 1117))
+                let fillAfter1200 = abs(mv.cam.scale - fillScale0) < 0.001
                 mv.setFrameSize(NSSize(width: 3840, height: 2160))
-                let scopeViewportUpdated = mv.activeWorkingScope?.viewportSize == CGSize(width: 3840, height: 2160)
+                var panned = mv.cam
+                panned.offset.x += 500
+                mv.cam = panned
+                let returned4K = mv.adaptedWorkingScopeCamera()
+                let returnedRect4K = returned4K.map { $0.toView(mv.zoneStore.zone(id: z.id)!.worldRect) } ?? .zero
+                let scopeReturn4KOK =
+                    (returned4K?.scale ?? 0) >= fillScale0 - 0.001 && abs(returnedRect4K.midX - 1920) < 40
+                let scopeViewportUpdated = fillAfter700 && fillAfter1200 && scopeReturn4KOK
                 mv.activeWorkingScope = nil
 
                 // 7d) P2-2: deferredSetLive clears when adaptToCurrentDisplay sees no swap needed.
@@ -6013,7 +6028,7 @@ func renderLayoutAndDisplayFixes() {
                     mm02Centered && allInView4K && fillZeroDrift && gridZeroDrift && noZoneFillZeroDrift
                         && notchClamped && packNoOverflow && clearDeterministic)
                 ok(
-                    "Multi-monitor Zone fill/focus guard, single-window Zone Undo, and WorkingScope viewportSize resize",
+                    "Multi-monitor Zone fill/focus guard, single-window Zone Undo, and filled-Zone shrink/restore scale preservation (fExp=\(focusBlockedExpand) sKept=\(scopeKeptAfterFocus) out=\(outsideNotSwallowed) sRes=\(scopeResizeOK) f700=\(fillAfter700) f1200=\(fillAfter1200) s4K=\(scopeReturn4KOK) solo=\(soloRefitOK) sUndo=\(soloUndoOK))",
                     focusBlockedExpand && scopeKeptAfterFocus && outsideNotSwallowed && scopeResizeOK
                         && scopeViewportUpdated && soloRefitOK && soloUndoOK)
                 ok(

@@ -2870,7 +2870,7 @@ extension CanvasView {
             && oldBounds.width > 0 && oldBounds.height > 0
         let wasScopeView =
             canReframe
-            && (activeWorkingScope.map { (fly?.to ?? cam).near(adaptCamera($0.camera)) } ?? false)
+            && (adaptedWorkingScopeCamera().map { (fly?.to ?? cam).near($0) } ?? false)
         let wasAllView =
             canReframe && !wasScopeView && (allView().map { (fly?.to ?? cam).near($0) } ?? false)
         let oldWorldCenter = canReframe ? cam.toWorld(CGPoint(x: oldBounds.width / 2, y: oldBounds.height / 2)) : .zero
@@ -2885,9 +2885,7 @@ extension CanvasView {
             refill(t)
         } else if canReframe {
             if wasScopeView, let scope = activeWorkingScope {
-                let target = adaptCamera(allView(scope.worldRect))
-                activeWorkingScope?.camera = target
-                activeWorkingScope?.viewportSize = s
+                let target = fittedScopeCamera(for: scope)
                 cam = target
                 fly = nil
                 steering = nil

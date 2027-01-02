@@ -158,6 +158,22 @@ extension CanvasView {
         }
     }
 
+    /// Computes the camera that frames `scope.worldRect` in the current viewport, preserving a Fill scope's
+    /// 1.0 target scale instead of clamping it down to `allView`'s overview cap.
+    func fittedScopeCamera(for scope: WorkingScope) -> Camera {
+        let fit = allView(scope.worldRect)
+        guard scope.camera.scale >= 0.99 else { return adaptCamera(fit) }
+        let clear = clearRoom(Tokens.fillGap)
+        let fillScale = min(
+            1, clear.width / max(scope.worldRect.width, 1), clear.height / max(scope.worldRect.height, 1))
+        var c = cam
+        c.scale = max(fit.scale, fillScale)
+        c.look(at: CGPoint(x: scope.worldRect.midX, y: scope.worldRect.midY), in: bounds.size)
+        c.offset.y += clear.midY - bounds.height / 2
+        c.pin(scope.worldRect)
+        return adaptCamera(c)
+    }
+
     /// Returns `activeWorkingScope.camera` adapted to the current viewport bounds (re-fitting `worldRect` on display resize).
     func adaptedWorkingScopeCamera() -> Camera? {
         pruneWorkingScope()
@@ -165,7 +181,7 @@ extension CanvasView {
         if scope.viewportSize != .zero, !bounds.isEmpty,
             abs(scope.viewportSize.width - bounds.width) > 2 || abs(scope.viewportSize.height - bounds.height) > 2
         {
-            return adaptCamera(allView(scope.worldRect))
+            return fittedScopeCamera(for: scope)
         }
         return adaptCamera(scope.camera)
     }

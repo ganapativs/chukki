@@ -337,6 +337,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var stageMoveDeferred = false
     var stageLayoutNeeded = false
     var deferredSetLive = false
+    var adaptRetryScheduled = false
     var pendingAdaptWorkSize: (from: CGSize, to: CGSize)?
     var savePlacesPending = false
     var screenSettleNeeded = false
