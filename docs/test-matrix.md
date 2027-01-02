@@ -240,8 +240,8 @@ Read "Hidden displays can freeze the Mac" in development.md first. Ask the perso
 | power-11 | Scale of the screen changed x any state | Pictures are sharp, and no window is larger than its place. | "splitPair and SplitSeamView update cleanly on ..." | |
 | power-12 | Canvas window resized x open split | The halves follow, and the browsers get their size at the end. | "1-place Split Focus re-stages right half without overlap across ..." | |
 | power-13 | Canvas in and out of full screen x focus | The window fills the new size. | U08 (without a window in focus) | |
-| power-14 | Canvas goes to another screen and back x any window | No browser window shows on a real screen, and a tap goes into a window at once. | by hand: run.log has no "off the stage" and no "overlaps a real screen" after "one hidden display removed" | 1.16.0 ok: windows at their new places 0.3 s after macOS moved the display |
-| power-14 | Live windows changed in Settings x open split | After about 6 s the split is live on the new hidden display. | by hand | 1.16.0 ok: windows at their new places 0.3 s after macOS moved the display |
+| power-14 | Live windows changed in Settings x open split | After about 6 s the split is live on the new hidden display. | by hand | |
+| power-15 | Canvas goes to another screen and back x any window | No browser window shows on a real screen, and a tap goes into a window at once. | by hand: run.log has no "off the stage" and no "overlaps a real screen" after "one hidden display removed" | 1.16.0 ok: windows at their new places 0.3 s after macOS moved the display |
 
 ## A page in full screen
 
