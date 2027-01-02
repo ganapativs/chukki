@@ -3241,6 +3241,13 @@ func renderNextGen() {
                 && closedSides == [true, false]
                 && seam.takes(NSPoint(x: seam.testLeftTitlePill.frame.midX, y: seam.testLeftTitlePill.frame.midY))
                 && !seam.takes(NSPoint(x: 10, y: 10))
+            var under = false
+            seam.whileMenu {
+                seam.pointer(at: nil, CACurrentMediaTime() + 10)
+                under = seam.shown
+            }
+            ok("the split's bar stays while its menu is open in \(theme)", under)
+            seam.testSetShown(true)
             seam.resetForReuse()
             ok(
                 "SplitSeamView hover title pills & quick-close work in \(theme) and reset cleanly",
@@ -7182,6 +7189,11 @@ func seamInHand() {
     ok(
         "a half smaller than its picture cuts it at the right, at the same scale",
         small.rect == CGRect(x: 0, y: 0, width: 0.8, height: 1) && small.center == whole && small.scale == 2)
+    let under = v.halfPart(
+        (whole, CGSize(width: 2000, height: 2000)), into: CGSize(width: 800, height: 1000), right: true)
+    ok(
+        "the right half lies still at the right while the seam goes over its left",
+        abs(under.rect.minX - 0.2) < 1e-9 && abs(under.rect.maxX - 1) < 1e-9 && under.scale == 2)
     ok(
         "a larger one shows all of it at the same scale and goes on in its edge's colour",
         large.rect == whole && large.scale == 2 && large.center.width * 2000 == 1 && large.center.maxX < 1)
@@ -7277,80 +7289,87 @@ func seamInHand() {
     }()
     ok(
         "the half that grows is asked for what the hand will have reached",
-        abs(moving - 600 * SeamLead.time) < 1 && fast == 120)
+        abs(moving - 600 * SeamLead.time) < 1 && fast == 160)
     ok(
         "a hand that holds still gets the exact size once",
         !lead.rests(100.26) && lead.rests(100.32) && lead.at(150, 100.32) == 0 && !lead.rests(100.5))
 
-    // the seam goes to a place for which both pages have a picture, and to no other
-    func sheet(_ w: CGFloat) -> SeamJoin.Picture {
-        .init(surface: IOSurface(properties: [.width: 8, .height: 8, .bytesPerElement: 4])!, buffer: nil, width: w)
-    }
-    do {
-        var j = SeamJoin(x: 600, hand: 600)
-        j.take(1, sheet(600))
-        let alone = j.pair(left: 1, right: 2, all: 1000)
-        j.take(2, sheet(400))
-        let first = j.pair(left: 1, right: 2, all: 1000)
-        // the left page is a step ahead: the newest place that both have
-        j.take(1, sheet(610))
-        j.take(2, sheet(390))
-        j.take(1, sheet(620))
-        let behind = j.pair(left: 1, right: 2, all: 1000)
-        // something else moves on one page, and the seam stands still
-        let old = sheet(620)
-        j.take(1, old)
-        let waits = j.pair(left: 1, right: 2, all: 1000)
-        j.take(2, sheet(380))
-        let next = j.pair(left: 1, right: 2, all: 1000)
-        j.take(2, sheet(380))
-        let still = j.pair(left: 1, right: 2, all: 1000)
+    // the seam goes to your hand on every frame, as far as the pages reach
+    if let p = v.splitPair {
+        var (j, now) = (SeamJoin(x: 503), 100.0)
+        j.drawn = [p.left: 500, p.right: 494]
+        func frames(_ n: Int, _ hand: (Int) -> CGFloat = { _ in 560 }) -> [CGFloat] {
+            (0..<n).map { i in
+                now += 1.0 / 120
+                j.hand = hand(i)
+                j.step(p, 1000, now)
+                return j.x
+            }
+        }
+        let waits = frames(12)
+        j.drawn[p.left] = 620
+        let after = frames(20)
         ok(
-            "the seam waits until both pages have a picture for the same place",
-            alone == nil && first?.left == 600 && behind?.left == 610 && waits == nil && next?.left == 620)
+            "no half is ever wider than its page, and after a wait the seam catches up with no leap",
+            waits.allSatisfy { $0 == 503 } && after.first.map { $0 < 530 } == true && after.last == 560
+                && zip(after, after.dropFirst()).allSatisfy(<=))
         ok(
-            "a page that changes while the seam rests is shown at once",
-            still?.pictures.count == 1 && still?.left == 620)
-        let single = { () -> CGFloat? in
-            var k = SeamJoin(x: 0, hand: 0)
-            k.take(1, sheet(700))
-            return k.pair(left: 1, right: nil, all: 1000)?.left
-        }()
-        ok("one live half leads the seam alone", single == 700)
-        let many = (0..<6).map { sheet(CGFloat(500 + $0)) }
-        var k = SeamJoin(x: 0, hand: 0)
-        many.forEach { k.take(1, $0) }
-        let held = many.filter { $0.surface.isInUse }.count
-        k.drop()
+            "it is at your hand on every frame",
+            frames(10) { 560 + CGFloat($0) * 6 }.enumerated().allSatisfy { $1 == 560 + CGFloat($0) * 6 })
+        j.drawn[p.right] = 494
+        ok("the same to the other side", frames(30) { _ in 300 }.last == 503)
+        let dead = [503] + frames(120) { _ in 300 }
         ok(
-            "it keeps three pictures of a page at most, and gives them all back",
-            held == 3 && !many.contains { $0.surface.isInUse })
+            "a page that does not draw holds the seam for 0.3 s, and then it goes without it, with no leap",
+            dead.last == 300 && dead[5] == 503 && zip(dead, dead.dropFirst()).allSatisfy { $0 - $1 < 32 })
     }
 
-    // both browsers get a step together, and the next one when both have taken it
+    // both browsers get a step together, and the pages set the pace
     do {
         let (one, two, lock) = (DispatchQueue(label: "l"), DispatchQueue(label: "r"), NSLock())
         var log: [String] = []
         func step(_ n: Int) {
             SeamPace.ask([
-                .init(queue: one) { lock.withLock { log.append("l\(n)") } },
-                .init(queue: two) {
-                    Thread.sleep(forTimeInterval: 0.02)  // the slower page
-                    lock.withLock { log.append("r\(n)") }
-                },
+                .init(id: 1, width: CGFloat(n), queue: one) { lock.withLock { log.append("l\(n)") } },
+                .init(id: 2, width: CGFloat(n), queue: two) { lock.withLock { log.append("r\(n)") } },
             ])
         }
-        func settled(_ n: Int) -> [String] {  // as long as a busy Mac needs
-            for _ in 0..<300 where lock.withLock({ log.count }) < n { Thread.sleep(forTimeInterval: 0.01) }
-            Thread.sleep(forTimeInterval: 0.05)
-            return lock.withLock { log }
+        func sent() -> [String] {
+            Thread.sleep(forTimeInterval: 0.03)
+            return lock.withLock { log.sorted() }
         }
-        for n in 1...9 { step(n) }
-        ok("no page is a step ahead of the other, and the newest wins", settled(4) == ["l1", "r1", "l9", "r9"])
+        let patient = CACurrentMediaTime()
+        SeamPace.start()
+        for n in 1...9 {
+            step(n)
+            Thread.sleep(forTimeInterval: 0.002)
+        }
+        let first = sent()
+        let third = CACurrentMediaTime()
+        SeamPace.drew(1, 1)
+        let half = sent()
+        SeamPace.drew(2, 1)
+        let both = sent()
+        // as slow as a busy Mac may be, the patience of 0.1 s would let one through
+        if CACurrentMediaTime() - patient < 0.1 {
+            ok("two sizes under way at most, and the newest waits", first.filter { $0.hasPrefix("l") }.count == 2)
+            ok(
+                "it goes out once its page has drawn, each at its own pace",
+                half.contains("l9") && !half.contains("r9") && both.contains("r9"))
+        }
+        step(9)
+        ok("the same size is not asked twice", sent() == both)
         step(10)
-        step(11)
         SeamPace.stop()
-        ok("after the end no size of the seam is sent", settled(6).suffix(2) == ["l10", "r10"])
+        let inTime = CACurrentMediaTime() - third < 0.1
+        Thread.sleep(forTimeInterval: 0.12)
+        SeamPace.go()
+        if inTime { ok("after the end no size of the seam is sent", !sent().contains("l10")) }
+        step(11)
+        Thread.sleep(forTimeInterval: 0.12)
+        SeamPace.go()
+        ok("a page that draws nothing does not stop the other for good", sent().contains("l11"))
+        SeamPace.start()
     }
 
     // a hidden display that macOS moved: the windows may stay there while only corners touch
@@ -7375,6 +7394,55 @@ func seamInHand() {
     ok("the room goes with the hidden display", a.room == nil)
     v.setSplitRatio(.even)
     letGo()
+
+    // a click on the handle: the seam goes by itself, and the pages have drawn nothing yet
+    do {
+        let (from, to) = (seamX(0.5), seamX(0.65))
+        for t in [a, b] { t.room = CGRect(x: 4000, y: 4000, width: 1222, height: t.size.height) }
+        v.splitState.join = SeamJoin(x: from)
+        v.splitState.join?.drawn = [a.id: a.layer.bounds.width, b.id: b.layer.bounds.width]
+        var now = CACurrentMediaTime()
+        v.splitState.glide = CanvasView.SplitGlide(
+            x: from, velocity: 0, targetX: to, leftOrigin: .zero, totalW: all + SplitSeamView.seamWidth,
+            height: a.size.height, k: 1, rimX: 0, leftID: a.id, rightID: b.id, response: 0.24, damping: 1, lastAt: now)
+        func frames(_ s: Double) -> [CGFloat] {
+            (0..<Int(s * 120)).map { _ in
+                now += 1.0 / 120
+                v.stepSplitGlide(now: now)
+                return v.splitState.join?.x ?? a.layer.bounds.width + SplitSeamView.seamWidth / 2
+            }
+        }
+        let still = frames(0.15)
+        v.splitState.join?.drawn[a.id] = to  // its last width, at once
+        let goes = [from] + frames(0.6)
+        let steps = zip(goes.dropFirst(), goes).map { $0 - $1 }
+        ok(
+            "on its way by itself it waits for the page that grows, then goes on every frame to the end",
+            still.allSatisfy { $0 == from } && abs((goes.last ?? 0) - to) < 1 && v.splitState.glide == nil
+                && steps.allSatisfy { $0 >= 0 && $0 < (to - from) * 0.1 }
+                && steps.prefix(30).allSatisfy { $0 > 0 })
+        let box = a.layer.bounds.size
+        if let s = IOSurface(properties: [
+            .width: Int(box.width) + 10, .height: Int(box.height), .bytesPerElement: 4, .pixelFormat: 0x4247_5241,
+        ]) {
+            func holds(_ was: CGFloat) -> Bool {
+                v.splitState.join = SeamJoin(x: to)
+                v.splitState.join?.drawn[a.id] = box.width + was
+                v.splitState.join?.since = 1
+                return v.showHalf(a, s, nil) && v.splitState.join?.since != nil
+            }
+            ok("only the page that grows ends the wait for it", holds(50) && !holds(0))
+        }
+        v.splitState.join = nil
+        (a.room, b.room) = (nil, nil)
+        v.setSplitRatio(.even)
+        letGo()
+    }
+    ok(
+        "a picture never fades into the next by itself: the old one was seen stretched into the new one's cut",
+        ["contents", "contentsRect", "contentsCenter", "contentsScale"].allSatisfy {
+            a.layer.actions?[$0] is NSNull
+        })
     a.room = CGRect(x: 4000, y: 4000, width: 1222, height: a.size.height)
     v.dragSplitSeam(to: seamX(0.62))
     b.room = CGRect(x: 6000, y: 4000, width: 1222, height: b.size.height)

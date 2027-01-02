@@ -10,14 +10,16 @@ A case that `DESIGN.md` says nothing about has the result its neighbours have. H
 
 | Id | State x action | Expected | Covered by | Result |
 | --- | --- | --- | --- | --- |
-| seam-1 | Seam in your hand x 120 Hz screen x two heavy pages | No frame late, and the seam never moves without both pages. | Debug Mode: "split: the seam moved ..." (steps as one, steps without the pages, points to the hand) and `scripts/perf.py`: "seams" | 1.16.0: 4 of 1187 late; 1239 steps as one, 0 without the pages; 113 to 127 places in 2.8 s, 17 ms apart; 3 points to the hand in the middle, 49 at most |
-| seam-2 | Seam in your hand x 4K screen at 60 Hz, native scale | The same, and the pages use the full height. | by hand | 1.16.0: 2 of 620 late; 1917 x 2130 |
+| seam-1 | Seam in your hand x 120 Hz screen x two heavy pages | The seam is at the hand on every frame, no half is wider than its page, and a turn or a stop shows no background. | Debug Mode: "split: the seam moved ..." (steps, those without the pages, those behind your hand for a page) and `scripts/perf.py`: "seams"; "no half is ever wider than its page, ...", "it is at your hand on every frame" | 1.16.0, Spotify and X: 414 steps in 5 s, 8 ms apart, 30 behind the hand by 7 points at most, 0 without the pages |
+| seam-2 | Seam in your hand x 4K screen at 60 Hz, native scale | The same, and the pages use the full height. | by hand | 1.16.0: 334 steps, 95 of 100 on the next frame, 25 points behind the hand at most; 1917 x 2130 |
 | seam-3 | Seam x one half hidden | The other one follows live. | by hand | 1.16.0 ok, in the app |
 | seam-4 | Out of the split while the seam still glides | Both windows get the ratio that is kept. | "left in the middle of a drag, a window gets back the size that is kept" | 1.16.0 ok, in the app |
 | seam-5 | New split x page that stands still | The new layout within 0.1 s. | "a new half shows the browser's first picture at once" | 1.16.0: 70 and 76 ms |
 | seam-6 | Window Size smaller x page that stands still | The same. | "the old page cut off is told from one laid out anew, with one picture" | 1.16.0: 61 and 97 ms |
 | seam-7 | Closed split x start on another screen | A split larger than this screen takes its sizes, a smaller one keeps its own until you open it. It lies over no neighbour. | "a closed split larger than this screen takes its sizes", "a closed split smaller than this screen keeps its size" | |
 | seam-8 | Dock icon x canvas on another desktop, Chukki in front | The canvas comes. | by hand | |
+| seam-9 | Click on the handle x two heavy pages | The seam goes to the next ratio with a step on every frame, no leap and no stretched page. | "on its way by itself it waits for the page that grows, ...", "a picture never fades into the next by itself ..." | 1.16.0, Spotify and X: 95 of 100 steps 8 ms apart, 0 without the pages; 17 ms at 60 Hz |
+| seam-10 | The bar's menu is open x the pointer rests on it | The bar, the names and the handle stay. | "the split's bar stays while its menu is open in ..." | 1.16.0 ok, in the app after 4 s |
 
 ## Ways in and out
 

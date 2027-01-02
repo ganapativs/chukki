@@ -1030,13 +1030,7 @@ extension CanvasView {
             t.morphHold = nil
             sized(t)  // the caller's commit (showPictures): frame and picture on the same frame of your screen
         }
-        // the seam moves: it waits for the other half's (joinHalves)
-        if splitState.join != nil, t.room != nil, let s = surface as? IOSurface, let whole = pictureWhole(surface, t) {
-            let scale = whole.size.height / max(t.layer.bounds.height, 1)
-            splitState.join?.take(
-                t.id, .init(surface: s, buffer: sampleBuffer, width: whole.size.width / max(scale, 0.01)))
-            return
-        }
+        if let s = surface as? IOSurface, showHalf(t, s, sampleBuffer) { return }
         // the new one takes its place in the same commit
         if t.heldPicture != nil { t.heldPicture = t.lidded ? surface as? IOSurface : nil }
         guard let s = surface as? IOSurface, let g = t.grown(s.width, s.height) else {
@@ -1052,7 +1046,9 @@ extension CanvasView {
             }  // MiniPlayer.swift: compose partKey with video crop so popups never bleed in
             let half =
                 splitPair != nil && inSplit(t)
-                ? pictureWhole(surface, t).map { halfPart($0, into: t.layer.bounds.size) } : nil
+                ? pictureWhole(surface, t).map {
+                    halfPart($0, into: t.layer.bounds.size, right: t.room != nil && t.id == splitPair?.right)
+                } : nil
             let displayRect = half?.rect ?? rect
             if let s, half == nil || !isSplitGliding(t) && t.room == nil,
                 direct(

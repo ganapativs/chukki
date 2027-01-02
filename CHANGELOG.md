@@ -4,12 +4,12 @@
 
 ### Better
 
-- Resize both windows of an open Split live while you drag the seam: one grows as the other shrinks, the pages lay themselves out as you go, and the seam and both pages move as one piece. No picture is ever scaled. The seam stays where you leave it, at any ratio, with a soft pull at 35 / 65, 50 / 50 and 65 / 35
+- Resize both windows of an open Split live while you drag the seam: one grows as the other shrinks, and the pages lay themselves out as you go. The seam is at your hand on every frame, no picture is scaled, and no background shows, also on a click on the handle. The seam stays where you leave it, at any ratio, with a soft pull at 35 / 65, 50 / 50 and 65 / 35
 - Show a window at its new size in 40 to 100 ms, not after 0.4 to 0.6 s: a new Split, a smaller Window Size and the way out of Focus waited for a second picture that a still page never sends
 - Start on the screen you put the canvas on last. It always started on the fastest one, also when you work on a 4K screen beside a laptop
 - Keep every window's size when you move the canvas to a larger screen. Full-size windows grew in place and lay over each other
 - Give Zen Mode an icon of its own, a bar that goes up. It had the crossed-out eye of Hide Contents, so a wrong press before a call could leave a page in sight
-- Keep the Split handle in sight and under your hand: it grows under the pointer with a line along the whole seam, the buttons sit below it, and a drag shows the ratio alone. VoiceOver can move the seam
+- Keep the Split handle in sight and under your hand: it grows under the pointer with a line along the whole seam, the buttons sit below it, and a drag shows the ratio alone. The bar stays while its menu is open. VoiceOver can move the seam
 - Open Tab Drawer and New Window Launcher instantaneously on frame 0 (matching `⌘K` Switcher), keeping fast subtle exit fades
 - Trim daily hover, dwell, and transition waits: Focus top-edge dwell `0.50 → 0.25 s`, Focus bar linger `0.9/1.4 → 0.6 s`, entry breadcrumb settle `1.8 → 0.6 s`, Command Pill overshoot defer `0.45/0.26 → 0.22/0.20 s`, Hide Contents frost `0.40/0.32 → 0.18/0.14 s`, and Arrange stagger `8 → 0 ms`
 - Match macOS fullscreen's 3-dot titlebar backdrop and hide its hairline separator across Overview, Desktop Glass, and solid Focus/Split modes (`titlebarSeparatorStyle = .none`, `.autoHideMenuBar` + `.autoHideToolbar` presentation options), and hide/cancel the top-center grabber and top-edge dwell while the fullscreen menu bar is revealed

@@ -834,6 +834,9 @@ final class Tile: NSObject, SCStreamOutput {
         // until the first picture comes
         layer.backgroundColor = Tokens.placeholder(light: Settings.shared.theme.light).cgColor
         layer.cornerRadius = Chrome.radius
+        // Never a fade by itself: a picture that came in a frame's own commit faded in over 0.25 s, with the new cut on the
+        // old picture, and a page showed stretched, with the canvas beside it.
+        layer.actions = Chrome.still("contents", "contentsRect", "contentsCenter", "contentsScale")
         layer.cornerCurve = .continuous
         layer.masksToBounds = true
         layer.staysSharpWhenSmaller()

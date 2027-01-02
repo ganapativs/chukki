@@ -130,10 +130,6 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         var draggingSeam = false, stale = false  // stale: laid out anew once your hand lets go
         var spot: CGFloat?  // the ratio the seam in your hand is drawn to now
         var lead = SeamLead(), join: SeamJoin?
-        mutating func dropJoin() {
-            join?.drop()
-            join = nil
-        }
     }
     // the window you drag by its browser's header (followFrame), and where you pressed it (grabHeader)
     var pulled = CGWindowID(0), grab: (id: CGWindowID, at: CGPoint)?
