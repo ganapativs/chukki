@@ -1645,7 +1645,7 @@ extension CanvasView {
         }
         arrangeMenu.addItem(.separator())
         let fitCam = arrangeMenu.addItem(
-            withTitle: "Fit Camera Only", action: #selector(zoneFitCameraItem(_:)), keyEquivalent: "")
+            withTitle: "Fit Zone", action: #selector(zoneFitCameraItem(_:)), keyEquivalent: "")
         fitCam.target = self
         fitCam.representedObject = zone.id
         let arrangeRoot = NSMenuItem(title: "Arrange", action: nil, keyEquivalent: "")
@@ -2148,7 +2148,7 @@ extension CanvasView {
                 }
                 m.addItem(.separator())
                 let fit = m.addItem(
-                    withTitle: "Fit Camera Only", action: #selector(self.zoneFitCameraItem(_:)), keyEquivalent: "")
+                    withTitle: "Fit Zone", action: #selector(self.zoneFitCameraItem(_:)), keyEquivalent: "")
                 fit.target = self
                 fit.representedObject = zid
                 popUp(m, from: b)

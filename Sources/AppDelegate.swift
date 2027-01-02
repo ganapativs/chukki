@@ -310,7 +310,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 it("screenshot", #selector(screenshotWindow)),
                 {
                     let item = NSMenuItem(
-                        title: "Capture Screen (Real Display)", action: #selector(screenshotPrimaryScreen),
+                        title: "Capture Screen", action: #selector(screenshotPrimaryScreen),
                         keyEquivalent: "")
                     item.image = Copy.icon("screenshot")
                     return item

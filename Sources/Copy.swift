@@ -101,7 +101,7 @@ enum Copy {
         g("g.rename", "Rename", "Double-click name", "cursorarrow.click.2", windows),
         g("g.drag", "Move Window", "Drag name", "hand.draw", arrange),
         g("g.free", "No Snapping", "Command-drag", "command", arrange),
-        g("g.stack", "Stack, Split, Swap", "Drag onto tile", "square.stack", stacks),
+        g("g.stack", "Stack, Split, Swap", "Drag onto window", "square.stack", stacks),
         g("g.tear", "Tear Off", "Option-drag name", "option", stacks),
     ]
     static func key(_ id: String) -> Key { keys.first { $0.id == id }! }  // selfCheck lists every id the code asks for

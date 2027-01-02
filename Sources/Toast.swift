@@ -299,8 +299,10 @@ func previewFeedback(_ f: Feel) {
 
 extension NSView { var descendants: [NSView] { subviews + subviews.flatMap(\.descendants) } }
 /// A one-line label in a face of Tokens.
-func textLabel(_ s: String, _ f: Tokens.Face, _ c: NSColor, align: NSTextAlignment = .natural) -> NSTextField {
-    let l = NSTextField(labelWithString: s)
+func textLabel(
+    _ s: String, _ f: Tokens.Face, _ c: NSColor, align: NSTextAlignment = .natural, cap: Bool = false
+) -> NSTextField {
+    let l = cap ? CapLabel(labelWithString: s) : NSTextField(labelWithString: s)
     l.font = Tokens.font(f)
     l.textColor = c
     l.lineBreakMode = .byTruncatingTail
@@ -315,6 +317,14 @@ func textLabel(_ s: String, _ f: Tokens.Face, _ c: NSColor, align: NSTextAlignme
             string: s, attributes: [.font: Tokens.font(f), .foregroundColor: c, .kern: f.tracking, .paragraphStyle: p])
     }
     return l
+}
+
+/// A label that paints its own plate (a key cap): its text stands in the middle, where a plain one starts at the top.
+final class CapLabel: NSTextField {
+    override class var cellClass: AnyClass? {
+        get { VerticallyCenteredTextFieldCell.self }
+        set {}
+    }
 }
 
 /// Borderless single-line text field cell that vertically centers its text and active field editor inside its frame.

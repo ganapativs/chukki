@@ -345,11 +345,11 @@ final class SwitcherRow: NSView {
     private var wasHighlighted = false
 
     override init(frame: NSRect) {
-        keyCap = textLabel("", Tokens.keyCap, .white)
+        keyCap = textLabel("", Tokens.keyCap, .white, cap: true)
         mono = textLabel("", Tokens.monoLetter, .white)
         titleField = textLabel("", Tokens.body, .white)
         detailField = textLabel("", Tokens.caption, .white)
-        actionCap = textLabel("", Tokens.keyCap, .white)
+        actionCap = textLabel("", Tokens.keyCap, .white, cap: true)
         sectionBadge = textLabel("", Tokens.badge, .white)
         super.init(frame: frame)
         wantsLayer = true
@@ -971,7 +971,7 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         commandSubtitle = textLabel(
             "", Tokens.caption, ink.withAlphaComponent(Tokens.inkSecondary), align: .center)
         commandCap = textLabel(
-            "", Tokens.keyCap, ink.withAlphaComponent(Tokens.inkSecondary), align: .center)
+            "", Tokens.keyCap, ink.withAlphaComponent(Tokens.inkSecondary), align: .center, cap: true)
         commandTarget = textLabel(
             "", Tokens.caption, ink.withAlphaComponent(Tokens.inkTertiary), align: .center)
         scopePill = ScopePillView(frame: NSRect(x: 16, y: H - 88, width: 196, height: 24), ink: ink, initial: scope)
@@ -1214,8 +1214,8 @@ final class Switcher: NSObject, NSTextFieldDelegate {
                 targetLabel: targetName),
             SwitcherCommand(
                 id: "screenshotScreen",
-                title: "Capture Screen (Real Display)",
-                subtitle: "Screenshot primary display only",
+                title: "Capture Screen",
+                subtitle: "The screen Chukki is on",
                 symbol: "display",
                 shortcutCap: nil,
                 keywords: "capture screen display desktop screenshot real monitor",

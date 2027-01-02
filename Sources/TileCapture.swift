@@ -1451,7 +1451,7 @@ extension CanvasView {
             if self.focusBarTileID == t.id, let btn = self.focusBarShotBtn {
                 btn.image = NSImage(
                     systemSymbolName: "camera", accessibilityDescription: Copy.Capture.screenshotWindow)
-                btn.contentTintColor = self.ink
+                btn.contentTintColor = self.ink.withAlphaComponent(Tokens.inkSecondary)
             }
         }
     }
@@ -1486,7 +1486,7 @@ extension CanvasView {
             btn.imagePosition = .imageOnly
             btn.symbolConfiguration = .init(pointSize: 11, weight: .medium)
             btn.title = ""
-            btn.contentTintColor = ink
+            btn.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
             btn.ground = nil
             btn.hoverInk = ink
             btn.layer?.borderWidth = 0
