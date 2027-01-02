@@ -1333,6 +1333,11 @@ extension CanvasView {
         seatHalf(a, spot, zoom, s.left)
         if let r = besideLeft(pair) { seatHalf(b, r.at, zoom, s.right) }
         CATransaction.commit()
+        // each on a place of its own: a half under the other one is not painted by its browser, and kept its old layout
+        if let moved = separateSplitSlots(a, b), moved.staged {
+            moved.staged = false
+            stageIt(moved)
+        }
         raise(a)
         settlePiles(Tokens.pileStack)
         layoutZones()
@@ -1350,7 +1355,7 @@ extension CanvasView {
         let others = (Array(tiles.values) + loaders).filter { t in
             t !== a && t !== b && !mine.contains { $0 === t }
         }
-        let c = freeSpot(near: mid, among: others.map(\.layer.position), size: size)
+        let c = freeSpot(near: mid, clearOf: others.map(\.layer.frame), size: size)
         return CGRect(x: c.x - size.width / 2, y: c.y - size.height / 2, width: size.width, height: size.height)
     }
     /// A half goes to its place on the stack's spring, in its new shape at once: the part of its picture that fits.

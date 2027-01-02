@@ -7220,6 +7220,15 @@ func seamInHand() {
                 && SurfaceProbe.isOldLayout(small, old, oldSize: was, newSize: now) == nil)
     }
 
+    // where a split goes: by the real outlines of the windows around it
+    let other = CGRect(x: 900, y: -200, width: 500, height: 300)
+    let wide = CGSize(width: 1100, height: 700)
+    let roomy = freeSpot(near: CGPoint(x: 280, y: 0), clearOf: [other], size: wide)
+    let tight = freeSpot(near: CGPoint(x: 600, y: 0), clearOf: [other], size: wide)
+    ok(
+        "a split stays where you drop it, beside a small window, and moves only as far as it must",
+        roomy == CGPoint(x: 280, y: 0) && abs(tight.x - 310) < 1 && tight.y == 0)
+
     // a window of 300 in a room of 512 pixels
     if let s = IOSurface(properties: [.width: 512, .height: 64, .bytesPerElement: 4, .pixelFormat: 0x4247_5241]) {
         s.lock(options: [], seed: nil)

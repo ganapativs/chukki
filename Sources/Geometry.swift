@@ -519,6 +519,40 @@ struct LOD: Equatable {
     }
 }
 
+/// The middle nearest to c where a window of this size, its title with it, lies `gap` clear of the others' real outlines.
+/// The one below takes all windows for equally large, and put a split half a screen away from where it was dropped.
+func freeSpot(near c: CGPoint, clearOf others: [CGRect], size: CGSize, gap: CGFloat = 40) -> CGPoint {
+    let head = CanvasView.header
+    let blocked = others.map { CGRect(x: $0.minX, y: $0.minY, width: $0.width, height: $0.height + head) }
+    func free(_ p: CGPoint) -> Bool {
+        let r = CGRect(
+            x: p.x - size.width / 2 - gap, y: p.y - size.height / 2 - gap, width: size.width + 2 * gap,
+            height: size.height + head + 2 * gap
+        ).insetBy(dx: 0.5, dy: 0.5)
+        return !blocked.contains { $0.intersects(r) }
+    }
+    if free(c) { return c }
+    // Beside, over or under one of them. The 12 nearest lines each way: this runs while you drag.
+    var xs: [CGFloat] = [c.x]
+    var ys: [CGFloat] = [c.y]
+    for o in blocked {
+        xs += [o.minX - gap - size.width / 2, o.maxX + gap + size.width / 2]
+        ys += [o.minY - gap - head - size.height / 2, o.maxY + gap + size.height / 2]
+    }
+    xs.sort { abs($0 - c.x) < abs($1 - c.x) }
+    ys.sort { abs($0 - c.y) < abs($1 - c.y) }
+    var best: CGPoint?
+    var least = CGFloat.infinity
+    for x in xs.prefix(12) {
+        for y in ys.prefix(12) {
+            let p = CGPoint(x: x, y: y)
+            let d = hypot(x - c.x, y - c.y)
+            if d < least, free(p) { (best, least) = (p, d) }
+        }
+    }
+    return best ?? freeSpot(near: c, among: others.map { CGPoint(x: $0.midX, y: $0.midY) }, size: size)
+}
+
 /// The spot nearest to `c` where a new tile of `size` overlaps none of `centres`, 40 points of air between. When
 /// taken, it goes right, left, above or below a tile, in line with it and at arrange()'s pitch: the free one
 /// nearest to `c`. Spatial-hashed in O(N) instead of O(N^2) so placing windows among 500+ tiles stays sub-millisecond.
