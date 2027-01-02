@@ -83,7 +83,7 @@ Each control x what is open when you press it.
 | --- | --- | --- | --- | --- |
 | bar-1 | Seam x drag | Both halves follow the hand, and the ratio is kept. | "the seam goes with the hand, one half grows as the other shrinks" | |
 | bar-2 | Seam x drag, then Command-Tab | The seam goes back to the ratio the windows have. | "a cancelled Split seam drag returns to the committed ratio ..." | |
-| bar-3 | Seam eye x left half | Only the left window is hidden, the split stays open. | "the left eye hides the left window alone, the split stays open" | |
+| bar-3 | Seam menu x Hide Left | Only the left window is hidden, the split stays open. | "the left eye hides the left window alone, the split stays open" | |
 | bar-4 | Seam menu x Close Left | The other window gets its own size back. | "a half that closes leaves the other at its scale" | |
 | bar-5 | Seam menu x one half hidden | Wipe Compare is grey. | "Interactions P1-7: tileMenu hides Wipe Compare on concealed Split ..." | |
 | bar-6 | Magic Fit x open split | The split closes and lies in the layout as one. | "arrange clears active splitPair and splitSeam cleanly" | |

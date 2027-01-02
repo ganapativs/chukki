@@ -542,12 +542,11 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
     }
 
     /// The launcher's icons, drawn ahead: drawn at its first opening, 7 of them held it for 124 to 224 ms.
-    static func warmIcons(browsers: [URL], webApps: [URL], then: @escaping () -> Void = {}) {
+    static func warmIcons(browsers: [URL], webApps: [URL]) {
         DispatchQueue.global(qos: .utility).async {
             for (urls, size) in [(browsers, 30), (webApps, 16), (webApps, 20)] as [([URL], CGFloat)] {
                 for u in urls { _ = bakedIcon(u.resolvingSymlinksInPath().path, size) }
             }
-            DispatchQueue.main.async(execute: then)
         }
     }
 

@@ -391,7 +391,7 @@ final class SceneStore {
                 st.width > 0, st.height > 0
             else { return nil }
             let clampedZoom = min(max(st.zoom, 0.1), 2.0)
-            let safeRatio = st.splitRatio.flatMap { $0.isFinite ? min(max($0, 0.25), 0.75) : nil }
+            let safeRatio = st.splitRatio.flatMap { SplitRatio(rawValue: $0).map { Double($0.rawValue) } }
             return SceneTile(
                 fingerprint: st.fingerprint.forDisk, x: st.x, y: st.y, zoom: clampedZoom, width: st.width,
                 height: st.height, colour: st.colour, customName: st.customName, pinnedLive: st.pinnedLive,
@@ -1228,16 +1228,9 @@ extension CanvasView {
         }
         keptPiles.append(contentsOf: scenePiles)
         piles = keptPiles
-        // not split(of:): the stacks are the scene's already, and a half has still the size of a half
-        let old = { (t: Tile) in self.splits.first { $0.has(t.id) } }
-        let size = { (t: Tile) in old(t)?.was(t.id) ?? self.sizeKept(t) }
-        let own = { (t: Tile) in old(t)?.zoom(t.id) ?? self.ownZoom(t) }
         let sides = Dictionary(grouping: matches.filter { $0.0.splitGroup != nil }, by: { $0.0.splitGroup! }).values
         let pairs = sides.filter { $0.count == 2 }.map { h in
-            let (l, r) = (h[0].1, h[1].1)
-            return SplitPair(
-                left: l.id, right: r.id, leftWas: size(l), rightWas: size(r), leftZoom: own(l), rightZoom: own(r),
-                ratio: SplitRatio(rawValue: CGFloat(h[0].0.splitRatio ?? 0.5)) ?? .even)
+            newPair(h[0].1, h[1].1, SplitRatio(rawValue: CGFloat(h[0].0.splitRatio ?? 0.5)) ?? .even)
         }
         // a split the scene takes apart gets its own scales back before the scene sets them
         setSplits(splits + pairs.filter { p in !splits.contains(where: p.same) })
@@ -1280,10 +1273,7 @@ extension CanvasView {
     ) {
         undoStep(actionName) {
             $0.registerUndo(withTarget: self) { v in
-                // as undoPiles and putBack: what is open is a passing look, the places are the canvas's
-                if v.splitPair != nil { v.endSplitPair(animated: false) }
-                v.endFull()
-                v.gather(follow: false)
+                v.endLooks()
                 let curPos = v.centres()
                 let curZoom = v.zooms()
                 let curPiles = v.piles

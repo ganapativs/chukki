@@ -108,6 +108,8 @@ Afterwards, remove the test copy from macOS's list of apps:
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$PWD/Chukki.app"
 ```
 
+[test-matrix.md](test-matrix.md) lists the cases where one feature, or macOS, meets another, and the row that covers each.
+
 ## Hidden displays can freeze the Mac
 
 Removing a hidden display at the same moment as another display change can stop macOS's WindowServer. Every open app closes when that happens.

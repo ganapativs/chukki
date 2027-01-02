@@ -13,7 +13,7 @@ struct SplitRatio: RawRepresentable, Hashable, CaseIterable {
     private init(_ v: CGFloat) { rawValue = v }
     /// nil: no share a hand can give (a saved file).
     init?(rawValue v: CGFloat) {
-        guard (0.1...0.9).contains(v) else { return nil }
+        guard (0.05...0.95).contains(v) else { return nil }
         self.init(v)
     }
     var label: String {
@@ -1288,6 +1288,24 @@ extension CanvasView {
         if let l = tiles[p.left], l.want != s.left { sizeLanded(l, s.left, immediate: true) }
         if let r = tiles[p.right], r.want != s.right { sizeLanded(r, s.right, immediate: true) }
     }
+    /// The size and the scale that are t's own, not those of a half. Not split(of:): a half you just pulled out, or whose
+    /// other one left a moment ago, is in no stack any more and has still the size of a half.
+    func unsplit(_ t: Tile) -> (size: CGSize, zoom: CGFloat) {
+        let p = splits.first { $0.has(t.id) }
+        return (p?.was(t.id) ?? sizeKept(t), p?.zoom(t.id) ?? ownZoom(t))
+    }
+    func newPair(_ l: Tile, _ r: Tile, _ ratio: SplitRatio) -> SplitPair {
+        let (a, b) = (unsplit(l), unsplit(r))
+        return SplitPair(
+            left: l.id, right: r.id, leftWas: a.size, rightWas: b.size, leftZoom: a.zoom, rightZoom: b.zoom,
+            ratio: ratio)
+    }
+    /// An open split, a window in focus and an open stack are passing looks: they end before the canvas changes.
+    func endLooks() {
+        if splitPair != nil { endSplitPair(animated: false) }
+        endFull()
+        gather(follow: false)
+    }
     /// Detaches the active split seam while caching the view instance so subsequent split opens skip reallocating
     /// its buttons, SF Symbols, and tracking areas.
     func detachSplitSeam() {
@@ -1309,17 +1327,9 @@ extension CanvasView {
             showToast(Copy.Toast.pageStays)
             return nil
         }
-        if splitPair != nil { endSplitPair(animated: false) }
-        endFull()
-        gather(follow: false)
+        endLooks()
         let (at, p0, s0, z0) = (before ?? centres(), was ?? piles, splits, zooms())
-        // not split(of:): a half you just pulled out is in no stack any more, and has still the size of a half
-        let old = { (t: Tile) in self.splits.first { $0.has(t.id) } }
-        let size = { (t: Tile) in old(t)?.was(t.id) ?? self.sizeKept(t) }
-        let own = { (t: Tile) in old(t)?.zoom(t.id) ?? self.ownZoom(t) }
-        let pair = SplitPair(
-            left: a.id, right: b.id, leftWas: size(a), rightWas: size(b), leftZoom: own(a), rightZoom: own(b),
-            ratio: ratio)
+        let pair = newPair(a, b, ratio)
         let zoom = z ?? ownZoom(a)
         (fitted[a.id], fitted[b.id]) = (nil, nil)
         piles = without(piles, [a.id, b.id]) + [pair.pile]

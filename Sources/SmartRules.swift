@@ -355,10 +355,7 @@ extension CanvasView {
     ) {
         undoStep(actionName) {
             $0.registerUndo(withTarget: self) { v in
-                // as undoPiles and putBack: what is open is a passing look, the places are the canvas's
-                if v.splitPair != nil { v.endSplitPair(animated: false) }
-                v.endFull()
-                v.gather(follow: false)
+                v.endLooks()
                 let curPos = v.centres()
                 let curZoom = v.zooms()
                 let curPiles = v.piles

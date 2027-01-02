@@ -7259,7 +7259,6 @@ func seamInHand() {
     a.want = nil
     a.room = CGRect(x: 4000, y: 4000, width: 1222, height: a.size.height)
     a.region = a.room
-    a.room = a.region
     v.chromeSized(a.id, CGSize(width: 640, height: a.size.height))
     ok("a size that the seam gave is no size the browser chose", a.room != nil && a.size.width != 640)
 }
@@ -7506,9 +7505,8 @@ func coldPathRows() {
     v.choose([])
 
     let app = URL(fileURLWithPath: "/System/Applications/Calculator.app")
-    var warm = false
-    NewWindowPopoverView.warmIcons(browsers: [app], webApps: []) { warm = true }
-    wait { warm }
     let key = "\(app.resolvingSymlinksInPath().path)#30" as NSString
+    NewWindowPopoverView.warmIcons(browsers: [app], webApps: [])
+    wait { NewWindowPopoverView.sharedIconCache.object(forKey: key) != nil }
     ok("the launcher's icons are drawn ahead", NewWindowPopoverView.sharedIconCache.object(forKey: key) != nil)
 }

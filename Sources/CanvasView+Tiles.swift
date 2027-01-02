@@ -1003,18 +1003,14 @@ extension CanvasView {
             let expanding = !part && (t.size.width > w.oldSize.width * 1.25 || t.size.height > w.oldSize.height * 1.25)
             let shrinking =
                 !part && (t.size.width < w.oldSize.width * 0.80 || t.size.height < w.oldSize.height * 0.80)
-            if expanding, probe?.isGutter ?? SurfaceProbe.isGutterFrame(s, oldSize: w.oldSize, newSize: t.size) {
+            if expanding && (probe?.isGutter ?? SurfaceProbe.isGutterFrame(s, oldSize: w.oldSize, newSize: t.size))
+                || shrinking && probe?.old == true
+            {
                 Self.lastProbedSurface[t.id] = (surfID, surfSeed)
                 t.sizing?.last = surface
                 return
             }
-            if shrinking, let old = probe?.old {
-                if old {
-                    Self.lastProbedSurface[t.id] = (surfID, surfSeed)
-                    t.sizing?.last = surface
-                    return
-                }
-            } else if shrinking {
+            if shrinking, probe?.old == nil {
                 let sig = probe?.signature ?? SurfaceProbe.surfaceSignature(s)
                 if let first = w.firstSig {
                     if SurfaceProbe.signatureDelta(first, sig) <= 12 {

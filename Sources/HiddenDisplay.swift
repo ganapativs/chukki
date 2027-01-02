@@ -776,8 +776,10 @@ func setScreens(
 }
 /// Puts displays at the given top-left points, for this app's lifetime only. Corner to corner, so the pointer
 /// cannot wander from one to the next. Marks DisplayGate on success so concurrent display reconfigurations never overlap.
+/// size: what a hidden display was made for. Without HiDPI macOS starts it in a mode of its own choice (1344x1512 for
+/// 3920x4410, beside a 4K screen), and every window stopped at that height. Set here, in the one change that moves it.
 @discardableResult func placeDisplays(
-    _ at: [(CGDirectDisplayID, CGPoint)], markAsStageCreate: Bool = false
+    _ at: [(CGDirectDisplayID, CGPoint)], size: CGSize? = nil, markAsStageCreate: Bool = false
 ) -> Bool {
     guard !at.isEmpty else { return false }
     var cfg: CGDisplayConfigRef?
@@ -788,6 +790,13 @@ func setScreens(
             return false
         }
         CGConfigureDisplayMirrorOfDisplay(cfg, id, kCGNullDirectDisplay)
+        if let size, CGDisplayBounds(id).size != size,
+            let mode = (CGDisplayCopyAllDisplayModes(id, nil) as? [CGDisplayMode])?.first(where: {
+                $0.width == Int(size.width) && $0.height == Int(size.height)
+            })
+        {
+            CGConfigureDisplayWithDisplayMode(cfg, id, mode, nil)
+        }
         CGConfigureDisplayOrigin(cfg, id, Int32(clamping: Int(p.x.rounded())), Int32(clamping: Int(p.y.rounded())))
     }
     let ok = CGCompleteDisplayConfiguration(cfg, .forAppOnly) == .success

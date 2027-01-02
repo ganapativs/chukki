@@ -1286,7 +1286,7 @@ extension CanvasView {
                 }
                 if inside != nil { releaseInsidePreservingSeenAt(why: "off the stage") }
                 lid([])  // clear lids before moving displays so macOS never clamps one onto the main screen
-                placeDisplays(Array(zip(ids, at)), markAsStageCreate: isInitial)
+                placeDisplays(Array(zip(ids, at)), size: stageWhole(stageParts), markAsStageCreate: isInitial)
             }
             for i in ids {
                 if let m = CGDisplayCopyDisplayMode(i) {
@@ -3572,9 +3572,7 @@ extension CanvasView {
         let rawTitle = t.window?.title
         let title = (rawTitle?.isEmpty == false ? rawTitle : t.tabTitle) ?? ""
         let pos = centres()[t.id] ?? CGPoint(x: t.layer.frame.midX, y: t.layer.frame.midY)
-        let pair = splits.first { $0.has(t.id) }  // as moveOut: the other half may be gone already
-        let size = pair?.was(t.id) ?? sizeKept(t)
-        let zoom = pair?.zoom(t.id) ?? ownZoom(t)
+        let (size, zoom) = unsplit(t)
         graveyard.append(
             (
                 title: title, bundleID: t.app?.bundleIdentifier, centre: pos, zoom: zoom, size: size,

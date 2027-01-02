@@ -520,7 +520,7 @@ struct LOD: Equatable {
 }
 
 /// The middle nearest to c where a window of this size, its title with it, lies `gap` clear of the others' real outlines.
-/// The one below takes all windows for equally large, and put a split half a screen away from where it was dropped.
+/// The one below takes all windows for equally large.
 func freeSpot(near c: CGPoint, clearOf others: [CGRect], size: CGSize, gap: CGFloat = 40) -> CGPoint {
     let head = CanvasView.header
     let blocked = others.map { CGRect(x: $0.minX, y: $0.minY, width: $0.width, height: $0.height + head) }
