@@ -13,7 +13,7 @@ Mode: Operate. Frame rule: while the view moves, the app sets only position, tra
 | ink primary, secondary, tertiary | dark themes 0.92, 0.62, 0.58; Paper 0.92, 0.72, 0.66 (each 4.5:1 or better on every theme's surfaces, proven by `--selfcheck`) |
 | key cap fill | ink 0.10 |
 | accent | `NSColor.controlAccentColor` for rings, lines and marks; text on the accent sits on `selectedContentBackgroundColor` in `alternateSelectedControlTextColor` |
-| modal veil | black 0.50 over the blur (Paper 0.10): small words on the glass keep 4.5:1 over a white page |
+| modal veil | black 0.55 over the blur (Paper 0.10): small words on the glass keep 4.5:1 over a white page |
 | danger | dark #FF7870, Paper #A61C1C (icon and pill ink, 4.5:1+ over composited danger pill + context box); destructive button fill dark #CE302A, Paper #C62828 with pure white text (5.1:1 / 5.6:1) |
 | scrim | black 0.35 |
 
