@@ -2142,7 +2142,9 @@ extension CanvasView {
         guard (fly == nil && steering == nil) || window?.occlusionState.contains(.visible) != true else { return }
         let callbacks = landingCallbacks
         landingCallbacks.removeAll(keepingCapacity: true)
+        let t0 = CACurrentMediaTime()
         for go in callbacks { go() }
+        slow("landing", t0)
     }
 
     func scheduleLandingDrainFallback() {
