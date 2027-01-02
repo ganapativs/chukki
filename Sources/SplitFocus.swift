@@ -452,7 +452,7 @@ final class SplitSeamView: NSView {
     /// How the handle looks: at rest, a moment after the split opens, under the pointer, in your hand.
     enum Hold {
         case rest, hint, near, held
-        var opacity: Float { self == .rest ? 0.56 : self == .hint ? 0.92 : 1 }
+        var opacity: Float { self == .rest ? 0.8 : self == .hint ? 0.92 : 1 }
         var size: CGSize {
             switch self {
             case .rest, .hint: CGSize(width: 3.5, height: 48)
@@ -964,13 +964,21 @@ final class SplitSeamView: NSView {
     }
 }
 
-/// Debug Mode: how many sizes the browsers took while the seam moved, and how long each took them.
+/// Debug Mode: how many sizes the browsers took while the seam moved, how long each took them, and how many of them each
+/// half showed you.
 enum SeamRun {
     private static let lock = NSLock()
     private static var n = 0, sum = 0.0, most = 0.0, from = 0.0
+    private static var widths: [CGWindowID: (n: Int, last: CGFloat)] = [:]  // main thread
     static func start() { lock.withLock { if from == 0 { (n, sum, most, from) = (0, 0, 0, CACurrentMediaTime()) } } }
     static func count(_ s: Double) { lock.withLock { (n, sum, most) = (n + 1, sum + s, max(most, s)) } }
+    static func shown(_ id: CGWindowID, _ w: CGFloat) {
+        let was = widths[id] ?? (0, 0)
+        if was.last != w { widths[id] = (was.n + 1, w) }
+    }
     static func end() {
+        let seen = widths.sorted { $0.key < $1.key }.map { "window \($0.key) showed \($0.value.n)" }
+        widths = [:]
         let (n, sum, most, from) = lock.withLock {
             defer { Self.from = 0 }
             return (Self.n, Self.sum, Self.most, Self.from)
@@ -978,8 +986,8 @@ enum SeamRun {
         guard n > 0, from > 0, hooks || Perf.on else { return }
         log(
             String(
-                format: "split: the seam moved for %.2f s, the browsers took %d sizes, %.1f ms each, %.1f at most",
-                CACurrentMediaTime() - from, n, sum / Double(n) * 1000, most * 1000))
+                format: "split: the seam moved for %.2f s, the browsers took %d sizes, %.1f ms each, %.1f at most; ",
+                CACurrentMediaTime() - from, n, sum / Double(n) * 1000, most * 1000) + seen.joined(separator: ", "))
     }
 }
 
@@ -1818,13 +1826,17 @@ extension CanvasView {
             cancelCoalescedResize(t.id)
             t.want = nil
             t.room = CGRect(origin: r.origin, size: CGSize(width: widest, height: r.height))
-            t.setLOD(t.lod, priority: true)
+            t.setLOD(LOD(res: t.lod.res, fps: effectiveMaxHz), priority: true)
         }
         SeamRun.start()
     }
     /// The seam rests: the windows keep the size their halves have.
     func landHalves() {
         guard let p = splitPair, splitState.glide == nil, !splitState.draggingSeam else { return }
+        if splitState.stale {
+            splitState.stale = false
+            return layoutSplitPair(p, animated: false)
+        }
         let s = halves(p.ratio)
         for (id, size) in [(p.left, s.left), (p.right, s.right)] {
             guard let t = tiles[id] else { continue }
@@ -2090,6 +2102,11 @@ extension CanvasView {
             endSplitPair(animated: false)
             return
         }
+        // Only your hand moves a seam you hold: a screen that settled half a second after the press took it away.
+        if splitState.draggingSeam, !animated {
+            splitState.stale = true
+            return
+        }
         let s = halves(p.ratio)
         let w = s.left.width + SplitSeamView.seamWidth + s.right.width
         let left = CGPoint(x: (splitState.mid.x - w / 2).rounded(), y: (splitState.mid.y - s.left.height / 2).rounded())
@@ -2114,7 +2131,7 @@ extension CanvasView {
         // picture cut to fit, not stretched. Defer AX resizes while the canvas window is in live resize.
         // A glide takes the windows along (followHalf) and asks for their size at its end.
         if canGlide { beginSplitSeamDrag() }
-        if !inLiveResize, !canGlide || lt.room == nil && rt.room == nil { askHalves(p) }
+        if !inLiveResize, lt.room == nil, rt.room == nil { askHalves(p) }
         if !inLiveResize, places.count == 1 { liveHalves(lt, rt) }
         let isSwap = animated && !calm && existingSeam != nil && !isSameSides
         let wasLeftPos = lt.layer.position

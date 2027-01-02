@@ -1048,6 +1048,7 @@ extension CanvasView {
             {
             } else {
                 if let half { t.layer.contentsScale = half.scale }
+                if t.room != nil, let p = pictureWhole(surface, t) { SeamRun.shown(t.id, p.size.width) }
                 t.setDisplayedContents(
                     surface, sampleBuffer: sampleBuffer, rect: displayRect, center: half?.center ?? Tile.unitRect)
             }

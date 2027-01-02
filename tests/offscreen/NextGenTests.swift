@@ -7015,6 +7015,11 @@ func seamInHand() {
     ok("a browser keeps 500 points", abs(a.layer.bounds.width - 500) <= 1)
     v.setSplitRatio(.even)
     letGo()
+    v.dragSplitSeam(to: seamX(0.56))
+    v.layoutSplitPair(v.splitPair!, animated: false)  // a screen settles
+    ok(
+        "nothing else lays out a split whose seam you hold",
+        v.splitState.draggingSeam && a.want != v.halves(v.splitPair!.ratio).left)
     v.dragSplitSeam(to: seamX(0.52))
     v.endSplitSeamDrag(at: seamX(0.52), velocityX: 1600)
     letGo()

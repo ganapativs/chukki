@@ -499,6 +499,11 @@ import ScreenCaptureKit
                 )
             }
             var rest = Array(a.dropFirst(2))
+            var moves = 48  // a stretch of a drag; "slow 240": that many, 2 s of it
+            if let i = rest.firstIndex(of: "slow"), rest.indices.contains(i + 1), let n = Int(rest[i + 1]) {
+                moves = min(max(n, 48), 1200)
+                rest.removeSubrange(i...(i + 1))
+            }
             var flags: CGEventFlags = []
             while let m = rest.last,
                 let f: CGEventFlags = ["cmd": .maskCommand, "opt": .maskAlternate, "shift": .maskShift][m]
@@ -568,8 +573,8 @@ import ScreenCaptureKit
             case "drag":
                 steps.append((.leftMouseDown, p, 1))
                 for (s, e) in zip([p] + path, path) {
-                    for i in 1...48 {
-                        let k = CGFloat(i) / 48
+                    for i in 1...moves {
+                        let k = CGFloat(i) / CGFloat(moves)
                         steps.append(
                             (.leftMouseDragged, CGPoint(x: s.x + (e.x - s.x) * k, y: s.y + (e.y - s.y) * k), 1))
                     }
