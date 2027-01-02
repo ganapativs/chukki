@@ -129,6 +129,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         var glide: SplitGlide?
         var draggingSeam = false, stale = false  // stale: laid out anew once your hand lets go
         var spot: CGFloat?  // the ratio the seam in your hand is drawn to now
+        var lead = SeamLead()
     }
     // the window you drag by its browser's header (followFrame), and where you pressed it (grabHeader)
     var pulled = CGWindowID(0), grab: (id: CGWindowID, at: CGPoint)?
@@ -336,7 +337,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var restreamCoalesceWork: DispatchWorkItem?
     var stageMakePending = false
     var stageMoveDeferred = false
-    var stageLayoutNeeded = false
+    var stageLayoutNeeded = false, stageHomeDue = false
     var deferredSetLive = false
     var adaptRetryScheduled = false
     var fitSizesPending = false

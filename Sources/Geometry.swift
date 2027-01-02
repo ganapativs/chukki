@@ -834,6 +834,13 @@ func stageSpots(_ real: [CGRect], _ s: CGSize, _ n: Int, up: Bool = false) -> [C
     }
     return out
 }
+/// A hidden display that touches the real ones at points, not along a side: the pointer does not wander across.
+func touchesCornersOnly(_ stage: CGRect, _ real: [CGRect]) -> Bool {
+    real.allSatisfy {
+        let both = $0.insetBy(dx: -1, dy: -1).intersection(stage)
+        return both.isNull || both.width <= 1 && both.height <= 1
+    }
+}
 /// A window that went from `o` to `f` goes with your hand, pressed at `d` and now at `p`: you drag it by its browser's
 /// header. The hand may be ahead (a window stops at the menu bar, and the window list is some ms old), the window never
 /// is: Chrome's address list moves its window 12 points at a press, with the hand at rest.

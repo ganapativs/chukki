@@ -986,12 +986,70 @@ final class SplitSeamView: NSView {
     }
 }
 
+/// How far ahead of the seam a browser is asked, from how fast the seam goes.
+struct SeamLead {
+    /// From the ask to the picture on the glass: at 0.05 a half was up to 38 points wider than its picture at 400 points
+    /// a second.
+    static let time: CGFloat = 0.08
+    private(set) var x: CGFloat = 0
+    private var v: CGFloat = 0, t = 0.0, asked: CGFloat = 0
+    /// The seam is at x: points to the right it will have gone when the picture comes, less than 0 to the left.
+    mutating func at(_ x: CGFloat, _ now: Double) -> CGFloat {
+        let dt = CGFloat(now - t)
+        v = t == 0 || dt > 0.1 ? 0 : v + ((x - self.x) / max(dt, 0.004) - v) * 0.35
+        if t != 0, dt > 0.04 { v = 0 }  // it stood still
+        (self.x, t) = (x, now)
+        asked = min(max(v * Self.time, -240), 240)
+        return asked
+    }
+    /// It has stood still for a moment, and the last ask was ahead of it.
+    func rests(_ now: Double) -> Bool { abs(asked) >= 1 && now - t > 0.05 }
+}
+
+/// The sizes of both halves go to their browsers together, and the next two when both have laid out these. Each at its
+/// own pace, one page was always ahead of the other. The newest wins.
+enum SeamPace {
+    struct Order {
+        let queue: DispatchQueue, set: () -> Void
+    }
+    private static let lock = NSLock()
+    private static var next: [Order]?
+    private static var busy = false
+    static func ask(_ pair: [Order]) {
+        guard !pair.isEmpty else { return }
+        lock.lock()
+        next = pair
+        let free = !busy
+        busy = true
+        lock.unlock()
+        if free { step() }
+    }
+    /// What is asked from here on comes after every size of the seam: the orders go out under the lock.
+    static func stop() { lock.withLock { next = nil } }
+    private static func step() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let pair = next else { return busy = false }
+        next = nil
+        let both = DispatchGroup()
+        for o in pair {
+            o.queue.async(group: both) {
+                let t0 = CACurrentMediaTime()
+                o.set()
+                SeamRun.count(CACurrentMediaTime() - t0)
+            }
+        }
+        both.notify(queue: .global(qos: .userInteractive)) { step() }
+    }
+}
+
 /// Debug Mode: how many sizes the browsers took while the seam moved, how long each took them, and how many of them each
-/// half showed you.
+/// half showed you. bare: on how many frames a half was wider than its picture, and by how much at most.
 enum SeamRun {
     private static let lock = NSLock()
     private static var n = 0, sum = 0.0, most = 0.0, from = 0.0, last = 0.0
-    private static var widths: [CGWindowID: (n: Int, last: CGFloat)] = [:]  // main thread
+    private static var widths: [CGWindowID: (n: Int, last: CGFloat)] = [:]  // main thread, and the next line
+    private static var frames = 0, bare = 0, barest: CGFloat = 0
     /// A browser got a size from the seam a moment ago. By time, so that it can never stay on.
     static var moving: Bool { lock.withLock { CACurrentMediaTime() - last < 0.5 } }
     static func start() { lock.withLock { if from == 0 { (n, sum, most, from) = (0, 0, 0, CACurrentMediaTime()) } } }
@@ -1002,7 +1060,12 @@ enum SeamRun {
         let was = widths[id] ?? (0, 0)
         if was.last != w { widths[id] = (was.n + 1, w) }
     }
+    static func open(_ points: CGFloat) {
+        frames += 1
+        if points >= 1 { (bare, barest) = (bare + 1, max(barest, points)) }
+    }
     static func end() {
+        defer { (frames, bare, barest) = (0, 0, 0) }
         let seen = widths.sorted { $0.key < $1.key }.map { "window \($0.key) showed \($0.value.n)" }
         widths = [:]
         let (n, sum, most, from) = lock.withLock {
@@ -1013,7 +1076,8 @@ enum SeamRun {
         log(
             String(
                 format: "split: the seam moved for %.2f s, the browsers took %d sizes, %.1f ms each, %.1f at most; ",
-                CACurrentMediaTime() - from, n, sum / Double(n) * 1000, most * 1000) + seen.joined(separator: ", "))
+                CACurrentMediaTime() - from, n, sum / Double(n) * 1000, most * 1000) + seen.joined(separator: ", ")
+                + String(format: "; bare %d of %d frames, %.0f points at most", bare, frames, barest))
     }
 }
 
@@ -1813,9 +1877,10 @@ extension CanvasView {
                 let h = halfPart(pic, into: rect.size)
                 t.layer.contentsScale = h.scale
                 t.cut(to: h.rect, center: h.center)
+                if t.room != nil { SeamRun.open(rect.width - pic.size.width / h.scale) }
             }
-            followHalf(t, rect.size)
         }
+        followSeam(x, lt, g.left.size, rt, g.right.size)
         if let seam = splitSeam {
             seam.setOriginX((rimX + g.seamCenterX * k - SplitSeamView.viewWidth / 2).rounded())
             if updateSeamTracking { seam.updateTrackingAreas() }
@@ -1824,7 +1889,31 @@ extension CanvasView {
         CATransaction.commit()
     }
 
+    /// The browsers take the sizes of their halves while the seam moves. Their pictures come some 80 ms later, so the half
+    /// that grows is asked for what your hand will have reached by then: its picture covers it on every frame, and the
+    /// rest is cut off at its right. The one that shrinks has a picture that is too wide anyway.
+    func followSeam(
+        _ x: CGFloat, _ lt: Tile, _ left: CGSize, _ rt: Tile, _ right: CGSize, now: Double = CACurrentMediaTime()
+    ) {
+        guard lt.room != nil || rt.room != nil else { return }
+        let ahead = splitState.lead.at(x, now)
+        SeamPace.ask(
+            [(lt, left, ahead), (rt, right, -ahead)].compactMap { t, size, grow in
+                guard let room = t.room, let ax = t.ax else { return nil }
+                let wide = min(size.width + max(0, grow), max(room.width, size.width)).rounded()
+                return SeamPace.Order(queue: Self.pidAXQueue(for: t.pid ?? 0)) {
+                    axSet(ax, size: CGSize(width: wide, height: size.height))
+                }
+            })
+    }
+
     func stepSplitGlide(now: Double) {
+        // the hand holds still: no event comes, and the half that grew still has the size asked for ahead
+        if splitState.draggingSeam, splitState.lead.rests(now), let p = splitPair, let lt = tiles[p.left],
+            let rt = tiles[p.right]
+        {
+            followSeam(splitState.lead.x, lt, lt.layer.bounds.size, rt, rt.layer.bounds.size, now: now)
+        }
         guard var g = splitState.glide else { return }
         guard let p = splitPair, let lt = tiles[p.left], let rt = tiles[p.right],
             p.left == g.leftID, p.right == g.rightID
@@ -1881,7 +1970,14 @@ extension CanvasView {
             t.room = CGRect(origin: r.origin, size: CGSize(width: widest, height: r.height))
             t.setLOD(LOD(res: t.lod.res, fps: effectiveMaxHz), priority: true)
         }
-        if lt.room != nil || rt.room != nil { SeamRun.start() }
+        splitState.lead = SeamLead()
+        guard lt.room != nil || rt.room != nil else { return }
+        SeamRun.start()
+        // With Chrome in front, one of two of its windows that change size together draws nothing until the hand rests: 10
+        // widths in 2.8 s beside 125 of the other, and 131 beside 125 with Chukki in front.
+        if window != nil, NSWorkspace.shared.frontmostApplication != .current {
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
     /// The seam rests: the windows keep the size their halves have.
     func landHalves() {
@@ -1890,6 +1986,7 @@ extension CanvasView {
             splitState.stale = false
             return layoutSplitPair(p, animated: false)
         }
+        SeamPace.stop()
         let s = halves(p.ratio)
         for (id, size) in [(p.left, s.left), (p.right, s.right)] {
             guard let t = tiles[id] else { continue }
@@ -2069,6 +2166,7 @@ extension CanvasView {
         splitState.draggingSeam = false
         linkedScrollEnabled = false
         splitState.gen += 1
+        SeamPace.stop()
         // left with the seam in motion: the windows have a size of the moment, and get back the one that is kept
         let kept = halves(splits.first { $0.same(p) }?.ratio ?? p.ratio)
         for (id, size) in [(p.left, kept.left), (p.right, kept.right)] {

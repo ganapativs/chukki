@@ -4,7 +4,7 @@
 
 ### Better
 
-- Resize both windows of an open Split live while you drag the seam: one grows as the other shrinks, the pages lay themselves out as you go, and no picture is ever scaled. The seam stays where you leave it, at any ratio, with a soft pull at 35 / 65, 50 / 50 and 65 / 35
+- Resize both windows of an open Split live while you drag the seam: one grows as the other shrinks, the pages lay themselves out as you go, both in step, and no picture is ever scaled. The seam stays where you leave it, at any ratio, with a soft pull at 35 / 65, 50 / 50 and 65 / 35
 - Show a window at its new size in 40 to 100 ms, not after 0.4 to 0.6 s: a new Split, a smaller Window Size and the way out of Focus waited for a second picture that a still page never sends
 - Start on the screen you put the canvas on last. It always started on the fastest one, also when you work on a 4K screen beside a laptop
 - Keep every window's size when you move the canvas to a larger screen. Full-size windows grew in place and lay over each other
@@ -18,6 +18,7 @@
 
 ### Fixed
 
+- Stop browser windows from showing up on another screen, and a tap from throwing you out of a window, after you move the canvas from one screen to another: macOS put the hidden display back at an old place for 3 s
 - Use the full height of a 4K screen at its native scale: macOS started the hidden display at `1344 x 1512` in place of `3920 x 4410`, and every window stopped at that height
 - Keep zones, splits, the order of stacks and each window's own size in a saved Scene, and keep no word of a private page in it
 - Put a window back on Escape in the middle of a drag, hold the menu keys while you drag, close an open Stack or Split before an Undo changes the canvas, and keep Live Cutouts of windows that are not open yet

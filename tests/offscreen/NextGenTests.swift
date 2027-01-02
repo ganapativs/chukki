@@ -7267,6 +7267,57 @@ func seamInHand() {
         ok("the picture itself says how wide the browser drew it", Tile.drawnWidth(s) == 300)
     }
 
+    // ahead of the hand by what the browser's picture is late, and exact again once the hand holds still
+    var lead = SeamLead()
+    var ahead: CGFloat = 0
+    for i in 0...30 { ahead = lead.at(CGFloat(i) * 5, 100 + Double(i) / 120) }  // 600 points a second to the right
+    let moving = ahead
+    let fast = {
+        var l = SeamLead(); return (0...30).map { l.at(CGFloat($0) * 200, 100 + Double($0) / 120) }.last ?? 0
+    }()
+    ok(
+        "the half that grows is asked for what the hand will have reached",
+        abs(moving - 600 * SeamLead.time) < 1 && fast == 240)
+    ok(
+        "a hand that holds still gets the exact size once",
+        !lead.rests(100.26) && lead.rests(100.32) && lead.at(150, 100.32) == 0 && !lead.rests(100.5))
+
+    // both browsers get a step together, and the next one when both have taken it
+    do {
+        let (one, two, lock) = (DispatchQueue(label: "l"), DispatchQueue(label: "r"), NSLock())
+        var log: [String] = []
+        func step(_ n: Int) {
+            SeamPace.ask([
+                .init(queue: one) { lock.withLock { log.append("l\(n)") } },
+                .init(queue: two) {
+                    Thread.sleep(forTimeInterval: 0.02)  // the slower page
+                    lock.withLock { log.append("r\(n)") }
+                },
+            ])
+        }
+        func settled(_ n: Int) -> [String] {  // as long as a busy Mac needs
+            for _ in 0..<300 where lock.withLock({ log.count }) < n { Thread.sleep(forTimeInterval: 0.01) }
+            Thread.sleep(forTimeInterval: 0.05)
+            return lock.withLock { log }
+        }
+        for n in 1...9 { step(n) }
+        ok("no page is a step ahead of the other, and the newest wins", settled(4) == ["l1", "r1", "l9", "r9"])
+        step(10)
+        step(11)
+        SeamPace.stop()
+        ok("after the end no size of the seam is sent", settled(6).suffix(2) == ["l10", "r10"])
+    }
+
+    // a hidden display that macOS moved: the windows may stay there while only corners touch
+    let (mac, above) = (
+        CGRect(x: 0, y: 0, width: 1728, height: 1117), CGRect(x: -1043, y: -2160, width: 3840, height: 2160)
+    )
+    let hidden = { (x: CGFloat, y: CGFloat) in CGRect(x: x, y: y, width: 3616, height: 1135) }
+    ok(
+        "a corner is told from a side the pointer could cross",
+        touchesCornersOnly(hidden(1728, 1117), [mac, above]) && touchesCornersOnly(hidden(-4659, -3295), [mac, above])
+            && !touchesCornersOnly(hidden(1728, 0), [mac, above]) && !touchesCornersOnly(hidden(1728, 1000), [mac]))
+
     // room: one part of the hidden display for all of a drag, given back at its end
     a.region = CGRect(x: 4000, y: 4000, width: a.size.width, height: a.size.height)
     a.room = CGRect(x: 4000, y: 4000, width: 1222, height: a.size.height)

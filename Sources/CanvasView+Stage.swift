@@ -1152,6 +1152,20 @@ extension CanvasView {
         }
     }
 
+    /// Your pointer is in a window on the hidden display: back to its corner once you have left it.
+    private func homeLater() {
+        guard !stageHomeDue else { return }
+        stageHomeDue = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self else { return }
+            self.stageHomeDue = false
+            guard !Tile.quitting, !self.stages.isEmpty, self.dying.isEmpty,
+                self.stageIDs.map({ CGDisplayBounds($0).origin }) != self.stageHomes
+            else { return }
+            self.layoutStage(move: true, fromScreenChange: true)
+        }
+    }
+
     func layoutStage(
         move: Bool = false, settled: Bool = false, fromScreenChange: Bool = false, initialPlacement: Bool = false,
         bypassGateCheck: Bool = false
@@ -1160,6 +1174,7 @@ extension CanvasView {
         let ids = stageIDs
         stageMain = ids.contains(id)
         guard !stages.isEmpty, !Tile.quitting else { return }
+        var along = false  // the windows go where the display is now: it goes back to its corner later
         // the real screen went away (lid closed or waking): do not leave the Mac with only a display nobody can see
         if ids.contains(id) {
             // Stop every active capture stream immediately so zero SCStreams target a headless virtual main display.
@@ -1236,14 +1251,23 @@ extension CanvasView {
                 let gateReady =
                     bypassGateCheck
                     || (isInitial ? DisplayGate.isHardwareQuiet(at: now) : DisplayGate.isQuiet(at: now))
-                let blocked =
+                let nobody =
                     systemAsleep || sessionInactive || lidClosed() || lidAway || isLockedOrSaver || screenLocked()
-                    || !gateReady || now - Tile.lastSpaceChangeAt < 0.5
-                    || now - fingersAt < 1.5
+                // macOS moved a display that holds your windows. Left at their old places, where no screen was any more,
+                // they came up on the next real one for the 3 s until it was back, and a tap threw you out again.
+                let theirs = !places.isEmpty && dying.isEmpty && !nobody
+                let stays =
+                    theirs && inside != nil
+                    && ids.allSatisfy { touchesCornersOnly(CGDisplayBounds($0), realDisplays(not: hiddenIDs)) }
+                let blocked =
+                    nobody || stays || !gateReady || now - Tile.lastSpaceChangeAt < 0.5 || now - fingersAt < 1.5
                 if blocked {
                     stageLayoutNeeded = true
+                    along = theirs
                     whereStages()
-                    if !stageMoveDeferred {
+                    if stays {
+                        homeLater()
+                    } else if !stageMoveDeferred {
                         stageMoveDeferred = true
                         let enqueued = DisplayGate.enqueue(
                             kind: .stageMove,
@@ -1282,20 +1306,24 @@ extension CanvasView {
                         }
                         if !enqueued { stageMoveDeferred = false }
                     }
-                    return
+                    guard along else { return }
+                } else {
+                    if inside != nil { releaseInsidePreservingSeenAt(why: "off the stage") }
+                    lid([])  // clear lids before moving displays so macOS never clamps one onto the main screen
+                    // theirs: macOS keeps a place for this set of displays, and it is not this one. Kept, or it moves the
+                    // display there again each time the set comes back.
+                    placeDisplays(
+                        Array(zip(ids, at)), size: stageWhole(stageParts), markAsStageCreate: isInitial, keep: theirs)
                 }
-                if inside != nil { releaseInsidePreservingSeenAt(why: "off the stage") }
-                lid([])  // clear lids before moving displays so macOS never clamps one onto the main screen
-                placeDisplays(Array(zip(ids, at)), size: stageWhole(stageParts), markAsStageCreate: isInitial)
             }
-            for i in ids {
+            for i in ids where !along {
                 if let m = CGDisplayCopyDisplayMode(i) {
                     log(
                         "stage: \(m.pixelWidth)x\(m.pixelHeight) pixels\(m.pixelWidth == 2 * m.width ? ", Retina" : ", NOT Retina")\(moved ? ", moved to its corner" : ", in its corner")"
                     )
                 }
             }
-            if moved {
+            if moved, !along {
                 stageMoveWaiting = true
                 return waitForStageMove(ids: ids, target: at, gen: stageGen, attempt: 0)
             }
@@ -1349,7 +1377,11 @@ extension CanvasView {
             DispatchQueue.main.async { [weak self] in self?.refresh() }
         }
         places = new
-        stageLayoutNeeded = false
+        stageLayoutNeeded = along
+        if along {
+            log("stage: macOS moved it, the windows go along")
+            DispatchQueue.main.async { [weak self] in self?.restreamStage(force: true) }
+        }
         lid([])  // drop lids placed against old stage coordinates; the next rest pass re-places them safely
         // Windows that got slots before the places were known can share one: each window
         // that shares one moves to a free one.
@@ -4444,7 +4476,7 @@ extension CanvasView {
                         }
                         self.pageCheck(t)
                     } else if self.page == nil, let f, self.keepsPage(t), t.want == nil, t.sizing == nil,
-                        !self.isResizeInFlight(id), !self.held(t),
+                        t.room == nil, !self.isResizeInFlight(id), !self.held(t),
                         f.width > t.size.width + 80 || f.height > t.size.height + 80
                     {
                         t.hold(1.0)

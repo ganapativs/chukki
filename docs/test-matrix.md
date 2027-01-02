@@ -10,7 +10,7 @@ A case that `DESIGN.md` says nothing about has the result its neighbours have. H
 
 | Id | State x action | Expected | Covered by | Result |
 | --- | --- | --- | --- | --- |
-| seam-1 | Seam in your hand x 120 Hz screen | No frame late, and both pages laid out anew on the way. | Debug Mode, `scripts/perf.py`: "seams" | 1.16.0: 3 of 890 late; 120 to 132 widths a half in 2.8 s |
+| seam-1 | Seam in your hand x 120 Hz screen x two heavy pages | No frame late, both pages in step, and no half wider than its picture. | Debug Mode: "split: the seam moved ..." (widths of each half, bare frames) and `scripts/perf.py`: "seams" | 1.16.0: 1 of 890 late; 129 to 142 and 128 to 131 widths in 2.8 s; bare on 54 of 1312 frames |
 | seam-2 | Seam in your hand x 4K screen at 60 Hz, native scale | The same, and the pages use the full height. | by hand | 1.16.0: 2 of 620 late; 1917 x 2130 |
 | seam-3 | Seam x one half hidden | The other one follows live. | by hand | 1.16.0 ok, in the app |
 | seam-4 | Out of the split while the seam still glides | Both windows get the ratio that is kept. | "left in the middle of a drag, a window gets back the size that is kept" | 1.16.0 ok, in the app |
@@ -240,7 +240,8 @@ Read "Hidden displays can freeze the Mac" in development.md first. Ask the perso
 | power-11 | Scale of the screen changed x any state | Pictures are sharp, and no window is larger than its place. | "splitPair and SplitSeamView update cleanly on ..." | |
 | power-12 | Canvas window resized x open split | The halves follow, and the browsers get their size at the end. | "1-place Split Focus re-stages right half without overlap across ..." | |
 | power-13 | Canvas in and out of full screen x focus | The window fills the new size. | U08 (without a window in focus) | |
-| power-14 | Live windows changed in Settings x open split | After about 6 s the split is live on the new hidden display. | by hand | |
+| power-14 | Canvas goes to another screen and back x any window | No browser window shows on a real screen, and a tap goes into a window at once. | by hand: run.log has no "off the stage" and no "overlaps a real screen" after "one hidden display removed" | 1.16.0 ok: windows at their new places 0.3 s after macOS moved the display |
+| power-14 | Live windows changed in Settings x open split | After about 6 s the split is live on the new hidden display. | by hand | 1.16.0 ok: windows at their new places 0.3 s after macOS moved the display |
 
 ## A page in full screen
 

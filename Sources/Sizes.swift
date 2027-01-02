@@ -408,9 +408,8 @@ private struct PendingAXResize {
     let size: CGSize
     let want: CGSize
     let kind: Kind
-    /// land: the size it keeps. side: its side is dragged (sideBy). half: the seam beside it moves, and its pictures say
-    /// what size it has (Tile.room), so nobody asks.
-    enum Kind { case land, side, half }
+    /// land: the size it keeps. side: its side is dragged (sideBy).
+    enum Kind { case land, side }
 }
 private let axResizeLock = NSLock()
 private var axResizeInFlight = Set<CGWindowID>()
@@ -443,12 +442,7 @@ extension CanvasView {
                     return
                 }
                 axResizeLock.unlock()
-                let t0 = CACurrentMediaTime()
                 axSet(next.ax, size: next.size)
-                if next.kind == .half {
-                    SeamRun.count(CACurrentMediaTime() - t0)
-                    return step()
-                }
                 axSet(next.ax, at: next.pos)
                 // If a newer target arrived while the browser laid out, skip reading stale frame and apply the latest.
                 axResizeLock.lock()
@@ -493,13 +487,6 @@ extension CanvasView {
         }
         step()
     }
-    /// The real window takes the size its half has now, while the seam moves.
-    func followHalf(_ t: Tile, _ size: CGSize) {
-        guard t.room != nil, let ax = t.ax, let at = place(t)?.origin else { return }
-        enqueueCoalescedResize(
-            t.id, tile: t, order: PendingAXResize(ax: ax, pos: at, size: size, want: size, kind: .half))
-    }
-
     func isResizeInFlight(_ id: CGWindowID) -> Bool {
         axResizeLock.lock()
         defer { axResizeLock.unlock() }
