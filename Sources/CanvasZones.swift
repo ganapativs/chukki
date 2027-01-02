@@ -1150,10 +1150,17 @@ extension CanvasView {
         if let desktopSharing { rt.desktopSharing = desktopSharing }
         let browserShare = tiles.values.contains { $0.media == .recording }
         let activeShare = isSharing ?? (browserShare || rt.desktopSharing)
+        let starts = activeShare && !rt.lastShareState
         rt.lastShareState = activeShare
         if !activeShare { rt.manuallyRevealedDuringShare.removeAll() }
+        var zones = rt.store.zones
+        // hidden by hand, and one window shown again since: not hidden. At the start only: what you show in a share stays
+        for i in zones.indices
+        where starts && zones[i].autoHideOnShare && !zones[i].autoHiddenByShare && zones[i].concealed
+            && tilesInZone(zones[i].id).contains(where: { !isConcealed($0) })
+        { zones[i].concealed = false }
         let result = reconcileZonesForScreenShare(
-            zones: rt.store.zones, isSharing: activeShare, skipHideIDs: rt.manuallyRevealedDuringShare)
+            zones: zones, isSharing: activeShare, skipHideIDs: rt.manuallyRevealedDuringShare)
         guard !result.toHideIDs.isEmpty || !result.toShowIDs.isEmpty else {
             return ([], [])
         }

@@ -564,6 +564,19 @@ func renderConceal() {
                 "zone auto-hide reveals only share-hidden tiles and keeps manually hidden tiles concealed",
                 duringOK && afterOK && !v.isConcealed(ts[0]))
 
+            // A window you show in a zone you hid by hand is hidden again when a share starts (CanvasZones.swift).
+            do {
+                v.toggleZoneConceal(id: z.id)
+                v.toggleConcealed([ts[1]])
+                _ = v.syncZonesWithScreenShare(isSharing: true)
+                ok("a window you showed in a hidden zone is hidden for a share", v.isConcealed(ts[1]))
+                v.toggleConcealed([ts[1]])
+                _ = v.syncZonesWithScreenShare(isSharing: true)
+                ok("and one you show during the share stays shown", !v.isConcealed(ts[1]))
+                _ = v.syncZonesWithScreenShare(isSharing: false)
+                v.toggleConcealed([ts[0], ts[2]].filter(v.isConcealed))
+            }
+
             // Micro-zoom visualZone drops strip/gap ballooning when memberStripsVisible is false.
             let dzHidden = z.visualZone(memberMaxY: 1000, camScale: 0.2, memberStripsVisible: false)
             let dzShown = z.visualZone(memberMaxY: 1000, camScale: 0.2, memberStripsVisible: true)

@@ -1368,7 +1368,7 @@ extension CanvasView {
             host.order.compactMap { id -> PageCutout? in
                 guard let c = host.cutouts[id], !c.isPrivate else { return nil }
                 return c
-            })
+            } + host.pendingRestore)  // and those whose windows are not here yet
     }
 
     /// Pins a live cutout backed directly by the source tile's existing IOSurface (0 extra SCStreams).
