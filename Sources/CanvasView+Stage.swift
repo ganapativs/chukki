@@ -4418,6 +4418,9 @@ extension CanvasView {
     /// it is back (reached). Every question to Chrome here waits on axQueue: on the main thread the window
     /// number alone was a round trip to a busy Chrome, with gaps of 113 to 373 ms.
     func chromeResized(_ e: AXUIElement) {
+        // The seam of a split moves: each size is this app's own. Asked five things for each of hundreds, a browser had
+        // less time to draw, and a half that grew by 80 points looked like full screen and held its picture for a second.
+        guard !SeamRun.moving else { return }
         axQueue.async { [weak self] in
             guard let self, let id = axWindowID(e) else { return }
             // Use `axFull` so an AX timeout (`nil`) is never stored as `false` in `axFullScreenCache`.
@@ -4506,7 +4509,7 @@ extension CanvasView {
     func chromeSized(_ id: CGWindowID, _ size: CGSize) {
         // no places: macOS threw it onto your screen as the hidden display went
         guard !Tile.quitting, !places.isEmpty, let t = tiles[id], t.window != nil, t.staged, t.id != nativeTestID,
-            !held(t),
+            !held(t), t.room == nil,
             page?.id != id, abs(size.width - t.size.width) > 2 || abs(size.height - t.size.height) > 2
         else { return }
         log("size: window \(id) sized by Chrome to \(Int(size.width))x\(Int(size.height))")

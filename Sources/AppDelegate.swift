@@ -1748,6 +1748,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             log("canvas window shown again from the Dock")
             window.alphaValue = 1
             window.makeKeyAndOrderFront(nil)
+        } else if !window.isOnActiveSpace {
+            back()  // this app is in front already, so macOS changes no desktop by itself
         }
         return true
     }

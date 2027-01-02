@@ -583,6 +583,12 @@ extension CanvasView {
         world.insertSublayer(overviewRing, above: topLayerForRing(t))
         if let c = pile(t) { ensurePileStripsAboveLayers(c) }
     }
+    /// No ring on the window you work in: it is selected, it fills the view, or a stack is open. There the ring is on the
+    /// card that Return opens, and two alike did not say which.
+    private var ringHidden: Bool {
+        bg.isHidden || fan != nil && picked != nil
+            || focus.map { chosen.contains($0.id) || hidesFocusChrome($0) } ?? true
+    }
     func layoutRing(moving: Bool = false) {
         let s = max(cam.scale, 0.01)
         for (r, t) in [(pickRing, picked), (halo, haloed), (ring, focus), (launchRing, launchRingTile)] {
@@ -599,7 +605,7 @@ extension CanvasView {
             if r === ring {
                 if r.shadowOpacity != 0 { r.shadowOpacity = 0 }
                 let glowOn = !solidMaterials && !highContrast && !HotSettings.shared.themeLight
-                let hideRing = bg.isHidden || focus.map { chosen.contains($0.id) || hidesFocusChrome($0) } ?? true
+                let hideRing = ringHidden
                 let g = Chrome.ringGlow(in: r)
                 if glowOn && !hideRing {
                     if g.contents == nil { g.contents = Chrome.glow(for: focus.flatMap(colour) ?? Tokens.accent) }
@@ -627,7 +633,7 @@ extension CanvasView {
             for u in [o, bare].compactMap({ $0 }) { paintEdge(u, Tokens.focusRingFade) }
         }
         // Hide ring and glow on selected, full, split, or near-full active tiles.
-        let hideRing = bg.isHidden || focus.map { chosen.contains($0.id) || hidesFocusChrome($0) } ?? true
+        let hideRing = ringHidden
         ring.blend(hidden: hideRing, Tokens.focusRingFade)
         if hideRing { Chrome.ringGlow(in: ring).isHidden = true }
         layoutOverviewRing()

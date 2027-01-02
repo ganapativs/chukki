@@ -7211,7 +7211,13 @@ func seamInHand() {
     v.endSplitPair(animated: false)
     ok(
         "left in the middle of a drag, a window gets back the size that is kept",
-        a.room == nil && a.want == v.halves(.even).left && v.splits.first?.ratio == .even)
+        a.room == nil && a.want == v.halves(.even).left && v.splits.first?.ratio == .even && !SeamRun.moving)
+    a.want = nil
+    a.room = CGRect(x: 4000, y: 4000, width: 1222, height: a.size.height)
+    a.region = a.room
+    a.room = a.region
+    v.chromeSized(a.id, CGSize(width: 640, height: a.size.height))
+    ok("a size that the seam gave is no size the browser chose", a.room != nil && a.size.width != 640)
 }
 
 /// Hover, menus, key caps and motion of the small surfaces: a button keeps its label and its fill, and answers.

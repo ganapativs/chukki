@@ -968,10 +968,14 @@ final class SplitSeamView: NSView {
 /// half showed you.
 enum SeamRun {
     private static let lock = NSLock()
-    private static var n = 0, sum = 0.0, most = 0.0, from = 0.0
+    private static var n = 0, sum = 0.0, most = 0.0, from = 0.0, last = 0.0
     private static var widths: [CGWindowID: (n: Int, last: CGFloat)] = [:]  // main thread
+    /// A browser got a size from the seam a moment ago. By time, so that it can never stay on.
+    static var moving: Bool { lock.withLock { CACurrentMediaTime() - last < 0.5 } }
     static func start() { lock.withLock { if from == 0 { (n, sum, most, from) = (0, 0, 0, CACurrentMediaTime()) } } }
-    static func count(_ s: Double) { lock.withLock { (n, sum, most) = (n + 1, sum + s, max(most, s)) } }
+    static func count(_ s: Double) {
+        lock.withLock { (n, sum, most, last) = (n + 1, sum + s, max(most, s), CACurrentMediaTime()) }
+    }
     static func shown(_ id: CGWindowID, _ w: CGFloat) {
         let was = widths[id] ?? (0, 0)
         if was.last != w { widths[id] = (was.n + 1, w) }
@@ -980,7 +984,7 @@ enum SeamRun {
         let seen = widths.sorted { $0.key < $1.key }.map { "window \($0.key) showed \($0.value.n)" }
         widths = [:]
         let (n, sum, most, from) = lock.withLock {
-            defer { Self.from = 0 }
+            defer { (Self.from, Self.last) = (0, 0) }
             return (Self.n, Self.sum, Self.most, Self.from)
         }
         guard n > 0, from > 0, hooks || Perf.on else { return }
@@ -1828,7 +1832,7 @@ extension CanvasView {
             t.room = CGRect(origin: r.origin, size: CGSize(width: widest, height: r.height))
             t.setLOD(LOD(res: t.lod.res, fps: effectiveMaxHz), priority: true)
         }
-        SeamRun.start()
+        if lt.room != nil || rt.room != nil { SeamRun.start() }
     }
     /// The seam rests: the windows keep the size their halves have.
     func landHalves() {
@@ -2028,6 +2032,7 @@ extension CanvasView {
             t.want = size
             resizeWindow(t, to: size)
         }
+        SeamRun.end()
         detachSplitSeam()
         solid(false)
         CATransaction.begin()
