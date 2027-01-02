@@ -31,27 +31,27 @@ Tile colours, dark themes: Red #F65A5C, Orange #FA9A1E, Yellow #F7E05A, Green #2
 
 | Token | Spring (response s, damping) or time | Property |
 | --- | --- | --- |
-| camera.flight | damping 0.95 (0.007% past its end: not visible, lands 17% sooner) per part (screen place, ln zoom), per frame (`Fly`, `Tokens.Flight`). Response by distance D (W = view width): 0.2 + 0.04 log2(D / 1.2 W), 0.2 to 0.24 s. The clock starts with the first frame on the screen; the window gets its new size in the last 5%. A new flight keeps the speed the view has. Out is in, backwards: the place in the middle goes straight to where it ends, never away first | world position, transform |
+| camera.flight | damping 0.955 (0.004% past its end: not visible, lands 17% sooner) per part (screen place, ln zoom), per frame (`Fly`, `Tokens.Flight`). Response by distance D (W = view width): 0.16 + 0.035 log2(D / 1.2 W), 0.16 to 0.215 s. The clock starts with the first frame on the screen; the window gets its new size in the last 5%. A new flight keeps the speed the view has. Out is in, backwards: the place in the middle goes straight to where it ends, never away first | world position, transform |
 | camera.arc | flights over 1.2 W with under 2x zoom change: zoom dips by max(0.4, 1.2 W / D) mid-way, on sin(pi p) | world transform |
-| camera.dim | long flights only: others to 0.72 in 140 ms, back in 200 ms from 95% of the way; cubic ease-out, from the value shown now | tile and strip opacity |
-| camera.band | pinch or Command-scroll past 6% or 100%: gives at 0.55 and less, at most 25% past; back on 0.22 s critically damped | world transform |
+| camera.dim | long flights only: others to 0.72 in 90 ms, back in 120 ms from 95% of the way; cubic ease-out, from the value shown now | tile and strip opacity |
+| camera.band | pinch or Command-scroll past 6% or 100%: gives at 0.55 and less, at most 25% past; back on 0.16 s critically damped | world transform |
 | camera.coast | speed over your hand's last 80 ms, none if it stopped for 50 ms. Drag let go over 150 pt/s: decays as e^(-2 t); pinch let go over 0.8 ln/s: 0.12 s of its speed further; a pinch that ends in a window flies in at that speed | world position, transform |
-| tile.appear | square blocks in a diagonal wave, 0.18 s sweep and 0.12 s a block, as the tile grows on 0.24, 0.86. Off the screen, a third one at once, or Reduce Motion: a 120 ms fade | mask, scale 0.98 to 1 |
+| tile.appear | square blocks in a diagonal wave, 0.18 s sweep and 0.12 s a block, as the tile grows on 0.18, 0.92. Off the screen, a third one at once, or Reduce Motion: a 120 ms fade | mask, scale 0.98 to 1 |
 | tile.close | the same blocks, out: 0.12 s sweep and 0.08 s a block. Reduce Motion: a 120 ms fade | mask, scale to 0.96 |
-| focus.ring | 80 ms ease-out | ring opacity |
-| pile.fan / pile.gather | 0.26, 0.9 / 0.22, 0.86 (a drop after a drag: 0.26, 0.72); card turn 0.26, 0.78; stagger 10 ms | position, rotation |
-| pile.peek | 0.22, 0.9 after 250 ms on the badge (no overshoot without momentum; badge pop 0.2, 0.8 from scale 0.8); back on pile.gather | position, rotation |
+| focus.ring | 1 ms | ring opacity |
+| pile.fan / pile.gather | 0.18, 0.94 / 0.16, 0.92 (a drop after a drag: 0.26, 0.72); card turn 0.26, 0.78; stagger 10 ms | position, rotation |
+| pile.peek | 0.16, 0.95 after 250 ms on the badge (no overshoot without momentum; badge pop 0.2, 0.8 from scale 0.8); back on pile.gather | position, rotation |
 | fan.others | 140 ms ease-out in after the deal, 200 ms out; additive, stays while the fan is open | tile, shadow and strip opacity |
-| strip.hide | 80 ms, while a dragged tile covers the strip | strip opacity |
-| snap.release | 0.18, 0.9 | position |
-| arrange | 0.28, 0.9; stagger 0 ms | position |
+| strip.hide | 50 ms, while a dragged tile covers the strip | strip opacity |
+| snap.release | 0.13, 0.95 | position |
+| arrange | 0.20, 0.94; stagger 0 ms | position |
 | stagger cap | a wave takes at most 60 ms: delay = i x min(step, 0.06 / n) | |
-| panel.open | sheet, first-run card and floating chrome reveal: 0.22, 1.0 (`barIn` 200 ms, `barOut` 150 ms, `uiEaseOut`); floating bars combine origin-anchored scale (`0.95`/`0.96`), vertical slide (`12–14 pt`) and transient inner-content Gaussian blur (`4.5 pt`, cleared to `nil` at rest; skipped under Reduce Motion / Reduce Transparency). Switcher, Launcher and Tab Drawer: none on open, whole on frame 0 | scale, transform, opacity |
-| backdrop | 140 ms in, 100 ms out; the switcher: none (keyboard-opened, 100+ a day) | opacity; lens scale 1 to 0.985 |
-| press | on pointer-down: 90 ms to 0.94; back 0.16, 1.0. Close mark: 0.5 on down. Reduce Motion: opacity 0.6 on down | button scale, opacity |
-| hover | 80 ms in, 150 ms out; toolbar: ink 0.10 round fill, 0.16 pressed | fill |
-| toast | in: y -8 to 0 on 0.18, 1.0, opacity 120 ms; out: y -4, 100 ms; a new toast sends the old one out this way | position, opacity |
-| guide | 80 ms in, 150 ms out | opacity |
+| panel.open | sheet, first-run card and floating chrome reveal: 0.15, 1.0 (`barIn` 130 ms, `barOut` 100 ms, `uiEaseOut`); floating bars combine origin-anchored scale (`0.95`/`0.96`), vertical slide (`12–14 pt`) and transient inner-content Gaussian blur (`4.5 pt`, cleared to `nil` at rest; skipped under Reduce Motion / Reduce Transparency). Switcher, Launcher and Tab Drawer: none on open, whole on frame 0 | scale, transform, opacity |
+| backdrop | 90 ms in, 80 ms out; the switcher: none (keyboard-opened, 100+ a day) | opacity; lens scale 1 to 0.985 |
+| press | on pointer-down: 35 ms to 0.94; back 0.12, 1.0. Close mark: 0.5 on down. Reduce Motion: opacity 0.6 on down | button scale, opacity |
+| hover | 1 ms in, 100 ms out; toolbar: ink 0.10 round fill, 0.16 pressed | fill |
+| toast | in: y -4 to 0 on 0.15, 1.0, opacity 80 ms; out: y -4, 90 ms; a new toast sends the old one out this way in 50 ms | position, opacity |
+| guide | 1 ms in, 90 ms out | opacity |
 | theme.change | pour, 360 ms ease-out (section 12, item 5); grid or depth change, and Reduce Motion: 180 ms crossfade | mask path; grid opacity at 60% for 160 ms |
 
 Motion off (Settings > Appearance > Animations, or the Mac's own Reduce Motion; one flag, `calm`): every move, fade and cut is at its end by the next frame. Each length in `Tokens` goes through `Tokens.time`, 1 ms then and never 0, which Core Animation reads as 0.25 s. No springs, sweep, pour, peek, ripple, dim or new-window ring; the equalizer stands still. Where a row of this file says "Reduce Motion: a fade" or a crossfade, it is this 1 ms one. Increase contrast: tertiary ink as secondary, focus ring 2.5 pt, key cap fill 0.22, glass edge a 1 pt line of the ink at 0.5. Reduce transparency: materials become solid (#1C1C1F, light #ECECEA); the finishes stay (a still, opaque picture, dark enough for its text).
@@ -128,6 +128,8 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 
 **Loader.** Frame 0: placeholder at `freeSpot` (fill #1A1A1D, Paper #E4E3DF; text white 0.62, Paper black 0.62), strip "New window · <profile>" for the whole wait, `tile.appear`, flight. Its face is the window to come, made once: title band 38 pt (0.04) with 3 dots of 12 pt (0.14), toolbar band 38 pt (0.025) with an address field (x 132, 0.42 wide, 24 tall, 0.06), a 2 pt progress track at its foot; in the middle the profile's letter in a 56 pt circle (incognito `eyeglasses`), the profile name (22 semibold; none: "New window") and one line (13 regular). 150 ms: the sweep (an accent gradient 0.3 of the width runs along the track every 1.2 s) and "Opening a new window in Chrome…". 3 s: "Chrome is slow to answer. Still waiting." 12 s or a refusal: the sweep stops, tile shakes (3 times, 6 pt, 300 ms), `tile.close`, toast, and the view goes back to where you asked from (unless you moved it). On arrival: the face and sweep move to the real window, and its first picture fades in over them (180 ms). Reduce Motion: no sweep.
 
+**Box select.** A drag over empty canvas draws a box around windows, and their marks follow it. The selection's bar and its count come when you let go: built during the drag, its glass held a frame. A bar that is already there keeps up.
+
 **Right-click a selection:** Arrange, Stack, Colour, Copy Links, Share, Move Out, Close. A selection that is one whole stack has Unstack (Separate for a split) in place of Stack, here and in the selection's bar.
 
 **Hide Contents** (`Conceal.swift`). The eye on the strip, ⌃⌥H, the strip's menu, the Window menu; several selected: all, and they show again when all are hidden. For a shared screen, a call, or a page you do not want to look at. It holds the same alone, in a stack, in a split, near full and in focus, and over a restart, from the first frame.
@@ -136,7 +138,7 @@ Arrange, then the camera fits all. Command-Z puts every tile back.
 - Motion: it grows out of the point you pressed as a circle with a soft edge (0.18 s, the film's curve) and draws back into the point you show it from (0.14 s); pressed again half way it turns round. On a click the eye opens at once, and the glass waits for the first live picture, 0.6 s at most. Reduce Motion: a fade.
 - What it promises: no readable picture is left on the tile, so the switcher, a stack's backdrop and the small video have none; the page's title is in no strip, list, tooltip or search; no pointer and no key goes in, and going to it by key shows the glass near full. Its stream stops; the page goes on, sound too, and the playing bar still names what plays. A name you gave the window stays. After the browser itself restarts, a hidden window is known again by its title; while one is still missing (60 s at most), any window of that browser the canvas does not know is hidden too. The same holds for a window you close and open again while Chukki runs, and for the browser's next start after that, not the ones after it. The playing bar names the song, never the page's own title. Key `concealed`.
 
-**Right-click the strip:** Rename…, Window Size, Colour, Stack With, Split With, Swap With, Unstack, Hide Contents, Move Out of Chukki, Close Window. A half of a split has neither Window Size nor Split With, Open Split in place of Fit and Focus, Swap Sides, and Separate in place of Unstack. A stack of three or more has Take Out of Stack: that card goes to the free spot right of it. A line means the one card; Whole Stack (Both Windows for a split) has Hide Contents, Copy Links, Move Out and Close for all of them. Colour shows as a 2 pt edge at full strength, a tint of 0.24 in the key cap, the name's pill and the map block. With the keyboard the edge goes (120 ms) and the ring takes the colour; a new colour eases in, 160 ms. Key `colours`. Notes and emoji: out of scope. While you rename, the title under the field is away: the field lets light through.
+**Right-click the strip:** Rename…, Window Size, Colour, Stack With, Split With, Swap With, Unstack, Hide Contents, Move Out of Chukki, Close Window. Dividers part what acts on the window, on the browser and on the picture. A half of a split has neither Window Size nor Split With, Open Split in place of Fit and Focus, Swap Sides, and Separate in place of Unstack. A stack of three or more has Take Out of Stack: that card goes to the free spot right of it. A line means the one card; Whole Stack (Both Windows for a split) has Hide Contents, Copy Links, Move Out and Close for all of them. Colour shows as a 2 pt edge at full strength, a tint of 0.24 in the key cap, the name's pill and the map block. With the keyboard the edge goes (120 ms) and the ring takes the colour; a new colour eases in, 160 ms. Key `colours`. Notes and emoji: out of scope. While you rename, the title under the field is away: the field lets light through.
 
 ## 5. Stacks
 

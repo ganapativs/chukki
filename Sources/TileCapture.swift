@@ -467,7 +467,7 @@ final class CaptureCardOverlay: NSView {
     private var subField: NSTextField!
     private var popoverTitle: NSTextField?
     private var popoverSub: NSTextField?
-    private var actionButtons: [(button: Press, primary: Bool)] = []
+    private var actionButtons: [Press] = []
 
     init(artifact: CaptureArtifact, needsFolderChoice: Bool, light: Bool) {
         self.artifact = artifact
@@ -621,7 +621,7 @@ final class CaptureCardOverlay: NSView {
             }()
         for spec in specs {
             let b = makeActionButton(
-                title: spec.title, frame: spec.frame, primary: false, light: light, action: spec.action)
+                title: spec.title, frame: spec.frame, light: light, action: spec.action)
             b.toolTip = spec.tip
             card.addSubview(b)
         }
@@ -657,7 +657,7 @@ final class CaptureCardOverlay: NSView {
             for (label, id, x, y) in quick {
                 let b = makeActionButton(
                     title: label, frame: NSRect(x: x, y: y, width: fw, height: fh),
-                    primary: false, light: light
+                    light: light
                 ) { [weak self] in
                     guard let self else { return }
                     let remember = self.rememberCheck?.state == .on
@@ -683,7 +683,7 @@ final class CaptureCardOverlay: NSView {
             let copyOnly = makeActionButton(
                 title: Copy.Capture.copyOnly,
                 frame: NSRect(x: width - 172, y: 8, width: 84, height: 22),
-                primary: false, light: light
+                light: light
             ) { [weak self] in
                 self?.onCopy?()
                 self?.hidePopoverAndArmDismiss(status: Copy.Capture.copied)
@@ -691,7 +691,7 @@ final class CaptureCardOverlay: NSView {
             let discard = makeActionButton(
                 title: Copy.Capture.discard,
                 frame: NSRect(x: width - 82, y: 8, width: 70, height: 22),
-                primary: false, light: light
+                light: light
             ) { [weak self] in
                 self?.onDiscard?()
             }
@@ -719,7 +719,7 @@ final class CaptureCardOverlay: NSView {
     }
 
     private func makeActionButton(
-        title: String, frame: NSRect, primary: Bool, light: Bool, action: @escaping () -> Void
+        title: String, frame: NSRect, light: Bool, action: @escaping () -> Void
     ) -> Press {
         let b = Press(title: title, action)
         b.frame = frame
@@ -727,26 +727,19 @@ final class CaptureCardOverlay: NSView {
         b.press = true
         b.wantsLayer = true
         b.font = .systemFont(ofSize: 11, weight: .medium)
-        b.layer?.cornerRadius = Tokens.Radius.button
-        b.layer?.cornerCurve = .continuous
-        styleActionButton(b, primary: primary, light: light)
+        styleActionButton(b, light: light)
         b.setAccessibilityLabel(title)
-        actionButtons.append((b, primary))
+        actionButtons.append(b)
         return b
     }
 
-    private func styleActionButton(_ b: Press, primary: Bool, light: Bool) {
-        let bg =
-            primary
-            ? Tokens.accent
-            : (light ? NSColor(white: 0, alpha: 0.065) : NSColor(white: 1, alpha: 0.08))
-        b.layer?.backgroundColor = bg.cgColor
+    private func styleActionButton(_ b: Press, light: Bool) {
+        b.ground = light ? NSColor(white: 0, alpha: 0.065) : NSColor(white: 1, alpha: 0.08)
         b.layer?.borderWidth = highContrast ? 1 : 0
         b.layer?.borderColor =
             highContrast ? (light ? NSColor(white: 0, alpha: 0.45) : NSColor(white: 1, alpha: 0.50)).cgColor : nil
-        b.hoverInk = primary ? .white : (light ? NSColor(white: 0.08, alpha: 1) : .white)
-        b.contentTintColor =
-            primary ? .white : (light ? NSColor(white: 0.1, alpha: 0.92) : NSColor(white: 1, alpha: 0.90))
+        b.hoverInk = light ? NSColor(white: 0.08, alpha: 1) : .white
+        b.contentTintColor = light ? NSColor(white: 0.1, alpha: 0.92) : NSColor(white: 1, alpha: 0.90)
     }
 
     func restyle(light: Bool) {
@@ -774,7 +767,7 @@ final class CaptureCardOverlay: NSView {
             string: Copy.Capture.rememberFolder,
             attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .regular), .foregroundColor: inkPrimary])
         for entry in actionButtons {
-            styleActionButton(entry.button, primary: entry.primary, light: light)
+            styleActionButton(entry, light: light)
         }
     }
 
@@ -914,13 +907,14 @@ final class CaptureRecordingPill: NSView {
         layer?.shadowOpacity = light ? 0.16 : 0.44
         dotLayer.backgroundColor = Tokens.dangerFill(light: light).cgColor
         timeLabel.textColor = light ? NSColor(white: 0.08, alpha: 0.94) : NSColor(white: 1, alpha: 0.94)
-        pauseBtn.layer?.backgroundColor =
-            (light ? NSColor(white: 0, alpha: 0.07) : NSColor(white: 1, alpha: 0.10)).cgColor
+        pauseBtn.ground = light ? NSColor(white: 0, alpha: 0.07) : NSColor(white: 1, alpha: 0.10)
+        pauseBtn.hoverInk = .white  // with a ground the ink only says that it answers the pointer
         pauseBtn.layer?.borderWidth = highContrast ? 1 : 0
         pauseBtn.layer?.borderColor =
             highContrast ? (light ? NSColor(white: 0, alpha: 0.45) : NSColor(white: 1, alpha: 0.50)).cgColor : nil
         pauseBtn.contentTintColor = light ? NSColor(white: 0.1, alpha: 0.92) : NSColor(white: 1, alpha: 0.92)
-        stopBtn.layer?.backgroundColor = Tokens.dangerFill(light: light).cgColor
+        stopBtn.ground = Tokens.dangerFill(light: light)
+        stopBtn.hoverInk = .white
         stopBtn.layer?.borderWidth = highContrast ? 1 : 0
         stopBtn.layer?.borderColor = highContrast ? NSColor.white.withAlphaComponent(0.65).cgColor : nil
         stopBtn.contentTintColor = .white
@@ -952,6 +946,7 @@ final class CaptureRecordingPill: NSView {
         anim.autoreverses = true
         anim.repeatCount = .infinity
         anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        anim.preferredFrameRateRange = Equalizer.pace(0)
         dotLayer.add(anim, forKey: "pulse")
     }
 
@@ -1419,24 +1414,7 @@ extension CanvasView {
         captureCard = card
         addSubview(card)
         layoutCaptureOverlays()
-        if !calm {
-            card.alphaValue = 0
-            if let l = card.layer {
-                l.setAffineTransform(CGAffineTransform(translationX: 0, y: -10).scaledBy(x: 0.94, y: 0.94))
-            }
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.28
-                ctx.timingFunction = easeOut
-                card.animator().alphaValue = 1
-                card.layer?.setAffineTransform(.identity)
-            }
-        } else {
-            card.alphaValue = 0
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.14
-                card.animator().alphaValue = 1
-            }
-        }
+        rise(card)
     }
 
     func dismissCaptureCard(animated: Bool) {
@@ -1446,15 +1424,7 @@ extension CanvasView {
             card.removeFromSuperview()
             return
         }
-        NSAnimationContext.runAnimationGroup(
-            { ctx in
-                ctx.duration = calm ? 0.12 : 0.18
-                ctx.timingFunction = easeOut
-                card.animator().alphaValue = 0
-            },
-            completionHandler: {
-                card.removeFromSuperview()
-            })
+        sink(card, Tokens.panelClose)
     }
 
     func flashStripScreenshotStatus(on t: Tile) {
@@ -1481,7 +1451,7 @@ extension CanvasView {
             if self.focusBarTileID == t.id, let btn = self.focusBarShotBtn {
                 btn.image = NSImage(
                     systemSymbolName: "camera", accessibilityDescription: Copy.Capture.screenshotWindow)
-                btn.contentTintColor = self.ink
+                btn.contentTintColor = self.ink.withAlphaComponent(Tokens.inkSecondary)
             }
         }
     }
@@ -1516,7 +1486,7 @@ extension CanvasView {
             btn.imagePosition = .imageOnly
             btn.symbolConfiguration = .init(pointSize: 11, weight: .medium)
             btn.title = ""
-            btn.contentTintColor = ink
+            btn.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
             btn.ground = nil
             btn.hoverInk = ink
             btn.layer?.borderWidth = 0
@@ -1554,6 +1524,7 @@ extension CanvasView {
                     anim.autoreverses = true
                     anim.repeatCount = .infinity
                     anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    anim.preferredFrameRateRange = Equalizer.pace(0)
                     t.recDot.add(anim, forKey: "pulse")
                 }
             } else {
@@ -1601,12 +1572,14 @@ extension CanvasView {
         recordingPill = pill
         addSubview(pill)
         layoutCaptureOverlays()
+        rise(pill)
     }
 
     private func removeRecordingPill() {
-        recordingPill?.stopTimer()
-        recordingPill?.removeFromSuperview()
+        guard let pill = recordingPill else { return }
+        pill.stopTimer()
         recordingPill = nil
+        sink(pill, Tokens.panelClose)
     }
 
     func layoutCaptureOverlays() {

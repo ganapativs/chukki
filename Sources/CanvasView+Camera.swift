@@ -1325,8 +1325,9 @@ extension CanvasView {
         CATransaction.begin()
         defer {
             let c0 = CACurrentMediaTime()
+            let cpu = Perf.on ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0
             CATransaction.commit()
-            slow("commit", c0)
+            slow("commit", c0, cpu: cpu)
             slow("tick", now)
             if Perf.on {
                 Perf.shared.frame(

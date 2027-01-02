@@ -7088,6 +7088,9 @@ func renderNextGen() {
             tokensSnappy && afterFlightOK)
     }
 
+    polishRows()
+    coldPathRows()
+
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
@@ -7209,4 +7212,253 @@ func seamInHand() {
     ok(
         "left in the middle of a drag, a window gets back the size that is kept",
         a.room == nil && a.want == v.halves(.even).left && v.splits.first?.ratio == .even)
+}
+
+/// Hover, menus, key caps and motion of the small surfaces: a button keeps its label and its fill, and answers.
+func polishRows() {
+    func ok(_ name: String, _ cond: Bool) { print(cond ? "PASS" : "FAIL", "polish:", name) }
+    guard let dir = ProcessInfo.processInfo.environment["STACK_OUT"] else { return }
+    let args = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+    defer { UserDefaults.standard.setVolatileDomain(args, forName: UserDefaults.argumentDomain) }
+    let wasSolid = drawSolid
+    drawSolid = true
+    defer { drawSolid = wasSolid }
+
+    func presses(_ v: NSView) -> [Press] { v.descendants.compactMap { $0 as? Press } }
+    /// In and out with the pointer, as mouseEntered and mouseExited do it.
+    func comesBack(_ b: Press) -> Bool {
+        b.fill(0.10, 0)
+        b.fill(0, 0)
+        return b.ground != nil && b.layer?.backgroundColor == b.ground?.cgColor
+    }
+
+    for theme in ["Graphite", "Paper"] {
+        UserDefaults.standard.setVolatileDomain(["theme": theme], forName: UserDefaults.argumentDomain)
+        let th = Settings.shared.theme
+        let ink = th.ink
+        let light = th.light
+        let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 900, height: 620))
+        v.wantsLayer = true
+        v.ink = ink
+        let win = NSWindow(contentRect: v.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        win.isReleasedWhenClosed = false
+        win.contentView = v
+        defer {
+            win.contentView = nil
+            win.close()
+        }
+
+        let see = Press(title: "x") {}
+        see.frame.size = CGSize(width: 60, height: 28)
+        see.wantsLayer = true
+        see.hoverInk = ink
+        see.ground = ink.withAlphaComponent(0.10)
+        see.fill(0.10, 0)
+        let alpha = see.layer!.backgroundColor!.alpha
+        ok("\(theme): a see-through ground gets stronger under the pointer, never solid", alpha > 0.10 && alpha < 0.2)
+
+        let art = CaptureArtifact(
+            kind: .screenshot, filename: "shot.png", title: "Screenshot", pixelSize: CGSize(width: 400, height: 300),
+            duration: 0, thumbnail: nil, fileURL: URL(fileURLWithPath: "/tmp/nonexistent.png"), isTemporary: true,
+            bytes: 1024, copiedToClipboard: false)
+        let card = CaptureCardOverlay(artifact: art, needsFolderChoice: true, light: light)
+        card.frame.origin = NSPoint(x: 20, y: 20)
+        v.addSubview(card)
+        let cardButtons = presses(card)
+        ok(
+            "\(theme): the capture card's buttons keep their fill after the pointer left",
+            cardButtons.count > 3 && cardButtons.allSatisfy(comesBack))
+
+        let pill = CaptureRecordingPill(light: light) { 65 }
+        let dot = pill.layer?.sublayers?.compactMap { $0.animation(forKey: "pulse") }.first
+        pill.stopTimer()  // it takes the pulse off too
+        pill.frame.origin = NSPoint(x: 400, y: 560)
+        v.addSubview(pill)
+        let pillButtons = presses(pill)
+        ok(
+            "\(theme): Pause and Stop answer the pointer",
+            pillButtons.count == 2 && pillButtons.allSatisfy { $0.hoverInk != nil && comesBack($0) })
+        ok(
+            "\(theme): the recording dot does not pulse at the screen's full rate",
+            dot?.preferredFrameRateRange.maximum == Equalizer.pace(0).maximum)
+
+        let hint = FirstRunHintPill(ink: ink, onTour: {}, onShortcuts: {}, onBrowsers: {}, onDismiss: {})
+        hint.frame.origin = NSPoint(x: 20, y: 250)
+        v.addSubview(hint)
+        hint.layoutSubtreeIfNeeded()
+        let hintButtons = presses(hint).filter { !$0.title.isEmpty }
+        ok(
+            "\(theme): the first-run hint's buttons keep their fill after the pointer left",
+            hintButtons.count == 3 && hintButtons.allSatisfy(comesBack))
+
+        let crop = CutoutCropOverlay(
+            frame: NSRect(x: 0, y: 320, width: 300, height: 220), tileID: 1,
+            targetRect: CGRect(x: 10, y: 10, width: 280, height: 200))
+        v.addSubview(crop)
+        crop.layoutSubtreeIfNeeded()
+        ok(
+            "\(theme): the cutout's cross keeps its dark plate after the pointer left",
+            comesBack(crop.closeBtn) && crop.closeBtn.layer?.cornerRadius == 13)
+
+        let drawer = TabDrawerPopover(
+            canvas: v, tileID: 1, windowTitle: "Docs", bundleID: nil, anchorViewRect: .zero,
+            initialTabs: [BrowserTab(id: "a", windowID: 1, index: 0, title: "Reference", active: true)],
+            previousResponder: nil)
+        drawer.frame.origin = NSPoint(x: 560, y: 150)
+        v.addSubview(drawer)
+        let chores = presses(drawer).filter { $0.title == "Close Dupes" || $0.title == "Sleep Idle" }
+        ok(
+            "\(theme): Close Dupes and Sleep Idle answer the pointer",
+            chores.count == 2 && chores.allSatisfy { $0.hoverInk != nil })
+
+        let prompt = GlassPromptView(
+            title: "Rename", subtitle: "A new name for this window", initialText: "Docs", placeholder: "Name",
+            confirmTitle: "Rename", cancelTitle: "Cancel", ink: ink, light: light,
+            accentFill: Tokens.accentFill(v), onAccent: Tokens.onAccent(v), validate: nil, onConfirm: { _ in },
+            onCancel: {})
+        prompt.frame.origin = NSPoint(x: 400, y: 340)
+        v.addSubview(prompt)
+
+        // the look: every first button under the pointer
+        for b in [cardButtons.first, pillButtons.first, hintButtons.first, prompt.cancelButton].compactMap({ $0 }) {
+            b.fill(0.10, 0)
+        }
+        v.layoutSubtreeIfNeeded()
+        v.displayIfNeeded()
+        CATransaction.flush()
+        if let c = CGContext(
+            data: nil, width: 1800, height: 1240, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        {
+            c.scaleBy(x: 2, y: 2)
+            c.setFillColor(th.base.cgColor)
+            c.fill(v.bounds)
+            // glass draws nothing off the screen: its plate in the solid colour, then what stands on it
+            var panels: [(at: CGRect, content: NSView)] = []
+            if #available(macOS 26.0, *) {
+                for g in v.descendants.compactMap({ $0 as? NSGlassEffectView }) {
+                    if let content = g.contentView { panels.append((g.convert(g.bounds, to: v), content)) }
+                    g.isHidden = true
+                }
+            }
+            CATransaction.flush()
+            v.layer?.render(in: c)
+            for (at, content) in panels {
+                c.saveGState()
+                c.setFillColor(Tokens.solid(light: light).cgColor)
+                c.addPath(CGPath(roundedRect: at, cornerWidth: 16, cornerHeight: 16, transform: nil))
+                c.fillPath()
+                c.translateBy(x: at.minX, y: at.minY)
+                content.layer?.render(in: c)
+                c.restoreGState()
+            }
+            try? NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:])?.write(
+                to: URL(fileURLWithPath: "\(dir)/polish-buttons-\(light ? "light" : "dark").png"))
+        }
+        prompt.removeFromSuperview()
+        drawer.removeFromSuperview()
+        hint.removeFromSuperview()
+
+        v.presentCaptureCard(art, needsFolderChoice: false)
+        ok(
+            "\(theme): the capture card comes as a toast does, and moves as it fades",
+            v.captureCard?.layer?.animation(forKey: "rise") != nil)
+        v.dismissCaptureCard(animated: false)
+
+        let rec = Press(title: "") {}
+        v.styleFocusBarRecButton(rec, tileID: 7)
+        ok(
+            "\(theme): the record mark in the focus bar is as quiet as its neighbours",
+            rec.contentTintColor == v.ink.withAlphaComponent(Tokens.inkSecondary))
+    }
+
+    // the window's menu, key caps, VoiceOver, the way back from Zen
+    UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+    let win = CanvasWindow(
+        contentRect: CGRect(x: 0, y: 0, width: 1440, height: 900), styleMask: .borderless, backing: .buffered,
+        defer: false)
+    win.isReleasedWhenClosed = false
+    let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+    win.contentView = v
+    defer {
+        win.contentView = nil
+        win.close()
+    }
+    v.places = [CGRect(x: 4000, y: 4000, width: 1440, height: 900), CGRect(x: 5500, y: 4000, width: 1440, height: 900)]
+    v.makeMap()
+    v.paintInk(Settings.shared.theme)
+    let tiles = [CGWindowID(9901), 9902].enumerated().map { i, id in
+        let t = v.add(
+            id: id, window: nil2(), size: CGSize(width: 1200, height: 780),
+            centre: CGPoint(x: 1340 * CGFloat(i), y: 0), appearing: false)
+        t.staged = true
+        return t
+    }
+
+    let lines = v.tileMenu(tiles[0]).items
+    func parted(_ i: Int?) -> Bool { i.map { $0 > 0 && lines[$0 - 1].isSeparatorItem } ?? false }
+    let live = [Copy.Strip.needMoreLive, Copy.Strip.keepLive(0, v.maxPinnedLive)]
+    ok(
+        "the window's menu parts the window's lines, the browser's and the picture's",
+        parted(lines.firstIndex { live.contains($0.title) })
+            && parted(lines.firstIndex { $0.title == Copy.key("screenshot").title }))
+
+    v.openSwitcher()
+    let caps = (v.switcher?.field.window?.contentView?.descendants ?? [])
+        .compactMap { $0 as? NSTextField }.filter { $0.layer?.cornerRadius == Tokens.Radius.keyCap }
+    ok(
+        "the switcher's key caps hold their text in the middle (\(caps.count))",
+        !caps.isEmpty && caps.allSatisfy { $0.cell is VerticallyCenteredTextFieldCell })
+    v.closeModal(animated: false)
+
+    let item = v.accessibilityChildren()?.compactMap { $0 as? AXItem }.first
+    let menu = item.flatMap { Mirror(reflecting: $0).children.first { $0.label == "menu" }?.value }
+    ok("VoiceOver can open a window's menu", menu.map { "\($0)" != "nil" } ?? false)
+
+    v.layoutToolbar()
+    v.setZen(true, animated: false)
+    v.setZen(false, animated: true)
+    let back = (v.toolbar?.layer?.animation(forKey: "zenExpand") as? CABasicAnimation)?.fromValue as? NSValue
+    ok("the toolbar comes back from above, the way it left", (back?.caTransform3DValue.m42 ?? 0) > 0)
+}
+
+/// Work done ahead or done later, so that no frame waits for it.
+func coldPathRows() {
+    func ok(_ name: String, _ cond: Bool) { print(cond ? "PASS" : "FAIL", "cold path:", name) }
+    func wait(_ done: () -> Bool) {
+        let end = Date().addingTimeInterval(5)
+        while !done(), Date() < end { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+    }
+
+    var icon: Any?
+    CanvasView.loadAppIconAsync(bundleID: "com.apple.finder") { icon = $0?.layerContents }
+    wait { icon != nil }
+    ok(
+        "a window's app icon is finished pixels before the commit that shows it",
+        icon.map { CFGetTypeID($0 as CFTypeRef) == CGImage.typeID } ?? false)
+
+    let v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+    v.wantsLayer = true
+    v.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1085)]
+    for i in 0..<2 {
+        v.add(
+            id: CGWindowID(9911 + i), window: nil2(), size: CGSize(width: 900, height: 700),
+            centre: CGPoint(x: 1000 * CGFloat(i), y: 0), appearing: false
+        ).staged = true
+    }
+    v.cam = v.allView()!
+    v.apply()
+    v.boxBegin(CGPoint(x: 1, y: 1), adds: false, flips: false)
+    v.boxTo(CGPoint(x: 1727, y: 1116))
+    ok("a box drag marks its windows and builds no bar", v.chosen.count == 2 && v.pickBar == nil)
+    v.boxEnd()
+    ok("the selection's bar comes when you let go", v.pickBar != nil)
+    v.choose([])
+
+    let app = URL(fileURLWithPath: "/System/Applications/Calculator.app")
+    var warm = false
+    NewWindowPopoverView.warmIcons(browsers: [app], webApps: []) { warm = true }
+    wait { warm }
+    let key = "\(app.resolvingSymlinksInPath().path)#30" as NSString
+    ok("the launcher's icons are drawn ahead", NewWindowPopoverView.sharedIconCache.object(forKey: key) != nil)
 }

@@ -360,7 +360,7 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
         )?.bundleID
     }
 
-    private static let sharedIconCache: NSCache<NSString, NSImage> = {
+    nonisolated(unsafe) static let sharedIconCache: NSCache<NSString, NSImage> = {
         let c = NSCache<NSString, NSImage>()
         c.countLimit = 128
         return c
@@ -538,8 +538,23 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             Self.resolvedSymlinkCache[rawPath] = r
             resolvedPath = r
         }
+        return Self.bakedIcon(resolvedPath, size)
+    }
+
+    /// The launcher's icons, drawn ahead: drawn at its first opening, 7 of them held it for 124 to 224 ms.
+    static func warmIcons(browsers: [URL], webApps: [URL], then: @escaping () -> Void = {}) {
+        DispatchQueue.global(qos: .utility).async {
+            for (urls, size) in [(browsers, 30), (webApps, 16), (webApps, 20)] as [([URL], CGFloat)] {
+                for u in urls { _ = bakedIcon(u.resolvingSymlinksInPath().path, size) }
+            }
+            DispatchQueue.main.async(execute: then)
+        }
+    }
+
+    /// Any thread: NSCache locks itself, and the drawing has a context of its own.
+    nonisolated static func bakedIcon(_ resolvedPath: String, _ size: CGFloat) -> NSImage {
         let key = "\(resolvedPath)#\(Int(size))" as NSString
-        if let hit = Self.sharedIconCache.object(forKey: key) { return hit }
+        if let hit = sharedIconCache.object(forKey: key) { return hit }
         let src = NSWorkspace.shared.icon(forFile: resolvedPath)
         let target = NSSize(width: size, height: size)
         let px = Int(size * 2)
@@ -555,12 +570,12 @@ final class NewWindowPopoverView: NSView, NSTextFieldDelegate {
             NSGraphicsContext.restoreGraphicsState()
             let baked = NSImage(size: target)
             baked.addRepresentation(rep)
-            Self.sharedIconCache.setObject(baked, forKey: key)
+            sharedIconCache.setObject(baked, forKey: key)
             return baked
         }
         let img = src.copy() as? NSImage ?? src
         img.size = target
-        Self.sharedIconCache.setObject(img, forKey: key)
+        sharedIconCache.setObject(img, forKey: key)
         return img
     }
 

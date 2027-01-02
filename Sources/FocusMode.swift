@@ -152,7 +152,7 @@ final class FocusGrabberView: NSView {
     }
 
     func setRest(breadcrumb: Bool) {
-        restingOpacity = breadcrumb ? 0.92 : 0.38
+        restingOpacity = breadcrumb || highContrast ? 0.92 : 0.38
         isApproached = false
         guard !isDwelling else { return }
         cancelFill()
@@ -1425,7 +1425,6 @@ extension CanvasView {
         }
         focusBarRecBtn = recBtn
         styleFocusBarRecButton(recBtn, tileID: id)
-        if !recHere { recBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary) }
         rx -= shotW
         let shotBtn = button(
             rx, shotW, Copy.tip(Copy.Capture.screenshotWindow, "screenshot"),

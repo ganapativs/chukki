@@ -1093,6 +1093,7 @@ extension CanvasView {
             item(Copy.Strip.rename, "rename", #selector(renameItem(_:)), keyId: "rename")
             if !halves { item(Copy.Strip.sizes, "size", nil, sizeMenu(t)) }
             item(Copy.Strip.colour, "colour", nil, colours)
+            m.addItem(.separator())
             let pinned = isPinnedLive(t)
             let cap = maxPinnedLive
             let pinTitle =
@@ -1118,6 +1119,7 @@ extension CanvasView {
                 }
             }
             if !isConcealed(t) {
+                m.addItem(.separator())
                 item(Copy.key("screenshot").title, "screenshot", #selector(screenshotMenuItem(_:)), keyId: "screenshot")
                 let recHere = activeVideoRecorder?.tileID == t.id
                 item(

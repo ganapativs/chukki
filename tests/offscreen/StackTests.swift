@@ -5643,7 +5643,7 @@ func renderLayoutAndDisplayFixes() {
                 qv.clearWorkingScope(animated: false)
                 let openerTuck40 = qv.openerY(CGRect(x: 100, y: 200, width: 300, height: 200), 60, belowClearance: 40)
                 let openerFree44 = qv.openerY(CGRect(x: 100, y: 200, width: 300, height: 200), 60, belowClearance: 44)
-                let copyFits = Copy.key("g.stack").key == "Drag onto tile"
+                let copyFits = Copy.key("g.stack").key == "Drag onto window"
                 ok(
                     "Visual P1-6 & P2s: playSmall compacts for WorkingScopeChip, openerY tucks at 40 pt (< 42), and Stack shortcut copy shortened",
                     playSmallForScope && openerTuck40 > 200 && openerFree44 == 200 && copyFits)

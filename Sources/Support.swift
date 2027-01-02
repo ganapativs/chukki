@@ -435,10 +435,15 @@ let logURL: URL = {
 }()
 
 /// Main-thread work over 4 ms is half a frame at 120 per second: the log names it, so a late frame has a cause.
-func slow(_ what: String, _ t0: Double) {
+func slow(_ what: String, _ t0: Double, cpu c0: UInt64 = 0) {
     let ms = (CACurrentMediaTime() - t0) * 1000
     guard ms > 4, logsAll || Perf.on else { return }
-    log(String(format: "slow: %@ %.1f ms on the main thread", what, ms))
+    // the rest of it was a wait for another process
+    let used =
+        c0 > 0
+        ? String(format: ", %.1f of it on the CPU", Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - c0) / 1e6)
+        : ""
+    log(String(format: "slow: %@ %.1f ms on the main thread", what, ms) + used)
     if Perf.on { Perf.shared.row("slow", ["what": what, "ms": ms]) }
 }
 /// Questions and orders to Chrome that need no answer on the main thread. Chrome answers on its own main thread:

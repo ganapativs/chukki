@@ -60,6 +60,21 @@ struct CachedAppIcon {
     let layerContents: Any?
 }
 
+/// An app's icon as finished pixels, drawn off the main thread. `layerContents(forContentsScale:)` only promises
+/// them: the first commit drew them, 17 to 33 ms of a frame for each new app. 64: twice what the 16 point mark needs.
+private func iconPicture(_ img: NSImage, px: Int = 64) -> CGImage? {
+    guard
+        let c = CGContext(
+            data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: px * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { return nil }
+    NSGraphicsContext.saveGraphicsState()
+    defer { NSGraphicsContext.restoreGraphicsState() }
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false)
+    img.draw(in: CGRect(x: 0, y: 0, width: px, height: px))
+    return c.makeImage()
+}
+
 extension CanvasView {
     private static var watchedAXWindows = Set<CGWindowID>()
     private static var lastPlacesDigest: [ObjectIdentifier: UInt64] = [:]
@@ -144,7 +159,7 @@ extension CanvasView {
         DispatchQueue.global(qos: .utility).async {
             let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
             let img = url.map { NSWorkspace.shared.icon(forFile: $0.path) }
-            let entry = img.map { CachedAppIcon(image: $0, layerContents: $0.layerContents(forContentsScale: 2)) }
+            let entry = img.map { CachedAppIcon(image: $0, layerContents: iconPicture($0)) }
             if let entry {
                 iconCacheLock.lock()
                 appIconCache[bundleID] = entry
@@ -163,7 +178,7 @@ extension CanvasView {
         }
         iconCacheLock.unlock()
         guard let img = app.icon else { return nil }
-        let entry = CachedAppIcon(image: img, layerContents: img.layerContents(forContentsScale: 2))
+        let entry = CachedAppIcon(image: img, layerContents: iconPicture(img))
         iconCacheLock.lock()
         appIconCache[key] = entry
         iconCacheLock.unlock()
@@ -2127,7 +2142,9 @@ extension CanvasView {
         guard (fly == nil && steering == nil) || window?.occlusionState.contains(.visible) != true else { return }
         let callbacks = landingCallbacks
         landingCallbacks.removeAll(keepingCapacity: true)
+        let t0 = CACurrentMediaTime()
         for go in callbacks { go() }
+        slow("landing", t0)
     }
 
     func scheduleLandingDrainFallback() {
