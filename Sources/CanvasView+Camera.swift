@@ -1388,7 +1388,7 @@ extension CanvasView {
             }
             return budget
         }
-        let moving = drag != nil || steering != nil
+        let moving = drag != nil || steering != nil || splitState.draggingSeam || splitState.glide != nil
         let restStill = !moving && now - lastMove > 0.15
         let swap = { (t: Tile) in
             t.part == t.shown
