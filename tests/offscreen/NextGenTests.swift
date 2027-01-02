@@ -7221,6 +7221,17 @@ func seamInHand() {
                 && SurfaceProbe.isOldLayout(small, old, oldSize: was, newSize: now) == nil)
     }
 
+    // a start on another screen: the halves come with the sizes of the last one
+    if let p = v.splits.first, let l = v.tiles[p.left] {
+        let (open, was) = (v.splitPair, l.size)
+        v.splitPair = nil
+        l.want = nil
+        l.size = CGSize(width: 1728, height: 1085)
+        v.fitHalves()
+        ok("a closed split takes this screen's sizes", l.want == v.halves(p.ratio).left)
+        (v.splitPair, l.want, l.size) = (open, nil, was)
+    }
+
     // where a split goes: by the real outlines of the windows around it
     let other = CGRect(x: 900, y: -200, width: 500, height: 300)
     let wide = CGSize(width: 1100, height: 700)

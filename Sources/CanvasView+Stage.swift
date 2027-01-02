@@ -3802,6 +3802,7 @@ extension CanvasView {
         if pileChange { settlePiles() }
         zOrder = z
         let listChanged = alive != was
+        if listChanged { fitHalves() }
         let stagedChanged = Set(tiles.values.filter(\.staged).map(\.id)) != prevStaged
         let miniChanged = Set(tiles.values.filter { $0.paused == .minimized }.map(\.id)) != prevMini
         if !prevSeeded || listChanged || stagedChanged || miniChanged || z != prevZ || !mini.isEmpty {

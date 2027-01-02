@@ -1328,6 +1328,12 @@ extension CanvasView {
         endFull()
         gather(follow: false)
     }
+    /// The halves of the closed splits are as large as this screen says. At a start on another screen than the last one they
+    /// came with that one's sizes, and lay over their neighbours.
+    func fitHalves() {
+        guard splitPair == nil, !places.isEmpty else { return }
+        for p in splits { askHalves(p) }
+    }
     /// Detaches the active split seam while caching the view instance so subsequent split opens skip reallocating
     /// its buttons, SF Symbols, and tracking areas.
     func detachSplitSeam() {
