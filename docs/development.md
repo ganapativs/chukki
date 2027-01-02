@@ -11,6 +11,7 @@ scripts/build.sh                    # compile, sign and self-check Chukki.app
 tests/offscreen.sh                  # the canvas, stacks, cards, shortcuts and settings, drawn off screen (1 minute)
 tests/offscreen.sh /tmp/pictures    # the same, and keep a picture of each case
 ONLY=Conceal QUICK=1 tests/offscreen.sh    # one group, not optimised; runs with different groups can go side by side
+for g in Stacks NextGen Keys,Switches Card,FirstRun,Settings Conceal,Glass,Perf; do ONLY=$g QUICK=1 tests/offscreen.sh & done; wait    # all of it side by side (under 2 minutes)
 STAGE60=1 tests/offscreen.sh         # as on a 60 Hz screen, which GitHub's test machines have
 xcrun swift-format format -i -r -p Sources tests
 xcrun swift-format lint --strict -r -p Sources tests
@@ -19,7 +20,7 @@ xcrun swift-format lint --strict -r -p Sources tests
 For a quick type check:
 
 ```sh
-xcrun swiftc -swift-version 5 -warnings-as-errors -import-objc-header Sources/vd.h Sources/*.swift -D HOOKS -typecheck
+xcrun swiftc -target arm64-apple-macosx14.0 -swift-version 5 -warnings-as-errors -import-objc-header Sources/vd.h Sources/*.swift -D HOOKS -typecheck
 ```
 
 `HOOKS=1 scripts/build.sh` makes the test copy, which contains the test hooks. Don't install that one.

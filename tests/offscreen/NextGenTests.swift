@@ -7056,5 +7056,15 @@ func seamInHand() {
     ok(
         "at rest the picture is the window's own part again, with no wait",
         a.room == nil && a.sizing == nil && a.size.width == 900 && a.region?.width == 900)
+    a.room = CGRect(x: 4000, y: 4000, width: 1222, height: a.size.height)
+    a.region = nil
+    ok("the room goes with the hidden display", a.room == nil)
+    v.setSplitRatio(.even)
+    letGo()
+    a.room = CGRect(x: 4000, y: 4000, width: 1222, height: a.size.height)
+    v.dragSplitSeam(to: seamX(0.62))
     v.endSplitPair(animated: false)
+    ok(
+        "left in the middle of a drag, a window gets back the size that is kept",
+        a.room == nil && a.want == v.halves(.even).left && v.splits.first?.ratio == .even)
 }

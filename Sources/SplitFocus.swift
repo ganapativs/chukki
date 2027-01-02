@@ -692,7 +692,6 @@ final class SplitSeamView: NSView {
             look()
             return
         }
-        onDragCancel?()
         dragMoved = false
         dragSamples.removeAll(keepingCapacity: true)
         if moved < 4, abs(local.y - bounds.midY) <= 22 {
@@ -700,6 +699,8 @@ final class SplitSeamView: NSView {
             ratio = next
             haptic(.snap)
             onRatioChange?(next)
+        } else {
+            onDragCancel?()
         }
         last = nil  // a press is a move: the rest begins now
         look()
@@ -1809,7 +1810,9 @@ extension CanvasView {
         guard places.count > 1, !inLiveResize, page == nil, !samePlace(lt, rt) else { return }
         let widest = seamTrack(p).ends.upperBound - SplitSeamView.seamWidth / 2
         for t in [lt, rt] where t.room == nil {
-            guard t.staged, t.ax != nil, t.paused == nil, t.part != nil, t.hasActiveStream, let r = t.region else {
+            guard t.staged, t.ax != nil, t.paused == nil, t.part != nil, t.hasActiveStream, !t.isRecording,
+                let r = t.region
+            else {
                 continue
             }
             cancelCoalescedResize(t.id)
@@ -2005,7 +2008,14 @@ extension CanvasView {
         splitState.draggingSeam = false
         linkedScrollEnabled = false
         splitState.gen += 1
-        for id in p.pile { tiles[id]?.room = nil }
+        // left with the seam in motion: the windows have a size of the moment, and get back the one that is kept
+        let kept = halves(splits.first { $0.same(p) }?.ratio ?? p.ratio)
+        for (id, size) in [(p.left, kept.left), (p.right, kept.right)] {
+            guard let t = tiles[id], t.room != nil else { continue }
+            t.room = nil
+            t.want = size
+            resizeWindow(t, to: size)
+        }
         detachSplitSeam()
         solid(false)
         CATransaction.begin()
@@ -2215,6 +2225,7 @@ extension CanvasView {
             applySplitGeometry(
                 x: targetX, left: lt, right: rt, leftOrigin: left, totalW: w, height: s.left.height,
                 k: k, rimX: m.x, updateSeamTracking: true)
+            if lt.room != nil || rt.room != nil { landHalves() }
             if isSwap {
                 springMove(
                     lt, by: CGPoint(x: wasLeftPos.x - lt.layer.position.x, y: wasLeftPos.y - lt.layer.position.y),

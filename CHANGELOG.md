@@ -4,6 +4,8 @@
 
 ### Better
 
+- Resize both windows of an open Split live while you drag the seam: one grows as the other shrinks, the pages lay themselves out as you go, and no picture is ever scaled. The seam stays where you leave it, at any ratio, with a soft pull at 35 / 65, 50 / 50 and 65 / 35
+- Keep the Split handle in sight and under your hand: it grows under the pointer with a line along the whole seam, the buttons sit below it, and a drag shows the ratio alone. VoiceOver can move the seam
 - Open Tab Drawer and New Window Launcher instantaneously on frame 0 (matching `⌘K` Switcher), keeping fast subtle exit fades
 - Trim daily hover, dwell, and transition waits: Focus top-edge dwell `0.50 → 0.25 s`, Focus bar linger `0.9/1.4 → 0.6 s`, entry breadcrumb settle `1.8 → 0.6 s`, Command Pill overshoot defer `0.45/0.26 → 0.22/0.20 s`, Hide Contents frost `0.40/0.32 → 0.18/0.14 s`, and Arrange stagger `8 → 0 ms`
 - Match macOS fullscreen's 3-dot titlebar backdrop and hide its hairline separator across Overview, Desktop Glass, and solid Focus/Split modes (`titlebarSeparatorStyle = .none`, `.autoHideMenuBar` + `.autoHideToolbar` presentation options), and hide/cancel the top-center grabber and top-edge dwell while the fullscreen menu bar is revealed

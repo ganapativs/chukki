@@ -268,7 +268,7 @@ final class Tile: NSObject, SCStreamOutput {
     }
     // set = the picture is this part of the hidden display, so Chrome's menus and the pointer show. nil = the
     // window alone.
-    var region: CGRect?
+    var region: CGRect? { didSet { if region == nil { room = nil } } }
     // a drag of a side (Sizes.swift sideBy): the size it asks and its outline; sizePin: the side that stays
     // when the next size lands (sized)
     var sideAsk: (size: CGSize, frame: CGRect)?, sizePin: (a: CGPoint, dx: CGFloat, dy: CGFloat)?
