@@ -115,3 +115,9 @@ swap(
     r"(private static var _tileSize: CGSize = \{\n)(\s+)guard let s = canvasScreen\(\) else \{ return CGSize\(width: 1440, height: 900\) \}\n.*\n",
     r"\1\2CGSize(width: 1728, height: 1085)\n",
 )
+# Offscreen tests must keep the canonical 1728x1085 tileSize instead of adopting the host VM's screen size.
+swap(
+    "Sources/CanvasView.swift",
+    r"( +self\.layoutZones\(\)\n)( +)self\.adaptToCurrentDisplay\(\)",
+    r"\1\2()",
+)

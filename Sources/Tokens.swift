@@ -206,8 +206,8 @@ enum Tokens {
     static var pillTick: Double { time(0.2) }
     static let pillStay = 0.9
     // Hide Contents (Conceal.swift): out over the window, and back to the point you pressed
-    static var frostIn: Double { time(0.4) }
-    static var frostOut: Double { time(0.32) }
+    static var frostIn: Double { time(0.18) }
+    static var frostOut: Double { time(0.14) }
     /// Quick to leave, long to settle, as a sheet of the system: a page's film and the frost, which cross a window. On
     /// easeOut the frost was over it in 80 ms and nobody saw it come.
     static let settle = CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0, 1)
@@ -219,10 +219,9 @@ enum Tokens {
     static var fanDimOut: Double { time(0.2) }
     // the pour does not run with motion off; peekWait: the stack peek, a wait and no motion
     static let pour = 0.36, peekWait = 0.25
-    /// The ripple of a click on the empty canvas (DESIGN.md 12, item 7): the mesh within `radius` points cut
-    /// into `rings` rings of 15 points. Each goes out up to `push` points, but no more than `stretch` of its
-    /// own radius, and back in `ring` seconds, `gap` seconds after the ring inside it (0.6 s in all). 5 points
-    /// of push were too weak to see. lightSpread: the new light's circle from the click over the old picture.
+    /// Empty-canvas click ripple: the mesh within `radius` points is cut into `rings` rings of 15 points.
+    /// Each pushes out up to `push` points (capped at `stretch` of its own radius) and settles in `ring` seconds,
+    /// `gap` seconds after the inner ring (0.6 s total). lightSpread: the new light's circle from the click.
     enum Ripple {
         static let rings = 12, ring = 0.42, gap = 0.016, radius: CGFloat = 180, push: CGFloat = 10,
             stretch: CGFloat = 0.1
@@ -231,9 +230,8 @@ enum Tokens {
     /// The spread's curve: a soft start (slope 0.8), so the circle grows from the click and does not pop open;
     /// then it settles.
     static let lightCurve = CAMediaTimingFunction(controlPoints: 0.25, 0.2, 0.1, 1)
-    /// Stagger: this far apart, but a whole wave never takes more than staggerSpan (30 tiles at 8 ms would be
-    /// 232 ms). delay(i, n) = i * min(step, span / n).
-    static let staggerFan = 0.01, staggerGather = 0.01, staggerArrange = 0.008, staggerSpan = 0.06
+    /// Fan/gather stagger capped at staggerSpan; arrange starts all tiles immediately.
+    static let staggerFan = 0.01, staggerGather = 0.01, staggerArrange = 0.0, staggerSpan = 0.06
     static func stagger(_ i: Int, _ n: Int, _ step: Double) -> Double {
         Double(i) * min(step, staggerSpan / Double(max(n, 1)))
     }

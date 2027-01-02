@@ -779,20 +779,18 @@ extension CanvasView {
                         self.deferredSetLive = true
                     }
                 ) { [weak self] in
-                    guard let self, Self.adaptDisplayGens[genKey] == gen, self.deferredSetLive, !Tile.quitting else {
-                        return
-                    }
+                    guard let self, Self.adaptDisplayGens[genKey] == gen else { return }
                     self.adaptRetryScheduled = false
+                    guard self.deferredSetLive, !Tile.quitting else { return }
                     self.deferredSetLive = false
                     self.adaptToCurrentDisplay(bypassGateCheck: true)
                 }
             } else {
                 // Retry asynchronously when another condition (e.g. `growing` or an active interaction) blocked now.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                    guard let self, Self.adaptDisplayGens[genKey] == gen, self.deferredSetLive, !Tile.quitting else {
-                        return
-                    }
+                    guard let self, Self.adaptDisplayGens[genKey] == gen else { return }
                     self.adaptRetryScheduled = false
+                    guard self.deferredSetLive, !Tile.quitting else { return }
                     self.deferredSetLive = false
                     self.adaptToCurrentDisplay()
                 }
@@ -1794,8 +1792,7 @@ extension CanvasView {
             ensureStagePlaces()
             return
         }
-        // Chrome hung or the Mac slept through the looks. No path re-stages an unstaged tile, so this one
-        // tries again (row 9 of review code-3)
+        // Chrome hung or the Mac slept through the looks. No other path re-stages an unstaged tile, so retry here.
         guard tries < 50 else {
             log("stage: window \(t.id) did not reach its place, again in 5 s")
             return DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self, weak t] in

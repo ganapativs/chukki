@@ -2084,6 +2084,7 @@ extension CanvasView {
         pourAt = nil
         bg.backgroundColor = th.base.cgColor
         layer?.backgroundColor = th.base.cgColor
+        syncWindowBackdrop()
         glow.isHidden = false
         glow.locations = nil
         let vignetteOn = s.bool(.depth) && !calm && !th.isDesktop
@@ -2202,7 +2203,7 @@ extension CanvasView {
         texHost.addSublayer(rows)
     }
 
-    /// Signature move 1, the pour (DESIGN.md 12, item 5).
+    /// Expanding light-reveal ripple across the background.
     func pour(from p: CGPoint) {
         let old = CALayer()
         old.frame = bounds
@@ -3054,6 +3055,31 @@ extension CanvasView {
         }
     }
 
+    /// Active window/titlebar backdrop color matching the canvas surface (black in solid Focus/Split, clear in
+    /// Desktop Glass, active theme base otherwise) so macOS's fullscreen 3-dot titlebar never shows system gray.
+    static func windowBackdropColor(solid: Bool, glassOn: Bool, themeBase: NSColor) -> NSColor {
+        if solid { return .black }
+        if glassOn { return .clear }
+        return themeBase
+    }
+
+    /// Keeps the main window (and any in-process AppKit fullscreen titlebar overlay window) aligned with the active
+    /// canvas or Focus backdrop with zero hairline separator.
+    func syncWindowBackdrop() {
+        guard let w = window else { return }
+        let want = Self.windowBackdropColor(
+            solid: bg.isHidden, glassOn: glassOn, themeBase: Settings.shared.theme.base)
+        if w.backgroundColor != want { w.backgroundColor = want }
+        if w.titlebarSeparatorStyle != .none { w.titlebarSeparatorStyle = .none }
+        guard w.styleMask.contains(.fullScreen) else { return }
+        let wantAppearance = bg.isHidden ? NSAppearance(named: .darkAqua) : w.appearance
+        for ov in NSApp.windows where ov !== w && String(describing: type(of: ov)).contains("FullScreen") {
+            if ov.backgroundColor != want { ov.backgroundColor = want }
+            if ov.titlebarSeparatorStyle != .none { ov.titlebarSeparatorStyle = .none }
+            if ov.appearance != wantAppearance { ov.appearance = wantAppearance }
+        }
+    }
+
     /// Real glass: with Desktop on Clear or Frosted the canvas has no background, and macOS blurs what lies behind the
     /// window. That costs nothing while the canvas rests, and the graphics chip while it moves (measured: 35% against 0
     /// for the picture, the same at any strength). The picture stands in where there is nothing to see (seesThrough).
@@ -3083,7 +3109,7 @@ extension CanvasView {
         if changed {
             if on { Backgrounds.clearActiveWorld() }
             w.isOpaque = !on
-            w.backgroundColor = on ? .clear : .windowBackgroundColor
+            syncWindowBackdrop()
             w.invalidateShadow()
             for t in tiles.values + loaders {
                 halo(t.label, th)

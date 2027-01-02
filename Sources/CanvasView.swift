@@ -499,7 +499,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                         isTopBar: isTop, tileViewRect: (fly?.to ?? cam).toView(o.layer.frame),
                         barFrame: bar.frame, exitPoint: pt)
                     {
-                        deferToolbarReveal(delay: isTop ? 0.45 : 0.26, anchorX: pt.x)
+                        deferToolbarReveal(anchorX: pt.x)
                     }
                 }
                 barsNear = inside != nil && (old == nil || barsNear) && nearBars(viewPoint(seenAt))
@@ -670,7 +670,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     var link: CADisplayLink?, idle = 0, restAt = 0.0, lastCPU = clock(), hideGen = 0
     var light: SteadyLight?, lastSteadyLight: Bool?  // Presenter.swift
     var swipeFreezeUntil = 0.0  // main thread: freezes Metal/IOSurface commits during macOS Space slides
-    private var returnWork: DispatchWorkItem?  // main thread: deferred phase-2 Space-return work (+250 ms)
+    private var returnWork: DispatchWorkItem?  // main thread: deferred Space-return work (+250 ms)
     private var quietResumeGen: UInt64 = 0  // main thread: cancels stale DisplayGate.whenQuiet resume retries
     private var activeInputMonitors: [Any] = []  // main thread: .keyDown/.scrollWheel monitors active only in sight
     var activeInputMonitorsInstalled: Bool { !activeInputMonitors.isEmpty }
@@ -2014,9 +2014,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             self.steadyLight(now: self.window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1)
             if let sp = self.splitPair {
                 self.layoutSplitPair(sp, animated: false)
-            } else if let t = activeTile, self.tiles[t.id] === t {
+            } else if self.renaming == nil, let t = activeTile, self.tiles[t.id] === t {
                 self.refill(t)
-            } else if self.full == nil, self.fan == nil, self.fly == nil, self.steering == nil,
+            } else if self.renaming == nil, self.full == nil, self.fan == nil, self.fly == nil, self.steering == nil,
                 !self.tiles.isEmpty, self.cam.scale > self.nearReach
             {
                 let nextCam = self.adaptCamera(self.cam)
@@ -2160,6 +2160,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             }
             let inProcess = Self.fullScreenTopRevealInset(
                 windowFrame: win.frame, titlebarOverlays: overlays, fullScreen: true)
+            if inProcess > 0 { syncWindowBackdrop() }
             if let screen = win.screen {
                 probeExternalFullScreenMenuBarIfNeeded(screen: screen, animated: animated)
             }
@@ -2175,7 +2176,13 @@ final class CanvasView: NSView, NSTextFieldDelegate {
 
     /// Repositions every top-anchored HUD surface when `fullScreenMenuReveal` changes.
     func relayoutTopChromeForMenuReveal(animated: Bool) {
+        if fullScreenMenuReveal > 0, dwellAt > 0 {
+            dwellAt = 0
+            dwellAnchorX = 0
+            focusGrabber?.cancelDwell()
+        }
         let apply = {
+            self.syncFocusGrabber()
             self.layoutHeadBar()
             self.layoutFocusGrabber()
             self.layoutToolbar()
@@ -2546,7 +2553,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 startPeriodicTimers()
                 return false
             }
-            // Phase 1 (+0 ms): lightweight visual resume + anchor/visible LOD so Space landing never stalls on IPC.
+            // Immediate (+0 ms): lightweight visual resume + anchor/visible LOD so Space landing never stalls on IPC.
             fadeBars()
             if headUp { setGlassActive(focusBar, true) }
             for v in [pickBar, toast, launchPill, firstRunHint, filterLensBar, captureCard, recordingPill] as [NSView?]
@@ -2600,7 +2607,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                     }
                 }
             }
-            // Phase 2 (+250 ms): resume cheap timers/stage immediately; defer heavy IPC while actively scrolling.
+            // Deferred (+250 ms): resume cheap timers/stage immediately; defer heavy IPC while actively scrolling.
             returnWork?.cancel()
             let myGen = quietResumeGen
             let work = DispatchWorkItem { [weak self] in

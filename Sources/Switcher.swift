@@ -1891,13 +1891,13 @@ final class Switcher: NSObject, NSTextFieldDelegate {
 
     /// Opens the selected window side-by-side in Split with the active tile (`⌥↩` in Switcher), or opens the
     /// Quick Open URL side-by-side in Split when Quick Open is selected.
-    func openInSplit() {
+    func openInSplit(incognito: Bool = false) {
         if let cmd = currentCommand {
             executeCommand(cmd)
             return
         }
         if isQuickOpenSelected, let qo = quickOpenItem {
-            executeQuickOpen(qo, incognito: false, split: true)
+            executeQuickOpen(qo, incognito: incognito, split: true)
             return
         }
         guard let item = currentItem else { return }
@@ -2006,10 +2006,11 @@ final class Switcher: NSObject, NSTextFieldDelegate {
         case #selector(NSResponder.moveUp(_:)): move(-1)
         case #selector(NSResponder.moveDown(_:)): move(1)
         case #selector(NSResponder.insertNewline(_:)),
-            #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+            #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)),
+            #selector(NSResponder.insertLineBreak(_:)):
             withExtendedLifetime(self) {
                 if mods.contains(.option) {
-                    openInSplit()
+                    openInSplit(incognito: mods.contains(.shift))
                 } else {
                     go(focusMode: mods.contains(.shift))
                 }
@@ -2113,9 +2114,7 @@ extension CanvasView {
             log("modal: closed by a click outside")
         }
         panel.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
-        // The switcher is used a hundred times a day: its panel and backdrop are there on the first frame,
-        // with no lens move. The sheet and the first-run card are rare: they fade in over 200 ms and grow
-        // from 0.97 on a spring.
+        // The switcher opens and closes immediately; rare modals fade in and scale from 0.97 on a spring.
         let quick = kind == .switcher
         b.alphaValue = quick ? 1 : 0
         panel.alphaValue = quick ? 1 : 0  // The switcher shows and closes with no motion.
@@ -2139,8 +2138,7 @@ extension CanvasView {
                 panel.animator().alphaValue = 1
             }
         }
-        // The sheet and first-run card only. backdrop: the lens to 0.985; panel.open (not the switcher):
-        // 0.97 to 1 on a spring (0.28 s, damping 1). Reduce Motion: the fades only.
+        // Rare modals only: dim/shrink lens to 0.985 and spring the panel in (Reduce Motion uses fades only).
         if !calm, !quick {
             CATransaction.begin()
             CATransaction.setAnimationDuration(Tokens.backdropIn)

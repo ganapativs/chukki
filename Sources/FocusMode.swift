@@ -231,8 +231,8 @@ extension CanvasView {
     private static var snapInFlight = Set<UInt64>()
 
     /// In Focus Mode the bottom edge belongs exclusively to the macOS Dock and Chrome pages; only resting
-    /// stationary at the top edge for 0.50 s (or 0.22 s directly on the top-center grabber) reveals the Focus Bar.
-    static let topEdgeDwell: CFTimeInterval = 0.50
+    /// stationary at the top edge for 0.25 s (or 0.22 s directly on the top-center grabber) reveals the Focus Bar.
+    static let topEdgeDwell: CFTimeInterval = 0.25
     static let focusGrabberDwell: CFTimeInterval = 0.22
 
     enum TopEdgeDwellAction: Equatable { case none, cancel, arm(anchorX: CGFloat), keep }
@@ -262,11 +262,11 @@ extension CanvasView {
         isTopBar: Bool, topBarHiddenByTile: Bool, enteringFull: Bool,
         indicatorEnabled: Bool = true, overlayBlocks: Bool = false, menuRevealActive: Bool = false
     ) -> TopGrabberMode {
-        guard indicatorEnabled, !pageFull, !modalOpen, !hideForShot, !overlayBlocks else { return .hidden }
+        guard indicatorEnabled, !pageFull, !modalOpen, !hideForShot, !overlayBlocks, !menuRevealActive else {
+            return .hidden
+        }
         if splitOpen { return isTopBar && topBarHiddenByTile ? .commandPill : .hidden }
         if immersed { return headUp ? .hidden : .focusBar }
-        // Hide in Near-Full Focus while macOS reveals the full-screen menu bar so the grabber never pushes down over tabs.
-        if menuRevealActive { return .hidden }
         if isTopBar && !enteringFull && topBarHiddenByTile { return .commandPill }
         return .hidden
     }
@@ -296,11 +296,15 @@ extension CanvasView {
     }
 
     /// Extended dwell step that recognizes both the centered grabber (`0.22 s`) and the full top `2 pt` edge
-    /// (`0.50 s`, Focus Mode only). In normal zoomed-in mode (`commandGrabber: true`), only the centered grabber arms dwell.
+    /// (`0.25 s`, Focus Mode only). In normal zoomed-in mode (`commandGrabber: true`), only the centered grabber arms dwell.
     static func focusTopDwellStep(
         at: CGPoint, bounds: CGRect, grabberZone: CGRect?, immersed: Bool, headUp: Bool, dwellAt: Double,
-        anchorX: CGFloat, stillTolerance: CGFloat = 12, commandGrabber: Bool = false
+        anchorX: CGFloat, stillTolerance: CGFloat = 12, commandGrabber: Bool = false,
+        menuRevealActive: Bool = false
     ) -> (action: TopEdgeDwellAction, onGrabber: Bool) {
+        if menuRevealActive {
+            return (dwellAt != 0 ? .cancel : .none, false)
+        }
         let onGrabber = (immersed || commandGrabber) && (grabberZone?.contains(at) == true)
         let onTopEdge = immersed && at.y >= bounds.maxY - 2 && at.x >= bounds.minX - 60 && at.x <= bounds.maxX + 60
         guard onGrabber || onTopEdge else {
@@ -724,7 +728,7 @@ extension CanvasView {
         return true
     }
 
-    /// Top edge only: after resting stationary for 0.50 s at the top 2 pt edge (or 0.22 s on the top-center
+    /// Top edge only: after resting stationary for 0.25 s at the top 2 pt edge (or 0.22 s on the top-center
     /// grabber) the unified Focus Bar slides down. In normal zoomed-in mode, hovering the centered grabber reveals
     /// the top Command Pill without touching far-left titles or far-right tile buttons.
     func dwell(_ at: CGPoint) {
@@ -746,7 +750,8 @@ extension CanvasView {
         let grabberZone = activeGrabber?.frame
         let step = Self.focusTopDwellStep(
             at: at, bounds: bounds, grabberZone: grabberZone, immersed: immersed, headUp: headUp,
-            dwellAt: dwellAt, anchorX: dwellAnchorX, commandGrabber: commandGrabber)
+            dwellAt: dwellAt, anchorX: dwellAnchorX, commandGrabber: commandGrabber,
+            menuRevealActive: fullScreenMenuReveal > 0)
         switch step.action {
         case .none, .keep:
             return
@@ -754,6 +759,11 @@ extension CanvasView {
             dwellAt = 0
             dwellAnchorX = 0
             focusGrabber?.cancelDwell()
+            if focusGrabberSettleWork != nil, let g = focusGrabber, !g.isHidden {
+                focusGrabberSettleWork?.cancel()
+                focusGrabberSettleWork = nil
+                g.setRest(breadcrumb: false)
+            }
             return
         case .arm(let anchorX):
             dwellAnchorX = anchorX
@@ -863,6 +873,7 @@ extension CanvasView {
         layer?.backgroundColor = on ? .black : nil
         layer?.isOpaque = on || !glassOn
         layGlass()  // macOS blurs nothing behind black
+        syncWindowBackdrop()
         for t in tiles.values {
             let kept =
                 page != nil ? t.id == page?.id : (splitPair == nil ? t === focus : inSplit(t))
@@ -904,7 +915,7 @@ extension CanvasView {
     func linger() {
         let now = CACurrentMediaTime()
         barsAt = now
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             guard let s = self, s.barsAt == now, s.inside != nil, s.immersed || s.headUp, let w = s.window
             else { return }
             let y = mainTop() - w.frame.minY - seenAt.y
@@ -959,9 +970,9 @@ extension CanvasView {
         // Occluded or off-screen windows may not flush NSAnimationContext completions; guarantee cleanup.
         DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.barOut + 0.06, execute: finish)
     }
-    /// After a Focus Bar menu closes while `inside == nil`, schedule a 1.4 s auto-hide if the pointer sits outside
+    /// After a Focus Bar menu closes while `inside == nil`, schedule a 0.6 s auto-hide if the pointer sits outside
     /// `headZone`, since `linger()` only runs while `inside != nil`.
-    func focusBarMenuEnded(at screenPoint: CGPoint? = nil, delay: Double = 1.4) {
+    func focusBarMenuEnded(at screenPoint: CGPoint? = nil, delay: Double = 0.6) {
         guard headUp, inside == nil else { return }
         let at = viewPoint(screenPoint ?? liveCursorLocation() ?? seenAt)
         guard headZone?.contains(at) != true else { return }
@@ -1217,7 +1228,7 @@ extension CanvasView {
                         g.setRest(breadcrumb: false)
                     }
                     focusGrabberSettleWork = work
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: work)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
                 } else {
                     g.setRest(breadcrumb: false)
                 }

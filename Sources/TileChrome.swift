@@ -481,19 +481,27 @@ extension CanvasView {
         }
         for c in cards where c.strip.superlayer === world { world.addSublayer(c.strip) }
         if let f = focus, ring.superlayer != nil {
-            ring.zPosition = 2
+            ring.zPosition = 0
             world.insertSublayer(ring, above: topLayerForRing(f))
         }
         if let p = picked, pickRing.superlayer != nil {
-            pickRing.zPosition = 2
+            pickRing.zPosition = 0
             world.insertSublayer(pickRing, above: topLayerForRing(p))
+        }
+        if let id = overviewFocusID, let o = tiles[id], overviewRing.superlayer != nil {
+            overviewRing.zPosition = 0
+            world.insertSublayer(overviewRing, above: topLayerForRing(o))
+        }
+        if let h = haloed, halo.superlayer != nil {
+            halo.zPosition = 0
+            world.insertSublayer(halo, above: topLayerForRing(h))
         }
         invalidateZOrder()
     }
 
     /// Returns the topmost tile layer among a tile and its Split pair sibling so focus/selection rings render cleanly
     /// above both halves and never disappear along the center seam when zoomed out.
-    private func topLayerForRing(_ t: Tile) -> CALayer {
+    func topLayerForRing(_ t: Tile) -> CALayer {
         guard let p = split(of: t), let lt = tiles[p.left], let rt = tiles[p.right],
             let subs = world.sublayers,
             let li = subs.firstIndex(where: { $0 === lt.layer }),
@@ -527,8 +535,9 @@ extension CanvasView {
             ring.cornerCurve = .continuous
         }
         ring.opacity = 1  // a close (Loader.swift) may have faded it with the tile
-        ring.zPosition = 2
+        ring.zPosition = 0
         world.insertSublayer(ring, above: topLayerForRing(t))
+        if let c = pile(t) { ensurePileStripsAboveLayers(c) }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layoutRing()
@@ -570,8 +579,9 @@ extension CanvasView {
         overviewRing.frame = block(t).insetBy(dx: -out, dy: -out)
         overviewRing.cornerRadius = Chrome.radius * t.zoom + out
         overviewRing.opacity = 1
-        overviewRing.zPosition = 2
+        overviewRing.zPosition = 0
         world.insertSublayer(overviewRing, above: topLayerForRing(t))
+        if let c = pile(t) { ensurePileStripsAboveLayers(c) }
     }
     func layoutRing(moving: Bool = false) {
         let s = max(cam.scale, 0.01)
@@ -807,7 +817,9 @@ extension CanvasView {
         }
         if toolTip != tip { toolTip = tip }
         cornerCursor(t == nil && openerOn == nil ? corner(at: p) : nil)
-        updateQuickPeek(at: p, optionHeld: e.modifierFlags.contains(.option))
+        updateQuickPeek(
+            at: p, optionHeld: QuickPeekPolicy.isPureOptionHeld(e.modifierFlags),
+            rawOptionHeld: e.modifierFlags.contains(.option))
     }
     override func mouseExited(with e: NSEvent) {
         focusGrabber?.clearApproach()
@@ -919,8 +931,9 @@ extension CanvasView {
             halo.actions = Chrome.ringActions
             halo.cornerCurve = .continuous
             halo.borderColor = ink.withAlphaComponent(highContrast ? 0.9 : 0.5).cgColor
-            halo.zPosition = 2
+            halo.zPosition = 0
             world.insertSublayer(halo, above: topLayerForRing(t))
+            if let c = pile(t) { ensurePileStripsAboveLayers(c) }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             layoutRing()
@@ -1256,8 +1269,7 @@ extension CanvasView {
         here.image = Copy.icon("newWindow")
         here.target = self
         here.representedObject = NSValue(point: p)
-        // The profiles go one level in. Picking New Window Here used to close this menu and pop a second
-        // one at the same spot, a blink.
+        // Show profiles in a submenu so picking New Window Here does not dismiss and re-pop a second menu.
         if Settings.shared.string(.newWindowProfile).isEmpty {
             menuSpot = cam.toWorld(p)
             here.submenu = newWindowMenu()

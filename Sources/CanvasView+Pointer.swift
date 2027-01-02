@@ -1743,12 +1743,14 @@ extension CanvasView {
         let topOverlap = tileViewRect.insetBy(dx: 0, dy: -36).intersects(barFrame)
         return topOverlap && exitPoint.y >= barFrame.minY - 24
     }
+    static let topToolbarDefer: Double = 0.22
+    static let leftToolbarDefer: Double = 0.20
     func deferToolbarReveal(delay: Double? = nil, anchorX: CGFloat? = nil) {
         toolbarDelay?.cancel()
         toolbarDeferred = true
         if let anchorX { toolbarDeferAnchorX = anchorX }
         let isTop = Settings.shared.string(.toolbarPlace) != "Left"
-        let wait = delay ?? (isTop ? 0.45 : 0.26)
+        let wait = delay ?? (isTop ? Self.topToolbarDefer : Self.leftToolbarDefer)
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.toolbarDelay = nil
@@ -1923,7 +1925,7 @@ extension CanvasView {
     /// Unified zero-allocation hit-test across all floating canvas HUD overlays and chrome.
     /// `toastCrossOnly`: when true (pointer tracking), non-actionable toasts only claim their dismiss button so
     /// moving across passive toast text does not eject the pointer from a live tile.
-    func hitOverlayBar(at p: NSPoint, toastCrossOnly: Bool = false) -> Bool {
+    func hitOverlayBar(at p: NSPoint, toastCrossOnly: Bool = false, ignoreQuickPeek: Bool = false) -> Bool {
         func barHit(_ v: NSView?) -> Bool {
             guard let v, !v.isHidden, v.alphaValue > 0.01 else { return false }
             return v.frame.contains(p)
@@ -1939,7 +1941,8 @@ extension CanvasView {
             || barHit(fpsBox) || barHit(zenPill)
             || barHit(newWindowPopover) || barHit(tabDrawerPopover) || barHit(captureCard) || barHit(recordingPill)
             || barHit(filterLensBar) || barHit(firstRunHint) || barHit(launchPill)
-            || barHit(cutoutCropOverlay()) || barHit(wipeCompareOverlay) || barHit(quickPeekOverlay)
+            || barHit(cutoutCropOverlay()) || barHit(wipeCompareOverlay)
+            || (!ignoreQuickPeek && barHit(quickPeekOverlay))
         {
             return true
         }
@@ -1960,7 +1963,7 @@ extension CanvasView {
     /// What is under view point `at` (under(), Geometry.swift), and the tile when it is one. own: a titled
     /// window of this app (Settings) in front of the canvas. Zero-allocation fast path for both `tiles == false`
     /// and `tiles == true` (`mouseMoved` and `pointer()` at up to 120 Hz).
-    func underPointer(_ at: CGPoint, tiles: Bool = true) -> (Under, Tile?) {
+    func underPointer(_ at: CGPoint, tiles: Bool = true, ignoreQuickPeek: Bool = false) -> (Under, Tile?) {
         if AuxTitledWindowCache.shared.containsInFront(at, of: window, in: self)
             || (mini?.takesPointer(at: at) == true)
         {
@@ -1968,7 +1971,7 @@ extension CanvasView {
         }
         if (map.map { !$0.isHidden && $0.alphaValue > 0.01 && $0.frame.contains(at) } == true)
             || (headRim?.contains(at) == true)
-            || hitOverlayBar(at: at, toastCrossOnly: true)
+            || hitOverlayBar(at: at, toastCrossOnly: true, ignoreQuickPeek: ignoreQuickPeek)
         {
             return (.bar, nil)
         }
@@ -2317,7 +2320,7 @@ extension CanvasView {
                             if pt.y < bar.frame.minY - 36 {
                                 cancelToolbarDefer()
                             } else if abs(pt.x - toolbarDeferAnchorX) > 12 {
-                                deferToolbarReveal(delay: 0.45, anchorX: pt.x)
+                                deferToolbarReveal(anchorX: pt.x)
                             }
                         } else if pt.x >= 96 || pt.y >= 72 {
                             cancelToolbarDefer()
@@ -2328,7 +2331,9 @@ extension CanvasView {
                     }
                 }
             } else if type == .flagsChanged {
-                updateQuickPeek(at: viewPoint(p), optionHeld: modifiers.contains(.option))
+                let pureOpt = QuickPeekPolicy.isPureOptionHeld(modifiers)
+                updateQuickPeek(
+                    at: viewPoint(p), optionHeld: pureOpt, rawOptionHeld: modifiers.contains(.option))
                 let cmdCtrl = !modifiers.intersection([.command, .control]).isEmpty
                 let curShortcutMod = !modifiers.intersection([.command, .control, .option, .function]).isEmpty
                 let prevShortcutMod = lastShortcutModHeld
@@ -3310,8 +3315,7 @@ extension CanvasView {
                 ? NSWindow.windowNumber(
                     at: NSPoint(x: probeAt.x, y: screenTop - probeAt.y), belowWindowWithWindowNumber: 0)
                 : 0
-            // Only the tile's window and what lies above it (audit perf 3): a window below the tile
-            // cannot be over it, and the list is 3 to 5 times shorter.
+            // Only inspect the tile's window and windows above it; anything below cannot occlude it.
             let list =
                 (CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .optionIncludingWindow], tid)
                     as? [[String: Any]]) ?? []

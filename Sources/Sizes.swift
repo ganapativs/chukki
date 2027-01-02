@@ -1723,7 +1723,7 @@ extension CanvasView {
         c.look(at: targetMid, in: bounds.size)
         c.offset.y += clear.midY - bounds.height / 2
         c.pin(CGRect(origin: CGPoint(x: targetMid.x - room.width / 2, y: targetMid.y + room.height / 2), size: .zero))
-        // Decision F: Filling a subset of canvas windows activates Retained Working View; filling all clears it.
+        // Filling a subset of canvas windows activates Retained Working View; filling all clears it.
         let totalLeaders = ordered.filter { !isUnder($0) }.count
         if isLayoutNoOp(
             leaders: o, toCentres: toCentresOnly, toZooms: toZoomsOnly,
@@ -1806,7 +1806,7 @@ extension CanvasView {
         let state0 = t.stateMark.position.x
         let badge0 = t.badge?.position.x
         let opener0 = t.opener?.position
-        setSize(t, zoom: zoom, centre: c, moving: true)  // the title only shrinks while the tile springs (critique 7)
+        setSize(t, zoom: zoom, centre: c, moving: true)  // the title only shrinks while the tile springs
         guard !calm else { return springMove(t, by: .zero, spring) }
         // The layers `ls` ride from `by` (plus what a move that has not begun still holds, unbegun) to 0: a
         // point, a size, or one number for position.x.

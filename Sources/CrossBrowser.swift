@@ -398,7 +398,7 @@ extension CanvasView {
             let pending = capturePendingBrowserSwap(for: tile, to: target, url: customURL, incognito: incognito)
             store.pendingBySource[tile.id] = pending
             armTimeout(customURL)
-            openSwappedURL(customURL, in: target, incognito: incognito)
+            openSwappedURL(customURL, in: target, incognito: incognito, sourceID: tile.id)
             return
         }
 
@@ -441,76 +441,23 @@ extension CanvasView {
                     for: tile, to: target, url: url, incognito: incognito, existingTargetWindowIDs: existingIDs)
                 switchStore(for: self).pendingBySource[sourceID] = pending
                 armTimeout(url)
-                self.openSwappedURL(url, in: target, incognito: incognito)
+                self.openSwappedURL(url, in: target, incognito: incognito, sourceID: sourceID)
             }
         }
     }
 
-    private func openSwappedURL(_ url: URL, in target: BrowserDescriptor, incognito: Bool) {
-        let adapter = BrowserRegistry.shared.anyAdapter(for: target.bundleID)
-        let isRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: target.bundleID).isEmpty
-        if incognito {
-            var args = adapter?.coldStartArguments(incognito: true, bundleID: target.bundleID) ?? []
-            if args.isEmpty {
-                switch adapter?.engine {
-                case .gecko: args = ["-private-window", url.absoluteString]
-                case .chromium: args = ["--incognito", url.absoluteString]
-                default: args = [url.absoluteString]
-                }
-            } else {
-                args.append(url.absoluteString)
-            }
-            let cfg = NSWorkspace.OpenConfiguration()
-            cfg.arguments = args
-            cfg.createsNewApplicationInstance = false
-            cfg.activates = false
-            NSWorkspace.shared.openApplication(at: target.url, configuration: cfg) { _, err in
-                if let err { log("crossbrowser: open incognito failed \(err.localizedDescription)") }
-            }
-            return
+    private func openSwappedURL(
+        _ url: URL, in target: BrowserDescriptor, incognito: Bool, sourceID: CGWindowID
+    ) {
+        let launched = launchBrowserURL(
+            url, appURL: target.url, bundleID: target.bundleID, incognito: incognito, newWindow: true
+        ) { [weak self] msg in
+            guard let self else { return }
+            self.clearSwitchBrowserState(for: sourceID)
+            self.showToast(msg)
         }
-        // When a browser is already running, request a brand-new window rather than a tab inside an existing window
-        // so the arriving window drops into the exact swap slot instead of hitting the 8 s timeout.
-        if isRunning {
-            let newWinArgs = adapter?.coldStartArguments(incognito: false, bundleID: target.bundleID) ?? []
-            if !newWinArgs.isEmpty {
-                let cfg = NSWorkspace.OpenConfiguration()
-                cfg.arguments = newWinArgs + [url.absoluteString]
-                cfg.createsNewApplicationInstance = false
-                cfg.activates = false
-                NSWorkspace.shared.openApplication(at: target.url, configuration: cfg) { _, err in
-                    if let err { log("crossbrowser: open new window failed \(err.localizedDescription)") }
-                }
-                return
-            }
-            if target.bundleID == "com.apple.Safari" {
-                let urlStr = url.absoluteString
-                axQueue.async {
-                    let proc = Process()
-                    proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-                    proc.arguments = [
-                        "-e", "on run argv",
-                        "-e", "tell application \"Safari\" to make new document with properties {URL:(item 1 of argv)}",
-                        "-e", "end run",
-                        "--", urlStr,
-                    ]
-                    if (try? proc.run()) != nil {
-                        proc.waitUntilExit()
-                        if proc.terminationStatus == 0 { return }
-                    }
-                    DispatchQueue.main.async {
-                        let cfg = NSWorkspace.OpenConfiguration()
-                        cfg.activates = false
-                        NSWorkspace.shared.open([url], withApplicationAt: target.url, configuration: cfg)
-                    }
-                }
-                return
-            }
-        }
-        let cfg = NSWorkspace.OpenConfiguration()
-        cfg.activates = false
-        NSWorkspace.shared.open([url], withApplicationAt: target.url, configuration: cfg) { _, err in
-            if let err { log("crossbrowser: open url failed \(err.localizedDescription)") }
+        if !launched {
+            clearSwitchBrowserState(for: sourceID)
         }
     }
 
@@ -529,7 +476,6 @@ extension CanvasView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         setSize(arrivedTile, size: pending.size, zoom: pending.zoom, centre: pending.centre)
-        arrivedTile.incognito = pending.incognito
         if let colour = pending.colour {
             tileColours[String(arrivedTile.id)] = colour
             tileColours[String(sourceID)] = nil
@@ -620,7 +566,7 @@ extension CanvasView {
         guard
             let match = store.pendingBySource.values.first(where: {
                 $0.targetBundleID == bid && !$0.existingTargetWindowIDs.contains(tile.id)
-                    && tile.id != $0.sourceID
+                    && tile.id != $0.sourceID && tile.incognito == $0.incognito
             })
         else { return false }
         return completeBrowserSwap(sourceID: match.sourceID, arrivedTile: tile, closeSource: true)

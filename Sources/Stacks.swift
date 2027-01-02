@@ -565,7 +565,9 @@ extension CanvasView {
         pickRing.actions = Chrome.ringActions
         pickRing.cornerCurve = .continuous
         pickRing.borderColor = Tokens.accent.cgColor
-        world.insertSublayer(pickRing, above: t.layer)
+        pickRing.zPosition = 0
+        world.insertSublayer(pickRing, above: topLayerForRing(t))
+        if let c = pile(t) { ensurePileStripsAboveLayers(c) }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layoutRing()

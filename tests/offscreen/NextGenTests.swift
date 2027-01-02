@@ -217,7 +217,7 @@ func renderNextGen() {
     ok("ExtensionBridge cleans up socket on stop", !FileManager.default.fileExists(atPath: sockURL.path))
     ok("ExtensionBridge removes token file on stop", !FileManager.default.fileExists(atPath: bridge.tokenURL.path))
 
-    // MARK: 3. Canvas setup for Switcher, Scenes, SmartRules, SplitFocus, and Visual Audit
+    // MARK: 3. Canvas setup for Switcher, Scenes, SmartRules, SplitFocus, and visual snapshots
     func mockup(_ i: Int, _ s: CGSize, accent: CGFloat? = nil) -> CGImage {
         let w = Int(s.width)
         let h = Int(s.height)
@@ -2042,7 +2042,7 @@ func renderNextGen() {
     }
     Backgrounds.clearCache()
 
-    // MARK: Regression checks for deep audit fixes
+    // MARK: Core overlay, menu, and theme checks
     do {
         // 1. PlayBar unhide after Zen Mode + PlayBar.place() uses canvas bounds, not its own bounds.
         let (pbWin, pbView, pbTiles) = makeCanvas(theme: "Graphite")
@@ -2168,7 +2168,7 @@ func renderNextGen() {
             !axTextsSayPlaying(["mute audio"], titles: ["How to mute audio in Chrome"])
                 && axTextsSayPlaying(["Mute this tab"], titles: ["Inbox"]))
 
-        // 9. Round-1 regressions: compact ShortcutSheet, Toast width clamp, underPointer toast edge,
+        // Compact ShortcutSheet, Toast width clamp, underPointer toast edge,
         // ZenMode rapid toggle, FocusMode slide(by: 0), SplitFocus mode transition cleanup, SoundFX no-op.
         let compactWin = CanvasWindow(
             contentRect: CGRect(x: 0, y: 0, width: 860, height: 600), styleMask: .borderless, backing: .buffered,
@@ -2255,7 +2255,7 @@ func renderNextGen() {
         SoundFX.play(.press)
         ok("SoundFX.play(.press) executes cleanly", true)
 
-        // Settings Appearance visual audit renders: Taj (dark/light), Citadel (dark), Void (dark),
+        // Settings Appearance visual snapshots: Taj (dark/light), Citadel (dark), Void (dark),
         // Your Images empty (dark/light), and Your Images populated with 3 synthetic images (dark/light).
         func renderAppearanceShot(
             file: String, theme: String, dark: Bool, selectYourImages: Bool = false
@@ -2885,7 +2885,7 @@ func renderNextGen() {
         }
     }
 
-    // MARK: 8. Wave 1B Core Upgrades (reboot layout, instant ⌘N, Switcher split/stability, CloseConfirm, Split hover pills, live display adapt)
+    // MARK: 8. Core Upgrades (reboot layout, instant ⌘N, Switcher split/stability, CloseConfirm, Split hover pills, live display adapt)
     do {
         // 8.1 Keep layout across Mac restarts (LaunchMeta backwards-compat + rebootHeirMap 1-to-1 + rekey)
         let oldMetaJSON = Data(#"{"bundleID":"com.google.Chrome","profile":"Work","incognito":false,"number":1}"#.utf8)
@@ -3166,7 +3166,7 @@ func renderNextGen() {
                 adaptView.deferredSetLive)
         }
 
-        // MARK: 9. Wave 2A Workbench — Park & Wake, Quick Open + Paste Links, Tab Drawer, Canvas Zones
+        // MARK: 9. Workbench — Park & Wake, Quick Open + Paste Links, Tab Drawer, Canvas Zones
         // 9.1 Park & Wake Workspaces + ScenesPanel a11y
         let parkStoreURL = tmpDir.appendingPathComponent("park-scenes.json")
         let parkStore = SceneStore(url: parkStoreURL)
@@ -3344,8 +3344,115 @@ func renderNextGen() {
                     && !qoCalls[0].hasSplitAnchor
                     && qoCalls[1].url == "https://example.org/private" && qoCalls[1].incognito
                     && qoCalls[2].url == "https://example.org/split" && qoCalls[2].hasSplitAnchor)
+            // insertLineBreak: selector (emitted by Shift+Return under custom keybindings) routes through Quick Open.
+            qoView.openSwitcher("example.org/linebreak")
+            let lbHandled =
+                qoView.switcher?.control(
+                    qoView.switcher!.field, textView: NSTextView(),
+                    doCommandBy: #selector(NSResponder.insertLineBreak(_:))) == true
+            ok(
+                "Switcher handles insertLineBreak: selector for Shift+Return",
+                lbHandled && qoCalls.count == 4 && qoCalls[3].url == "https://example.org/linebreak")
         } else {
             ok("Switcher Quick Open created", false)
+        }
+        // planBrowserURLLaunch sets createsNewInstance=true when browser is already running so CLI flags take effect.
+        do {
+            let u = URL(string: "https://example.org/test")!
+            let chrom = ChromiumAdapter()
+            let gecko = GeckoAdapter()
+            let safari = SafariAdapter()
+            let dia = DiaAdapter()
+            let arcOK =
+                planBrowserURLLaunch(
+                    u, bundleID: "company.thebrowser.Browser", incognito: true, newWindow: true, isRunning: true,
+                    adapter: chrom) == .unsupportedPrivate
+            ok(
+                "planBrowserURLLaunch forwards flags with createsNewInstance=true when running and refuses private fallback on Safari/Dia/Arc",
+                planBrowserURLLaunch(
+                    u, bundleID: "com.google.Chrome", incognito: true, newWindow: true, isRunning: true,
+                    adapter: chrom)
+                    == .openApplication(arguments: ["--incognito", u.absoluteString], createsNewInstance: true)
+                    && planBrowserURLLaunch(
+                        u, bundleID: "com.google.Chrome", incognito: false, newWindow: true, isRunning: true,
+                        adapter: chrom)
+                        == .openApplication(arguments: ["--new-window", u.absoluteString], createsNewInstance: true)
+                    && planBrowserURLLaunch(
+                        u, bundleID: "com.google.Chrome", incognito: true, newWindow: true, isRunning: false,
+                        adapter: chrom)
+                        == .openApplication(arguments: ["--incognito", u.absoluteString], createsNewInstance: false)
+                    && planBrowserURLLaunch(
+                        u, bundleID: "com.microsoft.edgemac", incognito: true, newWindow: true, isRunning: true,
+                        adapter: chrom)
+                        == .openApplication(arguments: ["--inprivate", u.absoluteString], createsNewInstance: true)
+                    && planBrowserURLLaunch(
+                        u, bundleID: "org.mozilla.firefox", incognito: true, newWindow: true, isRunning: true,
+                        adapter: gecko)
+                        == .openApplication(
+                            arguments: ["-private-window", u.absoluteString], createsNewInstance: true)
+                    && planBrowserURLLaunch(
+                        u, bundleID: "org.mozilla.firefox", incognito: false, newWindow: true, isRunning: true,
+                        adapter: gecko)
+                        == .openApplication(arguments: ["-new-window", u.absoluteString], createsNewInstance: true)
+                    && planBrowserURLLaunch(
+                        u, bundleID: "com.apple.Safari", incognito: false, newWindow: true, isRunning: true,
+                        adapter: safari) == .safariNewWindow
+                    && planBrowserURLLaunch(
+                        u, bundleID: "com.apple.Safari", incognito: true, newWindow: true, isRunning: true,
+                        adapter: safari) == .unsupportedPrivate
+                    && planBrowserURLLaunch(
+                        u, bundleID: "company.thebrowser.dia", incognito: true, newWindow: true, isRunning: true,
+                        adapter: dia) == .unsupportedPrivate
+                    && arcOK)
+            // openURLInBrowser arms pending state and applyPendingLinkIfNeeded matches incognito strictly and restores Split anchor.
+            qoView.lastMaxID = 420
+            qoView.pendingTaken = 99
+            var handlerSaw: (Bool, String)?
+            qoView.openURLInBrowser(
+                u, browserID: "com.google.Chrome", incognito: true, splitWith: nil
+            ) { opened, bid, inc in
+                handlerSaw = (inc, bid)
+                assert(opened == u)
+            }
+            let armedPendingOK =
+                qoView.pendingAfter == 420 && qoView.pendingTaken == nil && qoView.pendingIncognito
+                && qoView.pendingProfile == nil && handlerSaw?.0 == true
+                && handlerSaw?.1 == "com.google.Chrome"
+            let arrivedNonInc = qoView.add(
+                id: 421, window: nil2(), size: CGSize(width: 1000, height: 700), centre: .zero, appearing: false)
+            arrivedNonInc.incognito = false
+            let ignoredNonInc = !qoView.applyPendingLinkIfNeeded(for: arrivedNonInc, urlHint: u.absoluteString)
+            let arrivedInc = qoView.add(
+                id: 423, window: nil2(), size: CGSize(width: 1000, height: 700), centre: .zero, appearing: false)
+            arrivedInc.incognito = true
+            let matchedIncOK = qoView.applyPendingLinkIfNeeded(for: arrivedInc, urlHint: u.absoluteString)
+            // Private browser swap must reject a non-private arrival and never relabel it private.
+            let chromeDesc = BrowserDescriptor(
+                bundleID: chromeID, shortName: "Chrome", fullName: "Google Chrome", engine: .chromium,
+                privateLabel: "Incognito", url: URL(fileURLWithPath: "/Applications/Google Chrome.app"),
+                isRunning: true, pid: 1)
+            qoView.testBeginPendingSwap(tile: qoTiles[0], target: chromeDesc, url: u, incognito: true)
+            let rejectedNormalSwap = !qoView.adoptPendingBrowserSwapIfMatching(arrivedNonInc)
+            let normalRemainedNonInc = !arrivedNonInc.incognito
+            qoView.clearSwitchBrowserState(for: qoTiles[0].id)
+            let swapClearedOK = qoView.testOverlayCount(for: qoTiles[0].id) == 0
+            qoView.endSplitPair(animated: false)
+            qoView.openURLInBrowser(
+                u, browserID: "com.google.Chrome", incognito: false, splitWith: qoTiles[0]
+            ) { _, _, _ in }
+            let arrivedSplit = qoView.add(
+                id: 422, window: nil2(), size: CGSize(width: 1000, height: 700), centre: .zero, appearing: false)
+            arrivedSplit.staged = true
+            qoTiles[0].staged = true
+            _ = qoView.applyPendingLinkIfNeeded(for: arrivedSplit, urlHint: u.absoluteString)
+            let appliedSplitOK =
+                qoView.splitPair?.has(qoTiles[0].id) == true && qoView.splitPair?.has(arrivedSplit.id) == true
+            qoView.endSplitPair(animated: false)
+            qoView.clearPendingLinks()
+            ok(
+                "openURLInBrowser arms pending state, applyPendingLinkIfNeeded & browser swap enforce incognito matching, and Split anchor restores",
+                armedPendingOK && ignoredNonInc && matchedIncOK && rejectedNormalSwap && normalRemainedNonInc
+                    && swapClearedOK && appliedSplitOK)
         }
         // Verify 80 ms deferred updateLOD cancels cleanly on immediate close + restores prior firstResponder
         qoWin.makeFirstResponder(priorField)
@@ -4259,7 +4366,7 @@ func renderNextGen() {
         win.close()
     }
 
-    // MARK: Pillar C: One-Tap Split-with-Last + 0 ms Unified Command Bar + Distilled Workbench Menu
+    // MARK: One-Tap Split-with-Last + Unified Command Bar + Workbench Menu
     do {
         let prevCmdHandler = Switcher.testCommandHandler
         defer { Switcher.testCommandHandler = prevCmdHandler }
@@ -4381,7 +4488,7 @@ func renderNextGen() {
             populatedOnOpen && restoredAwayOnClose && overviewStaysFree)
     }
 
-    // MARK: Cross-Pillar Integration (Companion + Split-with-Last + Context Drop + Command Bar)
+    // MARK: Workbench Integration (Companion + Split-with-Last + Context Drop + Command Bar)
     do {
         let prevCmdHandler = Switcher.testCommandHandler
         defer { Switcher.testCommandHandler = prevCmdHandler }
@@ -6296,7 +6403,7 @@ func renderNextGen() {
             geometryOK && restingKeepsHaloLid && refillSkipsNoOpApply && flightPreWakesHalo && restoreAnchorOK)
     }
 
-    // MARK: Workbench Audit Regression Tests (WipeCompare, QuickPeek, FilterLens, TabDrawer, PageWatch, CanvasZones)
+    // MARK: Workbench Checks (WipeCompare, QuickPeek, FilterLens, TabDrawer, PageWatch, CanvasZones)
     do {
         // 1. WipeCompare: validates before teardown, leaves tile, cancels CutoutCrop/TabDrawer/FilterLens/QuickPeek,
         //    dismisses on camera jump / Focus / Split / close / conceal, restores first responder cleanly.
@@ -6438,6 +6545,124 @@ func renderNextGen() {
         ok(
             "QuickPeek preserves exact aspect ratio (wide/tall/clamped/cropped), blocks invalid modes, and dismisses on jump/focus/conceal",
             qpAspectOK && qpGateOK && qpShown && qpDismissedOnJump && qpDismissedOnConceal && qpDismissedOnFocus)
+
+        // QuickPeek pure-Option gate + zero mouse-move flicker across card & title strip + Escape dismiss.
+        do {
+            let pureOptOK =
+                QuickPeekPolicy.isPureOptionHeld([.option])
+                && !QuickPeekPolicy.isPureOptionHeld([.option, .control])
+                && !QuickPeekPolicy.isPureOptionHeld([.option, .command])
+                && !QuickPeekPolicy.isPureOptionHeld([.option, .shift])
+                && !QuickPeekPolicy.isPureOptionHeld([.control, .option, .command])
+                && !QuickPeekPolicy.isPureOptionHeld([.control])
+                && !QuickPeekPolicy.isPureOptionHeld([])
+
+            let (qfWin, qfView, qfTiles) = makeCanvas(theme: "Graphite")
+            let qfA = qfTiles[0]
+            qfView.cam = qfView.allView()!
+            qfView.apply()
+            qfWin.makeFirstResponder(qfView)
+            let tileRect = qfView.cam.toView(qfA.layer.frame)
+            let startPt = CGPoint(x: tileRect.midX, y: tileRect.midY)
+            qfView.updateQuickPeek(at: startPt, optionHeld: true, holdDelay: 0)
+            let firstOverlay = qfView.quickPeekOverlay
+            var noFlickerOK = firstOverlay != nil
+            if let ov = firstOverlay {
+                let underNormal = qfView.underPointer(startPt)
+                let underIgnored = qfView.underPointer(startPt, ignoreQuickPeek: true)
+                noFlickerOK = noFlickerOK && underNormal.0 == .bar && underIgnored.1 === qfA
+                for i in 0..<10 {
+                    let frac = CGFloat(i) / 9.0
+                    let pTile = CGPoint(
+                        x: tileRect.minX + tileRect.width * frac,
+                        y: tileRect.minY + tileRect.height * frac)
+                    qfView.updateQuickPeek(at: pTile, optionHeld: true, holdDelay: 0)
+                    if qfView.quickPeekOverlay !== ov { noFlickerOK = false }
+                    let pCard = CGPoint(
+                        x: ov.frame.minX + 12 + (ov.frame.width - 24) * frac,
+                        y: ov.frame.maxY - 12)
+                    qfView.updateQuickPeek(at: pCard, optionHeld: true, holdDelay: 0)
+                    if qfView.quickPeekOverlay !== ov { noFlickerOK = false }
+                }
+            }
+            // Holding Control alongside Option dismisses Quick Peek immediately.
+            qfView.updateQuickPeek(
+                at: startPt, optionHeld: QuickPeekPolicy.isPureOptionHeld([.option, .control]), holdDelay: 0)
+            let dismissedOnCtrlOpt = qfView.quickPeekOverlay == nil
+            // Pressing Escape dismisses Quick Peek immediately.
+            qfView.updateQuickPeek(at: startPt, optionHeld: true, holdDelay: 0)
+            let shownBeforeEsc = qfView.quickPeekOverlay != nil
+            if let escEv = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: qfWin.windowNumber, context: nil, characters: "\u{1B}",
+                charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: UInt16(kVK_Escape))
+            {
+                qfView.keyDown(with: escEv)
+            }
+            let dismissedOnEsc = shownBeforeEsc && qfView.quickPeekOverlay == nil
+            // After Escape while Option stays held, tapping Shift does NOT clear suppression until Option itself is released.
+            qfView.updateQuickPeek(at: startPt, optionHeld: true, holdDelay: 0, rawOptionHeld: true)
+            let stayedSuppressed = qfView.quickPeekOverlay == nil
+            qfView.updateQuickPeek(at: startPt, optionHeld: false, holdDelay: 0, rawOptionHeld: true)
+            qfView.updateQuickPeek(at: startPt, optionHeld: true, holdDelay: 0, rawOptionHeld: true)
+            let stayedSuppressedAfterShift = qfView.quickPeekOverlay == nil
+            qfView.updateQuickPeek(at: startPt, optionHeld: false, holdDelay: 0, rawOptionHeld: false)
+            qfView.updateQuickPeek(at: startPt, optionHeld: true, holdDelay: 0, rawOptionHeld: true)
+            let reopenedAfterRelease = qfView.quickPeekOverlay != nil
+            qfView.dismissQuickPeek(animated: false)
+            qfWin.contentView = nil
+            qfWin.close()
+            ok(
+                "QuickPeek requires pure Option, keeps same overlay across 20 moves without flicker, and dismisses/suppresses on Ctrl+Opt or Escape",
+                pureOptOK && noFlickerOK && dismissedOnCtrlOpt && dismissedOnEsc && stayedSuppressed
+                    && stayedSuppressedAfterShift && reopenedAfterRelease)
+        }
+
+        // View menu checkmark validation: CanvasView must not shadow toggleMeter; AppDelegate sets .on/.off ticks.
+        do {
+            let (vmWin, vmView, vmTiles) = makeCanvas(theme: "Graphite")
+            let shadowsMeter = vmView.responds(to: #selector(AppDelegate.toggleMeter))
+            let ad = AppDelegate()
+            defer {
+                ad.onTerm.cancel()
+                ad.onTerm.resume()
+            }
+            ad.window = vmWin
+            let meterItem = NSMenuItem(
+                title: "Show Frame Rate", action: #selector(AppDelegate.toggleMeter), keyEquivalent: "")
+            let zenItem = NSMenuItem(title: "Zen Mode", action: #selector(AppDelegate.toggleZen), keyEquivalent: "")
+            let prevDebug = Settings.shared.bool(.debugMode)
+            Settings.shared.set(.debugMode, true)
+            defer { Settings.shared.set(.debugMode, prevDebug) }
+            vmView.fpsBox = nil
+            _ = ad.validateMenuItem(meterItem)
+            let meterOffOK = meterItem.state == .off
+            vmView.fpsBox = NSView(frame: .zero)
+            _ = ad.validateMenuItem(meterItem)
+            let meterOnOK = meterItem.state == .on
+            vmView.fpsBox = nil
+            vmView.setZen(false)
+            _ = ad.validateMenuItem(zenItem)
+            let zenOffOK = zenItem.state == .off
+            vmView.setZen(true)
+            _ = ad.validateMenuItem(zenItem)
+            let zenOnOK = zenItem.state == .on
+            vmView.setZen(false)
+            let stackItem = NSMenuItem(title: "Stack", action: #selector(AppDelegate.stackPicks), keyEquivalent: "")
+            vmView.choose([])
+            let stackOffOK = !vmView.validateMenuItem(stackItem)
+            vmView.choose([vmTiles[0].id, vmTiles[1].id])
+            let stackOnOK = vmView.validateMenuItem(stackItem)
+            vmView.choose([])
+            let goVidItem = NSMenuItem(title: "Go to Video", action: #selector(AppDelegate.goVideo), keyEquivalent: "")
+            let goVidValid = vmView.validateMenuItem(goVidItem) == (vmView.videoTile != nil)
+            vmWin.contentView = nil
+            vmWin.close()
+            ok(
+                "View menu checkmarks validate Show Frame Rate, Zen Mode, stackPicks, and goVideo cleanly without responder shadowing",
+                !shadowsMeter && meterOffOK && meterOnOK && zenOffOK && zenOnOK && stackOffOK && stackOnOK && goVidValid
+            )
+        }
 
         // 3. FilterLens: hides when Command Pill hides, anchors under Zen Pill, resets on Focus/Split/dimmed-tile jump,
         //    never recurses, and updates cleanly when the filtered profile's last tile closes.
