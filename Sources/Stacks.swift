@@ -561,7 +561,10 @@ extension CanvasView {
     func showPick(_ t: Tile?) {
         if t !== picked { pickRing.leaveGhost() }
         picked = t
-        guard let t else { return pickRing.removeFromSuperlayer() }
+        guard let t else {
+            pickRing.removeFromSuperlayer()
+            return layoutRing()  // the ring of the window you work in is back
+        }
         pickRing.actions = Chrome.ringActions
         pickRing.cornerCurve = .continuous
         pickRing.borderColor = Tokens.accent.cgColor

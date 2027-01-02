@@ -7185,6 +7185,19 @@ func seamInHand() {
         "a larger one shows all of it at the same scale and goes on in its edge's colour",
         large.rect == whole && large.scale == 2 && large.center.width * 2000 == 1 && large.center.maxX < 1)
 
+    // the browser's first picture of a half's size is shown, also on a page that stands still
+    a.want = nil
+    let whole0 = a.size
+    a.size = CGSize(width: 1400, height: whole0.height)
+    v.takeSize(a, CGSize(width: 861, height: whole0.height))
+    a.px = (1722, Int(whole0.height) * 2)
+    if let s = IOSurface(properties: [
+        .width: a.px.w, .height: a.px.h, .bytesPerElement: 4, .pixelFormat: 0x4247_5241,
+    ]) {
+        v.show(a, s)
+        ok("a new half shows the browser's first picture at once", a.sizing == nil)
+    }
+
     // a window of 300 in a room of 512 pixels
     if let s = IOSurface(properties: [.width: 512, .height: 64, .bytesPerElement: 4, .pixelFormat: 0x4247_5241]) {
         s.lock(options: [], seed: nil)

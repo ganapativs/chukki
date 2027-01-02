@@ -997,8 +997,12 @@ extension CanvasView {
                 return
             }
             let probe = t.takeReflowProbe()
-            let expanding = t.size.width > w.oldSize.width * 1.25 || t.size.height > w.oldSize.height * 1.25
-            let shrinking = t.size.width < w.oldSize.width * 0.80 || t.size.height < w.oldSize.height * 0.80
+            // A half you look at is the old layout already, cut to fit. The browser's first picture is at least as good, and
+            // on a page that stands still no second one comes: the old one stayed for 0.55 s.
+            let part = t.morphHold?.part ?? (split(of: t) != nil)
+            let expanding = !part && (t.size.width > w.oldSize.width * 1.25 || t.size.height > w.oldSize.height * 1.25)
+            let shrinking =
+                !part && (t.size.width < w.oldSize.width * 0.80 || t.size.height < w.oldSize.height * 0.80)
             if expanding, probe?.isGutter ?? SurfaceProbe.isGutterFrame(s, oldSize: w.oldSize, newSize: t.size) {
                 Self.lastProbedSurface[t.id] = (surfID, surfSeed)
                 t.sizing?.last = surface

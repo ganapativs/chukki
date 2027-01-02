@@ -561,6 +561,7 @@ extension CanvasView {
         startOptimisticMorph(
             t, target: target, snap: TileSnap(image: p, px: (0, 0), size: target, title: "", appName: nil, at: 0))
         guard t.morphHold?.target == target else { return }
+        t.morphHold?.part = true
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         t.cut(to: part(all.rect, fillPart(all.size, into: target)))

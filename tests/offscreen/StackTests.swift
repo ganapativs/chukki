@@ -698,6 +698,13 @@ func renderHoverAnyZoom() {
                 v.hovered === top && v.pointed() === top)
             v.fanOut(top)
             land()
+            v.focus = v.tiles[c.last!]
+            v.showPick(top)
+            ok(
+                "\(word), open: only the card that Return opens has a ring",
+                v.pickRing.superlayer != nil && v.ring.isHidden)
+            v.showPick(nil)
+            ok("\(word), open: without a pick the ring is on the window you work in", !v.ring.isHidden)
             let home = v.cam
             for id in c {
                 let x = v.tiles[id]!

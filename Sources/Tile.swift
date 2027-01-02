@@ -45,6 +45,8 @@ struct MorphHold {
     var firstSig: [UInt8]?
     let at: Double
     var last: Any?  // the window's newest real picture, which waits: a hold you end early goes back to it
+    /// What you see is a cut of the old picture, not a saved one of the new size (holdPart).
+    var part = false
 }
 
 extension IOSurface {
