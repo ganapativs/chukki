@@ -1032,17 +1032,19 @@ extension CanvasView {
                     x: rect.minX + r.minX * rect.width, y: rect.minY + (1 - r.maxY) * rect.height,
                     width: r.width * rect.width, height: r.height * rect.height)
             }  // MiniPlayer.swift: compose partKey with video crop so popups never bleed in
-            let displayRect =
-                (splitPair != nil && inSplit(t))
-                ? (pictureWhole(surface, t).map { part($0.rect, fillPart($0.size, into: t.layer.bounds.size)) } ?? rect)
-                : rect
-            if let s,
+            let half =
+                splitPair != nil && inSplit(t)
+                ? pictureWhole(surface, t).map { halfPart($0, into: t.layer.bounds.size) } : nil
+            let displayRect = half?.rect ?? rect
+            if let s, half == nil || !isSplitGliding(t) && t.room == nil,
                 direct(
                     t, s, crop: cut.map { $0.integral } ?? CGRect(x: 0, y: 0, width: s.width, height: s.height),
                     rect: displayRect, sampleBuffer: sampleBuffer)
             {
             } else {
-                t.setDisplayedContents(surface, sampleBuffer: sampleBuffer, rect: displayRect)
+                if let half { t.layer.contentsScale = half.scale }
+                t.setDisplayedContents(
+                    surface, sampleBuffer: sampleBuffer, rect: displayRect, center: half?.center ?? Tile.unitRect)
             }
             // the window alone again: the spill goes in the same frame as the tile's new picture comes,
             // so nothing flickers

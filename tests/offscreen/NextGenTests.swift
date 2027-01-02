@@ -1398,7 +1398,7 @@ func renderNextGen() {
         ok(
             "and nonsense does not",
             SplitPair(saved: [1, 2, 0.5]) == nil && SplitPair(saved: [-1, 2, 0.5, 800, 600, 800, 600, 1, 1]) == nil
-                && SplitPair(saved: [1, 2, 0.4, 800, 600, 800, 600, 1, 1]) == nil
+                && SplitPair(saved: [1, 2, 0.04, 800, 600, 800, 600, 1, 1]) == nil
                 && SplitPair(saved: [1, 2, 0.5, .nan, 600, 800, 600, 1, 1]) == nil
                 && SplitPair(saved: [1, 2, 0.5, 800, 600, 800, 600, 1, 1]) != nil)
         win.contentView = nil
@@ -1485,10 +1485,11 @@ func renderNextGen() {
         ok("a pointer that still rests does not bring it back", !seam.shown)
         seam.pointer(at: NSPoint(x: line.x, y: 104), 21)
         ok("one that moves does", seam.shown)
-        seam.pointer(at: NSPoint(x: line.x + 40, y: 450), 21.2)
-        seam.pointer(at: NSPoint(x: line.x + 40, y: 450), 26)
+        let onBar = NSPoint(x: line.x + 40, y: seam.testPill.frame.midY)
+        seam.pointer(at: onBar, 21.2)
+        seam.pointer(at: onBar, 26)
         ok("on its buttons it waits longer", seam.shown)
-        seam.pointer(at: NSPoint(x: line.x + 40, y: 450), 26.3)
+        seam.pointer(at: onBar, 26.3)
         ok("but not for ever: they are the middle of the line", !seam.shown)
         seam.pointer(at: line, 30)
         seam.pointer(at: nil, 30.1)
@@ -1497,9 +1498,20 @@ func renderNextGen() {
         let page = NSPoint(x: line.x + 80, y: 100)
         ok(
             "with the bar out, only the line and the bar take the pointer, not the page above and below",
-            seam.shown && seam.takes(line) && seam.takes(NSPoint(x: page.x, y: 450)) && !seam.takes(page))
+            seam.shown && seam.takes(line) && seam.takes(NSPoint(x: page.x, y: seam.testPill.frame.midY))
+                && !seam.takes(page))
         seam.pointer(at: page, 31.1)
         ok("and a hand in the page does not hold the bar", !seam.shown)
+
+        // the handle and the seam in your hand
+        let middle = NSPoint(x: seam.bounds.midX, y: seam.bounds.midY)
+        ok("the handle rests in the middle, in sight", seam.hold == .rest && seam.takes(middle))
+        seam.pointer(at: middle, 40)
+        ok(
+            "the handle grows under the pointer, and no button lies on it",
+            seam.hold == .near && seam.testPill.frame.maxY < middle.y - SplitSeamView.Hold.held.size.height / 2
+                && seam.testLeftTitlePill.frame.maxY < middle.y - SplitSeamView.Hold.held.size.height / 2)
+        seamInHand()
 
         let before = (v.piles, v.splits)
         v.rekey(String(a.id), to: "777")
@@ -6942,4 +6954,107 @@ func renderNextGen() {
     Backgrounds.clearCache()
     UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+}
+
+/// The seam of an open split in your hand: any ratio, drawn to three, and pictures that are never scaled.
+func seamInHand() {
+    func ok(_ name: String, _ cond: Bool) { print(cond ? "PASS" : "FAIL", "seam:", name) }
+    let win = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 1728, height: 1085), styleMask: [.borderless], backing: .buffered,
+        defer: false)
+    win.isReleasedWhenClosed = false
+    let v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1085))
+    win.contentView = v
+    defer {
+        win.contentView = nil
+        win.close()
+    }
+    v.piles = []
+    v.places = [
+        CGRect(x: 4000, y: 4000, width: 1728, height: 1085), CGRect(x: 6000, y: 4000, width: 1728, height: 1085),
+    ]
+    let ts = (0..<2).map { i in
+        v.add(
+            id: CGWindowID(9811 + i), window: nil2(), size: CGSize(width: 900, height: 700),
+            centre: CGPoint(x: 1000 * CGFloat(i), y: 0), appearing: false)
+    }
+    for t in ts { t.staged = true }
+    guard let pair = v.makeSplit(ts[0], ts[1], .even, mid: ts[0].layer.position) else {
+        return ok("a split to pull the seam of", false)
+    }
+    v.openSplit(pair, on: ts[0])
+    v.fly = nil
+    v.layoutSplitPair(pair, animated: false)
+    let (a, b) = (ts[0], ts[1])
+    let all = v.halves(.even).left.width + v.halves(.even).right.width
+    let seamX = { (share: CGFloat) in all * share + SplitSeamView.seamWidth / 2 }
+    func letGo() { for _ in 0..<240 where !v.testStepSplitGlide(dt: 1.0 / 120.0) {} }
+
+    v.dragSplitSeam(to: seamX(0.58))
+    ok(
+        "the seam goes with the hand, one half grows as the other shrinks",
+        abs(a.layer.bounds.width - all * 0.58) <= 1 && abs(a.layer.bounds.width + b.layer.bounds.width - all) <= 1
+            && a.layer.frame.maxX + SplitSeamView.seamWidth == b.layer.frame.minX)
+    v.endSplitSeamDrag(at: seamX(0.58), velocityX: 0)
+    letGo()
+    ok(
+        "it stays where you leave it, and the ratio says so",
+        abs(a.layer.bounds.width - all * 0.58) <= 1 && v.splitSeam?.testRatioLabel == "58 / 42"
+            && v.splits.first?.ratio == v.splitPair?.ratio)
+    ok(
+        "and is kept as it is for the next start",
+        v.splitPair.flatMap { p in SplitPair(saved: p.saved) }?.ratio == v.splitPair?.ratio
+            && SplitRatio(rawValue: 0) == nil && SplitRatio(rawValue: .nan) == nil)
+    v.dragSplitSeam(to: seamX(0.5) + 3)
+    v.endSplitSeamDrag(at: seamX(0.5) + 3, velocityX: 0)
+    letGo()
+    ok("close to the middle it goes to the middle", v.splitPair?.ratio == .even)
+    v.dragSplitSeam(to: 40)
+    v.endSplitSeamDrag(at: 40, velocityX: 0)
+    letGo()
+    ok("a browser keeps 500 points", abs(a.layer.bounds.width - 500) <= 1)
+    v.setSplitRatio(.even)
+    letGo()
+    v.dragSplitSeam(to: seamX(0.52))
+    v.endSplitSeamDrag(at: seamX(0.52), velocityX: 1600)
+    letGo()
+    ok("a throw takes it further", v.splitPair.map { $0.ratio.rawValue > 0.6 } == true)
+
+    // no step where the pull of a ratio begins, and never past your hand
+    var last = CanvasView.drawn(80, to: [100], near: 12).x
+    var smooth = true
+    for i in 1...400 {
+        let x = CanvasView.drawn(80 + CGFloat(i) / 10, to: [100], near: 12).x
+        if x < last - 0.001 || x - last > 0.25 { smooth = false }
+        last = x
+    }
+    ok("a ratio draws the seam with no step", smooth && CanvasView.drawn(101, to: [100], near: 12).on == 100)
+
+    let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
+    let small = v.halfPart((whole, CGSize(width: 2000, height: 2000)), into: CGSize(width: 800, height: 1000))
+    let large = v.halfPart((whole, CGSize(width: 2000, height: 2000)), into: CGSize(width: 1100, height: 1000))
+    ok(
+        "a half smaller than its picture cuts it at the right, at the same scale",
+        small.rect == CGRect(x: 0, y: 0, width: 0.8, height: 1) && small.center == whole && small.scale == 2)
+    ok(
+        "a larger one shows all of it at the same scale and goes on in its edge's colour",
+        large.rect == whole && large.scale == 2 && large.center.width * 2000 == 1 && large.center.maxX < 1)
+
+    // a window of 300 in a room of 512 pixels
+    if let s = IOSurface(properties: [.width: 512, .height: 64, .bytesPerElement: 4, .pixelFormat: 0x4247_5241]) {
+        s.lock(options: [], seed: nil)
+        memset(s.baseAddress, 0, s.allocationSize)
+        for y in 0..<64 { memset(s.baseAddress + y * s.bytesPerRow, 255, 300 * 4) }
+        s.unlock(options: [], seed: nil)
+        ok("the picture itself says how wide the browser drew it", Tile.drawnWidth(s) == 300)
+    }
+
+    // room: one part of the hidden display for all of a drag, given back at its end
+    a.region = CGRect(x: 4000, y: 4000, width: a.size.width, height: a.size.height)
+    a.room = CGRect(x: 4000, y: 4000, width: 1222, height: a.size.height)
+    v.takeSize(a, CGSize(width: 900, height: a.size.height))
+    ok(
+        "at rest the picture is the window's own part again, with no wait",
+        a.room == nil && a.sizing == nil && a.size.width == 900 && a.region?.width == 900)
+    v.endSplitPair(animated: false)
 }

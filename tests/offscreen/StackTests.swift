@@ -2627,7 +2627,8 @@ func renderLayoutAndDisplayFixes() {
             let centerLeftF = seamOptA.testLeftTitlePill.frame
             let centerStackedOK =
                 seamOptA.shown && centerLeftF.minY >= centerPillF.maxY + 4
-                && abs(centerPillF.midY - seamOptA.bounds.midY) < 1
+                && abs(centerPillF.midX - seamOptA.bounds.midX) < 1
+                && centerLeftF.maxY <= seamOptA.bounds.midY - SplitSeamView.Hold.held.size.height / 2
             let moreA11yOK =
                 seamOptA.testMoreBtn.accessibilityRole() == .button
                 && seamOptA.testMoreBtn.accessibilityLabel() == Copy.Tip.more

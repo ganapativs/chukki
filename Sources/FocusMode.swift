@@ -563,7 +563,7 @@ extension CanvasView {
         guard t.morphHold?.target == target else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        t.layer.contentsRect = part(all.rect, fillPart(all.size, into: target))
+        t.cut(to: part(all.rect, fillPart(all.size, into: target)))
         CATransaction.commit()
     }
     private func releaseMorphHold(_ t: Tile, gen: Int) {

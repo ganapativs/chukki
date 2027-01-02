@@ -4,17 +4,21 @@
 // size of a half, so going in and out asks the browsers for nothing.
 import AppKit
 
-enum SplitRatio: CGFloat, CaseIterable {
-    case even = 0.50
-    case wideLeft = 0.65
-    case wideRight = 0.35
+/// The left half's share. Your hand gives any; the button goes round the three that the seam is drawn to.
+struct SplitRatio: RawRepresentable, Hashable, CaseIterable {
+    let rawValue: CGFloat
+    static let even = SplitRatio(0.50), wideLeft = SplitRatio(0.65), wideRight = SplitRatio(0.35)
+    static let allCases = [even, wideLeft, wideRight]
 
+    private init(_ v: CGFloat) { rawValue = v }
+    /// nil: no share a hand can give (a saved file).
+    init?(rawValue v: CGFloat) {
+        guard (0.1...0.9).contains(v) else { return nil }
+        self.init(v)
+    }
     var label: String {
-        switch self {
-        case .even: "50 / 50"
-        case .wideLeft: "65 / 35"
-        case .wideRight: "35 / 65"
-        }
+        let l = Int((rawValue * 100).rounded())
+        return "\(l) / \(100 - l)"
     }
     func next() -> SplitRatio {
         let all = SplitRatio.allCases
@@ -62,15 +66,17 @@ extension SplitPair {
     }
 }
 
-/// Interactive 6 pt center glass seam between the two split tiles with a centered hover handle supporting
-/// click-to-cycle ratio and horizontal drag-to-snap between `35/65`, `50/50`, and `65/35`. An eye at each end of the bar
-/// hides the window on its side: an open split has no titles.
+/// The 6 pt seam between the halves of an open split. Its handle is always there, in the middle: it grows under the
+/// pointer, a drag moves the seam, a click goes to the next ratio. The bar with the buttons comes under it, so that no
+/// button lies where your hand takes hold; during a drag the ratio stands there alone.
 final class SplitSeamView: NSView {
     static let seamWidth: CGFloat = 6
     static let viewWidth: CGFloat = 524
     static let titlePillMaxWidth: CGFloat = 152
     static let titlePillHeight: CGFloat = 28
     static let topExclusion: CGFloat = 14
+    /// From the middle down to the bar: half the handle, its air, the titles and theirs.
+    static let barDrop: CGFloat = 80
     var onRatioChange: ((SplitRatio) -> Void)?
     var onSwap: (() -> Void)?
     var onExit: (() -> Void)?
@@ -81,12 +87,17 @@ final class SplitSeamView: NSView {
     var onToggleLinkedScroll: (() -> Void)?
     var onReloadBoth: (() -> Void)?
     var onMore: ((NSView) -> Void)?
+    /// The press, before the seam moves; and the end of one that moved nothing.
+    var onDragStart: (() -> Void)?, onDragCancel: (() -> Void)?
     var onDragMove: ((CGFloat) -> Void)?
     var onDragEnd: ((CGFloat, CGFloat) -> Void)?
 
     private let bar = CALayer()
     private let grip = CALayer()
+    private let line = CALayer()
     private let pill = NSView()
+    private let chip = NSView()
+    private let chipLabel = textLabel("", Tokens.caption, .white)
     private let leftTitlePill = NSView()
     private let rightTitlePill = NSView()
     private let leftTitleLabel = textLabel("", Tokens.caption, .white)
@@ -150,7 +161,11 @@ final class SplitSeamView: NSView {
         grip.cornerRadius = 1.75
         grip.cornerCurve = .continuous
         grip.actions = handleActions
-        grip.opacity = 0.56
+        line.cornerRadius = 1
+        line.actions = handleActions
+        line.opacity = 0
+        layer!.addSublayer(line)
+        grip.opacity = Hold.rest.opacity
         layer!.addSublayer(grip)
 
         pill.wantsLayer = true
@@ -252,6 +267,19 @@ final class SplitSeamView: NSView {
             hiddenBtn.isHidden = true
         }
         addSubview(pill)
+        chip.wantsLayer = true
+        chip.layer!.cornerRadius = 13
+        chip.layer!.cornerCurve = .continuous
+        chip.alphaValue = 0
+        chip.setAccessibilityElement(false)
+        chipLabel.alignment = .center
+        chipLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        chip.addSubview(chipLabel)
+        addSubview(chip)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.splitter)
+        setAccessibilityLabel("Split divider")
+        relayout()
         paintTheme()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -343,7 +371,9 @@ final class SplitSeamView: NSView {
         CATransaction.setDisableActions(true)
         FocusGrabberView.applyDualToneStyle(to: grip, light: light)
         CATransaction.commit()
-        for container in [pill, leftTitlePill, rightTitlePill] {
+        line.backgroundColor = ink.withAlphaComponent(highContrast ? 0.8 : 0.34).cgColor
+        chipLabel.textColor = ink
+        for container in [pill, leftTitlePill, rightTitlePill, chip] {
             container.layer?.backgroundColor = surface
             container.layer?.borderColor = edgeColor
             container.layer?.borderWidth = edgeWidth
@@ -419,20 +449,36 @@ final class SplitSeamView: NSView {
         if changed { relayout() }
     }
 
-    private func setHandleOpacity(_ target: Float, duration: Double = 0) {
+    /// How the handle looks: at rest, a moment after the split opens, under the pointer, in your hand.
+    enum Hold {
+        case rest, hint, near, held
+        var opacity: Float { self == .rest ? 0.56 : self == .hint ? 0.92 : 1 }
+        var size: CGSize {
+            switch self {
+            case .rest, .hint: CGSize(width: 3.5, height: 48)
+            case .near: CGSize(width: 5, height: 56)
+            case .held: CGSize(width: 5, height: 72)
+            }
+        }
+    }
+    private(set) var hold = Hold.rest
+    private func setHold(_ h: Hold) {
+        guard h != hold else { return }
+        hold = h
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let from = grip.presentation()?.opacity ?? grip.opacity
-        grip.opacity = target
-        if duration > 0, !calm, abs(from - target) > 0.005 {
-            let a = CABasicAnimation(keyPath: "opacity")
-            a.fromValue = from
-            a.toValue = target
-            a.duration = duration
+        // from where it is now: a pointer that comes and goes quickly turns it round on its way
+        let d = h == .held ? 0.08 : h == .rest ? Tokens.time(0.18) : Tokens.hoverOut
+        for (l, key, to) in [
+            (grip, "opacity", h.opacity as Any), (line, "opacity", h.opacity == 1 ? Float(1) : 0),
+            (grip, "bounds.size", NSValue(size: h.size)), (grip, "cornerRadius", h.size.width / 2),
+        ] as [(CALayer, String, Any)] {
+            let a = CABasicAnimation(keyPath: key)
+            a.fromValue = (l.presentation() ?? l).value(forKeyPath: key)
+            a.duration = d
             a.timingFunction = Tokens.uiEaseOut
-            grip.add(a, forKey: "handleOpacity")
-        } else {
-            grip.removeAnimation(forKey: "handleOpacity")
+            l.setValue(to, forKeyPath: key)
+            if calm, key != "opacity" { l.removeAnimation(forKey: key) } else { l.add(a, forKey: key) }
         }
         CATransaction.commit()
     }
@@ -441,12 +487,12 @@ final class SplitSeamView: NSView {
     func showBreadcrumb() {
         breadcrumbWork?.cancel()
         breadcrumbWork = nil
-        guard !shown else { return }
-        setHandleOpacity(0.92)
+        guard !shown, hold == .rest else { return }
+        setHold(.hint)
         let work = DispatchWorkItem { [weak self] in
-            guard let self, !self.shown else { return }
+            guard let self else { return }
             self.breadcrumbWork = nil
-            self.setHandleOpacity(0.56, duration: 0.18)
+            if self.hold == .hint { self.setHold(.rest) }
         }
         breadcrumbWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: work)
@@ -477,7 +523,8 @@ final class SplitSeamView: NSView {
         ] {
             b.resetHover()
         }
-        setHandleOpacity(0.56)
+        chip.alphaValue = 0
+        setHold(.rest)
     }
 
     override func updateTrackingAreas() {
@@ -507,6 +554,7 @@ final class SplitSeamView: NSView {
             movedAt = now
         }
         if here == nil { last = nil }
+        if !dragging { setHold(here != nil ? .near : hold == .hint ? .hint : .rest) }
         let onControls =
             here.map {
                 pill.frame.contains($0)
@@ -514,15 +562,15 @@ final class SplitSeamView: NSView {
                     || (!rightTitlePill.isHidden && rightTitlePill.frame.contains($0))
             } ?? false
         let stay = onControls && shown ? 5.0 : 1.5
-        let on = dragging || (here != nil && now - movedAt < stay)
+        let on = !dragging && here != nil && now - movedAt < stay
         // Live cross-through 160 ms stationary dwell: prevents accidental cockpit flashes while moving pointer
         // across the seam between split panes. Headless unit calls (`window == nil`) and drags remain immediate.
-        if on, !shown, !dragging, window != nil {
+        if on, !shown, window != nil {
             if dwellWork == nil {
                 let work = DispatchWorkItem { [weak self] in
                     guard let self else { return }
                     self.dwellWork = nil
-                    guard !self.shown else { return }
+                    guard !self.shown, !self.dragging else { return }
                     let cur = self.window.map {
                         self.convert($0.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
                     }
@@ -540,7 +588,7 @@ final class SplitSeamView: NSView {
             dwellWork?.cancel()
             dwellWork = nil
         }
-        scheduleAutoHide(on: on && !dragging && here != nil, delay: stay)
+        scheduleAutoHide(on: on, delay: stay)
         guard on != shown else { return }
         shown = on
         updateChrome()
@@ -583,7 +631,8 @@ final class SplitSeamView: NSView {
         dragOffsetX = convert(e.locationInWindow, from: nil).x - bounds.midX
         dragMoved = false
         dragSamples = [(e.locationInWindow.x, e.timestamp)]
-        setHandleOpacity(0.95)
+        setHold(.held)
+        onDragStart?()
         NSCursor.resizeLeftRight.set()
         haptic(.press)
     }
@@ -597,7 +646,12 @@ final class SplitSeamView: NSView {
             dragSamples.removeFirst()
         }
         if let onDragMove {
-            if !dragMoved && abs(x - dragStartX) >= 3 { dragMoved = true }
+            if !dragMoved && abs(x - dragStartX) >= 3 {
+                dragMoved = true
+                dragOffsetX += x - dragStartX  // it starts from where it is, not with a jump of these 3 points
+                pointer(at: nil)  // the buttons go, the ratio stands alone
+                setChip(true)
+            }
             guard dragMoved else { return }
             let desiredX = sv.convert(e.locationInWindow, from: nil).x - dragOffsetX
             onDragMove(desiredX)
@@ -634,10 +688,11 @@ final class SplitSeamView: NSView {
             let desiredX = sv.convert(e.locationInWindow, from: nil).x - dragOffsetX
             onDragEnd(desiredX, vx)
             last = nil
-            setHandleOpacity(shown ? 0 : 0.56, duration: 0.14)
+            setChip(false)
             look()
             return
         }
+        onDragCancel?()
         dragMoved = false
         dragSamples.removeAll(keepingCapacity: true)
         if moved < 4, abs(local.y - bounds.midY) <= 22 {
@@ -647,7 +702,6 @@ final class SplitSeamView: NSView {
             onRatioChange?(next)
         }
         last = nil  // a press is a move: the rest begins now
-        setHandleOpacity(shown ? 0 : 0.56, duration: 0.14)
         look()
     }
 
@@ -657,8 +711,24 @@ final class SplitSeamView: NSView {
         dragMoved = false
         dragSamples.removeAll(keepingCapacity: true)
         last = nil
-        setHandleOpacity(shown ? 0 : 0.56, duration: 0.14)
+        setChip(false)
         look()
+    }
+    private func setChip(_ on: Bool) {
+        NSAnimationContext.runAnimationGroup {
+            $0.duration = on ? Tokens.hoverReveal : Tokens.hoverOut
+            $0.timingFunction = Tokens.uiEaseOut
+            chip.animator().alphaValue = on ? 1 : 0
+        }
+    }
+    // VoiceOver: a step of 5 parts of 100
+    override func accessibilityValue() -> Any? { ratio.label }
+    override func accessibilityPerformIncrement() -> Bool { step(0.05) }
+    override func accessibilityPerformDecrement() -> Bool { step(-0.05) }
+    private func step(_ d: CGFloat) -> Bool {
+        guard let r = SplitRatio(rawValue: ratio.rawValue + d), let onRatioChange else { return false }
+        onRatioChange(r)
+        return true
     }
 
     private func eyeTapped(left: Bool) {
@@ -748,7 +818,8 @@ final class SplitSeamView: NSView {
                 .foregroundColor: Settings.shared.theme.ink.withAlphaComponent(Tokens.inkPrimary),
             ])
         ratioBtn.setAccessibilityValue(r.label)
-        if !same && !force && !calm, let l = ratioBtn.layer {
+        chipLabel.stringValue = r.label
+        if !same && !force && !calm && !dragging, let l = ratioBtn.layer {
             let fade = CABasicAnimation(keyPath: "opacity")
             fade.fromValue = 0.45
             fade.toValue = 1.0
@@ -774,7 +845,6 @@ final class SplitSeamView: NSView {
             pulse.timingFunction = Tokens.uiEaseOut
             l.add(pulse, forKey: "ratioPulse")
         }
-        relayout()
     }
 
     func setOriginX(_ x: CGFloat) {
@@ -792,12 +862,17 @@ final class SplitSeamView: NSView {
     func relayout() {
         let sw = SplitSeamView.seamWidth * scale
         bar.frame = CGRect(x: bounds.midX - sw / 2, y: 0, width: sw, height: bounds.height)
-        grip.frame = CGRect(x: bounds.midX - 1.75, y: (bounds.height - 48) / 2, width: 3.5, height: 48)
+        grip.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        grip.bounds.size = hold.size
+        line.frame = CGRect(x: bounds.midX - 1, y: 0, width: 2, height: max(0, bounds.height - Self.topExclusion))
         // Curated 4-button primary pill ([50/50] [⇄] [⋯] [×]) slimmed from 270 -> 164 pt; secondary tools live in `⋯`.
         let size = NSSize(width: 164, height: 30)
         pill.frame = NSRect(
-            x: (bounds.width - size.width) / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height
-        )
+            x: (bounds.width - size.width) / 2, y: bounds.midY - Self.barDrop - size.height, width: size.width,
+            height: size.height)
+        chip.frame = NSRect(
+            x: bounds.midX - 42, y: bounds.midY - Hold.held.size.height / 2 - 12 - 26, width: 84, height: 26)
+        chipLabel.frame = NSRect(x: 0, y: 5, width: 84, height: 16)
         pill.layer?.shadowPath = CGPath(
             roundedRect: pill.bounds, cornerWidth: 15, cornerHeight: 15, transform: nil)
         for (b, x, w) in [
@@ -853,7 +928,6 @@ final class SplitSeamView: NSView {
         }
         updateTrackingAreas()
         let dur = calm ? Tokens.time(Tokens.hoverIn) : (show ? Tokens.barIn : Tokens.hoverOut)
-        setHandleOpacity(show ? 0 : 0.56, duration: dur)
         // Origin-anchored scale(0.96 -> 1.0) materialization on center pill reveal (skipped under Reduce Motion).
         if show, !calm, let l = pill.layer {
             let cx = l.bounds.width * (0.5 - l.anchorPoint.x)
@@ -886,6 +960,25 @@ final class SplitSeamView: NSView {
                 if self.rightTitleText.isEmpty { self.rightTitlePill.isHidden = true }
             }
         }
+    }
+}
+
+/// Debug Mode: how many sizes the browsers took while the seam moved, and how long each took them.
+enum SeamRun {
+    private static let lock = NSLock()
+    private static var n = 0, sum = 0.0, most = 0.0, from = 0.0
+    static func start() { lock.withLock { if from == 0 { (n, sum, most, from) = (0, 0, 0, CACurrentMediaTime()) } } }
+    static func count(_ s: Double) { lock.withLock { (n, sum, most) = (n + 1, sum + s, max(most, s)) } }
+    static func end() {
+        let (n, sum, most, from) = lock.withLock {
+            defer { Self.from = 0 }
+            return (Self.n, Self.sum, Self.most, Self.from)
+        }
+        guard n > 0, from > 0, hooks || Perf.on else { return }
+        log(
+            String(
+                format: "split: the seam moved for %.2f s, the browsers took %d sizes, %.1f ms each, %.1f at most",
+                CACurrentMediaTime() - from, n, sum / Double(n) * 1000, most * 1000))
     }
 }
 
@@ -1110,10 +1203,11 @@ extension CanvasView {
         let h = max(200, s.height)
         // browsers stop at about 500 points: on a small screen the narrow half takes that much, up to an even split
         let all = w - SplitSeamView.seamWidth
-        let least = min(500, (all / 2).rounded())
+        let least = leastHalf(all)
         let l = min(max((all * r.rawValue).rounded(), least), all - least)
         return (CGSize(width: l, height: h), CGSize(width: all - l, height: h))
     }
+    private func leastHalf(_ all: CGFloat) -> CGFloat { min(500, (all / 2).rounded()) }
     /// Where the right half's middle is, for a left half at `left` shown at `zoom`: beside it, tops in line.
     private func beside(_ left: CGPoint, _ l: CGSize, _ r: CGSize, zoom: CGFloat) -> CGPoint {
         CGPoint(
@@ -1606,6 +1700,20 @@ extension CanvasView {
         }
     }
 
+    /// A half shows its picture as large as it is, from the top left. What is past the half is cut off. Where the browser
+    /// has not drawn yet, a column near the picture's right edge fills the gap, and the edge itself stays at the edge: a
+    /// page goes on in its own colour. Never scaled: a page that grows and shrinks under the hand looks like a photo.
+    func halfPart(_ pic: (rect: CGRect, size: CGSize), into box: CGSize) -> (
+        rect: CGRect, center: CGRect, scale: CGFloat
+    ) {
+        let k = pic.size.height / max(box.height, 1)  // pixels a point
+        let share = box.width * k / max(pic.size.width, 1)
+        guard share > 1.001, pic.size.width > 64 else {
+            return (part(pic.rect, CGRect(x: 0, y: 0, width: min(share, 1), height: 1)), Tile.unitRect, k)
+        }
+        return (pic.rect, CGRect(x: 1 - 24 / pic.size.width, y: 0, width: 1 / pic.size.width, height: 1), k)
+    }
+
     private func splitRatioCenterX(_ ratio: SplitRatio) -> CGFloat {
         halves(ratio).left.width + SplitSeamView.seamWidth / 2
     }
@@ -1640,8 +1748,11 @@ extension CanvasView {
             t.frost?.fit(t.layer.bounds, zoom: t.zoom)
             if isWaking(t) { fitWakeLine(t) }
             if let pic = pictureWhole(t.layer.contents, t) {
-                t.layer.contentsRect = part(pic.rect, fillPart(pic.size, into: rect.size))
+                let h = halfPart(pic, into: rect.size)
+                t.layer.contentsScale = h.scale
+                t.cut(to: h.rect, center: h.center)
             }
+            followHalf(t, rect.size)
         }
         if let seam = splitSeam {
             seam.setOriginX((rimX + g.seamCenterX * k - SplitSeamView.viewWidth / 2).rounded())
@@ -1666,95 +1777,147 @@ extension CanvasView {
         applySplitGeometry(
             x: g.x, left: lt, right: rt, leftOrigin: g.leftOrigin, totalW: g.totalW, height: g.height,
             k: g.k, rimX: g.rimX, updateSeamTracking: done)
+        if done { landHalves() }
+    }
+
+    // MARK: the seam in your hand
+    /// Where an open split lies: its left end on the canvas and in the view, its width and height, its scale, and how far
+    /// the seam goes to each side.
+    private func seamTrack(_ p: SplitPair) -> (
+        left: CGPoint, w: CGFloat, h: CGFloat, k: CGFloat, rim: CGFloat, ends: ClosedRange<CGFloat>
+    ) {
+        let s = halves(p.ratio)
+        let w = s.left.width + SplitSeamView.seamWidth + s.right.width
+        let all = w - SplitSeamView.seamWidth
+        let least = leastHalf(all) + SplitSeamView.seamWidth / 2
+        return (
+            CGPoint(x: (splitState.mid.x - w / 2).rounded(), y: (splitState.mid.y - s.left.height / 2).rounded()), w,
+            s.left.height, max(reach, 0.001), splitRim.x, least...(w - least)
+        )
+    }
+    /// The seam is drawn to the three ratios: within `near` points of one it lies closer to it than your hand does, with
+    /// no step where that begins. on: it is as good as there.
+    static func drawn(_ x: CGFloat, to spots: [CGFloat], near: CGFloat) -> (x: CGFloat, on: CGFloat?) {
+        guard let e = spots.min(by: { abs($0 - x) < abs($1 - x) }), abs(e - x) < near else { return (x, nil) }
+        let d = x - e
+        return (e + d * abs(d) / near, abs(d) < near / 3 ? e : nil)
+    }
+    /// The press on the seam: both halves' pictures get room for any ratio, once, before it moves. Two windows on one
+    /// place of the hidden display would lie over each other there: those take their size at the end.
+    func beginSplitSeamDrag() {
+        guard let p = splitPair, let lt = tiles[p.left], let rt = tiles[p.right] else { return }
+        guard places.count > 1, !inLiveResize, page == nil, !samePlace(lt, rt) else { return }
+        let widest = seamTrack(p).ends.upperBound - SplitSeamView.seamWidth / 2
+        for t in [lt, rt] where t.room == nil {
+            guard t.staged, t.ax != nil, t.paused == nil, t.part != nil, t.hasActiveStream, let r = t.region else {
+                continue
+            }
+            cancelCoalescedResize(t.id)
+            t.want = nil
+            t.room = CGRect(origin: r.origin, size: CGSize(width: widest, height: r.height))
+            t.setLOD(t.lod, priority: true)
+        }
+        SeamRun.start()
+    }
+    /// The seam rests: the windows keep the size their halves have.
+    func landHalves() {
+        guard let p = splitPair, splitState.glide == nil, !splitState.draggingSeam else { return }
+        let s = halves(p.ratio)
+        for (id, size) in [(p.left, s.left), (p.right, s.right)] {
+            guard let t = tiles[id] else { continue }
+            if t.room == nil {
+                sizeLanded(t, size, immediate: true)
+            } else {
+                t.want = size
+                resizeWindow(t, to: size)
+            }
+        }
+        if places.count == 1, let lt = tiles[p.left], let rt = tiles[p.right] { liveHalves(lt, rt) }
+        SeamRun.end()
     }
 
     func dragSplitSeam(to viewX: CGFloat) {
-        guard let p = splitPair, let lt = tiles[p.left], let rt = tiles[p.right] else { return }
+        guard var p = splitPair, let lt = tiles[p.left], let rt = tiles[p.right] else { return }
+        if !splitState.draggingSeam { beginSplitSeamDrag() }
         splitState.draggingSeam = true
         splitState.glide = nil
-        let s = halves(p.ratio)
-        let w = s.left.width + SplitSeamView.seamWidth + s.right.width
-        let left = CGPoint(x: (splitState.mid.x - w / 2).rounded(), y: (splitState.mid.y - s.left.height / 2).rounded())
-        let k = reach
-        let m = splitRim
-        let rawX = (viewX - m.x) / max(k, 0.001)
-        let wrX = splitRatioCenterX(.wideRight)
-        let evX = splitRatioCenterX(.even)
-        let wlX = splitRatioCenterX(.wideLeft)
-        let dampedX = SplitGlide.rubberBand(rawX, min: wrX, max: wlX, span: w * 0.25)
+        let g = seamTrack(p)
+        let raw = SplitGlide.rubberBand(
+            (viewX - g.rim) / g.k, min: g.ends.lowerBound, max: g.ends.upperBound, span: g.w * 0.25)
+        let to = Self.drawn(raw, to: SplitRatio.allCases.map(splitRatioCenterX), near: 12 / g.k)
         applySplitGeometry(
-            x: dampedX, left: lt, right: rt, leftOrigin: left, totalW: w, height: s.left.height,
-            k: k, rimX: m.x, updateSeamTracking: false)
-        let preview = SplitGlide.nearestRatio(forX: dampedX, wideRightX: wrX, evenX: evX, wideLeftX: wlX)
-        if preview != p.ratio {
-            var updated = p
-            updated.ratio = preview
-            splitPair = updated
-            splitSeam?.setRatio(preview)
-            haptic(.snap)
+            x: to.x, left: lt, right: rt, leftOrigin: g.left, totalW: g.w, height: g.h, k: g.k, rimX: g.rim,
+            updateSeamTracking: false)
+        if to.on != splitState.spot {
+            splitState.spot = to.on
+            if to.on != nil { haptic(.snap) }
         }
+        p.ratio = seamRatio(to.x, g.w, g.ends)
+        splitPair = p
+        splitSeam?.setRatio(p.ratio)
+    }
+    private func seamRatio(_ x: CGFloat, _ w: CGFloat, _ ends: ClosedRange<CGFloat>) -> SplitRatio {
+        let x = min(max(x, ends.lowerBound), ends.upperBound)
+        if let r = SplitRatio.allCases.first(where: { abs(splitRatioCenterX($0) - x) < 1 }) { return r }
+        return SplitRatio(rawValue: (x - SplitSeamView.seamWidth / 2) / (w - SplitSeamView.seamWidth)) ?? .even
     }
 
+    /// The seam stays where you leave it, or where a throw takes it; close to one of the three ratios it goes there. A
+    /// faster throw looks further for one.
     func endSplitSeamDrag(at viewX: CGFloat, velocityX: CGFloat) {
         splitState.draggingSeam = false
+        splitState.spot = nil
         guard let p = splitPair, let lt = tiles[p.left], let rt = tiles[p.right] else { return }
-        let s = halves(p.ratio)
-        let w = s.left.width + SplitSeamView.seamWidth + s.right.width
-        let left = CGPoint(x: (splitState.mid.x - w / 2).rounded(), y: (splitState.mid.y - s.left.height / 2).rounded())
-        let k = reach
-        let m = splitRim
-        let wrX = splitRatioCenterX(.wideRight)
-        let evX = splitRatioCenterX(.even)
-        let wlX = splitRatioCenterX(.wideLeft)
-        let rawX = (viewX - m.x) / max(k, 0.001)
-        let currentX = SplitGlide.rubberBand(rawX, min: wrX, max: wlX, span: w * 0.25)
-        let worldVX = velocityX / max(k, 0.001)
-        let projectedX = SplitGlide.project(x: currentX, velocity: worldVX)
-        let targetRatio = SplitGlide.nearestRatio(forX: projectedX, wideRightX: wrX, evenX: evX, wideLeftX: wlX)
-        let targetX = splitRatioCenterX(targetRatio)
-        var updated = p
-        updated.ratio = targetRatio
-        piles = piles.map { $0 == p.pile ? updated.pile : $0 }
-        splits = splits.map { $0.same(p) ? updated : $0 }
-        splitPair = updated
-        splitSeam?.setRatio(targetRatio)
-        if !inLiveResize { askHalves(updated) }
-        if !inLiveResize, places.count == 1 { liveHalves(lt, rt) }
+        let g = seamTrack(p)
+        let spots = SplitRatio.allCases.map(splitRatioCenterX)
+        let raw = SplitGlide.rubberBand(
+            (viewX - g.rim) / g.k, min: g.ends.lowerBound, max: g.ends.upperBound, span: g.w * 0.25)
+        let now = Self.drawn(raw, to: spots, near: 12 / g.k).x
+        let v = velocityX / g.k
+        let thrown = min(max(SplitGlide.project(x: now, velocity: v), g.ends.lowerBound), g.ends.upperBound)
+        let near = SplitGlide.nearestRatio(
+            forX: thrown, wideRightX: spots[2], evenX: spots[0], wideLeftX: spots[1])
+        let pull = 12 / g.k + abs(v) * 0.04
+        let target = abs(splitRatioCenterX(near) - thrown) < pull ? near : seamRatio(thrown, g.w, g.ends)
+        keepRatio(target, of: p)
+        let x = splitRatioCenterX(target)
         if calm {
             splitState.glide = nil
             applySplitGeometry(
-                x: targetX, left: lt, right: rt, leftOrigin: left, totalW: w, height: s.left.height,
-                k: k, rimX: m.x, updateSeamTracking: true)
+                x: x, left: lt, right: rt, leftOrigin: g.left, totalW: g.w, height: g.h, k: g.k, rimX: g.rim,
+                updateSeamTracking: true)
+            landHalves()
         } else {
             splitState.glide = SplitGlide(
-                x: currentX, velocity: worldVX, targetX: targetX, leftOrigin: left, totalW: w, height: s.left.height,
-                k: k, rimX: m.x, leftID: lt.id, rightID: rt.id, response: 0.22, damping: 0.90,
-                lastAt: CACurrentMediaTime())
+                x: now, velocity: v, targetX: x, leftOrigin: g.left, totalW: g.w, height: g.h, k: g.k, rimX: g.rim,
+                leftID: lt.id, rightID: rt.id, response: 0.22, damping: 1, lastAt: CACurrentMediaTime())
             wake(force: true)
         }
         savePlaces()
     }
+    private func keepRatio(_ r: SplitRatio, of p: SplitPair) {
+        var q = p
+        q.ratio = r
+        splits = splits.map { $0.same(p) ? q : $0 }
+        splitPair = q
+        splitSeam?.setRatio(r)
+    }
 
+    /// A press that moved nothing, Escape, another app in front: the seam goes back to the ratio that is kept.
     func cancelSplitSeamDrag() {
         splitSeam?.cancelDrag()
-        guard splitState.draggingSeam else { return }
+        let moved = splitState.draggingSeam
         splitState.draggingSeam = false
-        guard var p = splitPair, let lt = tiles[p.left], let rt = tiles[p.right] else { return }
-        // dragSplitSeam wrote its preview ratio into splitPair; the windows still have the committed one (askHalves
-        // runs only on a real end), so a cancel goes back to that one.
-        if let kept = splits.first(where: { $0.same(p) }), kept.ratio != p.ratio {
-            p.ratio = kept.ratio
-            splitPair = p
-            splitSeam?.setRatio(p.ratio)
-        }
-        let targetX = splitRatioCenterX(p.ratio)
-        let s = halves(p.ratio)
-        let w = s.left.width + SplitSeamView.seamWidth + s.right.width
-        let left = CGPoint(x: (splitState.mid.x - w / 2).rounded(), y: (splitState.mid.y - s.left.height / 2).rounded())
-        splitState.glide = nil
+        splitState.spot = nil
+        guard let p = splitPair, let lt = tiles[p.left], let rt = tiles[p.right],
+            moved || lt.room != nil || rt.room != nil, splitState.glide == nil
+        else { return }
+        if let kept = splits.first(where: { $0.same(p) }), kept.ratio != p.ratio { keepRatio(kept.ratio, of: p) }
+        let g = seamTrack(p)
         applySplitGeometry(
-            x: targetX, left: lt, right: rt, leftOrigin: left, totalW: w, height: s.left.height,
-            k: reach, rimX: splitRim.x, updateSeamTracking: true)
+            x: splitRatioCenterX(splitPair?.ratio ?? p.ratio), left: lt, right: rt, leftOrigin: g.left, totalW: g.w,
+            height: g.h, k: g.k, rimX: g.rim, updateSeamTracking: true)
+        landHalves()
     }
 
     func releaseCachedSplitSeamIfIdle() {
@@ -1772,6 +1935,7 @@ extension CanvasView {
             applySplitGeometry(
                 x: g.x, left: lt, right: rt, leftOrigin: g.leftOrigin, totalW: g.totalW, height: g.height,
                 k: g.k, rimX: g.rimX, updateSeamTracking: done)
+            if done { landHalves() }
             return done
         }
     #endif
@@ -1841,6 +2005,7 @@ extension CanvasView {
         splitState.draggingSeam = false
         linkedScrollEnabled = false
         splitState.gen += 1
+        for id in p.pile { tiles[id]?.room = nil }
         detachSplitSeam()
         solid(false)
         CATransaction.begin()
@@ -1937,7 +2102,9 @@ extension CanvasView {
         }
         // The window's size comes with the first picture of that size (takeSize). Until then each half shows the old
         // picture cut to fit, not stretched. Defer AX resizes while the canvas window is in live resize.
-        if !inLiveResize { askHalves(p) }
+        // A glide takes the windows along (followHalf) and asks for their size at its end.
+        if canGlide { beginSplitSeamDrag() }
+        if !inLiveResize, !canGlide || lt.room == nil && rt.room == nil { askHalves(p) }
         if !inLiveResize, places.count == 1 { liveHalves(lt, rt) }
         let isSwap = animated && !calm && existingSeam != nil && !isSameSides
         let wasLeftPos = lt.layer.position
@@ -2003,6 +2170,8 @@ extension CanvasView {
             v.onToggleLinkedScroll = { [weak self] in self?.toggleLinkedScroll() }
             v.onReloadBoth = { [weak self] in self?.reloadBothSplitPanes() }
             v.onMore = { [weak self] bar in self?.splitSeamMoreMenu(from: bar) }
+            v.onDragStart = { [weak self] in self?.beginSplitSeamDrag() }
+            v.onDragCancel = { [weak self] in self?.cancelSplitSeamDrag() }
             v.onDragMove = { [weak self] x in self?.dragSplitSeam(to: x) }
             v.onDragEnd = { [weak self] x, vx in self?.endSplitSeamDrag(at: x, velocityX: vx) }
             insertSeam(v)

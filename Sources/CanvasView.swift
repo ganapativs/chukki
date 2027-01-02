@@ -128,6 +128,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         var from = Camera(), mid = CGPoint.zero, zoom: CGFloat = 1, gen = 0
         var glide: SplitGlide?
         var draggingSeam = false
+        var spot: CGFloat?  // the ratio the seam in your hand is drawn to now
     }
     // the window you drag by its browser's header (followFrame), and where you pressed it (grabHeader)
     var pulled = CGWindowID(0), grab: (id: CGWindowID, at: CGPoint)?

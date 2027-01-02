@@ -386,7 +386,10 @@ private struct PendingAXResize {
     let pos: CGPoint
     let size: CGSize
     let want: CGSize
-    let liveSide: Bool
+    let kind: Kind
+    /// land: the size it keeps. side: its side is dragged (sideBy). half: the seam beside it moves, and its pictures say
+    /// what size it has (Tile.room), so nobody asks.
+    enum Kind { case land, side, half }
 }
 private let axResizeLock = NSLock()
 private var axResizeInFlight = Set<CGWindowID>()
@@ -407,8 +410,11 @@ extension CanvasView {
         let startWorker = axResizeInFlight.insert(id).inserted
         axResizeLock.unlock()
         guard startWorker else { return }
-        axQueue.async { [weak self, weak t] in
-            while true {
+        // The browser's own queue, and one size at a time: on one queue for all, a window that got a new size at each
+        // frame held back the other half of a split until the hand let go.
+        let queue = Self.pidAXQueue(for: t.pid ?? 0)
+        func step() {
+            queue.async { [weak self, weak t] in
                 axResizeLock.lock()
                 guard let next = axResizeLatest.removeValue(forKey: id) else {
                     axResizeInFlight.remove(id)
@@ -416,24 +422,29 @@ extension CanvasView {
                     return
                 }
                 axResizeLock.unlock()
+                let t0 = CACurrentMediaTime()
                 axSet(next.ax, size: next.size)
+                if next.kind == .half {
+                    SeamRun.count(CACurrentMediaTime() - t0)
+                    return step()
+                }
                 axSet(next.ax, at: next.pos)
                 // If a newer target arrived while the browser laid out, skip reading stale frame and apply the latest.
                 axResizeLock.lock()
                 let supersededBeforeFrame = axResizeLatest[id] != nil
                 axResizeLock.unlock()
-                if supersededBeforeFrame { continue }
+                if supersededBeforeFrame { return step() }
                 let got = axFrame(next.ax)?.size ?? next.size
                 // Keep id in-flight until after axFrame returns so two workers never overlap and clobber sizePin.
                 axResizeLock.lock()
                 let supersededAfterFrame = axResizeLatest[id] != nil
                 if !supersededAfterFrame { axResizeInFlight.remove(id) }
                 axResizeLock.unlock()
-                if supersededAfterFrame { continue }
+                if supersededAfterFrame { return step() }
                 DispatchQueue.main.async { [weak self, weak t] in
                     func applyFinishedResize() {
                         guard let self, let t, self.tiles[id] === t, self.page?.id != id else { return }
-                        if next.liveSide {
+                        if next.kind == .side {
                             guard self.resizing?.tile === t else { return }
                             self.takeSize(t, got)
                             self.wake()
@@ -446,6 +457,8 @@ extension CanvasView {
                             return
                         }
                         guard t.want == nil || t.want == next.want else { return }
+                        // the seam moves again: the next end has the size that counts
+                        if t.room != nil, self.isSplitGliding(t) { return }
                         log("size: window \(id) is \(Int(got.width))x\(Int(got.height))")
                         t.want = nil
                         self.takeSize(t, got)
@@ -455,9 +468,15 @@ extension CanvasView {
                     }
                     applyFinishedResize()
                 }
-                return
             }
         }
+        step()
+    }
+    /// The real window takes the size its half has now, while the seam moves.
+    func followHalf(_ t: Tile, _ size: CGSize) {
+        guard t.room != nil, let ax = t.ax, let at = place(t)?.origin else { return }
+        enqueueCoalescedResize(
+            t.id, tile: t, order: PendingAXResize(ax: ax, pos: at, size: size, want: size, kind: .half))
     }
 
     func isResizeInFlight(_ id: CGWindowID) -> Bool {
@@ -599,7 +618,7 @@ extension CanvasView {
             }
         }
         enqueueCoalescedResize(
-            id, tile: t, order: PendingAXResize(ax: ax, pos: at, size: s, want: want, liveSide: false))
+            id, tile: t, order: PendingAXResize(ax: ax, pos: at, size: s, want: want, kind: .land))
     }
     static func resizeLivenessTimeout(isLargeReflow: Bool) -> Double { isLargeReflow ? 0.55 : 0.15 }
 
@@ -616,6 +635,14 @@ extension CanvasView {
         // 64: a 0 size from Accessibility gave Int(inf) in a stream size, a trap (BREAK-IT 15)
         let s = CGSize(width: min(max(got.width, 64), cap.width), height: min(max(got.height, 64), cap.height))
         let old = t.size
+        if t.room != nil {  // the seam came to rest: its pictures have this size already, nothing to wait for
+            t.room = nil
+            newShape(t)
+            if let r = t.region { t.region = CGRect(origin: place(t)?.origin ?? r.origin, size: s) }
+            t.size = s
+            t.setLOD(t.lod, priority: true)
+            return
+        }
         guard s != old else {
             if resizing?.tile !== t { t.sizePin = nil }
             return
@@ -651,7 +678,7 @@ extension CanvasView {
     /// before it left a sixth of a page, six times too wide, when the window sent no picture between two sizes.
     func fitPicture(_ t: Tile) {
         guard directTile !== t, let p = pictureWhole(t.layer.contents, t) else { return }
-        t.layer.contentsRect = part(p.rect, fillPart(p.size, into: t.size))
+        t.cut(to: part(p.rect, fillPart(p.size, into: t.size)))
     }
     /// The window's part of a picture (unit space, y up) and its size in pixels. nil: no picture, or one grown for a menu.
     func pictureWhole(_ picture: Any?, _ t: Tile) -> (rect: CGRect, size: CGSize)? {
@@ -1184,7 +1211,7 @@ extension CanvasView {
             let at = places[t.slot % places.count].origin
             t.sizePin = (r.anchor, r.dx, r.dy)
             enqueueCoalescedResize(
-                t.id, tile: t, order: PendingAXResize(ax: ax, pos: at, size: s, want: s, liveSide: true))
+                t.id, tile: t, order: PendingAXResize(ax: ax, pos: at, size: s, want: s, kind: .side))
         }
         lastMove = CACurrentMediaTime()
     }
