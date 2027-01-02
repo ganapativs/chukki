@@ -279,9 +279,8 @@ final class CutoutCropOverlay: NSView {
         closeBtn.hoverInk = .white
         closeBtn.press = true
         closeBtn.wantsLayer = true
-        closeBtn.layer!.cornerRadius = 13
-        closeBtn.layer!.cornerCurve = .continuous
-        closeBtn.layer!.backgroundColor = NSColor(white: 0.08, alpha: 0.72).cgColor
+        closeBtn.ground = NSColor(white: 0.08, alpha: 0.72)
+        closeBtn.layer!.cornerRadius = 13  // after the ground, which takes the radius from a size still zero
         closeBtn.layer!.borderWidth = highContrast ? 1 : 0.5
         closeBtn.layer!.borderColor = NSColor(white: 1, alpha: highContrast ? 0.55 : 0.24).cgColor
         closeBtn.toolTip = "Cancel cutout (Esc)"

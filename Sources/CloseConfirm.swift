@@ -358,8 +358,6 @@ final class CloseConfirmController: NSObject {
     let cancelButton: Press
     let confirmButton: Press
     private let focusRing = CALayer()
-    private var cancelHovered = false
-    private var currentTheme: Theme
     private let onConfirm: (() -> Void)?
 
     init(canvas: CanvasView, model: CloseConfirmModel, targets: [Tile], onConfirm: (() -> Void)? = nil) {
@@ -368,7 +366,6 @@ final class CloseConfirmController: NSObject {
         self.targets = targets
         self.onConfirm = onConfirm
         let th = Settings.shared.theme
-        self.currentTheme = th
 
         let pad: CGFloat = 24
         let bottomPad: CGFloat = 20
@@ -614,12 +611,6 @@ final class CloseConfirmController: NSObject {
         cancelButton.layer!.cornerCurve = .continuous
         cancelButton.layer!.cornerRadius = 15
         cancelButton.act = { [weak self] in self?.cancel() }
-        // Cancel uses a translucent ink pill rather than an opaque Press.ground so hover never mixes opaque black.
-        cancelButton.onHover = { [weak self] over in
-            guard let self else { return }
-            self.cancelHovered = over
-            self.updateCancelFill(animated: true)
-        }
         cancelButton.setAccessibilityLabel(Copy.CloseConfirm.cancel)
 
         confirmButton.isBordered = false
@@ -631,25 +622,7 @@ final class CloseConfirmController: NSObject {
         confirmButton.setAccessibilityLabel(model.confirmButtonTitle)
     }
 
-    private func updateCancelFill(animated: Bool) {
-        guard let l = cancelButton.layer else { return }
-        let target = currentTheme.ink(cancelHovered ? 0.16 : 0.10).cgColor
-        if animated, !calm {
-            let a = CABasicAnimation(keyPath: "backgroundColor")
-            a.fromValue = l.presentation()?.backgroundColor ?? l.backgroundColor
-            a.toValue = target
-            a.duration = cancelHovered ? Tokens.hoverIn : Tokens.hoverOut
-            a.timingFunction = easeOut
-            l.backgroundColor = target
-            l.add(a, forKey: "hover")
-        } else {
-            l.removeAnimation(forKey: "hover")
-            l.backgroundColor = target
-        }
-    }
-
     func paint(theme th: Theme) {
-        currentTheme = th
         let light = th.light
         let secondary = Tokens.inks(light: light).secondary
         let danger = Tokens.danger(light: light)
@@ -701,7 +674,8 @@ final class CloseConfirmController: NSObject {
         cancelButton.attributedTitle = cancelTitle
         cancelButton.layer?.borderWidth = highContrast ? 1 : 0
         cancelButton.layer?.borderColor = th.ink(0.45).cgColor
-        updateCancelFill(animated: false)
+        cancelButton.ground = th.ink(0.10)
+        cancelButton.hoverInk = th.ink
 
         let confirmTitle = Self.buttonTitle(
             model.confirmButtonTitle, font: Tokens.font((13, .semibold, 0)), color: .white)

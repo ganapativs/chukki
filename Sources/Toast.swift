@@ -461,7 +461,14 @@ final class Press: NSButton {
     }
     func fill(_ a: CGFloat, _ d: Double) {
         guard let ink = hoverInk, let l = layer else { return }
-        let to = (ground.map { a == 0 ? $0 : mix(.black, over: $0, a) } ?? ink.withAlphaComponent(a)).cgColor
+        // a see-through ground gets stronger: mixed with black it turned solid, and the label on it was gone
+        let to =
+            (ground.map {
+                a == 0
+                    ? $0
+                    : $0.alphaComponent < 1
+                        ? $0.withAlphaComponent(min(1, $0.alphaComponent + a / 2)) : mix(.black, over: $0, a)
+            } ?? ink.withAlphaComponent(a)).cgColor
         let from = l.presentation()?.backgroundColor ?? l.backgroundColor
         CATransaction.begin()
         CATransaction.setDisableActions(true)

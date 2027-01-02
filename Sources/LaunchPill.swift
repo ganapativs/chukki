@@ -445,9 +445,8 @@ final class FirstRunHintPill: NSView {
         b.hoverInk = ink
         b.press = true
         b.wantsLayer = true
-        b.layer?.cornerRadius = 12
-        b.layer?.cornerCurve = .continuous
-        b.layer?.backgroundColor = ink.withAlphaComponent(highContrast ? 0.22 : 0.10).cgColor
+        b.ground = ink.withAlphaComponent(highContrast ? 0.22 : 0.10)
+        b.layer?.cornerRadius = 12  // after the ground, which takes the radius from a size still zero
         b.layer?.borderWidth = highContrast ? 1 : Tokens.hairline
         b.layer?.borderColor = ink.withAlphaComponent(highContrast ? 0.5 : 0.12).cgColor
         b.toolTip = toolTip ?? title
