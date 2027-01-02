@@ -81,7 +81,17 @@ enum Chrome {
     }
     /// A layer's actions with no implicit animation for the keys named: a change of them shows at once.
     static func still(_ keys: String...) -> [String: CAAction] {
-        Dictionary(uniqueKeysWithValues: keys.map { ($0, NSNull() as CAAction) })
+        var map = [String: CAAction]()
+        let null = NSNull() as CAAction
+        for k in keys {
+            map[k] = null
+            // CALayer.frame is computed from position + bounds; disabling only "frame" still triggers 250 ms CA lag.
+            if k == "frame" {
+                map["position"] = null
+                map["bounds"] = null
+            }
+        }
+        return map
     }
     // the focus ring and the pick ring
     static let ringActions = still("position", "bounds", "borderWidth", "cornerRadius", "borderColor")
@@ -458,16 +468,38 @@ extension CanvasView {
     /// stay just above their tiles.
     func raise(_ t: Tile) {
         let cards = (pile(t) ?? [t]).reversed()
-        // the halves of a split lie on one level: neither one's shadow falls on the other
-        if split(of: t) != nil { for c in cards where c.shadow.superlayer === world { world.addSublayer(c.shadow) } }
-        for c in cards {
-            for l in (split(of: t) == nil ? [c.shadow] : []) + [c.layer, c.strip] where l.superlayer === world {
-                world.addSublayer(l)
+        let isSplit = split(of: t) != nil
+        // The halves of a split lie on one level so neither shadow falls on the other; every card's strip
+        // (including the pile's opener on top) sits strictly above every card layer in the pile.
+        if isSplit {
+            for c in cards where c.shadow.superlayer === world { world.addSublayer(c.shadow) }
+            for c in cards where c.layer.superlayer === world { world.addSublayer(c.layer) }
+        } else {
+            for c in cards {
+                for l in [c.shadow, c.layer] where l.superlayer === world { world.addSublayer(l) }
             }
         }
-        if let f = focus, ring.superlayer != nil { world.insertSublayer(ring, above: f.layer) }
-        if let p = picked, pickRing.superlayer != nil { world.insertSublayer(pickRing, above: p.layer) }
+        for c in cards where c.strip.superlayer === world { world.addSublayer(c.strip) }
+        if let f = focus, ring.superlayer != nil {
+            ring.zPosition = 2
+            world.insertSublayer(ring, above: topLayerForRing(f))
+        }
+        if let p = picked, pickRing.superlayer != nil {
+            pickRing.zPosition = 2
+            world.insertSublayer(pickRing, above: topLayerForRing(p))
+        }
         invalidateZOrder()
+    }
+
+    /// Returns the topmost tile layer among a tile and its Split pair sibling so focus/selection rings render cleanly
+    /// above both halves and never disappear along the center seam when zoomed out.
+    private func topLayerForRing(_ t: Tile) -> CALayer {
+        guard let p = split(of: t), let lt = tiles[p.left], let rt = tiles[p.right],
+            let subs = world.sublayers,
+            let li = subs.firstIndex(where: { $0 === lt.layer }),
+            let ri = subs.firstIndex(where: { $0 === rt.layer })
+        else { return t.layer }
+        return li >= ri ? lt.layer : rt.layer
     }
 
     // MARK: focus ring: 1
@@ -495,7 +527,8 @@ extension CanvasView {
             ring.cornerCurve = .continuous
         }
         ring.opacity = 1  // a close (Loader.swift) may have faded it with the tile
-        world.insertSublayer(ring, above: t.layer)
+        ring.zPosition = 2
+        world.insertSublayer(ring, above: topLayerForRing(t))
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layoutRing()
@@ -537,7 +570,8 @@ extension CanvasView {
         overviewRing.frame = block(t).insetBy(dx: -out, dy: -out)
         overviewRing.cornerRadius = Chrome.radius * t.zoom + out
         overviewRing.opacity = 1
-        world.insertSublayer(overviewRing, above: t.layer)
+        overviewRing.zPosition = 2
+        world.insertSublayer(overviewRing, above: topLayerForRing(t))
     }
     func layoutRing(moving: Bool = false) {
         let s = max(cam.scale, 0.01)
@@ -720,6 +754,7 @@ extension CanvasView {
         // Single zero-allocation hit-test shared across hover, outMark, showOpeners, and corner.
         let (underKind, hitTile) = underPointer(p)
         hover(at: p, header: t, hitTile: hitTile)
+        hoverZone(at: t == nil && hitTile == nil && underKind != .bar ? p : nil)
         layoutHover()
         showPlate(t, part)
         let out = t == nil && underKind != .bar ? outMark(at: p) : nil
@@ -756,6 +791,16 @@ extension CanvasView {
             case "mono": return t.profile
             default:
                 if isConcealed(t) { return baseName(t) }
+                // Suppress native AppKit tooltip on Micro hover tags (< 110 pt) or whenever the title fits untruncated.
+                let stripScreenW = t.layer.bounds.width * cam.scale
+                if stripScreenW < 110, t.strip.backgroundColor != nil { return nil }
+                let labelTruncated = !t.label.isHidden && t.label.bounds.width + 1 < t.titleW
+                let hasCustomAlias = tileNames[String(t.id)] != nil
+                if t.label.isHidden {
+                    let visibleTitle = t.label.string as? String ?? ""
+                    return visibleTitle.isEmpty ? nil : visibleTitle
+                }
+                guard labelTruncated || hasCustomAlias else { return nil }
                 return [tileNames[String(t.id)], t.tabTitle ?? t.window?.title].compactMap { $0 }.joined(
                     separator: "\n")
             }
@@ -765,9 +810,11 @@ extension CanvasView {
         updateQuickPeek(at: p, optionHeld: e.modifierFlags.contains(.option))
     }
     override func mouseExited(with e: NSEvent) {
+        focusGrabber?.clearApproach()
         dismissQuickPeek()
         overMap(nil)
         hover(nil)
+        hoverZone(at: nil)
         hoverMark(nil)
         showPlate(nil, nil)
         peekAt(nil)
@@ -797,15 +844,23 @@ extension CanvasView {
             showPick(nil)
         }  // the pointer's ring takes over from the arrow keys', which go on from here
         let old = hovered
+        if let old, old.strip.backgroundColor != nil {
+            noteFloatingPillLeft(tileID: old.id)
+        }
         hovered = t
         t?.hoverEnterAt = CACurrentMediaTime()  // the dwell counts from here, not from the next pass (updateLOD)
         layoutHover()
+        if armedPageWatchCount > 0 { syncPageWatchBadges() }
         // the pass at rest warms the new one and lowers the old (warmth, CanvasView+LOD.swift): a click
         // then flies with no stream change
         if cam.scale < 0.5 { settled = false }
         for (u, on) in [(old, false), (t, true)] {
             guard let u else { continue }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            u.strip.zPosition = on ? 5 : 0
             layoutLabel(u)
+            CATransaction.commit()
             CATransaction.begin()
             CATransaction.setAnimationDuration(on ? Tokens.hoverIn : Tokens.hoverOut)
             CATransaction.setAnimationTimingFunction(easeOut)
@@ -864,7 +919,8 @@ extension CanvasView {
             halo.actions = Chrome.ringActions
             halo.cornerCurve = .continuous
             halo.borderColor = ink.withAlphaComponent(highContrast ? 0.9 : 0.5).cgColor
-            world.insertSublayer(halo, above: t.layer)
+            halo.zPosition = 2
+            world.insertSublayer(halo, above: topLayerForRing(t))
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             layoutRing()
@@ -983,6 +1039,12 @@ extension CanvasView {
         colourItems(for: t).forEach(colours.addItem)
         if n > 1 {  // several selected: what acts on them all
             m.addItem(.sectionHeader(title: Copy.Strip.selected(n)))
+            let isPairedSplit = pickedStack.map { split(of: $0) != nil } == true
+            if n == 2 {
+                item(
+                    isPairedSplit ? Copy.Strip.openSplit : Copy.Strip.split, "splitFocus",
+                    #selector(splitPicksItem(_:)), keyId: "splitFocus")
+            }
             item(Copy.Canvas.arrange, "arrange", nil, layoutItems())
             if pickedStack != nil {
                 item(apart(t), "unstack", #selector(unstackItem(_:)), keyId: "unstack")
@@ -990,8 +1052,16 @@ extension CanvasView {
                 item(Copy.Strip.stack, "stack", #selector(stackPicks), keyId: "stackPicks")
             }
             item(Copy.Strip.colour, "colour", nil, colours)
+            if n == 2, targets(t).allSatisfy({ !isConcealed($0) }) {
+                let wipeItem = m.addItem(
+                    withTitle: "Wipe Compare\u{2026}", action: #selector(wipeCompareSelectionItem(_:)),
+                    keyEquivalent: "")
+                wipeItem.image = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: nil)
+                wipeItem.target = self
+                wipeItem.tag = Int(t.id)
+            }
             let newZone = m.addItem(
-                withTitle: "New Zone from Selection\u{2026}", action: #selector(newZoneFromSelectionItem(_:)),
+                withTitle: "New Zone from Selection", action: #selector(newZoneFromSelectionItem(_:)),
                 keyEquivalent: "")
             newZone.image = NSImage(systemSymbolName: "rectangle.dashed", accessibilityDescription: nil)
             newZone.target = self
@@ -1071,7 +1141,10 @@ extension CanvasView {
                 watchItem.submenu = watchMenu
                 m.addItem(watchItem)
             }
-            if splitPair?.has(t.id) == true || split(of: t) != nil {
+            if let p = splitPair.flatMap({ $0.has(t.id) ? $0 : nil }) ?? split(of: t),
+                let l = tiles[p.left], let r = tiles[p.right],
+                !isConcealed(l), !isConcealed(r)
+            {
                 let wipeItem = m.addItem(
                     withTitle: "Wipe Compare\u{2026}", action: #selector(wipeCompareItem(_:)), keyEquivalent: "")
                 wipeItem.image = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: nil)
@@ -1102,7 +1175,7 @@ extension CanvasView {
         item(
             hidden ? Copy.Strip.reveal : Copy.Strip.conceal, hidden ? "reveal" : "conceal", #selector(concealItem(_:)),
             keyId: "conceal")
-        let isCompanion = n == 1 && isCompanionTile(t)
+        let isCompanion = targets(t).allSatisfy(isCompanionTile)
         let isPulledOnly = n == 1 && isPulledCompanionTile(t)
         if !isCompanion {
             m.addItem(.separator())
@@ -1293,6 +1366,13 @@ extension CanvasView {
         togglePageWatch(for: t, mode: mode)
     }
     @objc func stopWatchItem(_ i: NSMenuItem) { clearPageWatch(for: CGWindowID(i.tag)) }
+    @objc func splitPicksItem(_ i: NSMenuItem) { focusSplitPair() }
+    @objc func wipeCompareSelectionItem(_ i: NSMenuItem) {
+        guard let t = tiles[CGWindowID(i.tag)] else { return }
+        let pair = targets(t)
+        guard pair.count == 2 else { return }
+        startWipeCompare(left: pair[0], right: pair[1])
+    }
     @objc func wipeCompareItem(_ i: NSMenuItem) {
         if splitPair != nil {
             startWipeCompareFromSplit()
@@ -1305,8 +1385,10 @@ extension CanvasView {
         guard let t = tiles[CGWindowID(i.tag)] else { return }
         let members = targets(t)
         let nextIndex = canvasZones.count + 1
-        _ = createZone(
+        let z = createZone(
             named: "Zone \(nextIndex)", colorIndex: canvasZones.count % CanvasZone.paletteNames.count, around: members)
+        choose([])
+        selectedZoneID = z.id
     }
     @objc func parkWorkspaceItem() {
         let name = "Workspace \(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short))"

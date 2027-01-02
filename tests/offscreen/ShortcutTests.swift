@@ -591,6 +591,84 @@ func renderKeys() {
     ok("focusGrabber hides while a modal is open", v.focusGrabber?.isHidden ?? true)
     v.closeModal(animated: false)
     v.endFull()
+    // Zoom explicitly past the top Command Pill so this check does not depend on a physical camera notch.
+    v.cam.scale = 1.2
+    v.cam.look(at: t[0].layer.position, in: v.bounds.size)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    // In normal zoomed-in canvas mode, the top-center grabber stays mounted above tile labels to reveal the Command Pill.
+    v.fadeBars()
+    ok(
+        "top grabber mounts as commandPill in normal zoomed-in mode",
+        v.topGrabberMode == .commandPill && v.focusGrabber != nil && v.focusGrabber?.isHidden == false
+            && (v.focusGrabber?.frame.height ?? 0) == 10)
+    if let g = v.focusGrabber {
+        ok(
+            "hitTest routes clicks directly to top grabber",
+            v.hitTest(NSPoint(x: g.frame.midX, y: g.frame.midY)) === g)
+        v.dwellAt = 0
+        v.dwell(CGPoint(x: v.bounds.maxX - 40, y: v.bounds.maxY - 1))
+        ok("far-right top edge does not arm commandPill dwell in zoomed mode", v.dwellAt == 0)
+        v.dwell(CGPoint(x: g.frame.midX, y: g.frame.midY))
+        ok("hovering centered grabber arms commandPill dwell", v.dwellAt > 0)
+        v.activateTopGrabber()
+        ok(
+            "fading-out top grabber immediately stops intercepting hitTest",
+            v.hitTest(NSPoint(x: g.frame.midX, y: g.frame.midY)) !== g)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        ok(
+            "activating top grabber reveals Command Pill and hides grabber",
+            v.barsNear && (v.toolbar?.alphaValue ?? 0) > 0.99 && (v.focusGrabber?.isHidden ?? true))
+        v.barsNear = false
+        v.fadeBars()
+        ok(
+            "clearing barsNear restores top grabber in zoomed mode",
+            v.focusGrabber != nil && v.focusGrabber?.isHidden == false)
+    }
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "toolbarPlace": "Left"], forName: UserDefaults.argumentDomain)
+    v.fadeBars()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    ok("Left toolbar hides top grabber in zoomed mode", v.focusGrabber == nil || (v.focusGrabber?.isHidden ?? true))
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "toolbarPlace": "Top"], forName: UserDefaults.argumentDomain)
+    v.fadeBars()
+    ok(
+        "restoring Top toolbar remounts top grabber in zoomed mode",
+        v.topGrabberMode == .commandPill && v.focusGrabber != nil && v.focusGrabber?.isHidden == false)
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "toolbarPlace": "Top", "topGrabber": false], forName: UserDefaults.argumentDomain)
+    v.syncFocusGrabber()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    ok(
+        "topGrabber setting off hides grabber in zoomed mode",
+        v.topGrabberMode == .hidden && (v.focusGrabber == nil || (v.focusGrabber?.isHidden ?? true)))
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "toolbarPlace": "Top", "topGrabber": true], forName: UserDefaults.argumentDomain)
+    v.syncFocusGrabber()
+    ok(
+        "topGrabber setting on restores grabber in zoomed mode",
+        v.topGrabberMode == .commandPill && v.focusGrabber != nil && v.focusGrabber?.isHidden == false)
+    let recTestPill = CaptureRecordingPill(light: false, elapsedProvider: { 0 })
+    v.recordingPill = recTestPill
+    v.addSubview(recTestPill)
+    v.layoutCaptureOverlays()
+    let recWithGrabber = recTestPill.frame.maxY
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "toolbarPlace": "Top", "topGrabber": false], forName: UserDefaults.argumentDomain)
+    v.syncFocusGrabber()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    v.layoutCaptureOverlays()
+    let recWithoutGrabber = recTestPill.frame.maxY
+    recTestPill.removeFromSuperview()
+    v.recordingPill = nil
+    UserDefaults.standard.setVolatileDomain(
+        ["theme": "Graphite", "toolbarPlace": "Top", "topGrabber": true], forName: UserDefaults.argumentDomain)
+    ok(
+        "recordingPill shifts down 4 pt while top grabber is visible",
+        recWithGrabber > 0 && recWithoutGrabber > recWithGrabber
+            && abs((recWithoutGrabber - recWithGrabber) - 4) <= 1)
+    v.cam = v.allView()!
+    v.fadeBars()
     RunLoop.main.run(until: Date().addingTimeInterval(0.25))
     ok("focusGrabber cleans up when leaving Focus Mode", v.focusGrabber == nil)
     v.cam = v.allView()!
@@ -616,11 +694,8 @@ func renderKeys() {
             abs($0.frame.midX - v.bounds.midX) < 2
                 && abs($0.frame.maxY - (v.bounds.height - v.centeredTopSafeInset())) < 2
         } ?? false)
-    let migSuite = "chukki.migrate"
-    UserDefaults().removePersistentDomain(forName: migSuite)
-    let migS = Settings(UserDefaults(suiteName: migSuite)!)
+    let migS = Settings(MemoryDefaults())
     ok("legacy Center maps cleanly to Top", migS.set("toolbarPlace", "Center") && migS.string("toolbarPlace") == "Top")
-    UserDefaults().removePersistentDomain(forName: migSuite)
     UserDefaults.standard.setVolatileDomain(
         ["theme": "Graphite", "toolbarPlace": "Left"], forName: UserDefaults.argumentDomain)
     v.layoutToolbar()
@@ -1105,13 +1180,10 @@ private func renderVisualAudit(in dir: String) {
 func renderSwitches() {
     func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "setting:", s) }
     UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain)
-    let suite = "chukki.switches"
-    UserDefaults().removePersistentDomain(forName: suite)
     defer {
-        UserDefaults().removePersistentDomain(forName: suite)
         UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
     }
-    let s = Settings(UserDefaults(suiteName: suite)!)
+    let s = Settings(MemoryDefaults())
     var heard: [String] = []
     let token = NotificationCenter.default.addObserver(forName: Settings.changed, object: s, queue: nil) {
         heard.append($0.userInfo?["key"] as? String ?? "")
@@ -4614,10 +4686,10 @@ private func scenarioMatrixTests(_ ok: (String, Bool) -> Void) {
         v.cam = v.tileView(t)
         v.apply()
         v.showHead(t)
-        let barTop = v.focusBar.map { abs($0.frame.maxY - (v.bounds.height - 6)) < 1 } ?? false
+        let barTop = v.focusBar.map { abs($0.frame.maxY - (v.bounds.height - v.centeredTopSafeInset())) < 1 } ?? false
         v.hideHead()
         ok(
-            "focusSize clears notchOverlap on 4K-to-notched moves and windowed Focus Bar omits menu-bar offset",
+            "focusSize clears notchOverlap on 4K-to-notched moves and windowed Focus Bar shares exact 16 pt top inset matching Overview",
             notched == CGSize(width: 1512, height: 944) && windowed == CGSize(width: 1512, height: 900)
                 && v.focusHeadBarTopOffset == 0 && barTop)
     }
@@ -6139,21 +6211,16 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
 
         // 1. Removed photo/3D worlds migrate cleanly to Graphite.
         for gone in ["Thar", "Taj", "Borealis", "Spiti", "Citadel", "yamuna", "monolith", "horizon", "prism"] {
-            let suite = "chukki.wave1a.migrate.\(gone)"
-            UserDefaults().removePersistentDomain(forName: suite)
-            let d = UserDefaults(suiteName: suite)!
+            let d = MemoryDefaults()
             d.set(gone, forKey: "theme")
             let st = Settings(d)
             ok(
                 "Wave 1A: removed world '\(gone)' migrates to Graphite",
                 st.theme.name == "Graphite" && d.string(forKey: "theme") == "Graphite")
-            UserDefaults().removePersistentDomain(forName: suite)
         }
 
         // 2. All 7 proposed default flips.
-        let defSuite = "chukki.wave1a.defaults"
-        UserDefaults().removePersistentDomain(forName: defSuite)
-        let defS = Settings(UserDefaults(suiteName: defSuite)!)
+        let defS = Settings(MemoryDefaults())
         ok(
             "Wave 1A: all 7 default flips match spec",
             !defS.bool(.equalizer)
@@ -6164,7 +6231,6 @@ private func renderCursorAndPipRegressions(_ ok: (String, Bool) -> Void) {
                 && !defS.bool(.ripple)
                 && !defS.bool(.clock)
                 && !defS.bool(.firstRunHintSeen))
-        UserDefaults().removePersistentDomain(forName: defSuite)
 
         // 3. PlayBar / MediaCoordinator idle gating.
         ok(
@@ -6768,5 +6834,220 @@ private func renderWave2DRegressions(_ ok: (String, Bool) -> Void) {
                     text: "😀", inside: true, modalOpen: false, popoverOpen: false, renaming: true,
                     tabDrawerOpen: false, filterLensOpen: false, firstResponderIsText: false, hasTargetTile: true)
         )
+
+        // 8. Retained Working View (Decision F): subset fillScreen on 4 of 5 tiles survives clearing selection
+        // and focusing Tile 1; 4-finger tap returns to 4-tile Working View; second tap steps out to full 5-tile canvas;
+        // pinch-out past 0.80x clears scope naturally.
+        do {
+            let wvWin = NSWindow(
+                contentRect: CGRect(x: 0, y: 0, width: 1440, height: 900), styleMask: .borderless, backing: .buffered,
+                defer: true)
+            wvWin.isReleasedWhenClosed = false
+            let wv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+            wv.wantsLayer = true
+            wvWin.contentView = wv
+            wv.places = [CGRect(x: 4000, y: 4000, width: 1440, height: 900)]
+            wv.paintInk(Settings.shared.theme)
+            let tiles5 = (0..<5).map { i -> Tile in
+                let t = wv.add(
+                    id: CGWindowID(9940 + i), window: nil2(), size: CGSize(width: 900, height: 600),
+                    centre: CGPoint(x: CGFloat(i) * 1400, y: 0), appearing: false)
+                t.staged = true
+                t.number = i + 1
+                wv.name(t)
+                return t
+            }
+            wv.choose(Set(tiles5.prefix(4).map(\.id)))
+            wv.fillScreen()
+            if let target = wv.fly?.to {
+                wv.fly = nil
+                wv.cam = target
+                wv.apply()
+            }
+            let scopeCam = wv.activeWorkingScope?.camera
+            let scopeActivated =
+                wv.activeWorkingScope != nil && scopeCam != nil
+                && wv.workingScopeContains(tiles5[0].id) && !wv.workingScopeContains(tiles5[4].id)
+            // Clearing selection preserves activeWorkingScope and shows the quiet 26 pt breadcrumb chip.
+            wv.choose([])
+            let survivedDeselect = wv.activeWorkingScope != nil && wv.workingScopeChipView != nil
+            // Focusing Tile 1 preserves activeWorkingScope.
+            wv.jump(to: tiles5[0])
+            if let target = wv.fly?.to {
+                wv.fly = nil
+                wv.cam = target
+                wv.apply()
+            }
+            let survivedFocus = wv.activeWorkingScope != nil
+            // 4-finger tap (toggleFocusOverview) toggles Focus <-> 4-tile Working View indefinitely without clearing scope.
+            wv.toggleFocusOverview()
+            let firstTapToScope =
+                scopeCam.map { (wv.fly?.to ?? wv.cam).near($0) } == true && wv.activeWorkingScope != nil
+            if let target = wv.fly?.to {
+                wv.fly = nil
+                wv.cam = target
+                wv.apply()
+            }
+            wv.hover(nil)
+            wv.toggleFocusOverview()
+            let secondTap4ReentersFocus =
+                (wv.fly?.to ?? wv.cam).near(wv.tileView(tiles5[0])) && wv.activeWorkingScope != nil
+            if let target = wv.fly?.to {
+                wv.fly = nil
+                wv.cam = target
+                wv.apply()
+            }
+            wv.toggleFocusOverview()
+            if let target = wv.fly?.to {
+                wv.fly = nil
+                wv.cam = target
+                wv.apply()
+            }
+            // Explicit All Windows (`performOverview` while already at Working View) steps out to full 5-tile canvas and clears scope.
+            wv.performOverview()
+            let full5Cam = wv.allView()!
+            let secondTapToAll =
+                wv.activeWorkingScope == nil && wv.workingScopeChipView == nil
+                && (wv.fly?.to ?? wv.cam).near(full5Cam)
+            if let target = wv.fly?.to {
+                wv.fly = nil
+                wv.cam = target
+                wv.apply()
+            }
+            // Re-activate subset Working View and verify pinching out past 0.80x scale releases scope naturally.
+            wv.choose(Set(tiles5.prefix(4).map(\.id)))
+            wv.fillScreen()
+            if let target = wv.fly?.to {
+                wv.fly = nil
+                wv.cam = target
+                wv.apply()
+            }
+            wv.choose([])
+            let beforePinchScale = wv.activeWorkingScope?.camera.scale ?? 1
+            wv.steer(CACurrentMediaTime()) { $0.scale = beforePinchScale * 0.72 }
+            let pinchClearedScope = wv.activeWorkingScope == nil
+
+            // Interactions P1-6 & P2-14/P2-15: opening a modal closes Wipe Compare, then Escape closes the modal; Cmd -
+            // releases WorkingScope,
+            // and Escape exits activeWorkingScope cleanly.
+            wv.choose(Set(tiles5.prefix(4).map(\.id)))
+            wv.fillScreen()
+            if let target = wv.fly?.to {
+                wv.fly = nil
+                wv.cam = target
+                wv.apply()
+            }
+            wv.choose([])
+            wv.zoom(by: 0.5)
+            let cmdMinusClearedScope = wv.activeWorkingScope == nil
+            if let target = wv.fly?.to {
+                wv.fly = nil
+                wv.cam = target
+                wv.apply()
+            }
+            wv.choose(Set(tiles5.prefix(4).map(\.id)))
+            wv.fillScreen()
+            if let target = wv.fly?.to {
+                wv.fly = nil
+                wv.cam = target
+                wv.apply()
+            }
+            wv.choose([])
+            let escKey = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: wvWin.windowNumber, context: nil, characters: "\u{1b}",
+                charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: UInt16(kVK_Escape))!
+            wv.keyDown(with: escKey)
+            let escClearedWorkingScope = wv.activeWorkingScope == nil
+            if let target = wv.fly?.to {
+                wv.fly = nil
+                wv.cam = target
+                wv.apply()
+            }
+            // A modal never sits over Wipe Compare: openModal closes the comparison first, so the Escape that follows
+            // closes the modal and nothing is left behind it to catch a second Escape by surprise.
+            wv.startWipeCompare(left: tiles5[0], right: tiles5[1])
+            let wipeWasOpen = wv.wipeCompareOverlay != nil
+            wv.openShortcuts()
+            let modalReplacedWipe = wipeWasOpen && wv.modal != nil && wv.wipeCompareOverlay == nil
+            wv.keyDown(with: escKey)
+            let escClosedModal = wv.modal == nil && wv.wipeCompareOverlay == nil
+            wvWin.contentView = nil
+            wvWin.close()
+            ok(
+                "Retained Working View survives deselect/focus, 4-finger tap toggles Focus <-> Working View without resetting, explicit All Windows exits to full canvas, and 0.80x pinch-out clears",
+                scopeActivated && survivedDeselect && survivedFocus && firstTapToScope && secondTap4ReentersFocus
+                    && secondTapToAll && pinchClearedScope)
+            ok(
+                "Interactions P1-6 & WorkingScope keyboard exits: a modal opened over Wipe Compare closes it first and Escape then closes the modal, Cmd - releases WorkingScope, and Escape exits WorkingScope",
+                cmdMinusClearedScope && escClearedWorkingScope && modalReplacedWipe && escClosedModal)
+        }
+        // Sleep/wake touch recovery: locked didWake still restarts MTDevice handles, ghost screensDidWake does not,
+        // plain unlock ensures alive, and exiting Split Focus via toggleFocusOverview returns cleanly.
+        do {
+            var events: [String] = []
+            touchRecoveryHookForTesting = { events.append($0) }
+            let savedAway = testAway
+            let savedGate = DisplayGate.lastChange
+            defer {
+                touchRecoveryHookForTesting = nil
+                testAway = savedAway
+                DisplayGate.lastChange = savedGate
+            }
+            let rv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1200, height: 800))
+            rv.wantsLayer = true
+            rv.wakePending = true
+            rv.isScreenLocked = true
+            rv.systemAsleep = true
+            testAway = true
+            _ = rv.syncVisibilityState()
+            let touchBlockedWhileAsleep = !isCanvasTouchActive()
+            // Ghost screensDidWake while locked must NOT restart touch devices.
+            rv.handleSystemWakeNotification(Notification(name: NSWorkspace.screensDidWakeNotification))
+            let ghostIgnored = events.isEmpty && rv.systemAsleep
+            // Real didWake while still locked MUST restart touch devices before returning early.
+            rv.handleSystemWakeNotification(Notification(name: NSWorkspace.didWakeNotification))
+            let lockedWakeRestarted = events == ["restart:wake"] && !rv.systemAsleep
+            // Unlock must verify touch devices are alive.
+            testAway = false
+            rv.handleSystemWakeNotification(Notification(name: .init("com.apple.screenIsUnlocked")))
+            let unlockEnsured = events.contains("ensure:com.apple.screenIsUnlocked") && isCanvasTouchActive()
+            // toggleFocusOverview exiting Split Focus clears splitPair/splitSeam and flies back to pre-split camera.
+            let sl = rv.add(
+                id: 97001, window: nil2(), size: CGSize(width: 900, height: 700), centre: CGPoint(x: 0, y: 0),
+                appearing: false)
+            let sr = rv.add(
+                id: 97002, window: nil2(), size: CGSize(width: 900, height: 700), centre: CGPoint(x: 920, y: 0),
+                appearing: false)
+            sl.staged = true
+            sr.staged = true
+            let sp = SplitPair(
+                left: sl.id, right: sr.id, leftWas: sl.size, rightWas: sr.size, leftZoom: 1, rightZoom: 1, ratio: .even)
+            rv.piles = [sp.pile]
+            rv.splits = [sp]
+            rv.layPiles()
+            rv.dressStrips()
+            rv.splitPair = sp
+            let preSplit = Camera(scale: 0.45, offset: CGPoint(x: 120, y: 80))
+            rv.splitState.from = preSplit
+            rv.splitState.mid = CGPoint(x: 900, y: 0)
+            rv.splitState.zoom = 1
+            rv.layoutSplitPair(sp, animated: false)
+            rv.toggleFocusOverview()
+            let splitExitOK =
+                rv.splitPair == nil && rv.splitSeam == nil
+                && (rv.fly?.to ?? rv.cam).near(preSplit)
+                && CanvasView.shouldDeferOverviewActivation(flying: true)
+            // Also verify `hold` didSet uses unified touch gate (blocked while locked even if inside a tile).
+            rv.isScreenLocked = true
+            rv.hold = .inside(sl)
+            let insideRespectsLock = !isCanvasTouchActive()
+            rv.hold = .free
+            rv.isScreenLocked = false
+            ok(
+                "MTDevice sleep/wake recovery restarts on locked didWake, skips ghost wake, ensures on unlock, enforces lock gate on inside, and exits Split Focus via 4-finger tap",
+                touchBlockedWhileAsleep && ghostIgnored && lockedWakeRestarted && unlockEnsured
+                    && splitExitOK && insideRespectsLock)
+        }
     }
 }

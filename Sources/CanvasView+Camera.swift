@@ -78,6 +78,8 @@ extension CanvasView {
     private static var cursorAppliedSeed: Int32 = -1
     private static var cursorAppliedScale: CGFloat = 0
     private static var cursorRetryAt: Double = 0
+    private static var cursorLastReadAt: Double = 0
+    private static var cursorLastReadSeed: Int32 = -1
 
     /// Returns true when every pixel in `cg` has alpha == 0 (for example a browser's CSS `cursor: none` bitmap).
     static func isTransparentCGImage(_ cg: CGImage) -> Bool {
@@ -157,6 +159,7 @@ extension CanvasView {
         userTouchedCamera = true
         if nearShaded != nil { hideNearShade() }
         lookout = nil  // your hand chose another view
+        checkWorkingScopeRelease(for: to)
         drag?.snapCache = nil  // the view moves under a tile in your hand: other windows are near now
         // Whole frames between two events: 1 at 120 events a second, 2 at 60. The first one of a gesture shows at once.
         // By the time alone, not by whether the last step is over: it always is, and at 60 a second the view then stood
@@ -313,6 +316,7 @@ extension CanvasView {
     /// so pointer movement can stay on the lightweight 20 Hz edge/bar watcher instead of spinning 120 CA commits/s.
     func shouldDeferLinkToHand(now: Double) -> Bool {
         guard inside != nil, hand?.isAimed == true, !pipInside, fly == nil, steering == nil, !landingLODDue,
+            splitState.glide == nil, !splitState.draggingSeam,
             !streamsCheckDue, drag == nil, mini?.held != true, mapPart == mapWant, playBar?.moving != true,
             now - lastMove > 0.15, !Backgrounds.isParallaxSpringRunning, afterFlight == nil, !afterFlightPending,
             !dipped, cursorHasArtwork, !cursor.isHidden, now - inAt >= 0.05,
@@ -394,7 +398,11 @@ extension CanvasView {
         for id in Self.emptyPacedIDs {
             Tile.paced.removeValue(forKey: id)
         }
-        let pacing = !Tile.paced.isEmpty || CACurrentMediaTime() - Tile.pacedAt < 0.05
+        let atRestOverview =
+            fly == nil && steering == nil && drag == nil && inside == nil && !immersed && splitPair == nil
+        let pacing =
+            !Tile.paced.isEmpty
+            || (!atRestOverview && CACurrentMediaTime() - Tile.pacedAt < 0.05)
         Tile.lock.unlock()
         defer {
             Self.pendingSwap.removeAll(keepingCapacity: true)
@@ -423,11 +431,17 @@ extension CanvasView {
         if !tick, !Self.onesSwap.isEmpty || more {
             let now = CACurrentMediaTime()
             let recentInput = Tile.recentDirectInput(within: 0.5, now: now)
+            let liveVideoPaced =
+                ((focus?.videoAt ?? 0) > 0 && focus?.media == .audio)
+                || Self.onesSwap.keys.contains { id in
+                    tiles[id].map { ($0.videoAt > 0 && $0.media == .audio) || ($0.lod.fps >= 60 && moving($0)) }
+                        ?? false
+                }
             if Self.shouldWakePacedLink(
                 more: more, sinceLastPaced: now - lastPacedWakeAt, recentInput: recentInput),
                 Self.allowPacedLinkWake(
                     inside: inside != nil, activeStage: immersed || splitPair != nil,
-                    hasLiveVideo: (focus?.videoAt ?? 0) > 0 && focus?.media == .audio,
+                    hasLiveVideo: liveVideoPaced,
                     moving: fly != nil || steering != nil || drag != nil,
                     onBattery: lastBatteryOn == true, more: more, recentInput: recentInput)
             {
@@ -552,6 +566,7 @@ extension CanvasView {
         guard free(.zoom) else { return }  // Lock.swift: the menu's Zoom In and Zoom Out
         var c = fly?.to ?? steering?.to ?? cam
         c.zoom(about: CGPoint(x: bounds.midX, y: bounds.midY), by: f)
+        checkWorkingScopeRelease(for: c)
         glide(to: c)
     }  // Two Command-= in a row give 1.96x
     func fitFocus() {
@@ -647,6 +662,8 @@ extension CanvasView {
             layoutHover()
             // the focus ring: 1.5 points on the screen at any zoom (2.5 with Increase Contrast)
             layoutRing(moving: flying)
+            // Zones morph continuously at 120 Hz during zoom/flight instead of snapping 150 ms after landing.
+            if !zoneStore.zones.isEmpty { layoutZones(moving: true) }
         } else if hasDirtyStrips {
             var remaining = false
             for t in tiles.values where t.stripDirty && t.window != nil {
@@ -713,11 +730,23 @@ extension CanvasView {
         return Self.capturePixelScale(
             stageScale: currentStageScale, backingScale: win.backingScaleFactor, reach: reach)
     }
-    /// Exact overlap between the canvas window's top edge and the screen's camera-notch inset (0 in windowed mode
-    /// below the menu bar or on notchless displays).
+    /// Pure overlap between `CanvasView`'s actual screen top and the screen's hardware notch band.
+    /// Returns `0` whenever macOS has already constrained the full-screen window below the notch or on notchless displays.
+    static func computeNotchOverlap(
+        contentScreenMaxY: CGFloat, screenMaxY: CGFloat, safeAreaTop: CGFloat
+    ) -> CGFloat {
+        guard safeAreaTop > 0 else { return 0 }
+        return min(safeAreaTop, max(0, contentScreenMaxY - (screenMaxY - safeAreaTop)))
+    }
+
+    /// Exact overlap between `CanvasView`'s top edge and the screen's camera-notch inset (0 in below-notch
+    /// full-screen spaces, windowed mode below the menu bar, or notchless displays).
     var notchOverlap: CGFloat {
         guard let win = window, let scr = win.screen, scr.safeAreaInsets.top > 0 else { return 0 }
-        return max(0, win.frame.maxY - (scr.frame.maxY - scr.safeAreaInsets.top))
+        let contentTop =
+            bounds.height > 0 ? win.convertToScreen(convert(bounds, to: nil)).maxY : win.frame.maxY
+        return Self.computeNotchOverlap(
+            contentScreenMaxY: contentTop, screenMaxY: scr.frame.maxY, safeAreaTop: scr.safeAreaInsets.top)
     }
     /// Pure Focus Mode target window size: always clears `notchOverlap` (even when `reach == 1`, such as a 4K
     /// launch moved onto a notched MacBook) and clamps to `tileSize`.
@@ -758,7 +787,7 @@ extension CanvasView {
         } else {
             let room = CGRect(
                 x: m, y: m, width: bounds.width - 2 * m,
-                height: bounds.height - CanvasView.header - CanvasView.titleAir - m)
+                height: max(120, bounds.height - notchOverlap - CanvasView.header - CanvasView.titleAir - m))
             let k = min(room.width / w, room.height / h)
             // Chrome gives a window a point or two more than asked: 100%, not a soft 99.9%
             let most = nearReach / t.zoom
@@ -782,6 +811,11 @@ extension CanvasView {
         // a window that closed while the switcher showed its row: no flight to where it was (row 10 of
         // review code-3)
         guard tiles[t.id] === t else { return }
+        // Exiting activeWorkingScope when explicitly jumping to a tile outside the scope prevents trapping the user.
+        if activeWorkingScope != nil, !workingScopeContains(t.id) {
+            clearWorkingScope(animated: true)
+        }
+        if selectedZoneID != nil { selectedZoneID = nil }
         // Lock.swift: pan lock keeps jumps within the locked view.
         guard inLockedView(t) else { return lockedTry(.pan) }
         // a split is one place to go to; in it, only the keyboard goes to the other half
@@ -836,9 +870,19 @@ extension CanvasView {
             return DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.checkKeyboard(t) }
         }
         focusQueue.async { [weak self] in
-            let ok = chromeFocused(pid) == t.id
+            let focusedElem = chromeFocusedElement(pid)
+            let focusedID = focusedElem.flatMap(axWindowID)
+            let focusedSubrole = focusedElem.flatMap { axString($0, kAXSubroleAttribute) }
+            let mainID = chromeMainWindowID(pid)
             DispatchQueue.main.async {
-                guard let self, self.focus === t, self.modal == nil,
+                guard let self else { return }
+                // A popover focusOn kept open holds the focus for this tile: the keyboard is fine, no toast.
+                let ok = Self.isFocusedOrHoldingTilePopover(
+                    focusedWindowID: focusedID, focusedSubrole: focusedSubrole, mainWindowID: mainID, tileID: t.id,
+                    frontMatchesTilePID: true,
+                    hasActivePopups: !self.popups.isEmpty || !self.activeOverlayPopupFrames(for: t.id).isEmpty,
+                    trackedTileIDs: Set(self.tiles.keys))
+                guard self.focus === t, self.modal == nil,
                     !ok || NSWorkspace.shared.frontmostApplication?.processIdentifier != pid
                 else { return }
                 let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "none"
@@ -859,7 +903,87 @@ extension CanvasView {
         }
     }
 
-    /// Option-Tab, the four-finger tap and the two-finger double-tap, one rule: to the window with the ring, in
+    /// Four-finger tap: pure `Focus ↔ Zoomed Canvas View` toggle. Never escalates or resets zoom out to
+    /// `All Windows` (explicit `All Windows` / `all` shortcut / `"All ↗"` chip / pinch-out handle full-canvas exit).
+    func toggleFocusOverview() {
+        func activateAfterToggle() {
+            if Self.shouldDeferOverviewActivation(flying: fly != nil) {
+                enqueueOnLanded { [weak self] in
+                    guard let self, self.fly == nil, self.full == nil, self.inside == nil else { return }
+                    self.activateCanvasIfFamilyFront()
+                }
+            } else {
+                activateCanvasIfFamilyFront()
+            }
+        }
+        if isCutoutCropActive { cancelCutoutCrop() }
+        if selectedZoneID != nil { selectedZoneID = nil }
+        if pipInside { leavePip() }
+        if splitPair != nil {
+            haptic(.change)
+            hover(nil)
+            leaveTile(why: "overview")
+            fullBefore = nil
+            endSplitPair()
+            activateAfterToggle()
+            return
+        }
+        if let p = page, let pt = tiles[p.id] {
+            if pageExitToOverview { return }
+            haptic(.change)
+            hover(nil)
+            leaveTile(why: "overview")
+            fullBefore = full?.id ?? fullBefore ?? p.id
+            exitPageToOverview(pt)
+            activateAfterToggle()
+            return
+        }
+        let now = fly?.to ?? cam
+        let wasFull = full != nil
+        let activeSingleTile: Tile? =
+            full.flatMap { tiles[$0.id] }
+            ?? [inside, focus].compactMap({ $0 }).first { !$0.closing && now.near(tileView($0)) }
+            ?? tiles.values.first { !$0.closing && !isHiddenCard($0) && now.near(tileView($0)) }
+        if wasFull || activeSingleTile != nil {
+            // Leaving Focus or Near-Full: return to the user's zoomed canvas view (WorkingScope or saved lookout),
+            // preserving both so the next 4-finger tap toggles right back into the focused tile.
+            if focus == nil, let t = activeSingleTile { focus = t }
+            let was = full?.id ?? fullBefore
+            haptic(.change)
+            hover(nil)
+            leaveTile(why: "overview")
+            endFull(skipNearShade: true)
+            guard let target = overviewTargetCamera(from: now) else { return }
+            if let sc = adaptedWorkingScopeCamera(), now.near(sc), !target.near(sc) {
+                clearWorkingScope(animated: true)
+            }
+            fullBefore = was
+            let keepLookout = lookout
+            glide(to: target)
+            if activeWorkingScope == nil, let keepLookout, !keepLookout.near(now) {
+                lookout = keepLookout
+            }
+            activateAfterToggle()
+            return
+        }
+        // Currently on the canvas (zoomed view, WorkingScope, or Overview): toggle straight into the pointed or
+        // focused tile, saving the current canvas framing so the next 4-finger tap returns to this exact view.
+        guard
+            let t = pointed()
+                ?? fan.flatMap({ f in focus.flatMap { fanned($0.id) ? $0 : nil } ?? tiles[f.pile[f.pick]] })
+                ?? focus
+                ?? tiles.values.filter({ !$0.closing }).max(by: { $0.used < $1.used })
+        else { return }
+        if activeWorkingScope == nil {
+            lookout = now
+        }
+        log("go: 4-finger tap toggle into window \(t.id)")
+        let wantFull = fullBefore != nil || HotSettings.shared.clickFocus
+        leaveTile(why: "overview")
+        if wantFull && t.staged && !places.isEmpty { focusWindow(t) } else { jump(to: t) }
+    }
+
+    /// Option-Tab and two-finger double-tap, one rule: to the window with the ring, in
     /// focus when you came out of focus to look around; with none, all windows, and again: back to the window
     /// you worked in.
     func goPointed() {
@@ -909,14 +1033,21 @@ extension CanvasView {
     }
 
     func overviewTargetCamera(from now: Camera, allowLookout: Bool = true) -> Camera? {
+        let scopeCamera: Camera? = {
+            guard fan == nil, viewHome == nil, let sc = adaptedWorkingScopeCamera() else { return nil }
+            guard !now.near(sc) else { return nil }
+            return sc
+        }()
         let savedLookout: Camera? = {
-            guard allowLookout, fan == nil, viewHome == nil, let saved = lookout else { return nil }
+            guard allowLookout, fan == nil, viewHome == nil, scopeCamera == nil, let saved = lookout else {
+                return nil
+            }
             let clamped = clampCameraScale(saved)
             if tiles.count == 1, let only = tiles.values.first, clamped.near(tileView(only)) { return nil }
             guard !now.near(clamped), showsVisibleTile(at: clamped) else { return nil }
             return clamped
         }()
-        return fanView() ?? viewHome ?? savedLookout ?? allWindows()
+        return fanView() ?? viewHome ?? scopeCamera ?? savedLookout ?? allWindows()
     }
 
     func activateCanvasIfFamilyFront() {
@@ -930,6 +1061,7 @@ extension CanvasView {
     /// Pure overview transition (separated from window visibility check so offscreen tests can exercise it).
     func performOverview() {
         if isCutoutCropActive { cancelCutoutCrop() }
+        if selectedZoneID != nil { selectedZoneID = nil }
         if pipInside { leavePip() }
         // Deferring activation until landing prevents frame-1/2 stalls on zoom-out flights.
         func activateAfterOverview() {
@@ -977,11 +1109,24 @@ extension CanvasView {
         let wasFull = full != nil
         let was = full?.id ?? fullBefore
         endFull(skipNearShade: true)
-        // Return directly to the exact zoomed/panned Overview camera saved in `lookout` when leaving Focus Mode
-        // or Near-Full; a second tap from Overview then has `lookout == nil` and falls through to `allWindows()`.
+        // Two-step exit from Retained Working View: when already resting at the active Working Scope camera,
+        // a second overview tap steps cleanly out to the full canvas and clears `activeWorkingScope`.
+        if !wasFull, fan == nil, viewHome == nil, let scopeCam = adaptedWorkingScopeCamera(), now.near(scopeCam) {
+            clearWorkingScope(animated: true)
+            lookout = nil
+            fullBefore = was
+            if let fullCanvas = allView() ?? allWindows() {
+                glide(to: fullCanvas)
+                activateAfterOverview()
+                if fly != nil { flightLog = (0, CACurrentMediaTime(), 0, "") }
+            }
+            return
+        }
+        // Return directly to `activeWorkingScope.camera` or saved `lookout` when leaving Focus Mode or Near-Full;
+        // a second tap from Overview then falls through to `allWindows()`.
         guard let all = overviewTargetCamera(from: now) else {
             return
-        }  // an open stack, or the locked overview camera when Pan/Zoom is locked, else saved lookout, else all windows
+        }  // an open stack, or locked overview camera, else working scope, else saved lookout, else all windows
         // Judged by where the view is going, so Option-Tab twice quickly turns the flight back
         // instead of starting it again. Never immediately re-enter focus on the tap that just exited it.
         if !wasFull, now.near(all),
@@ -997,11 +1142,13 @@ extension CanvasView {
         }
     }
 
-    /// Every window's place, with the marks of the windows you moved out (MoveOut.swift).
+    /// Every window's place, with moved-out marks and visible zone rects so overview never clips zone headers.
     var allPlaces: CGRect? {
-        (tiles.values.filter { !$0.closing }.map(\.layer.frame) + outMarks.map(place)).reduce(nil as CGRect?) {
-            $0?.union($1) ?? $1
-        }
+        let base = (tiles.values.filter { !$0.closing }.map(\.layer.frame) + outMarks.map(place)).reduce(
+            nil as CGRect?
+        ) { $0?.union($1) ?? $1 }
+        guard let b = base else { return visibleZonesUnionRect() }
+        return visibleZonesUnionRect().map { b.union($0) } ?? b
     }
     /// All windows at the zoom you had, so going into a window and out again does not change scale; only a
     /// manual zoom should. This is the view you went in from, moved only as far as a window is cut. Another
@@ -1014,11 +1161,13 @@ extension CanvasView {
         let v = c.toView(r)
         let w = bounds.width
         let isTop = HotSettings.shared.toolbarPlace != "Left"
+        let filterH: CGFloat =
+            filterLensBar.map { !$0.isHidden && $0.alphaValue > 0.05 ? $0.frame.height + 6 : 0 } ?? 0
         let topReserve: CGFloat =
-            isTop
-            ? (toolbar.map { !$0.isHidden ? max(0, bounds.height - $0.frame.minY + 8) : 0 } ?? 0)
-            : 0
-        let h = bounds.height - topReserve - CanvasView.header  // top toolbar plus a title over the top row
+            (isTop
+                ? (toolbar.map { !$0.isHidden ? max(0, bounds.height - $0.frame.minY + 8) : 0 } ?? 0)
+                : 0) + filterH
+        let h = bounds.height - topReserve - CanvasView.header  // top toolbar + filter bar + title over top row
         guard v.width <= w, v.height <= h else { return allView(r) }
         c.offset.x += (max(0, -v.minX) - max(0, v.maxX - w)).rounded(.awayFromZero)
         c.offset.y += (max(0, -v.minY) - max(0, v.maxY - h)).rounded(.awayFromZero)
@@ -1039,21 +1188,27 @@ extension CanvasView {
             (window == nil && Settings.shared.bool(.fullScreen)
                 && canvasScreen().map { abs(bounds.height - $0.frame.height) < 2 } == true)
             ? (canvasScreen()?.safeAreaInsets.top ?? 0) : 0
+        let filterH: CGFloat =
+            filterLensBar.map { !$0.isHidden && $0.alphaValue > 0.05 ? $0.frame.height + 6 : 0 } ?? 0
         let topBarClear: CGFloat =
-            isTop
-            ? max(
-                centeredTopSafeInset() + (toolbar?.frame.height ?? 34) + 14,
-                toolbar.map { !$0.isHidden ? bounds.height - $0.frame.minY + 14 : 0 } ?? 0)
-            : 48
+            (isTop
+                ? max(
+                    centeredTopSafeInset() + max(toolbar?.frame.height ?? 34, 34) + 14,
+                    toolbar.map { !$0.isHidden ? bounds.height - $0.frame.minY + 14 : 0 } ?? 0)
+                : 48) + filterH
         let topClear = topBarClear + notchFallback
-        let bottomClear = !isTop ? CanvasView.aboveBar + 8 : 48
+        let bottomClear = !isTop ? CanvasView.aboveBar + 8 : 52
         let room = CGRect(
             x: 48, y: bottomClear, width: max(bounds.width - 96, 120),
             height: max(bounds.height - topClear - bottomClear, 120))
         let padded = r.insetBy(dx: -40, dy: -40)
         let stripRoom = CanvasView.header + 4
-        let zooms = (tiles.isEmpty ? loaders : Array(tiles.values)).map(\.zoom)
-        let maxS = min(1, 0.6 / min(zooms.max() ?? 1, 1))
+        let framed = tiles.values.filter { !$0.closing && !isHiddenCard($0) && r.intersects($0.layer.frame) }
+        let zooms =
+            (tiles.isEmpty ? loaders.map(\.zoom) : (framed.isEmpty ? Array(tiles.values) : framed).map(\.zoom))
+        // Keep the classic 60% overview cap on laptop screens while allowing larger 4K/ultrawide displays to breathe.
+        let baseCap: CGFloat = bounds.width >= 2400 ? min(nearReach, 0.9) : 0.6
+        let maxS = min(1, baseCap / min(zooms.max() ?? 1, 1))
         var c = cam
         c.scale = min(maxS, room.width / padded.width, max(room.height - stripRoom, 40) / padded.height)
         c.offset = CGPoint(
@@ -1063,6 +1218,21 @@ extension CanvasView {
     }
     func fitAll() {
         guard free(.view) else { return }
+        if isCutoutCropActive { cancelCutoutCrop() }
+        if pipInside { leavePip() }
+        if let p = page, let pt = tiles[p.id] {
+            clearWorkingScope(animated: true)
+            selectedZoneID = nil
+            leaveTile(why: "overview")
+            exitPageToOverview(pt)
+            return
+        }
+        if splitPair != nil { endSplitPair(animated: false, stay: true) }
+        leaveTile(why: "overview")
+        endFull(skipNearShade: true)
+        gather(follow: false)
+        if activeWorkingScope != nil { clearWorkingScope(animated: true) }
+        if selectedZoneID != nil { selectedZoneID = nil }
         if let c = allView() { glide(to: c) }
     }
 
@@ -1107,6 +1277,13 @@ extension CanvasView {
         }  // the last one still waits: the main thread was busy, so now
         frameDue = true
         frameTimer.schedule(deadline: .now() + early, leeway: .nanoseconds(0))
+    }
+    /// Pure gate for opaque black `solid(true)` backdrop: never hide the canvas or other tiles mid-flight
+    /// into Split Focus (wait until landed with `splitSeam` mounted) or standalone Focus.
+    static func shouldEnableSolid(
+        pageActive: Bool, fullAtRest: Bool, splitActive: Bool, splitReady: Bool, focusFilled: Bool
+    ) -> Bool {
+        pageActive || (fullAtRest && (splitActive ? splitReady : focusFilled))
     }
     /// Pure gate for `stir()`: never draw a `zPosition = 9999` translucent layer over `solid(true)` (`bg.isHidden`)
     /// or active Metal `Presenter` direct scanout (`directTile != nil`).
@@ -1180,6 +1357,7 @@ extension CanvasView {
         let budget = stepStreams(now: now, most: most)
         let (keysIn, mods) = stepPointerOverlay(stageCursor: stageCursor)
         stepCamera(now: now, shown: shown)
+        stepSplitGlide(now: shown)
         let parallaxActive = Backgrounds.stepParallax(dt: min(frameDur, 1.0 / 30))
         stepIdle(
             now: now, budget: budget, most: most, keysIn: keysIn, mods: mods, pacing: pacing,
@@ -1564,8 +1742,12 @@ extension CanvasView {
         let full =
             fly == nil && steering == nil && drag == nil && (immersed || splitPair != nil)
             && (now >= lastMove || bg.isHidden)
-        // not before the window has its focus size: the theme, not a black rim, shows until then
-        solid(splitPair != nil || page != nil || (full && focus.map(focusFilled) == true))
+        // not before the window has its focus size or Split Focus has landed: the theme, not a black void, shows until then
+        solid(
+            Self.shouldEnableSolid(
+                pageActive: page != nil, fullAtRest: full,
+                splitActive: splitPair != nil, splitReady: splitPair != nil && splitSeam != nil,
+                focusFilled: focus.map(focusFilled) == true))
         if !Self.mayStir(solidActive: bg.isHidden, directActive: directTile != nil), !awake.isHidden {
             awake.isHidden = true
         }
@@ -1609,6 +1791,12 @@ extension CanvasView {
         {
             return
         }
+        // Pillar 1 #7: skip redundant NSCursor.currentSystem reads within 33 ms while seed is unchanged.
+        if let seed, seed != 0, seed == Self.cursorLastReadSeed, now - Self.cursorLastReadAt < 0.033 {
+            return
+        }
+        Self.cursorLastReadAt = now
+        Self.cursorLastReadSeed = seed ?? -1
         cursorSeen = seed ?? 0
         cursorReading = true
         Self.cursorQueue.async { [weak self] in
@@ -1685,7 +1873,7 @@ extension CanvasView {
             sinceEnter: now - inAt)
         return fly != nil || steering != nil || landingLODDue || budget < most || keys || pacing || mini?.held == true
             || mapPart != mapWant || playBar?.moving == true || lastMove > now || Backgrounds.isParallaxSpringRunning
-            || mainPointerActive
+            || splitState.glide != nil || splitState.draggingSeam || mainPointerActive
     }
 
     func report() {

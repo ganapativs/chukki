@@ -52,8 +52,8 @@ enum QuitEvent: Equatable {
 enum QuitReply: Equatable { case none, now, later, cancel }
 
 enum QuitAction: Equatable {
-    case waitPages, leaveFullScreen, vanish, replyTerminate(Bool), requit, abortPageStays, startWindDown, revive,
-        finishTerminate, scheduleRestart
+    case waitPages, leaveFullScreen, vanish, orderOutWithoutToggle, replyTerminate(Bool), requit, abortPageStays,
+        startWindDown, revive, finishTerminate, scheduleRestart
 }
 
 /// Pure, exhaustive transition function for the app's quit lifecycle.
@@ -90,6 +90,13 @@ func quitStep(_ phase: QuitPhase, _ event: QuitEvent) -> (phase: QuitPhase, repl
     case (.leavingFullScreen(let m, _), .askQuit(let macEnds, _, _)):
         let next = m || macEnds
         return (.leavingFullScreen(macWaits: next, openedAgain: false), next ? .later : .cancel, [])
+
+    case (.leavingFullScreen(let m, _), .pageOutFinished(let ok, _)) where !ok:
+        // Never bypass DisplayGate with toggleFullScreen while a browser page is still in native full screen:
+        // on OS shutdown/logout orderOut and restore windows cleanly; on user quit abort cleanly.
+        return m
+            ? (.active, .none, [.orderOutWithoutToggle, .replyTerminate(true)])
+            : (.active, .none, [.abortPageStays])
 
     case (.leavingFullScreen(let m, let reopen), .fullScreenExited):
         return m ? (.active, .none, [.replyTerminate(true)]) : (.vanished(openedAgain: reopen), .none, [.vanish])
@@ -207,6 +214,12 @@ func newHome(_ size: CGSize, _ screen: CGRect) -> CGRect {
     let h = min(size.height, screen.height)
     return CGRect(
         x: (screen.midX - w / 2).rounded(), y: (screen.midY - h / 2).rounded(), width: w, height: h)
+}
+
+/// Pure hardware guard for `Quit.endStage()`: never block-sleep or destroy `CGVirtualDisplay` while the lid is
+/// closed, the system is asleep, or the main hardware display is already asleep.
+func canRunBlockingEndStage(lidClosed: Bool, systemAsleep: Bool, mainDisplayAsleep: Bool) -> Bool {
+    !lidClosed && !systemAsleep && !mainDisplayAsleep
 }
 
 extension CanvasView {
@@ -378,11 +391,40 @@ extension CanvasView {
     func endStage() {
         guard !stages.isEmpty || !dying.isEmpty else { return }
         clearStage()
+        guard
+            canRunBlockingEndStage(
+                lidClosed: lidClosed(), systemAsleep: systemAsleep,
+                mainDisplayAsleep: CGDisplayIsAsleep(CGMainDisplayID()) != 0)
+        else {
+            log("quit: skipping blocking endStage while lid is closed or display is asleep")
+            return
+        }
         while !stages.isEmpty || !dying.isEmpty {
+            guard
+                canRunBlockingEndStage(
+                    lidClosed: lidClosed(), systemAsleep: systemAsleep,
+                    mainDisplayAsleep: CGDisplayIsAsleep(CGMainDisplayID()) != 0)
+            else {
+                log("quit: stopping blocking endStage loop (lid closed or display slept)")
+                return
+            }
             Thread.sleep(forTimeInterval: DisplayGate.quietSeconds)
+            guard
+                canRunBlockingEndStage(
+                    lidClosed: lidClosed(), systemAsleep: systemAsleep,
+                    mainDisplayAsleep: CGDisplayIsAsleep(CGMainDisplayID()) != 0)
+            else {
+                log("quit: skipping virtual display drop (lid closed or display slept during wait)")
+                return
+            }
             endOne()
         }
-        Thread.sleep(forTimeInterval: DisplayGate.quietSeconds)
+        if canRunBlockingEndStage(
+            lidClosed: lidClosed(), systemAsleep: systemAsleep,
+            mainDisplayAsleep: CGDisplayIsAsleep(CGMainDisplayID()) != 0)
+        {
+            Thread.sleep(forTimeInterval: DisplayGate.quietSeconds)
+        }
     }
     /// The same while the app still runs, unseen, so that it can come back at any moment. over: the last one
     /// ended 2.6 s ago, or the app came back.
@@ -434,6 +476,8 @@ extension CanvasView {
         Tile.lock.unlock()
         refreshing = false
         watchSound()  // letGo stopped both
+        ensureFingersAlive(reason: "revive")
+        _ = syncVisibilityState()
         if mediaState.musicHeard {
             NowPlayingBridge.shared.start { [weak self] snap in self?.applyNowPlaying(snap) }
         }

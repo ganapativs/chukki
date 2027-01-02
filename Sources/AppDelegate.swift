@@ -66,7 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     func syncHotKeys(
         front app: NSRunningApplication? = NSWorkspace.shared.frontmostApplication, deferOnSwipe: Bool = false
     ) {
-        let vo = NSWorkspace.shared.isVoiceOverEnabled
+        let vo = isVoiceOverEnabledCached()
         let mode = Self.desiredHotKeyMode(
             gone: gone, onActiveSpace: window?.isOnActiveSpace == true, appHidden: NSApp.isHidden,
             miniaturized: window?.isMiniaturized == true, isOurFront: isOurFrontApp(app),
@@ -84,7 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
         registerHotKeys(mode: mode, voiceOver: vo)
     }
-    private func registerHotKeys(mode: HotKeyMode = .all, voiceOver: Bool = NSWorkspace.shared.isVoiceOverEnabled) {
+    private func registerHotKeys(mode: HotKeyMode = .all, voiceOver: Bool = isVoiceOverEnabledCached()) {
         guard !gone, mode != .none, hotKeys.isEmpty else { return }
         // Settings > Shortcuts: control-option, or control-option-command when VoiceOver owns control-option.
         // Option-tab stays when all hot keys are active; off-Space keeps only bringBack (id 61) if windows moved out.
@@ -161,6 +161,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        SystemPrefsCache.refreshAsync(force: true) { [weak self] in
+            self?.syncHotKeys()
+        }
         awake = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiatedAllowingIdleSystemSleep], reason: "live windows on the canvas")
         // Precompile Presenter's Metal shader off the main thread after launch UI paints so the first focus entry
@@ -582,13 +585,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             guard let self, let key = n.userInfo?["settingKey"] as? SettingKey else { return }
             switch key {
             case .fullScreen:
-                // A full-screen change waits for DisplayGate like every other display change (the 2.6 s rule).
+                // A full-screen change serializes through StageTransactionCoordinator (the 2.6 s rule).
                 // The setting is read again when the wait ends, so two quick flips make at most one change.
-                DisplayGate.whenQuiet { [weak self] in
-                    guard let self, !self.leaving,
-                        self.window.styleMask.contains(.fullScreen) != Settings.shared.bool(.fullScreen)
-                    else { return }
-                    self.window.toggleFullScreen(nil)
+                // Always route through `toggleFullScreen` when any page full-screen state is active or unverified.
+                DisplayGate.enqueue(
+                    kind: .fullScreen,
+                    coalesceKey: "toggleFullScreenSetting",
+                    shouldRun: { [weak self] in
+                        guard let self, !self.leaving else { return false }
+                        return self.window.styleMask.contains(.fullScreen) != Settings.shared.bool(.fullScreen)
+                    }
+                ) { [weak self] in
+                    guard let self else { return }
+                    if self.canvas?.needsPageOutCheck == true {
+                        self.window.toggleFullScreen(nil)
+                    } else {
+                        self.window.toggleNow(nil)
+                    }
                 }
             case .extensionBridge:
                 ExtensionBridge.shared.syncWithSetting()
@@ -612,7 +625,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 .ripple, .focusBackdrop, .finish, .glassStrength, .glassTint, .seeThrough, .halftoneAt, .halftoneCell,
                 .playBar, .equalizer, .eqLook, .eqSmall,
                 .eqColours,
-                .saverEvery, .toolbarPlace, .browserEngines, .disabledBrowsers, .switcherScope, .switcherTabs,
+                .saverEvery, .toolbarPlace, .topGrabber, .browserEngines, .disabledBrowsers, .switcherScope,
+                .switcherTabs,
                 .autoStackMedia,
                 .autoStackDomain, .autoColorProfile,
                 .introSeen, .firstRunHintSeen, .soundFX, .soundVolume, .bgParallax, .bgVariant, .bgLightAngle,
@@ -670,7 +684,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             || NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.loginwindow"
         log("quit: asked by \(why)\(macEnds ? ", the Mac ends the session" : "")")
         if !gone, quitAt == 0 { quitAt = CACurrentMediaTime() }
-        let pageUp = canvas?.pageUp == true
+        let pageUp = canvas?.needsPageOutCheck == true
         let fullScreen = window.styleMask.contains(.fullScreen)
         let step = quitStep(quitPhase, .askQuit(macEnds: macEnds, pageUp: pageUp, fullScreen: fullScreen))
         quitPhase = step.phase
@@ -706,15 +720,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             case .vanish:
                 canvas?.letGo()
                 vanish()
+            case .orderOutWithoutToggle:
+                leaveTimer?.invalidate()
+                leaveTimer = nil
+                leaveRetries = 0
+                window.cancelPendingFullScreen()
+                NSApp.windows.forEach { $0.orderOut(nil) }
+                canvas?.clearStage()
+                canvas?.takeHome()
+                log("quit: ordered out without toggleFullScreen to avoid Space collision")
             case .replyTerminate(let ok):
                 if ok { canvas?.letGo() }
                 NSApp.reply(toApplicationShouldTerminate: ok)
             case .requit:
                 RunLoop.main.perform(inModes: [.common]) { NSApp.terminate(nil) }
             case .abortPageStays:
+                leaveTimer?.invalidate()
+                leaveTimer = nil
+                leaveRetries = 0
                 quitBy = ""
                 quitAt = 0
                 again = false
+                if Tile.quitting {
+                    _ = canvas?.comeBack()
+                }
                 log("quit: given up, Chrome is still in full screen")
                 canvas?.showToast(Copy.Toast.pageStays)
             case .startWindDown:
@@ -737,19 +766,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             }
         }
     }
-    /// Waits for both `DisplayGate.remaining()` and recent `stageAt`, re-checking when the timer fires so a
-    /// mid-wait hardware display reconfiguration never overlaps `toggleFullScreen(nil)` on quit.
-    private func leaveFullScreenWhenQuiet() {
+    /// Called when `pagesOut` fails inside `CanvasWindow.toggleFullScreen` during quit so we never bypass
+    /// `DisplayGate` with `toggleNow` while Chrome still owns native full screen.
+    func handleFullScreenPageStaysOnQuit() {
+        let step = quitStep(quitPhase, .pageOutFinished(ok: false, fullScreen: window.styleMask.contains(.fullScreen)))
+        quitPhase = step.phase
+        runQuit(step.actions)
+    }
+
+    /// Pure hardware & DisplayGate guard for `leaveFullScreenWhenQuiet()`.
+    /// Clamshell use (shut lid with an active external monitor) is allowed to leave full screen cleanly.
+    /// Does not block on `dying` because `letGo()` stops `dropStage()` during quit and `windDown` retires old
+    /// displays safely after full screen exits.
+    static func canLeaveFullScreenNow(
+        lidClosed: Bool, hasOutsideScreen: Bool = false, systemAsleep: Bool, mainDisplayAsleep: Bool,
+        displayRemaining: Double, stageRemaining: Double
+    ) -> Bool {
+        !(lidClosed && !hasOutsideScreen) && !systemAsleep && !mainDisplayAsleep
+            && max(displayRemaining, stageRemaining) <= 0.01
+    }
+
+    /// Waits for both `DisplayGate.remaining()` and recent `stageAt`, and gates on awake display and
+    /// non-clamshell-alone lid so a hardware sleep/lid transition never overlaps `toggleFullScreen(nil)` on quit.
+    private func leaveFullScreenWhenQuiet(retries: Int = 0) {
         guard leaving else { return }
+        let shut = lidClosed()
+        let hasOutside = outsideScreen()
+        let asleep = canvas?.systemAsleep == true
+        let mainAsleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
+        if (shut && !hasOutside) || asleep || mainAsleep {
+            if quitPhase.macWaits || retries >= 15 {
+                log("quit: display asleep or lid closed without external screen, ordering out without toggleFullScreen")
+                let step = quitStep(quitPhase, .pageOutFinished(ok: false, fullScreen: true))
+                if quitPhase.macWaits {
+                    quitPhase = step.phase
+                    runQuit(step.actions)
+                } else {
+                    window.orderOut(nil)
+                    let exitStep = quitStep(quitPhase, .fullScreenExited)
+                    quitPhase = exitStep.phase
+                    runQuit(exitStep.actions)
+                }
+                return
+            }
+            log("quit: deferring full-screen exit while lid is closed or display is asleep")
+            RunLoop.main.add(
+                Timer(timeInterval: 1.0, repeats: false) { [weak self] _ in
+                    self?.leaveFullScreenWhenQuiet(retries: retries + 1)
+                }, forMode: .common)
+            return
+        }
         let gateWait = DisplayGate.remaining()
         let stageWait = DisplayGate.quietSeconds - (CACurrentMediaTime() - (canvas?.stageAt ?? -99))
         let rawWait = max(gateWait, stageWait)
-        if rawWait > 0.01 {
+        if !Self.canLeaveFullScreenNow(
+            lidClosed: shut, hasOutsideScreen: hasOutside, systemAsleep: asleep, mainDisplayAsleep: mainAsleep,
+            displayRemaining: gateWait, stageRemaining: stageWait)
+        {
             let wait = min(DisplayGate.quietSeconds + 0.05, rawWait + 0.05)
             log("quit: waits \(Int(wait * 1000)) ms for the hidden display's change")
             RunLoop.main.add(
                 Timer(timeInterval: wait, repeats: false) { [weak self] _ in
-                    self?.leaveFullScreenWhenQuiet()
+                    self?.leaveFullScreenWhenQuiet(retries: retries + 1)
                 }, forMode: .common)
             return
         }
@@ -811,12 +889,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         quitAt = 0
         NSApp.setActivationPolicy(.regular)
         let wantsFullScreen = fillsAtStart && !window.styleMask.contains(.fullScreen)
-        Self.deferStageForFullScreenLaunch = wantsFullScreen && c.stages.isEmpty
+        // Defer stage swaps too when reviving with an existing stage, so a display-adapt swap never resets
+        // DisplayGate in front of window.toggleFullScreen.
+        Self.deferStageForFullScreenLaunch = wantsFullScreen
         // Clear Tile.quitting and re-arm visibility observers BEFORE ordering the window front so any synchronous
         // occlusion notification wakes media, refresh, and timers cleanly instead of bailing on Tile.quitting.
         let has = c.comeBack(deferStageResume: wantsFullScreen)
         window.alphaValue = 1
-        if let fallback = canvasScreen() ?? NSScreen.main ?? NSScreen.screens.first {
+        let preferredScreen = window.screen.flatMap { isChukkiStage($0.displayID) ? nil : $0 }
+        if let fallback = preferredScreen ?? canvasScreen() ?? NSScreen.main ?? NSScreen.screens.first {
             window.setFrame(fillsAtStart ? fallback.frame : fallback.visibleFrame, display: true)
         }
         window.makeKeyAndOrderFront(nil)
@@ -1486,7 +1567,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         case #selector(takeOutItem): return canvas.map { v in v.aimed.flatMap(v.pile)?.count ?? 0 > 2 } ?? false
         case #selector(swapSplitItem): return canvas?.aimedSplit != nil
         case #selector(splitFocusItem):
-            i.title = canvas?.splitPair != nil ? Copy.Strip.leaveSplit : Copy.key("splitFocus").title
+            if canvas?.splitPair != nil {
+                i.title = Copy.Strip.leaveSplit
+            } else if canvas?.chosen.count == 2 {
+                i.title =
+                    canvas?.pickedStack.map { canvas?.split(of: $0) != nil } == true
+                    ? Copy.Strip.openSplit : Copy.Strip.split
+            } else {
+                i.title = Copy.key("splitFocus").title
+            }
         case #selector(splitLastItem):
             return canvas.map { $0.splitPair != nil || $0.ordered.count >= 2 } ?? false
         case #selector(toggleLinkedScrollItem):
@@ -1570,8 +1659,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     /// listed every window and Chrome answered for each of its own in the first frames of that zoom or drag (9
     /// late frames in one drag).
     func applicationDidBecomeActive(_ n: Notification) {
-        refreshVoiceOverState()
-        refreshSwipeFingers()
+        SystemPrefsCache.refreshAsync(force: true) { [weak self] in
+            self?.syncHotKeys()
+        }
         syncHotKeys()
         triggerPendingFillIfReady()
         canvas?.retryAccess()
@@ -1619,7 +1709,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         return false
     }  // only the close button and Command-W ask this; a close by code does not
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool {
-        log("canvas window closed, not by you: the app stays, the Dock icon shows it again")
+        if !Tile.quitting, !gone, !leaving {
+            log("canvas window closed, not by you: the app stays, the Dock icon shows it again")
+        }
         return false
     }
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool {

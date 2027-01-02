@@ -111,6 +111,7 @@ extension CanvasView {
             b.target = b
             b.action = #selector(Press.fire)
             b.press = true
+            b.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
             b.hoverInk = ink
             b.setAccessibilityLabel(item.1)
             bar.addSubview(b)
@@ -123,6 +124,8 @@ extension CanvasView {
         divider.boxType = .separator
         bar.addSubview(divider)
         addSubview(tools)
+        tools.wantsLayer = true
+        tools.layer?.zPosition = 6
         toolbar = tools
         layoutToolbar()
         toolTips()
@@ -131,15 +134,29 @@ extension CanvasView {
         setAccessibilityRole(.group)
         setAccessibilityLabel(Copy.Canvas.label)
     }
+    /// Pure vertical placement for the top-center Command Pill: sits `Shelf.edge` (`16 pt`) below the top safe area
+    /// Top-center bar origin Y: always `centeredTopSafeInset()` (`16 pt` below the top safe area / notch / menu
+    /// bar reveal) across Overview, Near-Full Focus, Zen Mode, and Fullscreen Focus for zero muscle-memory jump.
+    static func topToolbarOriginY(boundsHeight: CGFloat, barHeight: CGFloat, centeredTopInset: CGFloat) -> CGFloat {
+        boundsHeight - centeredTopInset - barHeight
+    }
+
     /// Places the Command Pill at top-center (`Top`, default) so the macOS Dock and vertical tabs stay 100% clear,
     /// or at bottom-left (`Left`) if chosen in Settings.
     func layoutToolbar() {
         guard let tools = toolbar else { return }
         let isTop = Settings.shared.string(.toolbarPlace) != "Left"
+        let oldFrame = tools.frame
         let x: CGFloat = isTop ? ((bounds.width - tools.frame.width) / 2).rounded() : Shelf.edge
-        let y: CGFloat = isTop ? bounds.height - centeredTopSafeInset() - tools.frame.height : Shelf.edge
+        let y: CGFloat =
+            isTop
+            ? Self.topToolbarOriginY(
+                boundsHeight: bounds.height, barHeight: tools.frame.height,
+                centeredTopInset: centeredTopSafeInset())
+            : Shelf.edge
         let at = NSPoint(x: max(Shelf.edge, x), y: max(Shelf.edge, y))
         if tools.frame.origin != at { tools.setFrameOrigin(at) }
+        let moved = tools.frame != oldFrame
         tools.autoresizingMask = isTop ? [.minXMargin, .maxXMargin, .minYMargin] : []
         if let chev = tools.descendants.compactMap({ $0 as? Press }).first(where: {
             !toolButtons.contains($0) && $0.frame.width <= 18
@@ -147,7 +164,11 @@ extension CanvasView {
             chev.image = NSImage(
                 systemSymbolName: isTop ? "chevron.down" : "chevron.up", accessibilityDescription: Copy.LockText.menu)
         }
+        layoutFocusGrabber()
         layoutCaptureOverlays()
+        layoutWorkingScopeChip()
+        layoutZoneActionBar()
+        if moved { relayoutVisibleTileLabels() }
     }
     /// Name and key, from the table in Copy.swift. Again when the hot-key modifiers or the last layout change.
     func toolTips() {
@@ -231,7 +252,8 @@ extension CanvasView {
         log("menu: more, \(m.items.count) lines")
         let target = anchor ?? toolbar
         guard let bar = target else { return }
-        let x = anchor != nil ? bar.frame.maxX - 62 : bar.frame.minX + toolButtons[6].frame.minX
+        let barRect = bar.superview === self ? bar.frame : bar.convert(bar.bounds, to: self)
+        let x = anchor != nil ? barRect.maxX - 62 : barRect.minX + toolButtons[6].frame.minX
         popFromBar(m, x: x, bar: bar, down: anchor != nil)
     }
     /// Computes menu anchor point and direction so Top bars open cleanly below (`minY - 6`) and Bottom-Left opens above.
@@ -242,7 +264,8 @@ extension CanvasView {
     func popFromBar(_ m: NSMenu, x: CGFloat, bar: NSView? = nil, down: Bool = false) {
         guard let target = bar ?? toolbar else { return }
         let opensDown = down || Settings.shared.string(.toolbarPlace) != "Left"
-        let anchor = CanvasView.barMenuAnchor(bar: target.frame, x: x, opensDown: opensDown)
+        let targetRect = target.superview === self ? target.frame : target.convert(target.bounds, to: self)
+        let anchor = CanvasView.barMenuAnchor(bar: targetRect, x: x, opensDown: opensDown)
         m.withIcons.popUp(positioning: anchor.fromLast ? m.items.last : nil, at: anchor.point, in: self)
     }
     @objc func fitAllItem() { fitAll() }
@@ -307,6 +330,12 @@ extension CanvasView {
     // own, and so does all of a modal panel and its backdrop.
     override func hitTest(_ p: NSPoint) -> NSView? {
         if modal == nil, let z = zenPill, !z.isHidden, z.alphaValue > 0.01, let zh = z.hitTest(p) { return zh }
+        if modal == nil, let g = focusGrabber, g.interactive, !g.isHidden, g.alphaValue > 0.01, let gh = g.hitTest(p) {
+            return gh
+        }
+        if modal == nil, let tb = toolbar, !tb.isHidden, tb.alphaValue > 0.01, let th = tb.hitTest(p) {
+            return th
+        }
         let h = super.hitTest(p)
         if let m = modal, let h, h.isDescendant(of: m.backdrop) || h.isDescendant(of: m.panel) { return h }
         // The mini player's keys, line, rows and right click all get a press, not only its keys.
@@ -314,7 +343,7 @@ extension CanvasView {
         if let h {
             if [
                 mini, playBar, zenPill, splitSeam, newWindowPopover, tabDrawerPopover, filterLensBar,
-                captureCard, recordingPill,
+                captureCard, recordingPill, workingScopeChipView, zoneActionBarView,
                 cutoutCropOverlay(), wipeCompareOverlay, quickPeekOverlay,
             ].contains(where: { $0.map(h.isDescendant) == true }) {
                 return h
@@ -331,7 +360,7 @@ extension CanvasView {
     /// reach the canvas (hitTest) and go into the tile under them, so mouseDown and rightMouseDown keep such a
     /// press with them, as the map keeps its own.
     func onBars(_ p: CGPoint) -> Bool {
-        hitOverlayBar(at: p, toastCrossOnly: false)
+        hitOverlayBar(at: p, toastCrossOnly: false) || hitWorkingScopeOrZoneBar(at: p)
     }
 
     /// The map's place when open by `o`: anchored Top-Right, growing downward so PlayBar owns Bottom-Right
@@ -446,6 +475,13 @@ extension CanvasView {
     /// morph frames so 120 Hz open/close avoids recomputing tile bounds/piles/labels/a11y per frame.
     func stepMap(_ dt: CGFloat) {
         guard mapPart != mapWant else { return }
+        if map?.isHidden == true, mapWant == 0 {
+            mapPart = 0
+            mapSpeed = 0
+            Self.mapMorphCache = nil
+            shapeMap(settled: true)
+            return
+        }
         #if HOOKS
             if hooks, mapSpeed != 0 {
                 for l in [mapBox.layer!, mapTitle, mapZoom, mapRing] {
@@ -519,7 +555,7 @@ extension CanvasView {
         }
         let morph = mapPart != mapWant  // on its way open or closed: whoever asks, nothing eases on its own
         let real = tiles.values.filter { $0.window != nil }
-        let shouldShow = !real.isEmpty && !zenMode && !immersed && splitPair == nil
+        let shouldShow = !real.isEmpty && !isFocusedOrSingleTileView()
         guard let box = allTiles, shouldShow else {
             if !map.isHidden, map.alphaValue > 0.01 {
                 mapFadeGenState &+= 1
@@ -527,12 +563,16 @@ extension CanvasView {
                 let gen = mapFadeGenState
                 NSAnimationContext.runAnimationGroup({
                     $0.duration = Tokens.panelClose
+                    $0.timingFunction = Tokens.uiEaseOut
                     map.animator().alphaValue = 0
                 }) { [weak self] in
                     guard let self, self.mapFadeGenState == gen else { return }
                     let nowEmpty = self.tiles.values.filter { $0.window != nil }.isEmpty
-                    if nowEmpty || self.allTiles == nil || self.zenMode || self.immersed || self.splitPair != nil {
-                        self.map?.isHidden = true
+                    if nowEmpty || self.allTiles == nil || self.isFocusedOrSingleTileView() {
+                        if let m = self.map {
+                            m.isHidden = true
+                            setGlassActive(m, false)
+                        }
                         self.layoutShelf()
                     }
                 }

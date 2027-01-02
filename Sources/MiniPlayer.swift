@@ -259,9 +259,6 @@ final class MiniPlayer: NSView {
         controls.alphaValue = 0
         addSubview(controls)
         closer = knob("xmark", Copy.Mini.close, 28) { [weak self] in self?.close() }
-        _ = knob("square.and.arrow.up", Copy.Mini.share, 28) { [weak self] in
-            if let s = self { s.canvas?.share([s.tile], from: s.controls.subviews[1]) }
-        }
         _ = knob("pip.exit", Copy.Mini.go, 28) { [weak self] in self?.go() }
         controls.isHidden = t === c.pip  // a page's small window has its own
         player = knob("pause.fill", Copy.Mini.pause, 44) { [weak self] in self?.playPause() }
@@ -679,10 +676,12 @@ final class MiniPlayer: NSView {
         picture.cornerRadius = r
         let p = controls.subviews
         let top = pic.height - 36
-        p[0].setFrameOrigin(NSPoint(x: 8, y: top))
-        p[2].setFrameOrigin(NSPoint(x: pic.width - 36, y: top))
-        p[1].setFrameOrigin(NSPoint(x: pic.width - 70, y: top))
-        p[3].setFrameOrigin(NSPoint(x: ((pic.width - 44) / 2).rounded(), y: ((pic.height - 44) / 2).rounded()))
+        if p.count >= 3 {
+            p[0].setFrameOrigin(NSPoint(x: 8, y: top))
+            p[1].setFrameOrigin(NSPoint(x: pic.width - 36, y: top))
+            p[2].setFrameOrigin(
+                NSPoint(x: ((pic.width - 44) / 2).rounded(), y: ((pic.height - 44) / 2).rounded()))
+        }
         syncPipBarLayout()
         if pic != lastCornerPicRect || abs(r - lastCornerRadius) > 0.05 {
             lastCornerPicRect = pic
@@ -1504,7 +1503,11 @@ extension CanvasView {
                 if !busy { lookProtected(t) }
             }
             if frontVideoEligible, v.rounds > 1 || (v.rounds >= 1 && !v.part.isNull) {
-                if t.videoAt == 0 { log("mini: window \(t.id) plays a video") }
+                if t.videoAt == 0 {
+                    log("mini: window \(t.id) plays a video")
+                    settled = false
+                    wake()
+                }
                 t.videoAt = now
             } else if t.media == .audio && !frontVideoEligible {
                 if t.videoAt > 0 || !t.videoPart.isNull {

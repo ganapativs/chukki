@@ -84,7 +84,7 @@ def report(who, rs):
             line += f", the dot stood still {still} times (250 ms or more, not counted)"
         g = [x for m in some for x in m.get("gaps", [])]
         if g:
-            line += f"; here {spread(g)}, own work at most {max(m['work'] for m in some):.1f}, commit {max(m['commit'] for m in some):.1f}"
+            line += f"; here {spread(g)}, own work at most {max(m.get('work', 0) for m in some):.1f}, commit {max(m.get('commit', 0) for m in some):.1f}"
         cpu = [m["serverCpu"] for m in some if "serverCpu" in m]
         if cpu:
             line += f"; window server {part(cpu, 0.5):.0f}% of a core"
@@ -114,18 +114,18 @@ def report(who, rs):
 
     tiles = collections.defaultdict(list)
     for s in sec:
-        for t in s["tiles"]:
+        for t in s.get("tiles", ()):
             tiles[t["id"]].append(t)
-    for i, ts in sorted(tiles.items(), key=lambda x: -sum(t["pics"] for t in x[1]))[:8]:
-        live = [t for t in ts if t["pics"] > 0]
+    for i, ts in sorted(tiles.items(), key=lambda x: -sum(t.get("pics", 0) for t in x[1]))[:8]:
+        live = [t for t in ts if t.get("pics", 0) > 0]
         if not live:
             continue
         # a quarter of a second is a page that stood still, not a late picture
-        g = [x for t in live if t["fast"] and t["pics"] > 60 for x in t["gaps"] if x < 250]
-        lag = [t["lag"] for t in live if t["lagMost"] > 0 or t["lag"] != -1]
+        g = [x for t in live if t.get("fast") and t.get("pics", 0) > 60 for x in t.get("gaps", ()) if x < 250]
+        lag = [t["lag"] for t in live if t.get("lagMost", 0) > 0 or t.get("lag", -1) != -1]
         print(
-            f"window {i} ({ts[-1]['app'] or '?'}): live {len(live)} s, {part([t['pics'] for t in live], 0.5)} pictures/s,"
-            f" not sent {sum(t['notSent'] for t in live)}, replaced {sum(t['replaced'] for t in live)}"
+            f"window {i} ({ts[-1].get('app') or '?'}): live {len(live)} s, {part([t.get('pics', 0) for t in live], 0.5)} pictures/s,"
+            f" not sent {sum(t.get('notSent', 0) for t in live)}, replaced {sum(t.get('replaced', 0) for t in live)}"
             + (f"; while it moved: {spread(g)}" if g else "")
             + (f"; from its display to here {part(lag, 0.5):.1f} ms" if lag else "")
         )

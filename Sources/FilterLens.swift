@@ -159,14 +159,14 @@ final class MenuActionBox: NSObject {
     @objc func run() { handler() }
 }
 
-/// Floating glass capsule (`32 pt` tall, radius `16`) anchored below the Top Command Pill (or top-center when Left).
+/// Floating glass capsule (`28 pt` tall, radius `14`) anchored `6 pt` below the Top Command Pill (or top-center when Left).
 /// Single-line always: collapses overflow lenses into `"More ▾"`. Uses `⌃⌥\` (never `⌃⌥/`).
 final class FilterLensBar: NSView {
-    static let barHeight: CGFloat = 32
-    static let cornerRadius: CGFloat = 16
-    static let chipHeight: CGFloat = 24
+    static let barHeight: CGFloat = 28
+    static let cornerRadius: CGFloat = 14
+    static let chipHeight: CGFloat = 22
     static let chipGap: CGFloat = 4
-    static let outerPad: CGFloat = 4
+    static let outerPad: CGFloat = 3
 
     var onSelect: ((FilterLens) -> Void)?
     var onClose: (() -> Void)?
@@ -582,6 +582,16 @@ extension CanvasView {
             return
         }
         guard let bar = store.bar else { return }
+        if isFocusedOrSingleTileView(camera: targetCam, includeZen: false) {
+            bar.isHidden = true
+            bar.alphaValue = 0
+            bar.setGlassActiveState(false)
+            return
+        }
+        if bar.isHidden {
+            bar.isHidden = false
+            bar.alphaValue = 1
+        }
         let items = tiles.values.filter { !$0.closing }.map {
             (bundleID: $0.app?.bundleIdentifier, profile: $0.profile, isPrivate: $0.incognito)
         }
@@ -615,13 +625,13 @@ extension CanvasView {
         let maxX = max(16, bounds.width - bar.frame.width - 16)
         let y: CGFloat
         if zenMode, let zp = zenPill {
-            y = zp.frame.minY - 8 - bar.frame.height
+            y = zp.frame.minY - 6 - bar.frame.height
         } else if place == "Left" {
             y = bounds.height - topSafeInset() - bar.frame.height
         } else if let tb = toolbar {
-            y = tb.frame.minY - 8 - bar.frame.height
+            y = tb.frame.minY - 6 - bar.frame.height
         } else {
-            y = bounds.height - topSafeInset() - 34 - 8 - bar.frame.height
+            y = bounds.height - topSafeInset() - 34 - 6 - bar.frame.height
         }
         bar.frame.origin = NSPoint(x: min(max(16, rawX), maxX), y: max(16, y))
     }

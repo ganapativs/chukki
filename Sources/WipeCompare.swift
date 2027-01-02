@@ -1,6 +1,7 @@
 // WipeCompare: side-by-side curtain comparison of two tiles AND Option-hover Quick Peek for Overview tiles.
 // Both features bind directly to existing tile layer.contents (0 extra SCStreams, 0 live blur, 0 idle timers).
 import AppKit
+import ScreenCaptureKit
 
 /// Pure state & geometry for the Live Wipe Compare curtain divider (no slider underneath).
 struct WipeCompareState: Equatable {
@@ -136,18 +137,34 @@ final class WipeCompareOverlay: NSView {
     private let rightPill = NSView()
     private let rightLabel = NSTextField(labelWithString: "")
     private let controlPill = NSView()
-    private let pctLabel = NSTextField(labelWithString: "50%")
+    private let pctBtn = Press()
     private let swapBtn = Press()
     private let closeBtn = Press()
     private var dragging = false
     private var lastSnapped = true
 
     #if HOOKS
+        var testControlPillFrame: CGRect { controlPill.frame }
+        var testLeftPillFrame: CGRect { leftPill.frame }
+        var testPctButton: Press { pctBtn }
         var testRatio: CGFloat { state.ratio }
-        var testPctText: String { pctLabel.stringValue }
+        var testPctText: String { pctBtn.title }
         var testMaskWidth: CGFloat { leftMask.frame.width }
+        var testDividerMidX: CGFloat { dividerLine.frame.midX }
+        var testEdgeShadowMidX: CGFloat { edgeShadow.frame.midX }
+        var testHandleMidX: CGFloat { handle.frame.midX }
+        var testDividerActions: [String: CAAction]? { dividerLine.actions }
+        var testEdgeShadowActions: [String: CAAction]? { edgeShadow.actions }
+        var testMaskActions: [String: CAAction]? { leftMask.actions }
+        var testHandleActions: [String: CAAction]? { handle.layer?.actions }
+        var testActiveDragAnimCount: Int {
+            [leftMask, dividerLine, edgeShadow, leftLayer, rightLayer].reduce(0) {
+                $0 + ($1.animationKeys()?.count ?? 0)
+            }
+        }
         var testLeftTitle: String { leftLabel.stringValue }
         var testRightTitle: String { rightLabel.stringValue }
+        var testLeftContents: Any? { leftLayer.contents }
     #endif
 
     init(frame: CGRect, state: WipeCompareState, leftTitle: String, rightTitle: String) {
@@ -158,10 +175,14 @@ final class WipeCompareOverlay: NSView {
         layer!.masksToBounds = true
 
         rightLayer.contentsGravity = .resizeAspect
+        rightLayer.minificationFilter = .linear
+        rightLayer.magnificationFilter = .linear
         rightLayer.actions = Chrome.still("frame", "contents", "contentsRect")
         layer!.addSublayer(rightLayer)
 
         leftLayer.contentsGravity = .resizeAspect
+        leftLayer.minificationFilter = .linear
+        leftLayer.magnificationFilter = .linear
         leftLayer.actions = Chrome.still("frame", "contents", "contentsRect")
         leftMask.backgroundColor = NSColor.black.cgColor
         leftMask.actions = Chrome.still("frame", "bounds", "position")
@@ -176,6 +197,8 @@ final class WipeCompareOverlay: NSView {
         layer!.addSublayer(dividerLine)
 
         handle.wantsLayer = true
+        handle.layer!.actions = Chrome.still(
+            "frame", "position", "bounds", "backgroundColor", "borderColor", "borderWidth")
         handle.layer!.cornerRadius = 16
         handle.layer!.cornerCurve = .continuous
         handle.layer!.borderWidth = 1
@@ -202,9 +225,22 @@ final class WipeCompareOverlay: NSView {
         controlPill.layer!.cornerRadius = 14
         controlPill.layer!.cornerCurve = .continuous
         controlPill.layer!.borderWidth = Tokens.hairline
-        pctLabel.font = Tokens.font((11.5, .semibold, 0))
-        pctLabel.alignment = .center
-        controlPill.addSubview(pctLabel)
+        pctBtn.isBordered = false
+        pctBtn.font = Tokens.font((11.5, .semibold, 0))
+        pctBtn.alignment = .center
+        pctBtn.press = true
+        pctBtn.wantsLayer = true
+        pctBtn.title = "50%"
+        pctBtn.toolTip = "Reset 50% (Space)"
+        pctBtn.setAccessibilityRole(.button)
+        pctBtn.setAccessibilityLabel("Reset split to 50%")
+        pctBtn.target = pctBtn
+        pctBtn.action = #selector(Press.fire)
+        pctBtn.act = { [weak self] in
+            self?.setRatio(0.50, animated: true)
+            haptic(.snap)
+        }
+        controlPill.addSubview(pctBtn)
 
         swapBtn.isBordered = false
         swapBtn.imagePosition = .imageOnly
@@ -291,7 +327,8 @@ final class WipeCompareOverlay: NSView {
         }
         leftLabel.textColor = ink.withAlphaComponent(Tokens.inkPrimary)
         rightLabel.textColor = ink.withAlphaComponent(Tokens.inkPrimary)
-        pctLabel.textColor = ink.withAlphaComponent(Tokens.inkPrimary)
+        pctBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
+        pctBtn.hoverInk = ink
         swapBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
         swapBtn.hoverInk = ink
         closeBtn.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
@@ -299,8 +336,13 @@ final class WipeCompareOverlay: NSView {
     }
 
     private func layoutCurtain() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         let w = bounds.width
         let h = bounds.height
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        if leftLayer.contentsScale != scale { leftLayer.contentsScale = scale }
+        if rightLayer.contentsScale != scale { rightLayer.contentsScale = scale }
         leftLayer.frame = bounds
         rightLayer.frame = bounds
         let curtainX = (w * state.ratio).rounded()
@@ -310,23 +352,27 @@ final class WipeCompareOverlay: NSView {
         dividerLine.frame = CGRect(x: curtainX - lineW / 2, y: 0, width: lineW, height: h)
         handle.frame = NSRect(x: curtainX - 16, y: (h - 44) / 2, width: 32, height: 44)
         handleIcon.frame = NSRect(x: 6, y: 12, width: 20, height: 20)
-        pctLabel.stringValue = "\(Int((state.ratio * 100).rounded()))%"
+        pctBtn.title = "\(Int((state.ratio * 100).rounded()))%"
         layoutLabels()
+        CATransaction.commit()
     }
 
     private func layoutLabels() {
+        let topClear = ((superview as? CanvasView)?.focusHeadBarTopOffset ?? 0) + 8
         let maxW = min(220, max(90, bounds.width * 0.28))
         for (pill, label, isLeft) in [(leftPill, leftLabel, true), (rightPill, rightLabel, false)] {
             let tw = (label.stringValue as NSString).size(withAttributes: [.font: label.font!]).width.rounded(.up)
             let pw = min(maxW, max(64, tw + 20))
             let px = isLeft ? 12 : bounds.width - pw - 12
-            pill.frame = NSRect(x: px.rounded(), y: (bounds.height - 36).rounded(), width: pw, height: 24)
+            pill.frame = NSRect(
+                x: px.rounded(), y: max(12, (bounds.height - topClear - 24).rounded()), width: pw, height: 24)
             label.frame = NSRect(x: 10, y: 4, width: pw - 20, height: 16)
         }
         let cw: CGFloat = 104
         controlPill.frame = NSRect(
-            x: ((bounds.width - cw) / 2).rounded(), y: (bounds.height - 40).rounded(), width: cw, height: 28)
-        pctLabel.frame = NSRect(x: 6, y: 6, width: 42, height: 16)
+            x: ((bounds.width - cw) / 2).rounded(),
+            y: max(12, (bounds.height - topClear - 28).rounded()), width: cw, height: 28)
+        pctBtn.frame = NSRect(x: 6, y: 3, width: 42, height: 22)
         swapBtn.frame = NSRect(x: 52, y: 3, width: 22, height: 22)
         closeBtn.frame = NSRect(x: 76, y: 3, width: 22, height: 22)
     }
@@ -358,9 +404,18 @@ final class WipeCompareOverlay: NSView {
             return
         }
         guard abs(p.x - curtainX) <= 28 || handle.frame.insetBy(dx: -8, dy: -8).contains(p) else { return }
+        leftMask.removeAnimation(forKey: "snapW")
+        leftMask.removeAnimation(forKey: "snapX")
+        dividerLine.removeAnimation(forKey: "snapX")
+        edgeShadow.removeAnimation(forKey: "snapX")
+        handle.layer?.removeAnimation(forKey: "snapX")
         dragging = true
         lastSnapped = abs(state.ratio - 0.50) < 0.001
         updateRatio(forX: p.x, snap: !e.modifierFlags.contains(.command))
+    }
+
+    func cancelDrag() {
+        dragging = false
     }
 
     override func mouseDragged(with e: NSEvent) {
@@ -490,6 +545,8 @@ final class QuickPeekOverlay: NSView {
         cardLayer.cornerCurve = .continuous
         cardLayer.masksToBounds = true
         cardLayer.contentsGravity = .resize
+        cardLayer.minificationFilter = .linear
+        cardLayer.magnificationFilter = .linear
         cardLayer.actions = Chrome.still("frame", "contents", "contentsRect", "borderColor", "borderWidth")
         layer!.addSublayer(cardLayer)
 
@@ -520,6 +577,10 @@ final class QuickPeekOverlay: NSView {
     }
 
     private func layoutParts() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        if cardLayer.contentsScale != scale { cardLayer.contentsScale = scale }
         let cardFrame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - 28))
         cardLayer.frame = cardFrame
         shadowLayer.frame = cardFrame.insetBy(dx: -Chrome.margin, dy: -Chrome.margin)
@@ -528,6 +589,7 @@ final class QuickPeekOverlay: NSView {
         let titleW = max(40, bounds.width - hintW - 24)
         titleLabel.frame = NSRect(x: 10, y: 4, width: titleW, height: 16)
         hintLabel.frame = NSRect(x: bounds.width - hintW - 10, y: 5, width: hintW, height: 14)
+        CATransaction.commit()
     }
 
     func update(contents: Any?, contentsRect: CGRect, title: String) {
@@ -567,6 +629,8 @@ private final class WipePeekHost {
     var wipeOpenFullID: CGWindowID?
     var wipeOpenSplitPair: SplitPair?
     var wipeOpenPageID: CGWindowID?
+    var wipeSharedImages: [CGWindowID: CGImage] = [:]
+    var quickPeekSharedImage: (tileID: CGWindowID, image: CGImage)?
     var quickPeek: QuickPeekOverlay?
     var quickPeekOpenCam: Camera?
     var quickPeekOpenBoundsSize: CGSize = .zero
@@ -601,6 +665,15 @@ private func ensureWipePeekSpaceObserver(for canvas: CanvasView, host: WipePeekH
 
 extension CanvasView {
     // MARK: Live Wipe Compare
+
+    #if HOOKS
+        func testSetWipeSharedImage(_ img: CGImage, for id: CGWindowID) {
+            wipePeekHost(for: self).wipeSharedImages[id] = img
+        }
+        func testWipeSharedImage(for id: CGWindowID) -> CGImage? {
+            wipePeekHost(for: self).wipeSharedImages[id]
+        }
+    #endif
 
     func startWipeCompare(left: Tile, right: Tile) {
         // Validate both targets before tearing down any existing overlays or popovers.
@@ -641,9 +714,28 @@ extension CanvasView {
         host.wipeOpenSplitPair = splitPair
         host.wipeOpenPageID = page?.id
         host.wipeOverlay = overlay
+        host.wipeSharedImages.removeAll(keepingCapacity: true)
         addSubview(overlay)
         window?.makeFirstResponder(overlay)
+        // Promote both compared tiles to full 1.0x Retina immediately (even from zoomed-out Overview)
+        // and unlid either if previously suspended so Wipe Compare never stretches a blurry low-res buffer.
+        // Never start a rogue SCStream on a paused (.shared) tile — grab a crisp 1.0x screenshot instead.
+        let keepCovered = Set(lids.keys.filter { $0 != left.id && $0 != right.id })
+        if keepCovered.count != lids.count { lid(keepCovered) }
+        let wipeFPS = min(effectiveMaxHz, 30)
+        for t in [left, right] {
+            promoteTileForRetinaOverlay(t, fps: wipeFPS) { [weak self] img in
+                guard let self else { return }
+                let h = wipePeekHost(for: self)
+                guard let ov = h.wipeOverlay, ov.state.leftID == t.id || ov.state.rightID == t.id else { return }
+                h.wipeSharedImages[t.id] = img
+                self.syncWipeCompare()
+            }
+        }
+        updateLOD(force: true)
+        wake()
         syncWipeCompare()
+        syncFocusGrabber()
         haptic(.change)
     }
 
@@ -674,8 +766,17 @@ extension CanvasView {
             dismissWipeCompare()
             return
         }
-        let (leftSrc, leftRect) = latestSurface(for: left)
-        let (rightSrc, rightRect) = latestSurface(for: right)
+        let fullRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        if left.paused != .shared { host.wipeSharedImages.removeValue(forKey: left.id) }
+        if right.paused != .shared { host.wipeSharedImages.removeValue(forKey: right.id) }
+        let (rawLeftSrc, rawLeftRect) = latestSurface(for: left)
+        let (rawRightSrc, rawRightRect) = latestSurface(for: right)
+        let leftSharedImg: CGImage? = left.paused == .shared ? host.wipeSharedImages[left.id] : nil
+        let rightSharedImg: CGImage? = right.paused == .shared ? host.wipeSharedImages[right.id] : nil
+        let leftSrc: Any? = leftSharedImg ?? rawLeftSrc
+        let leftRect: CGRect = leftSharedImg != nil ? fullRect : rawLeftRect
+        let rightSrc: Any? = rightSharedImg ?? rawRightSrc
+        let rightRect: CGRect = rightSharedImg != nil ? fullRect : rawRightRect
         overlay.frame = bounds
         overlay.updateSources(
             leftContents: leftSrc, leftContentsRect: leftRect,
@@ -695,7 +796,11 @@ extension CanvasView {
         host.wipeOpenSplitPair = nil
         host.wipeOpenPageID = nil
         host.wipeOverlay = nil
+        host.wipeSharedImages.removeAll(keepingCapacity: true)
         overlay.removeFromSuperview()
+        updateLOD(force: true)
+        wake()
+        syncFocusGrabber()
         guard modal == nil, newWindowPopover == nil else { return }
         if let restoreTo,
             restoreTo !== overlay,
@@ -714,8 +819,17 @@ extension CanvasView {
         wipePeekHost(for: self).wipeOverlay?.handleKey(event) ?? false
     }
 
+    func cancelWipeCompareDrag() {
+        wipePeekHost(for: self).wipeOverlay?.cancelDrag()
+    }
+
     var wipeCompareOverlay: WipeCompareOverlay? {
         wipePeekHost(for: self).wipeOverlay
+    }
+
+    func isInWipeCompare(_ id: CGWindowID) -> Bool {
+        guard let s = wipePeekHost(for: self).wipeOverlay?.state else { return false }
+        return s.leftID == id || s.rightID == id
     }
 
     // MARK: Option-Hover Quick Peek
@@ -798,9 +912,16 @@ extension CanvasView {
         }
         dismissQuickPeek(animated: false)
         let peek = QuickPeekOverlay(frame: peekFrame, tileID: tile.id, title: title(tile, profile: false))
-        peek.update(
-            contents: tile.layer.contents, contentsRect: tile.layer.contentsRect,
-            title: title(tile, profile: false))
+        if tile.paused != .shared { host.quickPeekSharedImage = nil }
+        if let shared = host.quickPeekSharedImage, shared.tileID == tile.id {
+            peek.update(
+                contents: shared.image, contentsRect: CGRect(x: 0, y: 0, width: 1, height: 1),
+                title: title(tile, profile: false))
+        } else {
+            peek.update(
+                contents: tile.layer.contents, contentsRect: tile.layer.contentsRect,
+                title: title(tile, profile: false))
+        }
         peek.onJump = { [weak self, weak tile] in
             guard let self, let tile else { return }
             self.dismissQuickPeek(animated: false)
@@ -812,7 +933,24 @@ extension CanvasView {
         }
         host.quickPeekOpenCam = cam
         host.quickPeekOpenBoundsSize = bounds.size
+        host.quickPeekSharedImage = nil
         host.quickPeek = peek
+        // Promote peeked Overview tile to crisp 1.0x Retina while Quick Peek is open.
+        // Never start a rogue SCStream on a paused (.shared) tile — grab a crisp 1.0x screenshot instead.
+        let peekFPS = min(effectiveMaxHz, 30)
+        promoteTileForRetinaOverlay(tile, fps: peekFPS) { [weak self] img in
+            guard let self else { return }
+            let h = wipePeekHost(for: self)
+            guard let cur = h.quickPeek, cur.tileID == tile.id else { return }
+            h.quickPeekSharedImage = (tile.id, img)
+            cur.update(
+                contents: img, contentsRect: CGRect(x: 0, y: 0, width: 1, height: 1),
+                title: self.title(tile, profile: false))
+        }
+        updateLOD(force: true)
+        wake()
+        // Hide underlying tile hover tag immediately while Quick Peek is open (zero double title bar).
+        layoutLabel(tile)
         addSubview(peek)
         peek.alphaValue = 0
         NSAnimationContext.runAnimationGroup {
@@ -861,9 +999,16 @@ extension CanvasView {
             dismissQuickPeek(animated: false)
             return
         }
-        peek.update(
-            contents: tile.layer.contents, contentsRect: tile.layer.contentsRect,
-            title: title(tile, profile: false))
+        if tile.paused != .shared { host.quickPeekSharedImage = nil }
+        if let shared = host.quickPeekSharedImage, shared.tileID == tile.id {
+            peek.update(
+                contents: shared.image, contentsRect: CGRect(x: 0, y: 0, width: 1, height: 1),
+                title: title(tile, profile: false))
+        } else {
+            peek.update(
+                contents: tile.layer.contents, contentsRect: tile.layer.contentsRect,
+                title: title(tile, profile: false))
+        }
     }
 
     func dismissQuickPeek(animated: Bool = true) {
@@ -874,7 +1019,12 @@ extension CanvasView {
         host.quickPeekOpenCam = nil
         host.quickPeekOpenBoundsSize = .zero
         guard let peek = host.quickPeek else { return }
+        let tileID = peek.tileID
         host.quickPeek = nil
+        host.quickPeekSharedImage = nil
+        if let t = tiles[tileID] { layoutLabel(t) }
+        updateLOD(force: true)
+        wake()
         guard animated, !calm else {
             peek.removeFromSuperview()
             return
@@ -896,5 +1046,33 @@ extension CanvasView {
 
     var quickPeekOverlay: QuickPeekOverlay? {
         wipePeekHost(for: self).quickPeek
+    }
+
+    func isInQuickPeek(_ id: CGWindowID) -> Bool {
+        wipePeekHost(for: self).quickPeek?.tileID == id
+    }
+
+    /// Promotes a live tile to 1.0x Retina for Wipe Compare / Quick Peek, or captures a single crisp
+    /// 1.0x screenshot for a paused `.shared` tile so we never leak a rogue SCStream on covered windows.
+    private func promoteTileForRetinaOverlay(_ t: Tile, fps: Int, onSharpImage: @escaping (CGImage) -> Void) {
+        if t.rests {
+            if t.paused == .shared, sharpness(t) < 0.9, let w = t.window {
+                let filter = SCContentFilter(desktopIndependentWindow: w)
+                let cfg = SCStreamConfiguration()
+                cfg.width = Int(t.size.width * tileCaptureScale)
+                cfg.height = Int(t.size.height * tileCaptureScale)
+                cfg.showsCursor = false
+                SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) { img, _ in
+                    guard let img else { return }
+                    DispatchQueue.main.async { onSharpImage(img) }
+                }
+            }
+            return
+        }
+        let target = LOD(res: 1.0, fps: max(t.wanted.fps, fps))
+        t.wanted = target
+        if t.lod.res < 1.0 || t.lod.fps == 0 {
+            _ = t.setLOD(LOD(res: 1.0, fps: max(t.lod.fps, fps)), priority: true)
+        }
     }
 }

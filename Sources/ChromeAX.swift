@@ -36,12 +36,36 @@ func isForeignClickBlocker(
     return true
 }
 
-/// Another app's window over point p of window id (screen points), from the windows above it: its owner's name, or
-/// nil. The window's own app (its menus), this app, and the system's own layers (the cursor, the menu bar) do not
-/// count.
-func foreignOver(_ id: CGWindowID, pid: pid_t?, tileOwnerPID: pid_t? = nil, at p: CGPoint) -> String? {
+/// Dedicated `.utility` serial queue for third-party stray panel AX rescues and Quick Look clamping, isolating
+/// unresponsive third-party apps from head-of-line blocking Chrome's `.userInteractive` `axQueue`.
+let strayAXQueue = DispatchQueue(label: "chukki.ax.stray", qos: .utility)
+/// Bounded per-element AX messaging timeout (0.25 s) for third-party stray rescues so a hung app cannot stall
+/// `strayAXQueue`.
+let strayAXTimeout: Float = 0.25
+
+/// Looks up window `id` on `pid` with a bounded per-element AX messaging timeout so slow third-party apps fail
+/// fast without blocking browser Accessibility operations.
+func axWindowWithTimeout(_ id: CGWindowID, pid: pid_t, timeout: Float = strayAXTimeout) -> AXUIElement? {
+    let appAX = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(appAX, timeout)
+    var v: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(appAX, kAXWindowsAttribute as CFString, &v) == .success,
+        let windows = v as? [AXUIElement]
+    else { return nil }
+    for win in windows {
+        AXUIElementSetMessagingTimeout(win, timeout)
+        if axWindowID(win) == id { return win }
+    }
+    return nil
+}
+
+/// Another app's window over point p of window id (screen points), from the windows above it: returns both a
+/// human-readable description and the blocker's `CGWindowID` (nil when the window list itself was unavailable).
+func foreignOverInfo(
+    _ id: CGWindowID, pid: pid_t?, tileOwnerPID: pid_t? = nil, at p: CGPoint
+) -> (description: String, blockerID: CGWindowID?)? {
     guard let list = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], id) as? [[String: Any]] else {
-        return "an unknown window (no window list)"
+        return ("an unknown window (no window list)", nil)
     }  // no list is not "nothing over it": no click is sent
     let selfPID = getpid()
     let cursorLayer = Int(CGWindowLevelForKey(.cursorWindow))
@@ -59,9 +83,18 @@ func foreignOver(_ id: CGWindowID, pid: pid_t?, tileOwnerPID: pid_t? = nil, at p
                 tileOwnerPID: tileOwnerPID, layer: l, alpha: alpha, frame: b, at: p,
                 cursorLayer: cursorLayer, isOffscreenTest: isTest)
         else { continue }
-        return "\(ownerName ?? "another app")'s window \(w[kCGWindowNumber as String] as? Int ?? 0)"
+        let num = w[kCGWindowNumber as String] as? Int ?? 0
+        let blockerID = num > 0 ? CGWindowID(num) : nil
+        return ("\(ownerName ?? "another app")'s window \(num)", blockerID)
     }
     return nil
+}
+
+/// Another app's window over point p of window id (screen points), from the windows above it: its owner's name, or
+/// nil. The window's own app (its menus), this app, and the system's own layers (the cursor, the menu bar) do not
+/// count.
+func foreignOver(_ id: CGWindowID, pid: pid_t?, tileOwnerPID: pid_t? = nil, at p: CGPoint) -> String? {
+    foreignOverInfo(id, pid: pid, tileOwnerPID: tileOwnerPID, at: p)?.description
 }
 func isWebApp(_ a: NSRunningApplication?) -> Bool {
     a.map { isWebApp($0.bundleIdentifier, exe: $0.executableURL?.lastPathComponent) } ?? false
@@ -418,8 +451,19 @@ func audioEntryMatchesOurs(_ entry: AudioProcessEntry, ours: Set<String>) -> (
     let rawMatches = !rawBid.isEmpty && ours.contains { rawBid.hasPrefix($0) }
     return (rawMatches || hostMatches, hostMatches)
 }
-/// True when any non-browser desktop app (e.g. a call or conferencing client) is actively capturing audio input.
-/// Excludes our own app and all tracked browser bundle prefixes so browser tabs continue using `.recording`.
+/// Known conferencing, screen-sharing, and broadcast desktop apps that legitimately trigger Auto-Hide on Screen
+/// Share. Generic microphone apps (dictation, Siri, Voice Memos) must NEVER re-hide a Zone when a browser call ends.
+let conferencingAppBundlePrefixes: [String] = [
+    "us.zoom.", "com.microsoft.teams", "com.tinyspeck.slackmacgap", "com.hnc.Discord", "com.apple.FaceTime",
+    "com.cisco.webex", "Cisco-Systems.Spark", "com.loom.desktop", "com.obsproject.obs-studio",
+    "com.apple.ScreenSharing", "app.tuple.", "com.pop.pop", "com.gather.Gather", "com.skype.",
+    "com.gotomeeting.", "com.logmein.GoToMeeting", "com.ringcentral.", "com.bluejeans.", "com.around.",
+    "so.screen.studio", "com.timpler.screenstudio", "com.telestream.screenflow", "net.telestream.screenflow",
+    "com.techsmith.camtasia",
+]
+
+/// True when a known non-browser conferencing or screen-sharing desktop app is actively capturing audio input.
+/// Excludes our own app, tracked browsers, and generic microphone apps (dictation, Voice Memos, Siri).
 func hasExternalCallInput(
     entries: [AudioProcessEntry], ownBundleID: String? = Bundle.main.bundleIdentifier,
     browserPrefixes: Set<String>
@@ -432,7 +476,10 @@ func hasExternalCallInput(
         let matchesBrowser =
             (!raw.isEmpty && browserPrefixes.contains { raw.hasPrefix($0) })
             || (!host.isEmpty && browserPrefixes.contains { host.hasPrefix($0) })
-        return !matchesBrowser
+        if matchesBrowser { return false }
+        return conferencingAppBundlePrefixes.contains { prefix in
+            (!raw.isEmpty && raw.hasPrefix(prefix)) || (!host.isEmpty && host.hasPrefix(prefix))
+        }
     }
 }
 
@@ -1070,6 +1117,16 @@ func bringFront(
     }
 }
 func chromeFocused(_ pid: pid_t) -> CGWindowID? { chromeFocusedElement(pid).flatMap(axWindowID) }
+/// The browser's main window: the one a popover or dialog that has the focus belongs to.
+func chromeMainWindowID(_ pid: pid_t) -> CGWindowID? {
+    var m: CFTypeRef?
+    guard
+        AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXMainWindowAttribute as CFString, &m)
+            == .success,
+        let elem = asAXElement(m)
+    else { return nil }
+    return axWindowID(elem)
+}
 /// Chrome ends a window's title with "Google Chrome – <profile>" when it has more than one profile. This is the
 /// truth: the tick in the Profiles menu is stale while Chrome is not the active app.
 func profileIn(_ title: String?, bundleID: String? = chromeID) -> String? {

@@ -12,7 +12,7 @@ enum SettingKey: String, CaseIterable {
     case hotKeyMods, batterySaver, openAtLogin, updates, haptics, liveWindows, clock, showMap, mapOpen, clickFocus,
         ripple
     case focusBackdrop, finish, glassStrength, glassTint, seeThrough
-    case halftoneAt, halftoneCell, playBar, equalizer, eqLook, eqSmall, eqColours, saverEvery, toolbarPlace
+    case halftoneAt, halftoneCell, playBar, equalizer, eqLook, eqSmall, eqColours, saverEvery, toolbarPlace, topGrabber
     case browserEngines, disabledBrowsers, extensionBridge, switcherScope, switcherTabs
     case autoStackMedia, autoStackDomain, autoColorProfile
     case introSeen, firstRunHintSeen, soundFX, soundVolume, bgParallax, bgVariant, bgLightAngle, autoRescueDRM
@@ -42,7 +42,8 @@ final class Settings: ObservableObject {
         "bgParallax": "60", "bgVariant": "0", "bgLightAngle": "",
         "halftoneAt": "0,0", "halftoneCell": "Small",
         "playBar": true, "equalizer": false, "eqLook": Look.mirror.rawValue, "eqSmall": SmallLook.bars.rawValue,
-        "eqColours": Inks.cover.rawValue, "saverEvery": "60", "toolbarPlace": "Top", "browserEngines": "All",
+        "eqColours": Inks.cover.rawValue, "saverEvery": "60", "toolbarPlace": "Top", "topGrabber": true,
+        "browserEngines": "All",
         "disabledBrowsers": "",
         "extensionBridge": false, "switcherScope": "All", "switcherTabs": false,
         "autoStackMedia": false, "autoStackDomain": false, "autoColorProfile": false,

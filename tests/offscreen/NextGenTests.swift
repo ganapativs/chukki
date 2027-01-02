@@ -1250,15 +1250,19 @@ func renderNextGen() {
         func buttons() -> [Press] { seam.subviews.flatMap(\.subviews).compactMap { $0 as? Press } }
         func button(_ tip: String) -> Press? { buttons().first { $0.toolTip == tip } }
         func inSeam(_ b: Press) -> NSRect { b.convert(b.bounds, to: seam) }
+        let visibleButtons = buttons().filter { !$0.isHidden }
         ok(
             "\(tag): each button on the bar says what it does",
-            buttons().count == 9 && buttons().allSatisfy { !($0.toolTip ?? "").isEmpty }
-                && buttons().allSatisfy { b in buttons().allSatisfy { $0 === b || !inSeam(b).intersects(inSeam($0)) } })
+            buttons().count == 10 && visibleButtons.count == 6 && button(Copy.Tip.more) != nil
+                && buttons().allSatisfy { !($0.toolTip ?? "").isEmpty }
+                && visibleButtons.allSatisfy { b in
+                    visibleButtons.allSatisfy { $0 === b || !inSeam(b).intersects(inSeam($0)) }
+                })
         let (left, right) = (button("Hide the left window")!, button("Hide the right window")!)
         let bar = left.superview!
         ok(
             "\(tag): the eyes are as far from the line on both sides",
-            abs((left.frame.midX + right.frame.midX) / 2 - bar.bounds.midX) < 0.5
+            left.isHidden && right.isHidden && abs(bar.frame.width - 164) < 0.5
                 && abs(bar.frame.midX - seam.bounds.midX) < 0.5)
         seam.pointer(at: NSPoint(x: seam.bounds.midX, y: seam.bounds.midY))
         bar.alphaValue = 1
@@ -2956,9 +2960,7 @@ func renderNextGen() {
         _ = rbTiles
 
         // 8.2 Instant ⌘N for every browser (remembers lastBrowserBundleID & lastBrowserProfile safely)
-        let suiteName = "app.chukki.test.lastbrowser.\(UUID().uuidString)"
-        let testDefaults = UserDefaults(suiteName: suiteName)!
-        defer { testDefaults.removePersistentDomain(forName: suiteName) }
+        let testDefaults = MemoryDefaults()
         let dummyURL = URL(fileURLWithPath: "/Applications")
         let allBrowsers = [
             BrowserDescriptor(
@@ -3439,9 +3441,7 @@ func renderNextGen() {
         tdWin.close()
 
         // 9.4 Canvas Zones + Auto-Hide on Screen Share
-        let zoneSuite = "app.chukki.test.zones.\(UUID().uuidString)"
-        let zoneDefaults = UserDefaults(suiteName: zoneSuite)!
-        defer { UserDefaults.standard.removePersistentDomain(forName: zoneSuite) }
+        let zoneDefaults = MemoryDefaults()
         let zStore = CanvasZoneStore(defaults: zoneDefaults)
         let (zWin, zView, zTiles) = makeCanvas(theme: "Graphite")
         zView.setZoneStore(zStore)
@@ -3678,13 +3678,9 @@ func renderNextGen() {
             batMatrixOK)
 
         // Legacy Bool migration and apply compatibility (including volatile argumentDomain false).
-        let batSuiteA = "chukki.nextgen.bata.\(getpid())"
-        let batSuiteB = "chukki.nextgen.batb.\(getpid())"
-        UserDefaults().removePersistentDomain(forName: batSuiteA)
-        UserDefaults().removePersistentDomain(forName: batSuiteB)
-        let udA = UserDefaults(suiteName: batSuiteA)!
+        let udA = MemoryDefaults()
         udA.set(true, forKey: "batterySaver")
-        let udB = UserDefaults(suiteName: batSuiteB)!
+        let udB = MemoryDefaults()
         udB.set(false, forKey: "batterySaver")
         let stA = Settings(udA)
         let stB = Settings(udB)
@@ -3696,8 +3692,6 @@ func renderNextGen() {
             && stA.apply(line: "batterySaver=auto") && stA.string(.batterySaver) == "Auto"
             && stA.set(.batterySaver, false) && stA.string(.batterySaver) == "Off"
             && stA.set(.batterySaver, true) && stA.string(.batterySaver) == "On Battery"
-        UserDefaults().removePersistentDomain(forName: batSuiteA)
-        UserDefaults().removePersistentDomain(forName: batSuiteB)
 
         let prevVol = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
         UserDefaults.standard.setVolatileDomain(
@@ -4684,6 +4678,7 @@ func renderNextGen() {
         let recPill = CaptureRecordingPill(light: false, elapsedProvider: { 0 })
         fView.recordingPill = recPill
         fView.addSubview(recPill)
+        fView.syncFocusGrabber()
         fView.layoutCaptureOverlays()
         let pillYHidden = recPill.frame.origin.y
         let track = Track(title: "Track", app: "com.test.app", tile: nil, on: true, at: 1, deaf: true)
@@ -4916,16 +4911,12 @@ func renderNextGen() {
 
         let restCapOK =
             Hand.activeRestInterval(idleFor: 10.0) <= 0.08 && Hand.restInterval(idleFor: 10.0) == 0.25
-        let builtInSuite = UserDefaults(suiteName: "chukki.test.builtin.dev")!
-        let btSuite = UserDefaults(suiteName: "chukki.test.bt.dev")!
-        builtInSuite.removePersistentDomain(forName: "chukki.test.builtin.dev")
-        btSuite.removePersistentDomain(forName: "chukki.test.bt.dev")
+        let builtInSuite = MemoryDefaults()
+        let btSuite = MemoryDefaults()
         btSuite.set(true, forKey: "TrackpadThreeFingerDrag")
         let perDeviceOK =
             swipeFingersNeeded(isBuiltIn: true, builtIn: builtInSuite, bluetooth: btSuite) == 3
             && swipeFingersNeeded(isBuiltIn: false, builtIn: builtInSuite, bluetooth: btSuite) == 4
-        builtInSuite.removePersistentDomain(forName: "chukki.test.builtin.dev")
-        btSuite.removePersistentDomain(forName: "chukki.test.bt.dev")
         let gestureOK =
             !isTap4(most: 4, moved: 0.03, held: 0.15, swiped: true)
             && isTap4(most: 4, moved: 0.03, held: 0.15, swiped: false)
@@ -5291,9 +5282,7 @@ func renderNextGen() {
 
     // Zone hit-testing yields to member tile bodies and header strips while keeping the raised zone header clickable.
     do {
-        let zSuite = "app.chukki.test.zonehit.\(UUID().uuidString)"
-        let zDefaults = UserDefaults(suiteName: zSuite)!
-        defer { UserDefaults.standard.removePersistentDomain(forName: zSuite) }
+        let zDefaults = MemoryDefaults()
         let (zhWin, zhView, zhTiles) = makeCanvas(theme: "Graphite")
         zhView.setZoneStore(CanvasZoneStore(defaults: zDefaults))
         let zt = zhTiles[0]
@@ -6630,7 +6619,7 @@ func renderNextGen() {
 
         // 6. CanvasZones: hide layers, block context menus/clicks/drags, and suppress VO elements in Focus/Split/solid/Fan.
         let (czWin, czView, czTiles) = makeCanvas(theme: "Graphite")
-        let zDefaults = UserDefaults(suiteName: "chukki-audit-zones-\(UUID().uuidString)")!
+        let zDefaults = MemoryDefaults()
         czView.setZoneStore(CanvasZoneStore(defaults: zDefaults))
         let z = czView.createZone(named: "Audit", colorIndex: 0, around: [czTiles[0]])
         czView.cam = czView.allView()!

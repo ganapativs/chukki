@@ -503,7 +503,7 @@ func renderConceal() {
                 && !CanvasView.lidNeeded(stages: 0, away: false)
                 && CanvasView.lidNeeded(stages: 1, away: false, sessionInactive: true)
                 && !CanvasView.lidNeeded(stages: 0, away: true, sessionInactive: true)
-                && CanvasView.lockStageTeardownDelay == 8.0)
+                && CanvasView.lockStageTeardownDelay == 3.0)
 
         // Safety & privacy: muted-mic browser share + non-browser call input detection.
         ok(
@@ -524,21 +524,25 @@ func renderConceal() {
             ]
             let desktopCall = [
                 AudioProcessEntry(
-                    objectID: 3, pid: 12, hostPID: 12, bundleID: "com.example.callapp",
-                    hostBundleID: "com.example.callapp", output: false, input: true)
+                    objectID: 3, pid: 12, hostPID: 12, bundleID: "us.zoom.xos",
+                    hostBundleID: "us.zoom.xos", output: false, input: true)
+            ]
+            let dictation = [
+                AudioProcessEntry(
+                    objectID: 4, pid: 13, hostPID: 13, bundleID: "com.example.dictation",
+                    hostBundleID: "com.example.dictation", output: false, input: true)
             ]
             ok(
-                "hasExternalCallInput detects non-browser desktop input only",
+                "hasExternalCallInput detects known conferencing desktop input only (never browsers, self, or dictation)",
                 !hasExternalCallInput(entries: onlyBrowser, ownBundleID: own, browserPrefixes: browser)
                     && !hasExternalCallInput(entries: onlyOwn, ownBundleID: own, browserPrefixes: browser)
+                    && !hasExternalCallInput(entries: dictation, ownBundleID: own, browserPrefixes: browser)
                     && hasExternalCallInput(entries: desktopCall, ownBundleID: own, browserPrefixes: browser))
         }
 
         // Zones: per-tile auto-hide ownership, micro-zoom visualZone, inline rename, Magic Fit/Arrange/Undo, Scene JSON, FilterLens.
         do {
-            let zSuite = "app.chukki.test.safety.zones.\(UUID().uuidString)"
-            let zDefaults = UserDefaults(suiteName: zSuite)!
-            defer { UserDefaults.standard.removePersistentDomain(forName: zSuite) }
+            let zDefaults = MemoryDefaults()
             let zStore = CanvasZoneStore(defaults: zDefaults)
             v.setZoneStore(zStore)
             ts[0].layer.position = CGPoint(x: 200, y: 200)
@@ -641,9 +645,7 @@ func renderConceal() {
 
         // Private/incognito capture title + PageCutout session-only privacy + Page Full hiding.
         do {
-            let cutSuite = "app.chukki.test.safety.cutout.\(UUID().uuidString)"
-            let cutDefaults = UserDefaults(suiteName: cutSuite)!
-            defer { UserDefaults.standard.removePersistentDomain(forName: cutSuite) }
+            let cutDefaults = MemoryDefaults()
             let cutStore = PageCutoutStore(defaults: cutDefaults)
             v.restorePageCutouts(using: cutStore)
             ts[0].incognito = true

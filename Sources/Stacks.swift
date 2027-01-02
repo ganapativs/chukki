@@ -168,6 +168,47 @@ extension CanvasView {
         moveSerial += 1
         for l in [t.layer, t.shadow] { l.add(a, forKey: "turn\(moveSerial)") }
     }
+    /// Keeps a pile's strips (and top opener) strictly above all card layers in that pile without changing its
+    /// z-order relative to unrelated foreground windows.
+    func ensurePileStripsAboveLayers(_ c: [Tile]) {
+        guard c.count > 1, let subs = world.sublayers else { return }
+        var topLayer: CALayer?
+        var topLayerIdx = -1
+        for (i, l) in subs.enumerated() where c.contains(where: { $0.layer === l }) && i > topLayerIdx {
+            topLayerIdx = i
+            topLayer = l
+        }
+        guard var anchor = topLayer else { return }
+        // Advance past any contiguous ring immediately above the pile's frontmost card layer so strips and
+        // openers always render above the ring border too.
+        var scan = topLayerIdx + 1
+        while scan < subs.count {
+            let l = subs[scan]
+            if l === ring || l === pickRing || l === halo || l === overviewRing {
+                topLayerIdx = scan
+                anchor = l
+                scan += 1
+            } else {
+                break
+            }
+        }
+        var needsFix = false
+        var lastStripIdx = topLayerIdx
+        for card in c.reversed() where card.strip.superlayer === world {
+            guard let si = subs.firstIndex(where: { $0 === card.strip }) else { continue }
+            if si <= lastStripIdx {
+                needsFix = true
+                break
+            }
+            lastStripIdx = si
+        }
+        guard needsFix else { return }
+        for card in c.reversed() where card.strip.superlayer === world {
+            world.insertSublayer(card.strip, above: anchor)
+            anchor = card.strip
+        }
+        invalidateZOrder()
+    }
     /// Card c just under card t in the world's order (its strip, tile, shadow below t's shadow).
     func tuck(_ c: Tile, under t: Tile) {
         world.insertSublayer(c.strip, below: t.shadow)
@@ -253,11 +294,12 @@ extension CanvasView {
                 }
                 fitted[m.id] = halves || own == m.zoom ? nil : (own, m.zoom)
                 turn(m, degrees, s, delay: delay)
-                if halves { raise(m) } else { tuck(m, under: c[d - 1]) }
+                if halves { raise(c[0]) } else { tuck(m, under: c[d - 1]) }
                 let hide = d > 3
                 m.layer.blend(hidden: hide, s.response)
                 m.shadow.blend(hidden: hide, s.response)  // under the pile by the time it is gone
             }
+            ensurePileStripsAboveLayers(c)
         }
         for t in tiles.values where t.window != nil {
             let under = isHiddenCard(t)
@@ -428,10 +470,10 @@ extension CanvasView {
             y: openerY(v, o.bounds.width, belowClearance: below) - 12,
             width: o.bounds.width, height: 24)
     }
-    /// Its middle: the card's bottom edge, tucked inside (`v.minY + 14`) when a lower tile sits within 36 screen pt
+    /// Its middle: the card's bottom edge, tucked inside (`v.minY + 14`) when a lower tile sits within 42 screen pt
     /// below, or clear of the bars over it, on the card. Zero allocations on zoom frames.
     func openerY(_ v: CGRect, _ w: CGFloat, belowClearance: CGFloat = .infinity) -> CGFloat {
-        if belowClearance < 36 { return min(v.minY + 14, v.maxY - 12) }
+        if belowClearance < 42 { return min(v.minY + 14, v.maxY - 12) }
         let lo = v.midX - w / 2
         let hi = v.midX + w / 2
         func overlaps(_ b: NSView) -> Bool {
@@ -476,14 +518,17 @@ extension CanvasView {
         for q in piles {
             if let t = q.lazy.compactMap({ self.tiles[$0] }).first, let r = openerRect(t) {
                 let v = cam.toView(block(t))
+                let halfW = t.layer.bounds.width * cam.scale
+                let isSplit = split(of: t) != nil
+                let tooSmall = v.width < 180 || v.height < 80 || (isSplit && halfW < 110)
                 let near = r.insetBy(dx: -24, dy: -24).contains(p)
                 let used =
-                    pile(t)?.contains { $0 === inside } == true && (inside === t || split(of: t) != nil)
+                    pile(t)?.contains { $0 === inside } == true && (inside === t || isSplit)
                     || v.contains(p) && !near
                         && front.map { $0 === t || split(of: $0)?.has(t.id) == true } == true
                 t.opener?.blend(
                     hidden: fan != nil || splitPair != nil || full != nil || t.strip.isHidden || used
-                        || v.width < 64 || cam.scale > tileView(t).scale * 0.9 || target === t,
+                        || tooSmall || cam.scale > tileView(t).scale * 0.9 || target === t,
                     used ? Tokens.hoverIn : Tokens.hoverOut)
             }
         }

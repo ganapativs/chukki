@@ -74,6 +74,7 @@ extension CanvasView {
     static func isAutoStaging(_ id: CGWindowID) -> Bool { autoStagingIDs[id] != nil }
     private static var excludedPopups: [CGWindowID: Double] = [:]
     private static var dropPageRetries: [ObjectIdentifier: Int] = [:]
+    private static var adaptDisplayGens: [ObjectIdentifier: UInt64] = [:]
     private static var watchRetryGen: [pid_t: Int] = [:]
     static var watchRetryAttempts: [pid_t: Int] = [:]
     private static var landingFallbackArmed = Set<ObjectIdentifier>()
@@ -389,6 +390,16 @@ extension CanvasView {
         }
     }
 
+    /// Defers virtual-display creation briefly (up to 1.5 s) while the user is actively panning, flying, or dragging
+    /// so WindowServer's ~300 ms display-reconfig hitch does not fire right under active fingers.
+    static func shouldDeferStageForMotion(
+        activelyMoving: Bool, now: Double, deferStartedAt: Double, maxDefer: Double = 1.5
+    ) -> Bool {
+        guard activelyMoving else { return false }
+        if deferStartedAt <= 0 { return true }
+        return now - deferStartedAt < maxDefer
+    }
+
     /// Hidden display failed (DESIGN.md section 9): one more try after 2 s, then the card that says so
     /// (AppStates.swift).
     func makeStage(retry: Bool = false) {
@@ -398,6 +409,7 @@ extension CanvasView {
             return log("stage: deferred until full-screen launch completes and DisplayGate is quiet")
         }
         guard stages.isEmpty else { return }
+        guard dying.isEmpty else { return log("stage: waiting for retiring hidden display") }
         guard !systemAsleep, !sessionInactive else { return log("stage: none while asleep or session inactive") }
         guard !lidAway else { return log("stage: none while the lid closes") }  // lidBack makes it
         // With another screen on too: its cable can be pulled, and this display is then alone behind the lid, where
@@ -418,6 +430,22 @@ extension CanvasView {
             watchLid()
             return nudgeLidBack()
         }
+        let nowMotion = CACurrentMediaTime()
+        let movingNow = steering != nil || fly != nil || drag != nil || (lastMove > 0 && nowMotion - lastMove < 0.35)
+        if Self.shouldDeferStageForMotion(
+            activelyMoving: movingNow, now: nowMotion, deferStartedAt: stageMotionDeferStart)
+        {
+            if stageMotionDeferStart <= 0 {
+                stageMotionDeferStart = nowMotion
+                log("stage: deferred 0.35 s while panning or flying")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self, !Tile.quitting else { return }
+                self.makeStage(retry: retry)
+            }
+            return
+        }
+        stageMotionDeferStart = 0
         // One hidden display for all live windows, side by side (stageCut). Each display more costs frames in every
         // swipe between desktops, whatever is on it: 1.4% late with one, 5.4% with two, 1.5% with one that is wide
         // enough for two (measured). A page's full screen (YouTube's f) needs your screen's shape, so the display gets
@@ -428,9 +456,6 @@ extension CanvasView {
         newStage()
         if !stages.isEmpty {
             stageGen += 1
-            // in its corner before the canvas goes full screen: a display change in the middle of
-            // that took the canvas off the screen for 0.5 to 0.8 s
-            placeDisplays(Array(zip(stageIDs, stageHomes)), markAsStageCreate: true)
             stageShapeSeen = stageIDs.map(stageShape)  // the streams start on these shapes
         }
         guard !stages.isEmpty else {
@@ -441,12 +466,16 @@ extension CanvasView {
             } else {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
                     // another display can have come or gone meanwhile
-                    DisplayGate.whenQuiet {
-                        // not behind a shut lid (makeStage); a screen that comes back makes it (screenChanged)
-                        guard let self, self.stages.isEmpty, self.dying.isEmpty, !Tile.quitting, !self.systemAsleep,
-                            !self.sessionInactive, !self.lidAway, !lidClosed()
-                        else { return }
-                        self.makeStage(retry: true)
+                    DisplayGate.enqueue(
+                        kind: .stageCreate,
+                        coalesceKey: "makeStage",
+                        shouldRun: { [weak self] in
+                            guard let self else { return false }
+                            return self.stages.isEmpty && self.dying.isEmpty && !Tile.quitting
+                                && !self.systemAsleep && !self.sessionInactive && !self.lidAway && !lidClosed()
+                        }
+                    ) { [weak self] in
+                        self?.makeStage(retry: true)
                     }
                 }
             }
@@ -464,10 +493,19 @@ extension CanvasView {
     }
 
     /// A new hidden display for the live windows, in `stages`. Another number than the one before it has: both are on
-    /// for some seconds in setLive, and macOS keeps a display's place by its number.
+    /// for some seconds in setLive, and macOS keeps a display's place by its number. Updates dynamic `stageHz` from
+    /// active real displays before creating the fresh `CGVirtualDisplay`.
     private func newStage() {
         let want = stageLiveWanted
         let candidates = Set([want, 2, 1]).filter { $0 <= want }.sorted(by: >)
+        let screenRates =
+            realScreens().values.map(\.mode.hz)
+            + NSScreen.screens.filter { !isChukkiStage($0.displayID) }.map(\.maximumFramesPerSecond)
+        let nextStageHz = resolvedStageHz(realScreenHz: screenRates)
+        if nextStageHz != stageHz {
+            log("stage: updating stageHz from \(stageHz) Hz to \(nextStageHz) Hz for fresh virtual display")
+            stageHz = nextStageHz
+        }
         for n in candidates {  // too wide for this Mac: fall back cleanly
             let s = stageWhole(n)
             let before = realScreens()
@@ -501,36 +539,55 @@ extension CanvasView {
             guard known != nil || self.dying.isEmpty else { return self.keepScreenModes(before, with: id) }
             let switched = known ?? strayed(before: before, now: realScreens())
             guard !switched.isEmpty else { return }
-            DisplayGate.whenQuiet { [weak self] in
-                guard let self, !Tile.quitting, self.stageIDs.first == id else { return }
-                let now = CACurrentMediaTime()
-                guard self.dying.isEmpty, !self.lidAway, !self.systemAsleep, !self.sessionInactive,
-                    now - self.wokeAt >= 12, !screenLocked(),
-                    now - Tile.lastSpaceChangeAt >= 1.0, now - fingersAt >= 1.5,
-                    !self.stageIDs.contains(CGMainDisplayID()), !self.pageUp,
-                    self.lidWatch.map({
-                        mayComeBack(
-                            angle: $0.angle, shut: lidClosed(), sinceFall: CACurrentMediaTime() - self.fellAt)
-                    }) ?? !lidClosed()
-                else { return self.keepScreenModes(before, with: id, switched: switched) }
-                let screens = realScreens()
-                let want = screensBack(before: before, now: screens, switched: switched)
-                guard !want.isEmpty else { return }
-                let restoredRealFrames = want.map { _, state in
+            var wantCached: [(CGDirectDisplayID, ScreenState)] = []
+            var screensCached: [CGDirectDisplayID: ScreenState] = [:]
+            DisplayGate.enqueue(
+                kind: .keepModes,
+                coalesceKey: "keepModes",
+                shouldRun: { [weak self] in
+                    guard let self, !Tile.quitting, self.stageIDs.first == id else { return false }
+                    let now = CACurrentMediaTime()
+                    let ready =
+                        self.dying.isEmpty && !self.lidAway && !self.systemAsleep && !self.sessionInactive
+                        && now - self.wokeAt >= 12 && !screenLocked()
+                        && now - Tile.lastSpaceChangeAt >= 1.0 && now - fingersAt >= 1.5
+                        && !self.stageIDs.contains(CGMainDisplayID()) && !self.pageUp
+                        && (self.lidWatch.map {
+                            mayComeBack(
+                                angle: $0.angle, shut: lidClosed(), sinceFall: CACurrentMediaTime() - self.fellAt)
+                        } ?? !lidClosed())
+                    guard ready else { return false }
+                    let screens = realScreens()
+                    let want = screensBack(before: before, now: screens, switched: switched)
+                    guard !want.isEmpty else { return false }
+                    screensCached = screens
+                    wantCached = want
+                    return true
+                },
+                onDrop: { [weak self] in
+                    guard let self, !Tile.quitting, self.stageIDs.first == id else { return }
+                    let want = screensBack(before: before, now: realScreens(), switched: switched)
+                    guard !want.isEmpty else { return }
+                    self.keepScreenModes(before, with: id, switched: switched)
+                }
+            ) { [weak self] in
+                guard let self, !Tile.quitting, self.stageIDs.first == id, !wantCached.isEmpty else { return }
+                let restoredRealFrames = wantCached.map { _, state in
                     CGRect(x: state.x, y: state.y, width: state.mode.width, height: state.mode.height)
                 }
                 let stageOrigins = Array(
                     zip(
                         self.stageIDs,
-                        stageSpots(
-                            restoredRealFrames, self.stageWhole(self.stageParts), self.stages.count, up: self.stageTurn)
+                        Self.safeStageSpots(
+                            restoredRealFrames, self.stageWhole(self.stageParts), self.stages.count,
+                            preferRight: self.stageTurn)
                     ))
-                let ok = setScreens(want, stageOrigins: stageOrigins)
+                let ok = setScreens(wantCached, stageOrigins: stageOrigins)
                 // also when it failed: the window server may have begun. A quit's way out of full screen waits on stageAt
                 DisplayGate.markChanged()
                 self.stageAt = CACurrentMediaTime()
-                for (i, state) in want {
-                    guard let was = switched[i], screens[i]?.mode == was else { continue }
+                for (i, state) in wantCached {
+                    guard let was = switched[i], screensCached[i]?.mode == was else { continue }
                     let to = state.mode
                     log(
                         "screens: display \(i) went to \(was.pixelWidth)x\(was.pixelHeight) at \(was.hz) Hz as the hidden "
@@ -642,7 +699,12 @@ extension CanvasView {
     /// for neither that nor the minute, since you asked for it.
     /// Adapts canvas `tileSize` and effective 60/120 Hz stage rate when moving or docking between laptop Retina
     /// and external 4K monitors, obeying `DisplayGate` 2.6 s quiet intervals and preventing concurrent display swaps.
-    func adaptToCurrentDisplay(screen explicit: NSScreen? = nil) {
+    func adaptToCurrentDisplay(screen explicit: NSScreen? = nil, bypassGateCheck: Bool = false) {
+        // Never race a launch/revive full-screen entry with a display-adapt stage swap.
+        guard !AppDelegate.deferStageForFullScreenLaunch else {
+            deferredSetLive = true
+            return
+        }
         let candidate = explicit ?? window?.screen
         guard let screen = (candidate.flatMap { isChukkiStage($0.displayID) ? nil : $0 }) ?? canvasScreen() else {
             return
@@ -662,9 +724,23 @@ extension CanvasView {
             Tile.activeMaxHz = plan.maxHz
             syncDisplayLinkRate()
         }
-        guard plan.needsStageSwap else { return }
-        let displayQuiet = DisplayGate.isQuiet()
+        guard plan.needsStageSwap else {
+            deferredSetLive = false
+            adaptRetryScheduled = false
+            relayoutForDisplay()
+            return
+        }
+        let displayQuiet = bypassGateCheck || DisplayGate.isQuiet()
         let hasStage = !stages.isEmpty
+        if !hasStage {
+            // No live virtual stage yet: update tileSize immediately so the next makeStage() builds at the right size.
+            deferredSetLive = false
+            adaptRetryScheduled = false
+            CanvasView.setTileSize(plan.tileSize)
+            stageCutsCache = nil
+            relayoutForDisplay()
+            return
+        }
         if canAdaptDisplayStage(
             displayQuiet: displayQuiet,
             dyingEmpty: dying.isEmpty,
@@ -677,23 +753,46 @@ extension CanvasView {
             inInteraction: inside != nil || fly != nil || steering != nil || drag != nil)
         {
             deferredSetLive = false
-            CanvasView.setTileSize(plan.tileSize)
-            stageCutsCache = nil
-            setLive()
-        } else if hasStage {
-            guard !deferredSetLive else { return }
+            adaptRetryScheduled = false
+            // Commit tileSize atomically inside setLive's swap so layoutStage never positions new-size windows on the old stage.
+            setLive(bypassGateCheck: bypassGateCheck, targetTileSize: plan.tileSize)
+        } else {
+            guard !adaptRetryScheduled else { return }
+            adaptRetryScheduled = true
             deferredSetLive = true
+            let genKey = ObjectIdentifier(self)
+            let gen = (Self.adaptDisplayGens[genKey] ?? 0) &+ 1
+            Self.adaptDisplayGens[genKey] = gen
             if !displayQuiet {
-                DisplayGate.whenQuiet { [weak self] in
-                    guard let self, self.deferredSetLive, !Tile.quitting else { return }
+                DisplayGate.enqueue(
+                    kind: .adaptDisplay,
+                    coalesceKey: "adaptDisplay",
+                    shouldRun: { [weak self] in
+                        guard let self, Self.adaptDisplayGens[genKey] == gen, self.deferredSetLive, !Tile.quitting
+                        else { return false }
+                        return !self.systemAsleep && !self.sessionInactive && !lidClosed() && !self.lidAway
+                            && !AppDelegate.deferStageForFullScreenLaunch
+                    },
+                    onDrop: { [weak self] in
+                        guard let self, Self.adaptDisplayGens[genKey] == gen else { return }
+                        self.adaptRetryScheduled = false
+                        self.deferredSetLive = true
+                    }
+                ) { [weak self] in
+                    guard let self, Self.adaptDisplayGens[genKey] == gen, self.deferredSetLive, !Tile.quitting else {
+                        return
+                    }
+                    self.adaptRetryScheduled = false
                     self.deferredSetLive = false
-                    self.adaptToCurrentDisplay()
+                    self.adaptToCurrentDisplay(bypassGateCheck: true)
                 }
             } else {
-                // `DisplayGate.whenQuiet` invokes synchronously once quiet; retry asynchronously so another
-                // blocking condition (e.g. `growing` or an active interaction) cannot recurse synchronously.
+                // Retry asynchronously when another condition (e.g. `growing` or an active interaction) blocked now.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                    guard let self, self.deferredSetLive, !Tile.quitting else { return }
+                    guard let self, Self.adaptDisplayGens[genKey] == gen, self.deferredSetLive, !Tile.quitting else {
+                        return
+                    }
+                    self.adaptRetryScheduled = false
                     self.deferredSetLive = false
                     self.adaptToCurrentDisplay()
                 }
@@ -701,17 +800,28 @@ extension CanvasView {
         }
     }
 
-    func setLive() {
+    func setLive(bypassGateCheck: Bool = false, targetTileSize: CGSize? = nil) {
         guard !stages.isEmpty, !growing, !Tile.quitting else { return }  // no stage: makeStage reads the setting
+        if AppDelegate.deferStageForFullScreenLaunch {
+            deferredSetLive = true
+            return
+        }
         trimPinnedLive()
-        let scaleChanged = currentStagePixelScale(slotWidth: CanvasView.tileSize.width) != currentStageScale
+        let nextTileSize = targetTileSize ?? CanvasView.tileSize
+        let scaleChanged = currentStagePixelScale(slotWidth: nextTileSize.width) != currentStageScale
+        let hzUpgradeNeeded =
+            !CommandLine.arguments.contains("--stage60") && stageHz < 100
+            && (canvasScreen()?.maximumFramesPerSecond ?? 0) >= 100
         let want = stageLiveWanted
-        let wantWhole = stageWhole(want)
+        let nextPart = CGSize(width: stageSize(nextTileSize).width + testRoom, height: stageSize(nextTileSize).height)
+        let nextGrid = stageGrid(want, nextPart.width)
+        let wantWhole = CGSize(
+            width: nextPart.width * CGFloat(nextGrid.across), height: nextPart.height * CGFloat(nextGrid.down))
         let sizeChanged =
             stageBounds.each.first.map {
                 abs($0.width - wantWhole.width) >= 2 || abs($0.height - wantWhole.height) >= 2
             } ?? false
-        guard stageParts != want || scaleChanged || sizeChanged else { return }
+        guard stageParts != want || scaleChanged || sizeChanged || hzUpgradeNeeded else { return }
         let later = { [weak self] (s: Double) in
             guard let self else { return }
             self.growing = true
@@ -719,7 +829,7 @@ extension CanvasView {
             DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self] in
                 guard let self, ask == self.liveAsk else { return }
                 self.growing = false
-                self.setLive()
+                self.setLive(targetTileSize: targetTileSize)
             }
         }
         if stageNarrow, outOfSight {
@@ -753,27 +863,65 @@ extension CanvasView {
             guard maySwapStage(idle: idle, videoInSight: video) else { return later(2) }
         }
         guard inside == nil, page == nil, fly == nil, steering == nil, drag == nil else { return later(1) }
-        guard dying.isEmpty, DisplayGate.isQuiet(), !stageIDs.contains(CGMainDisplayID()), !pageUp,
+        guard dying.isEmpty, bypassGateCheck || DisplayGate.isQuiet(), !stageIDs.contains(CGMainDisplayID()), !pageUp,
             mayDropMainStage(
                 lidClosed: false, hasReal: hasRealDisplay(not: hiddenIDs), sinceWake: CACurrentMediaTime() - wokeAt)
         else { return later(0.5) }
-        let old = stages
-        let was = stageParts
-        newStage()
-        // no new one: the old one goes on as it is
-        guard stages.first !== old.first else {
-            return log("stage: no new hidden display, \(was) of \(want) live")
+        let performSwap = { [weak self] in
+            guard let self else { return }
+            let old = self.stages
+            let was = self.stageParts
+            let oldTileSize = CanvasView.tileSize
+            let oldWorkSize = CanvasView.workSize
+            if let target = targetTileSize {
+                CanvasView.setTileSize(target)
+                self.stageCutsCache = nil
+            }
+            self.newStage()
+            // no new one: roll back tileSize so geometry stays matched to the surviving stage
+            guard self.stages.first !== old.first else {
+                if targetTileSize != nil {
+                    CanvasView.setTileSize(oldTileSize)
+                    self.stageCutsCache = nil
+                }
+                return log("stage: no new hidden display, \(was) of \(want) live")
+            }
+            if targetTileSize != nil {
+                self.pendingAdaptWorkSize = (from: oldWorkSize, to: CanvasView.workSize)
+                self.relayoutForDisplay()
+            }
+            self.dying = old
+            self.stageAt = CACurrentMediaTime()
+            self.stageGen += 1
+            log("stage: a new hidden display takes over, \(was) to \(self.stageParts) live windows")
+            self.whereStages()
+            self.stageScreensWaiting = true
+            // Wait for NSScreen publication before checking whether corner placement is needed (zero 0 ms
+            // back-to-back CGDisplayConfiguration races).
+            self.waitForStageScreens(ids: self.stageIDs, gen: self.stageGen, attempt: 0)
+            self.retire()
         }
-        dying = old
-        stageAt = CACurrentMediaTime()
-        stageGen += 1
-        placeDisplays(Array(zip(stageIDs, stageHomes)))
-        DisplayGate.markChanged()
-        log("stage: a new hidden display takes over, \(was) to \(stageParts) live windows")
-        whereStages()
-        stageScreensWaiting = true
-        waitForStageScreens(ids: stageIDs, gen: stageGen, attempt: 0)
-        retire()
+        if bypassGateCheck {
+            performSwap()
+            return
+        }
+        DisplayGate.enqueue(
+            kind: .stageSwap,
+            coalesceKey: "setLive",
+            shouldRun: { [weak self] in
+                guard let self, !Tile.quitting, !self.stages.isEmpty, self.dying.isEmpty,
+                    !self.systemAsleep, !self.sessionInactive, !self.lidAway, !lidClosed(),
+                    !self.isLockedOrSaver, !screenLocked(), !self.pageUp,
+                    !AppDelegate.deferStageForFullScreenLaunch,
+                    self.inside == nil, self.page == nil, self.fly == nil, self.steering == nil, self.drag == nil,
+                    !self.stageIDs.contains(CGMainDisplayID())
+                else { return false }
+                return true
+            },
+            onDrop: { [weak self] in
+                self?.deferredSetLive = true
+            },
+            work: performSwap)
     }
     /// You asked for the wide hidden display (a split, Live windows in Settings): the minute after a page's full
     /// screen and the wait for a Mac that nobody uses are for a swap nobody asked for. A wait that runs is dropped.
@@ -837,8 +985,19 @@ extension CanvasView {
         let again = { [weak self, weak t] in
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { if let t { self?.narrowStage(t) } }
         }
-        DisplayGate.whenQuiet { [weak self, weak t] in
+        DisplayGate.enqueue(
+            kind: .stageSwap,
+            coalesceKey: "narrowStage",
+            shouldRun: { [weak self, weak t] in
+                guard let self, let t, !Tile.quitting, self.page?.id == t.id, t.ax != nil, self.stageParts > 1 else {
+                    return false
+                }
+                return true
+            }
+        ) { [weak self, weak t] in
             guard let self, let t, self.page?.id == t.id, let ax = t.ax else { return }
+            let tid = t.id
+            let lastRealBeforeAX = DisplayGate.lastReal
             // Chrome says so now: an Escape a moment ago is a change of its own
             axQueue.async { [weak self, weak t] in
                 let on = axFull(ax)
@@ -846,12 +1005,14 @@ extension CanvasView {
                     guard let self, let t, !Tile.quitting, self.page?.id == t.id, self.tiles[t.id] === t,
                         self.stageParts > 1
                     else { return }
+                    if let on { self.axFullScreenCache[tid] = on }
                     if on == false { return self.pageCheck(t) }
                     // nothing is removed, so not mayDropMainStage: its 12 s after a wake were a frozen video
                     let now = CACurrentMediaTime()
+                    let noRealChangeDuringAX = DisplayGate.lastReal == lastRealBeforeAX
                     guard on == true,
                         Self.mayNarrowStage(
-                            displayQuiet: DisplayGate.isQuiet(at: now), outsEmpty: self.outs.isEmpty,
+                            displayQuiet: noRealChangeDuringAX, outsEmpty: self.outs.isEmpty,
                             dyingEmpty: self.dying.isEmpty, systemAsleep: self.systemAsleep,
                             sessionInactive: self.sessionInactive, outOfSight: self.outOfSight,
                             lidClosed: lidClosed(), screenLocked: self.isLockedOrSaver || screenLocked(),
@@ -954,12 +1115,33 @@ extension CanvasView {
                 waitingMove: stageMoveWaiting,
                 quitting: Tile.quitting)
         else { return }
-        log("stage: resuming deferred stage layout after unlock/wake")
-        layoutStage(move: true)
+        DisplayGate.enqueue(
+            kind: .stageMove,
+            coalesceKey: "layoutStage",
+            shouldRun: { [weak self] in
+                guard let self else { return false }
+                return Self.shouldRecoverStagePlaces(
+                    hasStages: !self.stages.isEmpty,
+                    placesEmpty: self.places.isEmpty,
+                    stageLayoutNeeded: self.stageLayoutNeeded,
+                    lidAway: self.lidAway,
+                    systemAsleep: self.systemAsleep,
+                    sessionInactive: self.sessionInactive,
+                    locked: self.isLockedOrSaver || screenLocked(),
+                    waitingScreens: self.stageScreensWaiting,
+                    waitingMove: self.stageMoveWaiting,
+                    quitting: Tile.quitting)
+            }
+        ) { [weak self] in
+            guard let self else { return }
+            log("stage: resuming deferred stage layout after unlock/wake")
+            self.layoutStage(move: true, bypassGateCheck: true)
+        }
     }
 
     func layoutStage(
-        move: Bool = false, settled: Bool = false, fromScreenChange: Bool = false, initialPlacement: Bool = false
+        move: Bool = false, settled: Bool = false, fromScreenChange: Bool = false, initialPlacement: Bool = false,
+        bypassGateCheck: Bool = false
     ) {
         let id = CGMainDisplayID()
         let ids = stageIDs
@@ -1038,7 +1220,9 @@ extension CanvasView {
             if moved {
                 let now = CACurrentMediaTime()
                 let isInitial = initialPlacement && places.isEmpty && dying.isEmpty
-                let gateReady = isInitial ? DisplayGate.isHardwareQuiet(at: now) : DisplayGate.isQuiet(at: now)
+                let gateReady =
+                    bypassGateCheck
+                    || (isInitial ? DisplayGate.isHardwareQuiet(at: now) : DisplayGate.isQuiet(at: now))
                 let blocked =
                     systemAsleep || sessionInactive || lidClosed() || lidAway || isLockedOrSaver || screenLocked()
                     || !gateReady || now - Tile.lastSpaceChangeAt < 0.5
@@ -1048,18 +1232,25 @@ extension CanvasView {
                     whereStages()
                     if !stageMoveDeferred {
                         stageMoveDeferred = true
-                        let retryWait: (@escaping () -> Void) -> Void =
-                            isInitial ? DisplayGate.whenQuietForStageLaunch : DisplayGate.whenQuiet
-                        retryWait { [weak self] in
+                        let enqueued = DisplayGate.enqueue(
+                            kind: .stageMove,
+                            coalesceKey: "layoutStage",
+                            launchWindow: isInitial,
+                            shouldRun: { [weak self] in
+                                guard let self else { return false }
+                                return !Tile.quitting && !self.stages.isEmpty && !self.systemAsleep
+                                    && !self.sessionInactive && !lidClosed() && !self.lidAway
+                                    && !self.isLockedOrSaver && !screenLocked()
+                            },
+                            onDrop: { [weak self] in
+                                guard let self else { return }
+                                self.stageMoveDeferred = false
+                                self.stageLayoutNeeded = true
+                            }
+                        ) { [weak self] in
                             guard let self else { return }
                             self.stageMoveDeferred = false
                             let t = CACurrentMediaTime()
-                            guard !Tile.quitting, !self.stages.isEmpty, !self.systemAsleep, !self.sessionInactive,
-                                !lidClosed(), !self.lidAway, !self.isLockedOrSaver, !screenLocked()
-                            else {
-                                self.stageLayoutNeeded = true
-                                return
-                            }
                             let initPlace = self.places.isEmpty && self.dying.isEmpty
                             let extra = max(0, 0.5 - (t - Tile.lastSpaceChangeAt), 1.5 - (t - fingersAt))
                             if extra > 0.01 {
@@ -1067,12 +1258,16 @@ extension CanvasView {
                                     guard let self else { return }
                                     self.layoutStage(
                                         move: true, fromScreenChange: true,
-                                        initialPlacement: self.places.isEmpty && self.dying.isEmpty)
+                                        initialPlacement: self.places.isEmpty && self.dying.isEmpty,
+                                        bypassGateCheck: false)
                                 }
                                 return
                             }
-                            self.layoutStage(move: true, fromScreenChange: true, initialPlacement: initPlace)
+                            self.layoutStage(
+                                move: true, fromScreenChange: true, initialPlacement: initPlace,
+                                bypassGateCheck: true)
                         }
+                        if !enqueued { stageMoveDeferred = false }
                     }
                     return
                 }
@@ -1121,10 +1316,13 @@ extension CanvasView {
         // bars are seen past the window's edge. Never under the menu bar: Chrome's window would not go
         // there.
         let bar = screens.first.map { flipY($0.visibleFrame).minY } ?? 0
-        let new = stageCuts.map { b in
-            CGRect(
-                x: b.maxX - s.width - 8 - testRoom, y: max(b.maxY - s.height - 8, bar), width: s.width,
-                height: s.height)
+        let new = stageCuts.map { b -> CGRect in
+            // Clamp every place to the actual stage cut so a macOS virtual-display fallback can never trap
+            // windows in an endless "did not reach its place" loop.
+            let pw = min(s.width, max(320, b.width - 16 - testRoom))
+            let ph = min(s.height, max(320, b.height - 16))
+            return CGRect(
+                x: b.maxX - pw - 8 - testRoom, y: max(b.maxY - ph - 8, bar), width: pw, height: ph)
         }
         if let p = page, let t = tiles[p.id] { t.region = place(t) }
         guard new != places else {
@@ -1164,6 +1362,10 @@ extension CanvasView {
             t.staged = false
             stageIt(t)
         }  // a window whose place did not change stays put
+        if let adapt = pendingAdaptWorkSize {
+            pendingAdaptWorkSize = nil
+            adaptWindowSizesAfterDisplayChange(from: adapt.from, to: adapt.to)
+        }
         if wasEmpty && Tile.stages.count != ids.count {
             restreamStage(force: true)
         }
@@ -1184,6 +1386,54 @@ extension CanvasView {
         }
     }
 
+    /// Unified UI/camera relayout after `CanvasView.tileSize` commits for a display change.
+    func relayoutForDisplay() {
+        let nextMaxScale = max(nearReach, (full == nil && splitPair == nil ? nearReach : reach) / (focus?.zoom ?? 1))
+        if Camera.maxScale != nextMaxScale, !held || nextMaxScale > Camera.maxScale {
+            Camera.maxScale = nextMaxScale
+        }
+        if let sp = splitPair {
+            layoutSplitPair(sp, animated: false)
+        } else if let t = full.flatMap({ tiles[$0.id] }) {
+            refill(t)
+        }
+        layoutZones()
+        layoutZoneActionBar()
+        layoutWorkingScopeChip()
+    }
+
+    /// Adapts browser window sizes cleanly once a new stage's places land after moving between differently sized
+    /// displays (e.g. MacBook <-> 4K), keeping full-work windows matched to the new display and clamping oversized ones.
+    func adaptWindowSizesAfterDisplayChange(from oldWork: CGSize, to newWork: CGSize) {
+        let clampWork = { (sz: CGSize) -> CGSize in
+            CGSize(width: min(sz.width, newWork.width).rounded(), height: min(sz.height, newWork.height).rounded())
+        }
+        for i in splits.indices {
+            splits[i].leftWas = clampWork(splits[i].leftWas)
+            splits[i].rightWas = clampWork(splits[i].rightWas)
+            askHalves(splits[i])
+        }
+        if var f = full {
+            f.was = clampWork(f.was)
+            full = f
+        }
+        if var p = page {
+            p.was = clampWork(p.was)
+            page = p
+        }
+        for t in tiles.values
+        where t.window != nil && !t.closing && split(of: t) == nil && full?.id != t.id && page?.id != t.id {
+            let cur = t.want ?? t.size
+            let nearOldWork = abs(cur.width - oldWork.width) <= 24 && abs(cur.height - oldWork.height) <= 24
+            let oversized = cur.width > newWork.width + 2 || cur.height > newWork.height + 2
+            guard nearOldWork || oversized else { continue }
+            let target = nearOldWork ? newWork : clampWork(cur)
+            if abs(cur.width - target.width) > 2 || abs(cur.height - target.height) > 2 {
+                sizeLanded(t, target, immediate: false)
+            }
+        }
+    }
+
     /// It goes to its place: it is not there yet, or its place is another one than `was`. Not a minimized window that was
     /// there: stageIt opens it, and it goes to its place when you bring it back (refresh).
     func mustMove(_ t: Tile, from was: CGPoint?) -> Bool {
@@ -1198,8 +1448,8 @@ extension CanvasView {
             Self.dropPageRetries[key] = nil
             return
         }  // a quit ends them itself
-        // Exit full screen for a focused page without blocking the main thread on AX; retry at most once.
-        if pageUp, (Self.dropPageRetries[key] ?? 0) < 1 {
+        // Exit full screen for any focused/tracked page without blocking main on AX; retry at most once.
+        if needsPageOutCheck, (Self.dropPageRetries[key] ?? 0) < 1 {
             Self.dropPageRetries[key] = (Self.dropPageRetries[key] ?? 0) + 1
             return pagesOut { [weak self] _ in self?.dropStage() }
         }
@@ -1213,11 +1463,35 @@ extension CanvasView {
             && CACurrentMediaTime() - Tile.lastSpaceChangeAt >= 0.5
         if !hardwareAllowed {
             DisplayGate.markChanged()
-        } else if allowed, DisplayGate.isQuiet() {
-            autoreleasepool { _ = dying.removeFirst() }
-            DisplayGate.markChanged()
-            stageAt = CACurrentMediaTime()
-            log("stage: one hidden display removed, \(dying.count) to go")
+        } else if allowed {
+            DisplayGate.enqueue(
+                kind: .stageDrop,
+                coalesceKey: "dropStage",
+                shouldRun: { [weak self] in
+                    guard let self, !Tile.quitting, !self.dying.isEmpty else { return false }
+                    return mayDropMainStage(
+                        lidClosed: lidClosed(), hasReal: hasRealDisplay(not: self.hiddenIDs),
+                        sinceWake: CACurrentMediaTime() - self.wokeAt)
+                        && !self.systemAsleep && !self.sessionInactive && !screenLocked() && !self.lidAway
+                        && !self.pageUp
+                        && Self.lidAngleSafeForStage(
+                            lidWatchReady: self.lidWatchReady, angle: self.lidWatch?.angle, lidAway: self.lidAway)
+                        && CACurrentMediaTime() - Tile.lastSpaceChangeAt >= 0.5
+                },
+                onDrop: { [weak self] in
+                    guard let self, !Tile.quitting, !self.dying.isEmpty else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.dropStage() }
+                }
+            ) { [weak self] in
+                guard let self, !self.dying.isEmpty else { return }
+                autoreleasepool { _ = self.dying.removeFirst() }
+                self.stageAt = CACurrentMediaTime()
+                log("stage: one hidden display removed, \(self.dying.count) to go")
+                if !self.dying.isEmpty {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.dropStage() }
+                }
+            }
+            return
         }
         if !dying.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.dropStage() } }
     }
@@ -1242,24 +1516,32 @@ extension CanvasView {
         return shapesChanged ? .coalesce(delay: max(0.02, window - sinceLast)) : .skipDuplicate
     }
 
-    /// Schedules at most one pending `makeStage()` after `DisplayGate` quiets, skipping bursts while `lidAway` is true.
+    /// Schedules at most one pending `makeStage()` through `StageTransactionCoordinator`, skipping bursts while `lidAway`.
     func scheduleMakeStageWhenQuiet() {
         guard !Tile.quitting, !systemAsleep, !sessionInactive, !lidAway, !stageMakePending,
             stages.isEmpty, dying.isEmpty, !AppDelegate.deferStageForFullScreenLaunch,
             !NSScreen.screens.isEmpty, !isChukkiStage(CGMainDisplayID())
         else { return }
         stageMakePending = true
-        DisplayGate.whenQuiet { [weak self] in
+        let enqueued = DisplayGate.enqueue(
+            kind: .stageCreate,
+            coalesceKey: "makeStage",
+            shouldRun: { [weak self] in
+                guard let self else { return false }
+                return !Tile.quitting && !self.systemAsleep && !self.sessionInactive && !self.lidAway
+                    && !lidClosed() && !self.isLockedOrSaver && !screenLocked()
+                    && !AppDelegate.deferStageForFullScreenLaunch && self.stages.isEmpty
+                    && self.dying.isEmpty && !isChukkiStage(CGMainDisplayID())
+            },
+            onDrop: { [weak self] in
+                self?.stageMakePending = false
+            }
+        ) { [weak self] in
             guard let self else { return }
             self.stageMakePending = false
-            if !Tile.quitting, !self.systemAsleep, !self.sessionInactive, !self.lidAway, !lidClosed(),
-                !self.isLockedOrSaver, !screenLocked(),
-                !AppDelegate.deferStageForFullScreenLaunch, self.stages.isEmpty,
-                self.dying.isEmpty, !isChukkiStage(CGMainDisplayID())
-            {
-                self.makeStage()
-            }
+            self.makeStage()
         }
+        if !enqueued { stageMakePending = false }
     }
 
     /// A notice of macOS that the screens changed: did a display come, go, move or change its size?
@@ -1308,12 +1590,11 @@ extension CanvasView {
             adaptToCurrentDisplay()
         }
         // After wake or a display change macOS can put the stage elsewhere, where the pointer
-        // can wander in. At most 3 moves back to the corner in a row.
-        // the same corners layoutStage puts them at
+        // can wander in. At most 3 moves back to the corner in a row. Never overlap with a queued adaptDisplay swap.
         let home = stageIDs.map { CGDisplayBounds($0).origin } == stageHomes
         // alone behind a closed lid it is moved nowhere: no move to count
         stageMoves = home || stageIDs.contains(CGMainDisplayID()) ? 0 : stageMoves + 1
-        layoutStage(move: !home && stageMoves <= 3, fromScreenChange: true)
+        layoutStage(move: !deferredSetLive && !home && stageMoves <= 3, fromScreenChange: true)
         if !systemAsleep, !sessionInactive, !lidClosed(), hasRealDisplay(not: stageIDs),
             !stageIDs.contains(CGMainDisplayID()),
             tiles.values.contains(where: { $0.shown == nil && $0.paused == nil && $0.window != nil })
@@ -1442,12 +1723,36 @@ extension CanvasView {
         let all = stageCuts
         return places.isEmpty || all.isEmpty ? nil : all[t.slot % places.count % all.count]
     }
-    /// The corner of the hidden display. Each new one takes the other corner of your screens (stageTurn), so it never
-    /// moves when the one before it ends: a move in that moment is a second display change.
+    /// Anchors virtual stages away from every real display's bottom-right screenshot thumbnail & Dock corner
+    /// (`(maxX, maxY)`), alternating between top-left and top-right (`up: true`) when `stageTurn` toggles.
+    static func safeStageSpots(
+        _ real: [CGRect], _ s: CGSize, _ n: Int, preferRight: Bool = true
+    ) -> [CGPoint] {
+        guard !real.isEmpty, n > 0 else { return [] }
+        let topRight = stageSpots(real, s, n, up: true)
+        guard !preferRight else { return topRight }
+        guard let anchor = real.min(by: { $0.minX + $0.minY < $1.minX + $1.minY }) else { return topRight }
+        var p = CGPoint(x: anchor.minX - s.width, y: anchor.minY - s.height)
+        let overlapsAny: (CGPoint) -> Bool = { origin in
+            let rect = CGRect(origin: origin, size: s)
+            return real.contains { $0.intersects(rect) }
+        }
+        guard !overlapsAny(p) else { return topRight }
+        var out = [p]
+        while out.count < n {
+            let next = CGPoint(x: p.x - s.width, y: p.y - s.height)
+            p = !overlapsAny(next) ? next : CGPoint(x: p.x - s.width, y: p.y + s.height)
+            out.append(p)
+        }
+        return out
+    }
+
+    /// The corner of the hidden display: always anchored at top-left or top-right (`safeStageSpots`), never sharing
+    /// the bottom-right screenshot thumbnail / Dock corner. Alternates cleanly on `stageTurn` during `setLive()`.
     var stageHomes: [CGPoint] {
-        stageSpots(
+        Self.safeStageSpots(
             realDisplays(not: hiddenIDs),
-            stageWhole(stageParts), stages.count, up: stageTurn)
+            stageWhole(stageParts), stages.count, preferRight: stageTurn)
     }
     /// The hidden display for n live windows.
     private func stageWhole(_ n: Int) -> CGSize {
@@ -1880,10 +2185,54 @@ extension CanvasView {
             }
         }
     }
+    /// Returns true when `focusOn` should preserve Chrome's current focus without sending `kAXRaiseAction` or
+    /// `kAXMainAttribute = true` to `t.ax`, avoiding auto-closing open Chrome popovers (Extensions, Profile
+    /// switcher, Downloads, Bookmark/Password bubbles, Address bar dropdowns).
+    static func shouldPreserveActiveBrowserPopover(
+        sameFocus: Bool, frontMatchesTilePID: Bool, hasActivePopups: Bool, reuseActiveFront: Bool,
+        focusedWindowID: CGWindowID?, mainWindowID: CGWindowID?, tileID: CGWindowID,
+        trackedTileIDs: Set<CGWindowID>
+    ) -> Bool {
+        guard sameFocus, frontMatchesTilePID else { return false }
+        if focusedWindowID == tileID {
+            return hasActivePopups || reuseActiveFront
+        }
+        // Another window of the same browser is main: the untracked focused window is its popover, not this tile's,
+        // so the raise must happen or typing goes to that other window.
+        guard mainWindowID == nil || mainWindowID == tileID else { return false }
+        if let focusedWindowID, !trackedTileIDs.contains(focusedWindowID),
+            hasActivePopups || mainWindowID == tileID
+        {
+            return true
+        }
+        return hasActivePopups && focusedWindowID == nil
+    }
+
+    /// Returns true when the browser is frontmost and focuses either `tileID` directly or a non-tile native
+    /// child popover/bubble/sheet of `tileID`, so `whenFocused` never hammers `kAXMainAttribute` + `kAXRaiseAction`
+    /// onto the parent window and auto-closes Chrome popovers.
+    static func isFocusedOrHoldingTilePopover(
+        focusedWindowID: CGWindowID?, focusedSubrole: String?, mainWindowID: CGWindowID?, tileID: CGWindowID,
+        frontMatchesTilePID: Bool, hasActivePopups: Bool, trackedTileIDs: Set<CGWindowID>
+    ) -> Bool {
+        guard frontMatchesTilePID else { return false }
+        if focusedWindowID == tileID { return true }
+        // A dialog of another main window (say a confirm sheet) is not this tile's: held keys must not reach it.
+        guard mainWindowID == nil || mainWindowID == tileID else { return false }
+        if let focusedWindowID, !trackedTileIDs.contains(focusedWindowID),
+            hasActivePopups || mainWindowID == tileID
+                || (focusedSubrole != nil && focusedSubrole != kAXStandardWindowSubrole)
+        {
+            return true
+        }
+        return false
+    }
+
     // The tile gets the keyboard: its window becomes Chrome's front window and Chrome the active app. The
     // canvas stays on screen (measured).
     func focusOn(
-        _ t: Tile, deferLOD: Bool = false, knownYours: Bool = false, verifyFocus: Bool = true, deferBars: Bool = false
+        _ t: Tile, deferLOD: Bool = false, knownYours: Bool = false, verifyFocus: Bool = true, deferBars: Bool = false,
+        reuseActiveFront: Bool = false
     ) {
         let t0 = CACurrentMediaTime()
         defer { slow("focus", t0) }
@@ -1966,7 +2315,21 @@ extension CanvasView {
                 CACurrentMediaTime() - t0 < 0.02
                 ? frontPID : NSWorkspace.shared.frontmostApplication?.processIdentifier
             if pidNow == t.pid {
+                let hasActivePopups = !self.popups.isEmpty || !self.activeOverlayPopupFrames(for: t.id).isEmpty
+                let trackedIDs = Set(self.tiles.keys)
+                let tileID = t.id
+                let pid = t.pid
                 focusQueue.async {
+                    let focusedID = pid.flatMap(chromeFocused)
+                    let mainID = pid.flatMap(chromeMainWindowID)
+                    if Self.shouldPreserveActiveBrowserPopover(
+                        sameFocus: sameFocus, frontMatchesTilePID: true, hasActivePopups: hasActivePopups,
+                        reuseActiveFront: reuseActiveFront, focusedWindowID: focusedID, mainWindowID: mainID,
+                        tileID: tileID, trackedTileIDs: trackedIDs)
+                    {
+                        DispatchQueue.main.async { self.raising -= 1 }
+                        return
+                    }
                     AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
                     DispatchQueue.main.async {
                         guard still() else {
@@ -1990,8 +2353,10 @@ extension CanvasView {
         }
         // Another window shares t's place: raise t's now (no activation), so a press during the flight with
         // the pointer already on the stage (goIn) is t's. Also when its app has the keyboard already: what you type in
-        // the flight is then t's, and no activation is needed.
-        if fly != nil, t.paused != .concealed, sharesPlace(t) || frontThen != nil && frontThen == t.pid {
+        // the flight is then t's, and no activation is needed. Skip while a popover is open on the same focused tile.
+        if fly != nil, t.paused != .concealed, sharesPlace(t) || frontThen != nil && frontThen == t.pid,
+            !(sameFocus && (!popups.isEmpty || !activeOverlayPopupFrames(for: t.id).isEmpty))
+        {
             focusQueue.async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) }
         }
         t.region = r
@@ -2051,7 +2416,10 @@ extension CanvasView {
             focusQueue.async { [weak self, weak t] in
                 // Chrome answers on its own main thread: the wait is here, not on this app's main
                 // thread
-                let focused = chromeFocused(pid) == id
+                let focusedElem = chromeFocusedElement(pid)
+                let focusedID = focusedElem.flatMap(axWindowID)
+                let focusedSubrole = focusedElem.flatMap { axString($0, kAXSubroleAttribute) }
+                let mainID = chromeMainWindowID(pid)
                 DispatchQueue.main.async {
                     guard let self, let t, !Tile.quitting, self.tiles[id] === t, t.paused != .concealed,
                         !Self.shouldAbortWhenFocused(
@@ -2062,10 +2430,13 @@ extension CanvasView {
                     else {
                         return then(false)  // hidden, left Space, or switched focus: stop polling immediately
                     }
-                    let ready =
-                        focused && (keys || self.raising == 0)
-                        // the tile's own app: Chrome, or X's own process
-                        && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+                    let frontMatches = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+                    let hasActivePopups = !self.popups.isEmpty || !self.activeOverlayPopupFrames(for: id).isEmpty
+                    let focused = Self.isFocusedOrHoldingTilePopover(
+                        focusedWindowID: focusedID, focusedSubrole: focusedSubrole, mainWindowID: mainID, tileID: id,
+                        frontMatchesTilePID: frontMatches, hasActivePopups: hasActivePopups,
+                        trackedTileIDs: Set(self.tiles.keys))
+                    let ready = focused && (keys || self.raising == 0) && frontMatches
                     if ready || CACurrentMediaTime() - t0 > 2 {  // time, not looks: a slow Chrome makes each look long
                         if n > 0 {
                             log(
@@ -2081,10 +2452,10 @@ extension CanvasView {
                         self.window?.isOnActiveSpace == true, let ax = t.ax, let app = t.app
                     {  // As give(): not after you went to another app or Space.
                         // Its app has the front but gave the keys to the window it had
-                        // before: a raise is enough. Otherwise retry bringFront at n % 6 == 5 (~60 ms)
-                        // only when no earlier raise is already in flight.
-                        if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
-                            if n % 4 == 3 {
+                        // before: a raise is enough (skip while Chrome holds an active popover). Otherwise retry
+                        // bringFront at n % 6 == 5 (~60 ms) only when no earlier raise is already in flight.
+                        if frontMatches {
+                            if n % 4 == 3, !hasActivePopups {
                                 focusQueue.async {
                                     AXUIElementSetAttributeValue(ax, kAXMainAttribute as CFString, kCFBooleanTrue)
                                     AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
@@ -3300,17 +3671,22 @@ extension CanvasView {
         guard !strays.isEmpty else { return }
         // Another app's window that opened on the hidden display (macOS opens new windows where the active window
         // is): bring it onto the canvas window's real screen using homeFrame so proportions stay inside visibleFrame.
+        // Isolated onto `strayAXQueue` (.utility, 0.25 s AX timeout) so third-party apps never HoL-block Chrome's `axQueue`.
         let home = realScreenFrame(visible: true)
         let stageNow = stageBounds
         for w in strays where tiles[w.windowID] == nil {
             guard let pid = w.owningApplication?.processID else { continue }
             let id = w.windowID
             let frame = w.frame
+            if let stage = stageNow.at(CGPoint(x: frame.midX, y: frame.midY)),
+                isMenuBarHostStrip(frame, on: stage)
+            {
+                continue
+            }
             let who =
                 "\(w.owningApplication?.applicationName ?? "?") (process \(pid), bundle \(w.owningApplication?.bundleIdentifier ?? "?"))"
-            // that app answers when it can; this app's main thread does not wait for it
-            axQueue.async {
-                guard let e = axMap(pid)[id],
+            strayAXQueue.async {
+                guard let e = axWindowWithTimeout(id, pid: pid, timeout: strayAXTimeout),
                     let to = Self.rescueWindowToHome(e, frame: frame, stageBounds: stageNow, home: home)
                 else { return }
                 log("rescued window \(id) of \(who) from the hidden display to \(Int(to.minX)),\(Int(to.minY))")
@@ -3319,7 +3695,7 @@ extension CanvasView {
     }
 
     /// Event-driven stray rescue for external apps activated or launched while a virtual stage exists (runs even
-    /// when Chukki is out of sight, coalesced per PID with zero periodic polling).
+    /// when Chukki is out of sight, coalesced per PID with zero periodic polling, isolated onto `strayAXQueue`).
     func rescueActivatedAppStrays(pid: pid_t, delays: [Double]) {
         guard !Tile.quitting, !stages.isEmpty, !systemAsleep, !sessionInactive, !isLockedOrSaver,
             pid > 1, pid != getpid()
@@ -3344,15 +3720,17 @@ extension CanvasView {
                             ((w[kCGWindowLayer as String] as? Int) ?? -1) >= 0,
                             ((w[kCGWindowAlpha as String] as? Double) ?? 1) > 0,
                             let b = wsFrame(w), b.width > 80, b.height > 28,
-                            stageNow.contains(CGPoint(x: b.midX, y: b.midY))
+                            let stage = stageNow.at(CGPoint(x: b.midX, y: b.midY)),
+                            !isMenuBarHostStrip(b, on: stage)
                         else { return nil }
                         return (id, b, (w[kCGWindowOwnerName as String] as? String) ?? "?")
                     }
                     guard !hits.isEmpty else { return }
-                    axQueue.async {
+                    strayAXQueue.async {
                         var movedAny = false
                         for h in hits {
-                            guard !Self.isQuittingAX(), let e = axWindow(h.id, pid: pid, known: nil),
+                            guard !Self.isQuittingAX(),
+                                let e = axWindowWithTimeout(h.id, pid: pid, timeout: strayAXTimeout),
                                 let to = Self.rescueWindowToHome(e, frame: h.frame, stageBounds: stageNow, home: home)
                             else { continue }
                             movedAny = true
@@ -3650,6 +4028,9 @@ extension CanvasView {
         syncPageCutouts()
         syncWipeCompare()
         syncQuickPeek()
+        pruneWorkingScope()
+        layoutZones()
+        if selectedZoneID != nil { layoutZoneActionBar() }
         hold = holdStep(hold, .gone(t))  // not yours any more, and its last picture (about 27.6 MB) is let go
         // the metal layer's 2 drawables (54 MB) and its hold on the tile go now, not at the next report
         if directTile === t { endDirect(keep: false) }
@@ -4024,10 +4405,14 @@ extension CanvasView {
     func chromeResized(_ e: AXUIElement) {
         axQueue.async { [weak self] in
             guard let self, let id = axWindowID(e) else { return }
-            let isFull = axBool(e, "AXFullScreen")
+            // Use `axFull` so an AX timeout (`nil`) is never stored as `false` in `axFullScreenCache`.
+            let isFull = axFull(e)
             let f = axFrame(e)
+            if let isFull {
+                DispatchQueue.main.async { [weak self] in self?.axFullScreenCache[id] = isFull }
+            }
             // Chrome sized the window itself (a double-click on its tab strip zooms it, Window > Zoom).
-            guard isFull else {
+            guard isFull == true else {
                 // Freeze immediately on sudden full-screen enter/exit size jumps before AXFullScreen flips so SCStream
                 // never overwrites the tile with stretched 2-slot or Space-transition frames.
                 DispatchQueue.main.async { [weak self] in
@@ -4053,7 +4438,9 @@ extension CanvasView {
                             guard let self, !Tile.quitting else { return }
                             let nowFull = axBool(e, "AXFullScreen")
                             DispatchQueue.main.async { [weak self] in
-                                guard let self, !Tile.quitting, self.page == nil, let t = self.tiles[id] else { return }
+                                guard let self, !Tile.quitting else { return }
+                                self.axFullScreenCache[id] = nowFull
+                                guard self.page == nil, let t = self.tiles[id] else { return }
                                 if nowFull, self.keepsPage(t) {
                                     self.pageStart(t)
                                 } else if !nowFull, !self.picturesKept {

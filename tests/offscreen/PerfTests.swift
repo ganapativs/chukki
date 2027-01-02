@@ -83,7 +83,18 @@ func renderPerf() {
         "the oldest go when the size is reached (\(sum) of 16000)",
         sum <= 16_000 && rows().contains { $0["i"] as? Int == 59 })
     ok("another file in the folder stays", fm.fileExists(atPath: mine.path))
-    ok("the real limits: 7 days and 1 GB", Perf.days == 7 && Perf.most == 1_000_000_000)
+    ok("the real limits: 3 days and 50 MB", Perf.days == 3 && Perf.most == 50_000_000)
+    ok("default perf file size fits inside the 50 MB cap", Perf.defaultFileMost < Perf.most)
+    let quietTrimmed = Perf.trimQuietTileGaps(
+        [["id": 1, "gaps": [8.3, 8.4], "pics": 2]], late: 0, verbose: false)
+    let lateKept = Perf.trimQuietTileGaps(
+        [["id": 1, "gaps": [8.3, 25.0], "pics": 2]], late: 1, verbose: false)
+    let verboseKept = Perf.trimQuietTileGaps(
+        [["id": 1, "gaps": [8.3, 8.4], "pics": 2]], late: 0, verbose: true)
+    ok(
+        "quiet seconds omit verbose gaps arrays while late and verbose seconds keep them",
+        quietTrimmed.first?["gaps"] == nil && (lateKept.first?["gaps"] as? [Double])?.count == 2
+            && (verboseKept.first?["gaps"] as? [Double])?.count == 2)
     ok("no row is broken", !rows().contains { $0["k"] as? String == "BROKEN" })
 
     // the oldest file of a day is gone: the next one has a number of its own
@@ -318,6 +329,72 @@ func renderPerf() {
             "battery Overview focus caps to 30 fps at 1.0x (10 fps after 3 s idle), idle report() does not deadlock, and inside-mode peripheral quiet neighbors cap to <= 0.5x",
             overviewFocusCapped && overviewIdleCapped && reportReturned && peripheralCappedOnBattery && pinnedExempt
                 && pluggedInRestores)
+
+        // Zoomed-out playing video (standalone and Split half) keeps smooth overviewVideoFPS even after 10 s idle,
+        // while static Overview tiles remain capped at 10/15 fps.
+        let ov = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        let standaloneVid = ov.addTile(
+            id: 77_021, window: nil, size: CGSize(width: 1200, height: 800), zoom: 1.0,
+            centre: CGPoint(x: 700, y: 450), appearing: false)
+        let splitVid = ov.addTile(
+            id: 77_022, window: nil, size: CGSize(width: 800, height: 800), zoom: 0.5,
+            centre: CGPoint(x: 1650, y: 450), appearing: false)
+        let staticTile = ov.addTile(
+            id: 77_023, window: nil, size: CGSize(width: 1000, height: 800), zoom: 1.0,
+            centre: CGPoint(x: 2500, y: 450), appearing: false)
+        ov.cam = Camera(scale: 0.39, offset: .zero)
+        ov.lastMove = CACurrentMediaTime() - 1.0
+        standaloneVid.lod = LOD(res: 1.0, fps: 60)
+        standaloneVid.rate = 24
+        standaloneVid.media = .audio
+        standaloneVid.videoAt = CACurrentMediaTime()
+        splitVid.lod = LOD(res: 1.0, fps: 10)
+        splitVid.rate = 10
+        splitVid.media = .audio
+        splitVid.videoAt = CACurrentMediaTime()
+        staticTile.lod = LOD(res: 1.0, fps: 15)
+        staticTile.rate = 0
+        staticTile.media = .quiet
+        Tile.resetDirectInputForTest()
+        let movingAt60 = ov.moving(standaloneVid)
+        ov.testOnBatteryOverride = false
+        ov.updateLOD(force: true)
+        let acVideoSmooth =
+            standaloneVid.wanted.fps == ov.effectiveMaxHz
+            && splitVid.wanted.fps == ov.effectiveMaxHz
+            && staticTile.wanted.fps <= 15
+        ov.testOnBatteryOverride = true
+        ov.updateLOD(force: true)
+        let batVideoSmooth =
+            standaloneVid.wanted.fps == min(ov.effectiveMaxHz, 60)
+            && splitVid.wanted.fps == min(ov.effectiveMaxHz, 60)
+            && staticTile.wanted.fps <= 10
+        ov.testOnBatteryOverride = nil
+        ok(
+            "zoomed-out playing video keeps maxHz on AC and 60 fps on battery while static tiles stay idle-capped",
+            movingAt60 && acVideoSmooth && batVideoSmooth)
+
+        // Hidden lower stacked card with playing video must stay at 1 fps instead of streaming at up to 120 fps.
+        let sv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        let topCard = sv.addTile(
+            id: 77_031, window: nil, size: CGSize(width: 1200, height: 800), zoom: 1.0,
+            centre: CGPoint(x: 700, y: 450), appearing: false)
+        let buriedVid = sv.addTile(
+            id: 77_032, window: nil, size: CGSize(width: 1200, height: 800), zoom: 1.0,
+            centre: CGPoint(x: 700, y: 450), appearing: false)
+        sv.piles = [[topCard.id, buriedVid.id]]
+        sv.cam = Camera(scale: 0.45, offset: .zero)
+        sv.lastMove = CACurrentMediaTime() - 1.0
+        buriedVid.lod = LOD(res: 1.0, fps: 60)
+        buriedVid.rate = 24
+        buriedVid.media = .audio
+        buriedVid.videoAt = CACurrentMediaTime()
+        sv.testOnBatteryOverride = false
+        sv.updateLOD(force: true)
+        sv.testOnBatteryOverride = nil
+        ok(
+            "hidden stacked card with playing video stays at 1 fps",
+            buriedVid.wanted.fps == 1)
     }
     ok(
         "shouldStampDirectInput stamps touch-down and motion but ignores stationary resting fingers and swipes",
@@ -430,5 +507,224 @@ func renderPerf() {
     ok(
         "the time between a window's pictures, then from zero",
         (sec["gaps"] as? [Double])?.count == 4 && (next["gaps"] as? [Double])?.isEmpty == true)
+
+    // Pillar 1 regressions: Exposé freeze cap, silent-stream timeout, Presenter drawables/video/teardown,
+    // soft mesh backdrop cap, single-bucket grid eviction, and bounded playerIn AX walk.
+    ok(
+        "Tile keeps full Retina resolution on focused/Split Exposé freeze while capping background tiles at 1280 px",
+        Tile.exposeFreezeMaxDim(isFocused: true) == .greatestFiniteMagnitude
+            && Tile.exposeFreezeMaxDim(isFocused: false) == 1280
+            && Tile.silentStreamTimeout(pressureActive: false) == 1.0
+            && Tile.silentStreamTimeout(pressureActive: true) == 2.0)
+    ok(
+        "Presenter uses 2 drawables on battery/non-scroll and 3 only during AC active scroll",
+        Presenter.preferredDrawableCount(onBattery: true, activeScroll: true) == 2
+            && Presenter.preferredDrawableCount(onBattery: true, activeScroll: false) == 2
+            && Presenter.preferredDrawableCount(onBattery: false, activeScroll: false) == 2
+            && Presenter.preferredDrawableCount(onBattery: false, activeScroll: true) == 3)
+    ok(
+        "Presenter keeps 24/30/60 fps video on CALayer.contents and tightens non-PageFull teardown grace",
+        !CanvasView.shouldPromoteVideoToMetal(videoAt: 1, hasAudio: true, fps: 24, scrolling: false)
+            && !CanvasView.shouldPromoteVideoToMetal(videoAt: 1, hasAudio: true, fps: 30, scrolling: false)
+            && !CanvasView.shouldPromoteVideoToMetal(videoAt: 1, hasAudio: true, fps: 60, scrolling: false)
+            && CanvasView.shouldPromoteVideoToMetal(videoAt: 1, hasAudio: true, fps: 90, scrolling: false)
+            && CanvasView.shouldPromoteVideoToMetal(videoAt: 1, hasAudio: true, fps: 24, scrolling: true)
+            && CanvasView.presenterTeardownLimit(
+                isPageFull: false, typing: false, recentScroll: false, onBattery: false)
+                == 1
+            && CanvasView.presenterTeardownLimit(isPageFull: false, typing: false, recentScroll: true, onBattery: false)
+                == 2
+            && CanvasView.presenterTeardownLimit(isPageFull: false, typing: false, recentScroll: true, onBattery: true)
+                == 1
+            && CanvasView.presenterTeardownLimit(isPageFull: true, typing: false, recentScroll: false, onBattery: true)
+                == 4
+    )
+    let meshPic = Backgrounds.backdrop(Theme.named("Tide"), size: CGSize(width: 1704, height: 1041), scale: 2)
+    let halftonePic = Backgrounds.backdrop(
+        Theme.named("Halftone"), size: CGSize(width: 100, height: 60), cell: 1, scale: 2)
+    ok(
+        "soft mesh backdrops cap at 1024 px on Retina while Halftone stays full resolution",
+        Backgrounds.meshMaxSide(scale: 2) == 1024 && meshPic != nil && max(meshPic!.width, meshPic!.height) <= 1024
+            && halftonePic?.width == 200 && halftonePic?.height == 120)
+    if let sampleTile = meshPic {
+        var ladder: [Int: CGImage] = [0: sampleTile, 1: sampleTile, 2: sampleTile, 3: sampleTile]
+        CanvasView.evictUnusedGridBuckets(&ladder, keeping: 2)
+        let keptOne = ladder.count == 1 && ladder[2] != nil
+        CanvasView.evictUnusedGridBuckets(&ladder, keeping: -1)
+        ok("grid bucket cache keeps only active bucket and clears when grid is off", keptOne && ladder.isEmpty)
+    } else {
+        ok("grid bucket cache keeps only active bucket and clears when grid is off", false)
+    }
+    let quietWalk = playerIn(AXUIElementCreateApplication(getpid()), mediaQuiet: true)
+    ok(
+        "playerIn enforces 400-element / 120 ms walk budget and skips walks when media is quiet",
+        playerWalkMaxElements == 400 && playerWalkMaxSeconds == 0.12 && quietWalk.asked == 0 && quietWalk.name == nil)
+
+    // Perf P1-1 regression: off-Space deepSleep downscales oversized full-res Exposé freeze CGImages to <= 1280 px,
+    // keeps active focused/Split freeze resolution sharp, and resets deepSleepDone on brief Space peeks.
+    do {
+        let dv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        let dt = dv.addTile(
+            id: 77_041, window: nil, size: CGSize(width: 1440, height: 900), zoom: 1,
+            centre: CGPoint(x: 720, y: 450), appearing: false)
+        let bigCtx = CGContext(
+            data: nil, width: 2560, height: 1600, bitsPerComponent: 8, bytesPerRow: 2560 * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+        let bigImg = bigCtx?.makeImage()
+        dt.setDisplayedContents(bigImg, sampleBuffer: nil, rect: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let startedOversized = dt.hasOversizedExposeFreeze()
+        dt.peekPx = 2560
+        var sleepDone = false
+        dv.hideGen = 5
+        dv.deepSleepGen = 5
+        dv.performDeepSleep(shouldCommit: { true }) { sleepDone = true }
+        wait(2.0) { sleepDone }
+        let shrunkCG = asCGImage(dt.layer.contents)
+        let shrunkOK =
+            sleepDone && shrunkCG != nil && max(shrunkCG!.width, shrunkCG!.height) <= Int(Tile.deepSleepFreezeMaxDim)
+            && !dt.hasOversizedExposeFreeze() && dv.deepSleepDone && dt.peekPx <= Tile.deepSleepFreezeMaxDim
+        // Simulate brief 1 s Space peek (`unlidVisibleForSlide` resets deepSleepDone/deepSleepGen).
+        dv.unlidVisibleForSlide()
+        let resetAfterPeek = !dv.deepSleepDone && dv.deepSleepGen == -1
+        let schedulePolicyOK =
+            CanvasView.shouldScheduleDeepSleep(
+                modalOpen: false, deepSleepDone: false, deepSleepGen: -1, hideGen: 6, hasOversizedFreeze: false)
+            && !CanvasView.shouldScheduleDeepSleep(
+                modalOpen: false, deepSleepDone: true, deepSleepGen: 6, hideGen: 6, hasOversizedFreeze: false)
+            && CanvasView.shouldScheduleDeepSleep(
+                modalOpen: false, deepSleepDone: true, deepSleepGen: 5, hideGen: 7, hasOversizedFreeze: true)
+            && !CanvasView.shouldScheduleDeepSleep(
+                modalOpen: true, deepSleepDone: false, deepSleepGen: -1, hideGen: 7, hasOversizedFreeze: true)
+        ok(
+            "deepSleep downscales oversized Exposé freeze CGImages to <= 1280 px and resets on brief Space peeks",
+            startedOversized && shrunkOK && resetAfterPeek && schedulePolicyOK)
+    }
+
+    // Perf P2 regression: gridCell.contents is released when grid style is .off.
+    do {
+        let gv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        gv.gridLook = (style: .dots, color: .white, minor: 0.2, major: 0.4)
+        gv.gridRows.isHidden = false
+        gv.layoutGrid()
+        let hadGridContents = gv.gridCell.contents != nil
+        gv.gridLook = (style: .off, color: .white, minor: 0.2, major: 0.4)
+        gv.gridRows.isHidden = true
+        gv.layoutGrid()
+        ok(
+            "layoutGrid clears gridCell.contents and gridPictures when grid style is .off",
+            hadGridContents && gv.gridCell.contents == nil && gv.gridPictures.isEmpty)
+    }
+
+    // macOS P1-1 regression: Chrome native popovers (Extensions, Profile, Downloads, Address bar) are never closed
+    // by focusOn or whenFocused hammering kAXMain/kAXRaise on the parent browser window.
+    do {
+        let tracked: Set<CGWindowID> = [101, 102]
+        let preserveOnPopover = CanvasView.shouldPreserveActiveBrowserPopover(
+            sameFocus: true, frontMatchesTilePID: true, hasActivePopups: true, reuseActiveFront: false,
+            focusedWindowID: 999, mainWindowID: 101, tileID: 101, trackedTileIDs: tracked)
+        let preserveOnBackInPopover = CanvasView.shouldPreserveActiveBrowserPopover(
+            sameFocus: true, frontMatchesTilePID: true, hasActivePopups: false, reuseActiveFront: true,
+            focusedWindowID: 999, mainWindowID: 101, tileID: 101, trackedTileIDs: tracked)
+        let raiseOtherTrackedTile = !CanvasView.shouldPreserveActiveBrowserPopover(
+            sameFocus: true, frontMatchesTilePID: true, hasActivePopups: true, reuseActiveFront: true,
+            focusedWindowID: 102, mainWindowID: 102, tileID: 101, trackedTileIDs: tracked)
+        let raiseDifferentFocus = !CanvasView.shouldPreserveActiveBrowserPopover(
+            sameFocus: false, frontMatchesTilePID: true, hasActivePopups: true, reuseActiveFront: false,
+            focusedWindowID: 999, mainWindowID: 101, tileID: 101, trackedTileIDs: tracked)
+        let whenFocusedPopoverByMain = CanvasView.isFocusedOrHoldingTilePopover(
+            focusedWindowID: 999, focusedSubrole: nil, mainWindowID: 101, tileID: 101,
+            frontMatchesTilePID: true, hasActivePopups: false, trackedTileIDs: tracked)
+        let whenFocusedPopoverBySubrole = CanvasView.isFocusedOrHoldingTilePopover(
+            focusedWindowID: 999, focusedSubrole: "AXDialog", mainWindowID: nil, tileID: 101,
+            frontMatchesTilePID: true, hasActivePopups: false, trackedTileIDs: tracked)
+        let whenFocusedRejectsOtherTile = !CanvasView.isFocusedOrHoldingTilePopover(
+            focusedWindowID: 102, focusedSubrole: kAXStandardWindowSubrole, mainWindowID: 102, tileID: 101,
+            frontMatchesTilePID: true, hasActivePopups: true, trackedTileIDs: tracked)
+        let whenFocusedRejectsOtherBrowserWin = !CanvasView.isFocusedOrHoldingTilePopover(
+            focusedWindowID: 999, focusedSubrole: kAXStandardWindowSubrole, mainWindowID: 999, tileID: 101,
+            frontMatchesTilePID: true, hasActivePopups: false, trackedTileIDs: tracked)
+        // Another browser window is main (an untracked one, or a tracked tile with a dialog open): its popover or
+        // dialog is not this tile's, so focusOn raises and held keys never reach that dialog.
+        let raiseWhenOtherWindowMain = !CanvasView.shouldPreserveActiveBrowserPopover(
+            sameFocus: true, frontMatchesTilePID: true, hasActivePopups: false, reuseActiveFront: true,
+            focusedWindowID: 999, mainWindowID: 555, tileID: 101, trackedTileIDs: tracked)
+        let raiseWhenOtherWindowMainWithPopups = !CanvasView.shouldPreserveActiveBrowserPopover(
+            sameFocus: true, frontMatchesTilePID: true, hasActivePopups: true, reuseActiveFront: false,
+            focusedWindowID: 999, mainWindowID: 102, tileID: 101, trackedTileIDs: tracked)
+        let whenFocusedRejectsOtherMainDialog = !CanvasView.isFocusedOrHoldingTilePopover(
+            focusedWindowID: 999, focusedSubrole: "AXDialog", mainWindowID: 102, tileID: 101,
+            frontMatchesTilePID: true, hasActivePopups: false, trackedTileIDs: tracked)
+        ok(
+            "focusOn and whenFocused preserve active Chrome native popovers while still raising other browser windows",
+            preserveOnPopover && preserveOnBackInPopover && raiseOtherTrackedTile && raiseDifferentFocus
+                && whenFocusedPopoverByMain && whenFocusedPopoverBySubrole && whenFocusedRejectsOtherTile
+                && whenFocusedRejectsOtherBrowserWin)
+        ok(
+            "a popover or dialog of another main browser window never counts as this tile's: focusOn raises the tile and held keys wait",
+            raiseWhenOtherWindowMain && raiseWhenOtherWindowMainWithPopups && whenFocusedRejectsOtherMainDialog)
+    }
+
+    // The lid-open hidden display waits in the display queue: when it runs, the lid, swipe and finger checks that
+    // lidBack made are asked again.
+    do {
+        func safe(
+            angle: Int = 110, shut: Bool = false, sinceFall: Double = 60, sinceSpace: Double = 5,
+            sinceFingers: Double = 5, lidAway: Bool = true, noStage: Bool = true, mainAsleep: Bool = false
+        ) -> Bool {
+            CanvasView.lidBackStillSafe(
+                quitting: false, asleep: false, mainAsleep: mainAsleep, sessionInactive: false, lidAway: lidAway,
+                shut: shut, angle: angle, sinceFall: sinceFall, sinceSpace: sinceSpace, sinceFingers: sinceFingers,
+                noStage: noStage)
+        }
+        ok(
+            "queued lid-open display re-checks a recent lid fall, a lid below 50 degrees, a shut lid, a fresh swipe, fresh fingers, a sleeping display and an existing stage",
+            safe() && !safe(sinceFall: 0.5) && !safe(angle: 40) && !safe(shut: true) && !safe(sinceSpace: 0.2)
+                && !safe(sinceFingers: 0.5) && !safe(mainAsleep: true) && !safe(noStage: false)
+                && !safe(lidAway: false))
+        // The live wiring the queue's shouldRun uses: a lid that fell just now stops it.
+        let lv = CanvasView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        lv.lidAway = true
+        lv.fellAt = CACurrentMediaTime()
+        ok("the queued lid-open display's live check refuses right after the lid fell", !lv.lidBackSafeNow())
+    }
+
+    // Active pan/flight deferral for virtual-display creation (capped at 1.5 s so it never starves).
+    ok(
+        "makeStage defers while actively moving up to 1.5 s, then proceeds cleanly",
+        !CanvasView.shouldDeferStageForMotion(activelyMoving: false, now: 10, deferStartedAt: 0)
+            && CanvasView.shouldDeferStageForMotion(activelyMoving: true, now: 10, deferStartedAt: 0)
+            && CanvasView.shouldDeferStageForMotion(activelyMoving: true, now: 11.2, deferStartedAt: 10)
+            && !CanvasView.shouldDeferStageForMotion(activelyMoving: true, now: 11.6, deferStartedAt: 10))
+
+    // Perf P1-2 regression: scripts/perf.py handles quiet sec rows where Perf.trimQuietTileGaps omitted `gaps`.
+    do {
+        let omittedDir = dir.appendingPathComponent("omitted-gaps", isDirectory: true)
+        let writer = Perf(dir: omittedDir)
+        writer.row(
+            "sec",
+            [
+                "tiles": [
+                    [
+                        "id": 2, "app": "com.google.Chrome", "pics": 91, "fast": true,
+                        "lag": 4.2, "lagMost": 5.0, "notSent": 0, "replaced": 0,
+                    ] as [String: Any]
+                ]
+            ])
+        writer.settle()
+        let pyOmit = Process()
+        let pipeOmit = Pipe()
+        pyOmit.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        pyOmit.arguments = ["python3", "scripts/perf.py", "--dir", omittedDir.path]
+        pyOmit.standardOutput = pipeOmit
+        pyOmit.standardError = pipeOmit
+        try? pyOmit.run()
+        pyOmit.waitUntilExit()
+        let outOmit = String(decoding: pipeOmit.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        ok(
+            "scripts/perf.py succeeds when quiet tile rows omit gaps",
+            pyOmit.terminationStatus == 0 && outOmit.contains("window 2"))
+    }
+
     try? fm.copyItem(at: dir, to: URL(fileURLWithPath: out).appendingPathComponent("perf-kept"))
 }

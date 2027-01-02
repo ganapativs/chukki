@@ -89,7 +89,7 @@ swap("Sources/CanvasView+Pointer.swift", r"\n( +)CGAssociateMouseAndMouseCursorP
 swap_all(["Sources/Switcher.swift", "Sources/Scenes.swift"], r"back\?\.activate\(\)", "()", min_count=2)
 swap("Sources/AppStates.swift", r"\(\)\n\s*window\?\.displayIfNeeded\(\)\n\s*window\?\.makeFirstResponder\(self\)\n", "\n")
 # Glass needs the screen, so it is drawn in its solid look.
-swap("Sources/Tokens.swift", r"NSWorkspace\.shared\.accessibilityDisplayShouldReduceTransparency \}", "drawSolid }")
+swap("Sources/Tokens.swift", r"SystemPrefsCache\.reduceTransparency \}", "drawSolid }")
 # A hidden display that is not there, for see-through glass.
 swap("Sources/Backgrounds.swift", r"stage: !stages\.isEmpty\)", "stage: testStage)")
 swap("Sources/CanvasView+Stage.swift", r"let hasStage = !stages\.isEmpty", "let hasStage = !stages.isEmpty || testStage")
@@ -101,14 +101,15 @@ swap("Sources/CanvasView.swift", r"var filling = false", "var testScreen: CGRect
 swap("Sources/Backgrounds.swift", r"guard CGPreflightScreenCaptureAccess\(\) else", "guard getppid() < 0 else")
 # The same answers on every Mac, GitHub's small virtual screen with Reduce Motion and Reduce Transparency on included:
 # the window of the tests is wider than that screen, and the part past its edge counted as a Dock.
-swap("Sources/Tokens.swift", r"NSWorkspace\.shared\.accessibilityDisplayShouldIncreaseContrast \}", "false }")
+swap("Sources/Tokens.swift", r"SystemPrefsCache\.increaseContrast \}", "false }")
 # a canvas that nobody sees, without a swipe on the Mac
 swap("Sources/CanvasView+LOD.swift", r"var outOfSight: Bool \{\n", "var outOfSight: Bool { testAway ||\n")
 swap("Sources/CanvasView+LOD.swift", r"var slidingIn: Bool \{\n", "var slidingIn: Bool { testSlide ||\n")
 # a finger on the button, without the mouse
 swap("Sources/CanvasView+Pointer.swift", r"CGEventSource\.buttonState\(\.hidSystemState, button: \.left\)", "testFinger")
 swap_all(["Sources/Shelf.swift"], r"(?:win|window\?)\.screen(?=\s*(?:,|else))", "NSScreen?.none", min_count=2)
-swap_all(sources, r"NSWorkspace\.shared\.accessibilityDisplayShouldReduceMotion", "false", min_count=3)
+swap("Sources/Geometry.swift", r"SystemPrefsCache\.reduceMotion", "false")
+swap("Sources/SettingsWindow.swift", r"SystemPrefsCache\.reduceMotion", "false")
 swap(
     "Sources/CanvasView.swift",
     r"(private static var _tileSize: CGSize = \{\n)(\s+)guard let s = canvasScreen\(\) else \{ return CGSize\(width: 1440, height: 900\) \}\n.*\n",

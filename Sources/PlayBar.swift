@@ -892,7 +892,7 @@ final class PlayBar: NSView {
             }
         }
         hoverWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + (on ? 0.05 : 0.2), execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (on ? 0.18 : 0.22), execute: work)
     }
     override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
     override func hitTest(_ p: NSPoint) -> NSView? {
@@ -949,6 +949,20 @@ final class PlayBar: NSView {
         if let i = canvas?.ink { tint(back, i, over ? 0.06 : 0, Tokens.hoverOut) }
         guard let was, was == at(convert(e.locationInWindow, from: nil)) else { return }  // let go elsewhere: nothing
         if was == .cover { canvas?.go(to: track) } else { fold() }
+    }
+    func cancelDrag() {
+        guard drag != nil || zone != nil else { return }
+        let scrubbing = drag != nil
+        drag = nil
+        zone = nil
+        art.opacity = 1
+        if let i = canvas?.ink { tint(back, i, over ? 0.06 : 0, Tokens.hoverOut) }
+        tellTime()
+        eq.tell()
+        // hover(false) was held back during the scrub; mouseUp makes up for it, a cancel must too
+        if scrubbing, let w = window, !bounds.contains(convert(w.mouseLocationOutsideOfEventStream, from: nil)) {
+            hover(false)
+        }
     }
     override func scrollWheel(with e: NSEvent) {}
 }
@@ -1611,6 +1625,8 @@ extension CanvasView {
                 sink(b, Tokens.panelClose)
             }
             if pickBar != nil { layoutPickBar() }
+            if zoneActionBarView != nil { layoutZoneActionBar() }
+            if workingScopeChipView != nil { layoutWorkingScopeChip() }
             return
         }
         if let b = playBar {
@@ -1638,6 +1654,8 @@ extension CanvasView {
         }
         fadeBars()
         if pickBar != nil { layoutPickBar() }  // its room ends at this one
+        if zoneActionBarView != nil { layoutZoneActionBar() }
+        if workingScopeChipView != nil { layoutWorkingScopeChip() }
     }
 
     /// Runs the 2 Hz `lookKeys` timer only while Chukki is visible, out of Focus Mode, and actively playing a window
@@ -2021,16 +2039,18 @@ extension CanvasView {
     var centred: Tile? {
         focus.flatMap { t in t.window != nil && !t.closing && (fly?.to ?? cam).near(tileView(t)) ? t : nil }
     }
-    /// Only the cover and the key: a window in the middle, a selection's bar on the right, or a large window
-    /// under the bar's place.
+    /// Collision-aware compact PlayBar: collapses to the compact 72-88 pt pill when centred on a window,
+    /// when a bottom selection/zone bar is shown, or when ANY visible overview tile intersects the bottom-right
+    /// expanded PlayBar footprint (zero tile overlap!).
     var playSmall: Bool {
-        guard centred == nil, chosen.isEmpty else { return true }
+        guard centred == nil, chosen.isEmpty, selectedZoneID == nil, workingScopeChipView == nil else { return true }
         let c = fly?.to ?? cam
         let right = bounds.maxX - Shelf.edge - rightDockClearance()
-        let at = CGRect(x: right - PlayBar.least, y: Shelf.edge, width: PlayBar.least, height: Shelf.rest)
-        return tiles.values.contains {
-            let f = c.toView($0.layer.frame)
-            return f.width > bounds.width / 2 && f.intersects(at)
+        let expandedW: CGFloat = 266
+        let footprint = CGRect(x: right - expandedW, y: Shelf.edge, width: expandedW, height: Shelf.rest)
+        return tiles.values.contains { t in
+            guard !t.closing, !t.layer.isHidden, t.layer.opacity > 0.05, !isHiddenCard(t) else { return false }
+            return c.toView(t.layer.frame).intersects(footprint)
         }
     }
     /// Any page can lie under a bar, a white one under white ink too: there it stands on its own colour, as the

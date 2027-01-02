@@ -101,7 +101,7 @@ enum Copy {
         g("g.rename", "Rename", "Double-click name", "cursorarrow.click.2", windows),
         g("g.drag", "Move Window", "Drag name", "hand.draw", arrange),
         g("g.free", "No Snapping", "Command-drag", "command", arrange),
-        g("g.stack", "Stack, Split, Swap", "Drag onto another", "square.stack", stacks),
+        g("g.stack", "Stack, Split, Swap", "Drag onto tile", "square.stack", stacks),
         g("g.tear", "Tear Off", "Option-drag name", "option", stacks),
     ]
     static func key(_ id: String) -> Key { keys.first { $0.id == id }! }  // selfCheck lists every id the code asks for
@@ -638,6 +638,11 @@ enum Copy {
             toolbarPlaceHelp =
                 "Top Center (default) places the floating toolbar at the top middle so the macOS Dock and vertical tab bars stay clear. Bottom Left moves the toolbar and clock to the bottom-left corner.",
             toolbarPlaces = ["Top Center", "Bottom Left"],
+            topGrabber = "Top menu indicator",
+            topGrabberNote =
+                "Show a subtle bar when controls hide in Focus, Split, or zoomed windows. Hover or click it to open controls.",
+            topGrabberHelp =
+                "Shows a slim dual-tone indicator at the top center whenever the toolbar hides. Hover briefly or click it to reveal controls; turn off for a bare edge while keeping top-edge rest and shortcuts.",
             arrangeStyle = "Arrange wand style",
             arrangeStyleNote = "Layout applied when you click the Arrange wand in the toolbar."
         static var arrangeStyleHelp: String {

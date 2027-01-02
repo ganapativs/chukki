@@ -48,7 +48,7 @@ final class HotSettings {
     private static func read() -> Values {
         let s = Settings.shared
         return Values(
-            calm: !s.bool(.motion) || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+            calm: !s.bool(.motion) || SystemPrefsCache.reduceMotion,
             depth: s.bool(.depth),
             showMap: s.bool(.showMap),
             mapOpen: s.bool(.mapOpen),
@@ -724,9 +724,10 @@ func fewest(_ slots: [Int], places n: Int) -> Int {
     return best
 }
 /// How the parts of the hidden display lie, n of width w: side by side, and in more rows where one would be wider than
-/// 8192 points (16384 pixels, the widest picture Metal takes): 2 on a 5120 point screen, 4 on a 2560 point one.
+/// 7680 points (Apple Silicon's virtual display width limit; wider falls back to a tiny 1920x540 non-Retina mode):
+/// 2 on a 3920 point 4K screen stack vertically (1 x 2), 4 on a 1808 point MacBook sit side by side (4 x 1).
 func stageGrid(_ n: Int, _ w: CGFloat) -> (across: Int, down: Int) {
-    let most = max(1, Int(8192 / max(w, 1)))
+    let most = max(1, Int(7680 / max(w, 1)))
     let down = (max(n, 1) + most - 1) / most
     return ((max(n, 1) + down - 1) / down, down)
 }

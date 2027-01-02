@@ -154,7 +154,12 @@ final class Presenter {
         return onScreen
     }
 
-    init?(_ size: CGSize, _ space: CGColorSpace?) {
+    /// Uses 3 drawables only during active AC ProMotion scroll; battery and non-scrolling paths use 2 to save ~27 MB.
+    static func preferredDrawableCount(onBattery: Bool, activeScroll: Bool) -> Int {
+        activeScroll && !onBattery ? 3 : 2
+    }
+
+    init?(_ size: CGSize, _ space: CGColorSpace?, maxDrawables: Int = 2) {
         guard let d = Presenter.device, Presenter.queue != nil, Presenter.pipeline != nil,
             size.width.isFinite, size.height.isFinite, size.width >= 1, size.height >= 1,
             size.width <= 16384, size.height <= 16384
@@ -166,7 +171,7 @@ final class Presenter {
         layer.framebufferOnly = true
         layer.pixelFormat = .bgra8Unorm
         layer.drawableSize = size
-        layer.maximumDrawableCount = 3  // Triple buffering prevents 120 -> 60 FPS lockstep stalls under GPU load.
+        layer.maximumDrawableCount = max(2, min(3, maxDrawables))
         layer.allowsNextDrawableTimeout = true
         if let space { layer.colorspace = space }
         // Presenter targets the focused tile at on-screen resolution, so linear avoids per-frame GPU mipmap passes;
@@ -174,6 +179,12 @@ final class Presenter {
         layer.minificationFilter = .linear
         layer.minificationFilterBias = -0.75
         layer.actions = Chrome.still("contents", "bounds", "position", "hidden", "opaque")
+    }
+
+    /// Adjusts CAMetalLayer drawable count when switching between active AC ProMotion scroll (3) and steady/battery (2).
+    func setDrawableCount(_ count: Int) {
+        let clamped = max(2, min(3, count))
+        if layer.maximumDrawableCount != clamped { layer.maximumDrawableCount = clamped }
     }
 
     /// Target Metal drawable size in physical pixels. Keeps exact 1:1 `cropSize` for focused desktop tiles down to
@@ -564,10 +575,13 @@ extension CanvasView {
             }
         }
         // Keep non-interactive 24/30/60 fps video on zero-copy CALayer.contents (dt < 15 ms), while admitting
-        // Chrome scrolling across occasional 16-33 ms paint/momentum frames (dt < 35 ms) into triple-buffered Metal.
+        // Chrome scrolling across occasional 16-33 ms paint/momentum frames (dt < 35 ms) into Metal.
         let scrolling = Tile.recentScroll(within: 0.5, now: now)
-        let liveVideo = t.videoAt > 0 && t.media == .audio
+        let liveVideo = Self.shouldPromoteVideoToMetal(
+            videoAt: t.videoAt, hasAudio: t.media == .audio, fps: t.rate, scrolling: scrolling)
         let activeMotion = scrolling || liveVideo
+        let drawables = Presenter.preferredDrawableCount(
+            onBattery: lastBatteryOn ?? onBattery(), activeScroll: scrolling)
         directRun = Self.directStep(
             run: directRun, dt: now - directAt, scrolling: scrolling, holdPause: activeMotion)
         let moves = Self.runs(directRun, activeMotion: activeMotion)
@@ -594,7 +608,8 @@ extension CanvasView {
                     targetSize,
                     IOSurfaceCopyValue(unsafeBitCast(s, to: IOSurfaceRef.self), kIOSurfaceColorSpace).flatMap {
                         CGColorSpace(propertyListPlist: $0)
-                    })
+                    },
+                    maxDrawables: drawables)
             else { return false }
             p.layer.minificationFilter = Presenter.filterForScale(
                 shownWidth: shownWidthPx, drawableWidth: targetSize.width)
@@ -608,6 +623,7 @@ extension CanvasView {
             syncSteadyLightForDirectScanout()
         }
         guard let p = presenter else { return false }
+        p.setDrawableCount(drawables)
         let wantFilter = Presenter.filterForScale(shownWidth: shownWidthPx, drawableWidth: targetSize.width)
         if p.layer.minificationFilter != wantFilter { p.layer.minificationFilter = wantFilter }
         directLast = (s, rect, sampleBuffer)
@@ -683,6 +699,7 @@ extension CanvasView {
                 lagMax: final.lagMax)
         }
         if keep && !handedOff { keepDirect() }
+        let hadPresenter = presenter != nil
         presenter?.teardown()
         presenter = nil
         directTile = nil
@@ -692,13 +709,25 @@ extension CanvasView {
         syncSteadyLightForDirectScanout()
         if keep { syncPageCutouts() }
         CATransaction.commit()
+        if hadPresenter {
+            DispatchQueue.global(qos: .utility).async {
+                malloc_zone_pressure_relief(nil, 0)
+            }
+        }
     }
-    /// Idle seconds before tearing down Metal drawables so brief pauses don't churn ~200 MB of drawables.
-    static func directIdleLimit(isPageFull: Bool, typing: Bool, recentScroll: Bool, onBattery: Bool) -> Int {
-        if isPageFull { return 8 }
+    /// Only promotes video tiles to fast Metal entry when scrolling or delivering >66 fps; 24/30/60 fps video
+    /// stays on zero-copy CALayer.contents.
+    static func shouldPromoteVideoToMetal(videoAt: Double, hasAudio: Bool, fps: Int, scrolling: Bool) -> Bool {
+        guard !scrolling else { return true }
+        return videoAt > 0 && hasAudio && fps > 66
+    }
+
+    /// Teardown grace used by `restDirect()` so Metal drawables release promptly after scroll stops.
+    static func presenterTeardownLimit(isPageFull: Bool, typing: Bool, recentScroll: Bool, onBattery: Bool) -> Int {
+        if isPageFull { return 4 }
         if typing { return 1 }
-        if recentScroll { return onBattery ? 3 : 6 }
-        return onBattery ? 2 : 4
+        if recentScroll { return onBattery ? 1 : 2 }
+        return 1
     }
     /// Once a second: a new pass when the pressure on the Mac changed, the direct fast-path counters, and tears
     /// down idle Metal drawables without writing `t.layer.contents` every second underneath the opaque Metal layer.
@@ -729,7 +758,7 @@ extension CanvasView {
             directN = 0
             directFrom = now
         }
-        let idleLimit = Self.directIdleLimit(
+        let idleLimit = Self.presenterTeardownLimit(
             isPageFull: page?.id == t.id, typing: typingNow,
             recentScroll: !typingNow && Tile.recentScroll(within: 2.0, now: now),
             onBattery: lastBatteryOn ?? false)

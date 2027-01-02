@@ -43,7 +43,9 @@ extension CanvasView {
         defer { hotNow = false }
         endLostPress()
         // BREAK-IT 13: an arrange or a jump flew the view out from under the hand, and one undo undid both
-        guard drag == nil, resizing == nil else { return log("keys: hot key \(id) during a drag, not taken") }
+        guard drag == nil, resizing == nil, !isDraggingZone else {
+            return log("keys: hot key \(id) during a drag, not taken")
+        }
         // A Chrome menu open in the tile you leave would stay open on the stage. Escape closes it: sent to
         // Chrome's process only, never to the system's event stream, and only when Chrome has a window at
         // the pop-up menu layer (101). Read from the menu look's list (at most 1/30 s old with a menu open,
@@ -68,6 +70,8 @@ extension CanvasView {
         }
         closeNewWindowPopover(animated: false, restoreFocus: false)
         closeTabDrawer(animated: false, restoreFocus: false)
+        if isCutoutCropActive { cancelCutoutCrop() }
+        if wipeCompareOverlay != nil { dismissWipeCompare() }
         if id == 52 { return openSwitcher() }
         if id == 43 { return openScenes() }
         if id == 53 { return openShortcuts() }
@@ -223,6 +227,10 @@ extension CanvasView {
             wakeLookTimer(urgent: true)
         }
     }
+    /// During external drag hover (e.g. screenshot thumbnail drag), only AX-raise the hovered tile without
+    /// activating its browser app until dwell triggers `goIn`.
+    static func shouldActivateAppDuringDragHover() -> Bool { false }
+
     override func draggingUpdated(_ s: NSDraggingInfo) -> NSDragOperation {
         let p = convert(s.draggingLocation, from: nil)
         if let thumb = s.draggingSource as? CaptureThumbView, thumb.artifact != nil {
@@ -271,14 +279,19 @@ extension CanvasView {
             let sharedPaused = t.paused == .shared
             if sharedPaused { t.forced = false }
             if Self.shouldPreFocusDragTarget(
-                currentFocusID: focus?.id, targetID: t.id, isSharedPaused: sharedPaused)
+                currentFocusID: focus?.id, targetID: t.id, isSharedPaused: sharedPaused),
+                let ax = t.ax
             {
-                focusOn(t, deferLOD: false, knownYours: false, verifyFocus: false)
+                // AX-raise only without activating the browser app so macOS screenshot thumbnail drags never abort.
+                focusQueue.async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) }
             }
         }
         let isPrimary =
             fills(t) || page?.id == t.id || t === focus || cam.near(tileView(t)) || (splitPair != nil && inSplit(t))
         let interior = r.width > 48 && r.height > 48 ? r.insetBy(dx: 24, dy: 24) : r
+        if interior.contains(p), !shotThumbnailRects.isEmpty {
+            shotThumbnailRects = []
+        }
         let dist = hypot(p.x - d.stillAt.x, p.y - d.stillAt.y)
         let dragOp = Self.externalDragOperation(mask: s.draggingSourceOperationMask)
         guard
@@ -464,6 +477,31 @@ extension CanvasView {
                 }
                 return false
             }
+            let canReenterOnScroll: (CGPoint) -> Bool = { p in
+                let scrollNow = CACurrentMediaTime()
+                let inGrace = Self.isInForeignOverlayGrace(
+                    at: p, now: scrollNow, lastHitAt: self.foreignOverlayHitAt,
+                    lastHitPoint: self.foreignOverlayHitPoint)
+                let canvasNum = self.window?.windowNumber ?? 0
+                let needsLiveCheck =
+                    inGrace || (self.foreignOverlayHitAt > 0 && scrollNow - self.foreignOverlayHitAt < 2.0)
+                    || abs(e.scrollingDeltaX) > abs(e.scrollingDeltaY)
+                let liveTop: Int
+                if needsLiveCheck, canvasNum > 0 {
+                    let nsPt = NSPoint(x: p.x, y: mainTop() - p.y)
+                    liveTop = NSWindow.windowNumber(at: nsPt, belowWindowWithWindowNumber: 0)
+                    self.topWindowCache = (
+                        number: liveTop, point: CGPoint(x: nsPt.x, y: nsPt.y), at: scrollNow
+                    )
+                    if liveTop > 0 && liveTop != canvasNum {
+                        self.noteForeignOverlayHit(at: p, now: scrollNow)
+                    }
+                } else {
+                    liveTop = canvasNum
+                }
+                return !Self.shouldBlockScrollReentryForForeignOverlay(
+                    inForeignGrace: inGrace, liveTopWindow: liveTop, canvasWindow: canvasNum)
+            }
             if let sp = splitPair, let p = liveCursorLocation() {
                 let hoveredHalf = [tiles[sp.left], tiles[sp.right]].compactMap { $0 }.first {
                     !$0.closing && $0.staged && $0.paused == nil && screenRect($0).contains(p)
@@ -471,14 +509,13 @@ extension CanvasView {
                 if let target = hoveredHalf {
                     canvasScroll = false
                     if waitIfPendingStart() { return }
+                    guard canReenterOnScroll(p) else { return }
                     let at = viewPoint(p)
                     if underPointer(at).1 === target {
                         let f = screenRect(target)
                         if away === target {
                             forwardOrWait(
-                                backIn(
-                                    target, p, edge: true, ignoreThumbnail: clearOfThumb,
-                                    ignoreForeignGrace: true),
+                                backIn(target, p, edge: true, ignoreThumbnail: clearOfThumb),
                                 target: target, linkSplit: true)
                         } else if f.width > 0, f.height > 0, window?.isOnActiveSpace != false,
                             NSApp.isActive || familyFront
@@ -498,8 +535,8 @@ extension CanvasView {
                 // pointer to scroll
                 guard screenRect(a).contains(p) else { return }
                 if waitIfPendingStart() { return }
-                let ok = backIn(
-                    a, p, edge: true, ignoreThumbnail: clearOfThumb, ignoreForeignGrace: true)
+                guard canReenterOnScroll(p) else { return }
+                let ok = backIn(a, p, edge: true, ignoreThumbnail: clearOfThumb)
                 forwardOrWait(ok, target: a, linkSplit: splitPair != nil)
                 if !ok {
                     log("scroll: over window \(a.id), which is still yours, but the pointer cannot go in now: no pan")
@@ -511,6 +548,7 @@ extension CanvasView {
             {
                 canvasScroll = false
                 if waitIfPendingStart() { return }
+                guard canReenterOnScroll(p) else { return }
                 let at = viewPoint(p)
                 let f = screenRect(l)
                 if underPointer(at).1 === l, f.width > 0, f.height > 0, l.staged, l.paused == nil,
@@ -674,6 +712,7 @@ extension CanvasView {
             return
         }
         if let w = mapPoint(e) {
+            clearPendingZoneSelect()
             onMap = true
             dragTile = nil
             let s = stacked
@@ -688,21 +727,28 @@ extension CanvasView {
         }
         endRename(commit: true)  // a click outside the name field takes what you typed
         if let t = opener(at: convert(downAt, from: nil)) {
+            clearPendingZoneSelect()
             openerDown = t
             dragTile = nil
             return pressOpener(t, true)
         }  // a stack's handle (Stacks.swift)
         if headerTile(at: convert(downAt, from: nil)) == nil, let c = corner(at: convert(downAt, from: nil)) {
-            let f = c.tile.layer.frame
+            clearPendingZoneSelect()
+            let f = split(of: c.tile) != nil ? block(c.tile) : c.tile.layer.frame
             let w = cam.toWorld(convert(downAt, from: nil))
             resizing = (
                 c.tile, c.anchor, c.dx, c.dy, centres(), zooms(),
                 CGPoint(x: c.anchor.x + c.dx * f.width - w.x, y: c.anchor.y + c.dy * f.height - w.y)
             )
             dragTile = nil
-            raise(c.tile)
+            if let sp = split(of: c.tile), let lt = tiles[sp.left], let rt = tiles[sp.right] {
+                raise(lt)
+                raise(rt)
+            } else {
+                raise(c.tile)
+            }
             return
-        }  // Sizes.swift: a corner scales the tile
+        }  // Sizes.swift: a corner or outer edge scales the tile or split pair
         if fan != nil, nearCard == nil, tile(at: convert(downAt, from: nil)) == nil,
             headerTile(at: convert(downAt, from: nil)) == nil
         {  // outside the open stack: it closes, and the press is spent on that, as a click beside a menu
@@ -732,6 +778,7 @@ extension CanvasView {
             pressRecBadge(t, true)
         }
         if dragTile == nil, let ph = outMark(at: convert(downAt, from: nil)) {
+            clearPendingZoneSelect()
             markDown = ph
             pressMark(ph, true)
         }
@@ -904,6 +951,12 @@ extension CanvasView {
     /// second.
     /// Single cleanup path for any active pointer press (drag, resize, selection box, map, opener, or locked hold).
     func clearActivePress() {
+        clearPendingZoneSelect()
+        cancelZoneDrag()
+        cancelSplitSeamDrag()
+        cancelPageCutoutDrags()
+        cancelWipeCompareDrag()
+        playBar?.cancelDrag()
         cancelContextDrag()
         _ = lockedUp()
         if let ph = markDown {
@@ -941,16 +994,23 @@ extension CanvasView {
     }
 
     func endLostPress() {
-        if NSEvent.pressedMouseButtons & 1 == 0, lockedUp() {
+        let buttonsUp = NSEvent.pressedMouseButtons & 1 == 0
+        if buttonsUp, lockedUp() {
             pressOver = true
             return
         }  // Lock.swift: the window a locked drag held goes back
-        if let t = openerDown, NSEvent.pressedMouseButtons & 1 == 0 {
-            openerDown = nil
-            pressOpener(t, false)
-        }
-        if let m = mini, m.held, NSEvent.pressedMouseButtons & 1 == 0 {
-            m.cancelDrag()
+        if buttonsUp {
+            if let t = openerDown {
+                openerDown = nil
+                pressOpener(t, false)
+            }
+            if let m = mini, m.held { m.cancelDrag() }
+            playBar?.cancelDrag()
+            cancelPageCutoutDrags()
+            cancelWipeCompareDrag()
+            if splitState.draggingSeam { cancelSplitSeamDrag() }
+            if isDraggingZone { cancelZoneDrag() }
+            if isContextDragging { cancelContextDrag() }
         }
         guard drag != nil || resizing != nil || onMap || box != nil, !dragHeld else { return }
         log(
@@ -960,6 +1020,9 @@ extension CanvasView {
         updateLOD()  // a mouse-up still in the queue ends nothing more: not a click on the tile, nor on its close mark
     }
     override func mouseUp(with e: NSEvent) {
+        if markDown != nil || openerDown != nil || onMap || resizing != nil {
+            clearPendingZoneSelect()
+        }
         if handleZoneMouseUp(at: convert(e.locationInWindow, from: nil)) { return }
         if let ph = markDown {
             markDown = nil
@@ -1252,15 +1315,26 @@ extension CanvasView {
         if inside == nil, Int(e.keyCode) == kVK_Escape, clearShotGuardOnEscape() {
             return
         }
+        if Int(e.keyCode) == kVK_Escape,
+            isContextDragging || isDraggingZone || drag != nil || resizing != nil || box != nil
+                || splitState.draggingSeam
+        {
+            if isContextDragging { cancelContextDrag() }
+            if isDraggingZone { cancelZoneDrag(restore: true) }
+            if splitState.draggingSeam { cancelSplitSeamDrag() }
+            // clearActivePress ends a marquee too, and aborts the press: boxEnd alone left `dragged` set, so the next
+            // mouseDragged panned the canvas by the whole marquee distance.
+            if box != nil || resizing != nil || drag != nil { clearActivePress() }
+            return
+        }
         if newWindowPopover != nil {
             if Int(e.keyCode) == kVK_Escape { closeNewWindowPopover(animated: true) }
             return
         }
-        if isCutoutCropActive, Int(e.keyCode) == kVK_Escape {
-            cancelCutoutCrop()
+        if isTabDrawerOpen, Int(e.keyCode) == kVK_Escape {
+            closeTabDrawer(animated: true)
             return
         }
-        if handleWipeCompareKey(e) { return }
         if let m = modal {
             if m.kind == .closeConfirm, closeConfirm?.handleKeyDown(e) == true { return }
             if m.kind == .sheet, scrollShortcutSheet(keyCode: Int(e.keyCode)) { return }
@@ -1270,6 +1344,11 @@ extension CanvasView {
             }
             return
         }  // the shortcut sheet or the first-run card has the keyboard
+        if isCutoutCropActive, Int(e.keyCode) == kVK_Escape {
+            cancelCutoutCrop()
+            return
+        }
+        if handleWipeCompareKey(e) { return }
         if handleFilterLensKey(e) { return }
         if Int(e.keyCode) == kVK_ANSI_K,
             e.modifierFlags.intersection([.command, .option, .control, .shift]) == .command
@@ -1288,6 +1367,10 @@ extension CanvasView {
             if Int(e.keyCode) == kVK_Escape { return choose([]) }
             if Int(e.keyCode) == kVK_Delete, e.modifierFlags.contains(.command) { return requestClose(picks) }
         }
+        if selectedZoneID != nil, fan == nil, Int(e.keyCode) == kVK_Escape {
+            selectedZoneID = nil
+            return
+        }
         if fanKey(Int(e.keyCode)) { return }  // Stacks.swift: arrows, Return and Escape while a fan is open, only
         if splitPair != nil, Int(e.keyCode) == kVK_Escape {
             endSplitPair()
@@ -1298,6 +1381,11 @@ extension CanvasView {
             return
         }
         if handleOverviewKey(code: Int(e.keyCode), mods: e.modifierFlags) { return }
+        // After the keyboard ring and the step from a centred tile back to the Working View: Escape leaves it last.
+        if activeWorkingScope != nil, fan == nil, splitPair == nil, full == nil, Int(e.keyCode) == kVK_Escape {
+            exitWorkingScopeToAllWindows()
+            return
+        }
         // no plain letters as commands: a dictation tool types into the front app (the menus carry the
         // keys)
         if holdKey(e) { return }
@@ -1939,6 +2027,16 @@ extension CanvasView {
         }
     }
 
+    /// Clipboard restore delay after forwarding an Emoji Picker insertion via transient pasteboard (`1.2 s` so
+    /// heavy browser load never causes late `Cmd+V` processing to paste the restored clipboard instead of the emoji).
+    static let emojiPasteRestoreDelay: Double = 1.2
+
+    /// Pure `changeCount` guard for restoring the pre-emoji clipboard snapshot without clobbering newer copies.
+    static func shouldRestoreEmojiPasteboard(currentChangeCount: Int, writtenChangeCount: Int?) -> Bool {
+        guard let writtenChangeCount else { return false }
+        return currentChangeCount == writtenChangeCount
+    }
+
     private func forwardInsertedTextViaPasteboard(_ raw: String, to target: Tile, pid: pid_t) {
         let pb = NSPasteboard.general
         emojiPasteRestoreWork?.cancel()
@@ -1969,7 +2067,10 @@ extension CanvasView {
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 let pb = NSPasteboard.general
-                if pb.changeCount == self.emojiPasteWrittenCount, let snapshot = self.emojiPasteSnapshot {
+                if Self.shouldRestoreEmojiPasteboard(
+                    currentChangeCount: pb.changeCount, writtenChangeCount: self.emojiPasteWrittenCount),
+                    let snapshot = self.emojiPasteSnapshot
+                {
                     pb.clearContents()
                     if !snapshot.isEmpty {
                         let restored: [NSPasteboardItem] = snapshot.compactMap { entry in
@@ -2003,7 +2104,7 @@ extension CanvasView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.012) {
             up.postToPid(pid)
         }
-        scheduleRestore(0.45)
+        scheduleRestore(Self.emojiPasteRestoreDelay)
         log("emoji: pasted \(raw.count) char(s) to window \(target.id)")
     }
 

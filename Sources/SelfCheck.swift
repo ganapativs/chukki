@@ -234,7 +234,8 @@
                 && mayRetire(places: onNew, on: new, coming: true, looks: 2),
             "nor while a window is on its way, but a browser that hangs keeps it 9 s at most")
         for (n, w, across, down) in [
-            (1, 1808, 1, 1), (4, 1808, 4, 1), (4, 2640, 2, 2), (2, 5200, 1, 2), (4, 5200, 1, 4), (1, 9000, 1, 1),
+            (1, 1808, 1, 1), (4, 1808, 4, 1), (4, 2640, 2, 2), (2, 3920, 1, 2), (2, 5200, 1, 2), (4, 5200, 1, 4),
+            (1, 9000, 1, 1),
         ] as [(Int, CGFloat, Int, Int)] {
             let g = stageGrid(n, w)
             let whole = CGRect(x: 0, y: 0, width: w * CGFloat(g.across), height: 1000 * CGFloat(g.down))
@@ -646,7 +647,13 @@
                     insideTileRect: nil, zoomCovered: false, barFrame: topPill, barsNear: true)
                 && !CanvasView.shouldHideCenterToolbar(
                     isTopBar: false, immersedOrSplit: false, deferred: false, hideForShot: false,
-                    insideTileRect: nil, zoomCovered: true, barFrame: topPill, barsNear: false),
+                    insideTileRect: nil, zoomCovered: true, barFrame: topPill, barsNear: false)
+                && !CanvasView.shouldHideCenterToolbar(
+                    isTopBar: true, immersedOrSplit: true, deferred: false, hideForShot: false,
+                    insideTileRect: nil, zoomCovered: false, barFrame: topPill, barsNear: true, splitReveal: true)
+                && CanvasView.shouldHideCenterToolbar(
+                    isTopBar: true, immersedOrSplit: true, deferred: false, hideForShot: false,
+                    insideTileRect: nil, zoomCovered: false, barFrame: topPill, barsNear: false, splitReveal: true),
             "shouldHideCenterToolbar handles zoom-in flight, Focus frame-0, and barsNear hover override")
         let probeLayer = CALayer()
         probeLayer.bounds = CGRect(x: 0, y: 0, width: 200, height: 36)
@@ -660,9 +667,8 @@
             "anchoredSlideTransform leaves anchorPoint untouched and centers scale around top-center")
         // Settings in a private suite: the user's own settings stay as they are, and Open at login touches
         // no system setting there.
-        let suite = "chukki.selfcheck.\(getpid())"  // two test runs can go side by side
-        UserDefaults().removePersistentDomain(forName: suite)
-        let st = Settings(UserDefaults(suiteName: suite)!)
+        let stUD = MemoryDefaults()
+        let st = Settings(stUD)
         assert(
             !st.bool(.ripple) && st.halftoneAt == .zero && st.apply(line: "halftoneAt=2,-1")
                 && st.string(.halftoneAt) == "1.000,0.000" && !st.apply(line: "halftoneAt=a,b")
@@ -702,20 +708,14 @@
                 && st.set(.batterySaver, "Auto") && st.string(.batterySaver) == "Auto"
                 && Copy.Pref.saverModes.count == Settings.batterySaverModes.count,
             "batterySaver accepts modes and legacy booleans and refuses unknown values")
-        let migTrueSuite = "chukki.selfcheck.battrue.\(getpid())"
-        let migFalseSuite = "chukki.selfcheck.batfalse.\(getpid())"
-        UserDefaults().removePersistentDomain(forName: migTrueSuite)
-        UserDefaults().removePersistentDomain(forName: migFalseSuite)
-        let migTrueUD = UserDefaults(suiteName: migTrueSuite)!
+        let migTrueUD = MemoryDefaults()
         migTrueUD.set(true, forKey: "batterySaver")
-        let migFalseUD = UserDefaults(suiteName: migFalseSuite)!
+        let migFalseUD = MemoryDefaults()
         migFalseUD.set(false, forKey: "batterySaver")
         assert(
             Settings(migTrueUD).string(.batterySaver) == "Auto"
                 && Settings(migFalseUD).string(.batterySaver) == "Off",
             "legacy boolean batterySaver migrates true -> Auto and false -> Off on init")
-        UserDefaults().removePersistentDomain(forName: migTrueSuite)
-        UserDefaults().removePersistentDomain(forName: migFalseSuite)
         // Arrange wand style (lastLayout) validation & persistence.
         assert(
             st.apply(line: "lastLayout=grid") && st.string(.lastLayout) == "grid"
@@ -756,7 +756,7 @@
         assert(
             st.apply(line: "depth=off") && !st.bool(.depth) && st.apply(line: "hotKeyMods=control-option-command")
                 && st.withCommand && st.apply(line: "newWindowProfile=Work")
-                && Settings(UserDefaults(suiteName: suite)!).string(.newWindowProfile) == "Work",
+                && Settings(stUD).string(.newWindowProfile) == "Work",
             "switches and choices round trip through UserDefaults")
         assert(
             st.string(.haptics) == "Snaps" && st.apply(line: "haptics=all") && st.string(.haptics) == "All"
@@ -786,7 +786,7 @@
             "theme names are unique; Void has no grid; an unknown name is the default theme")
         // Themes that went still load: Drafting as Blueprint, Aurora as Dusk, in any case, from a saved
         // value and from a request. Every survivor loads as itself.
-        let old = UserDefaults(suiteName: suite)!
+        let old = stUD
         // Dynamic UserDefaults test value for legacy theme migration (not a SettingKey).
         old.set("Drafting", forKey: "theme")
         assert(
@@ -840,7 +840,6 @@
             "the 13 built-in themes and 2 light themes; no name twice")
         worldsCheck()
         roundOneRegressionCheck()
-        UserDefaults().removePersistentDomain(forName: suite)
         for r in 1...3 {
             assert(
                 abs(gridAlpha(r, 0, minor: 0.16, major: 0.24) - gridAlpha(r - 1, 1, minor: 0.16, major: 0.24)) < 1e-9,
@@ -1072,8 +1071,7 @@
             "a 3-finger swipe on another trackpad with the same touch numbers counts 3 there, and leaves pad -1's start points alone"
         )
         swipeFrom = [:]
-        let pad = UserDefaults(suiteName: "chukki.selfcheck.pad")!
-        pad.removePersistentDomain(forName: "chukki.selfcheck.pad")
+        let pad = MemoryDefaults()
         let n0 = swipeFingersNeeded(pad)
         pad.set(true, forKey: "TrackpadThreeFingerDrag")
         let n1 = swipeFingersNeeded(pad)
@@ -2210,10 +2208,8 @@
             let attr = highlightedTitle(title, query: q, base: .gray, match: .white, font: f, boldFont: bf)
             assert(attr.string == title, "highlightedTitle preserves exact string for \(title)")
         }
-        let testSuite = "chukki.selfcheck.guarantees"
-        UserDefaults().removePersistentDomain(forName: testSuite)
-        defer { UserDefaults().removePersistentDomain(forName: testSuite) }
-        if let ud = UserDefaults(suiteName: testSuite) {
+        let ud = MemoryDefaults()
+        do {
             let st = Settings(ud)
             // Plain-text keys are intentional here: testing boundary rejection of unknown keys.
             assert(!st.set("nonexistentKey", 42), "Settings rejects unknown keys")
@@ -2928,9 +2924,7 @@
         let prevArg = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
         UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain)
         defer { UserDefaults.standard.setVolatileDomain(prevArg, forName: UserDefaults.argumentDomain) }
-        let sSuite = "chukki.selfcheck.r1.\(UUID().uuidString)"
-        let ud = UserDefaults(suiteName: sSuite)!
-        defer { UserDefaults().removePersistentDomain(forName: sSuite) }
+        let ud = MemoryDefaults()
         ud.set("bogus", forKey: "haptics")
         ud.set("Center", forKey: "toolbarPlace")
         ud.set("invalid", forKey: "focusBackdrop")
@@ -3347,6 +3341,34 @@
         let touchOn = isCanvasTouchActive()
         setCanvasTouchActive(savedTouchActive)
         assert(touchOff && touchOn, "setCanvasTouchActive toggles and resets touch callback gate")
+        assert(
+            shouldRestartTouchDevices(watchedIDs: [1], currentIDs: [1], allRunning: true, needsRestart: true)
+                && shouldRestartTouchDevices(watchedIDs: [], currentIDs: [1], allRunning: false, needsRestart: false)
+                && shouldRestartTouchDevices(watchedIDs: [1], currentIDs: [1], allRunning: false, needsRestart: false)
+                && shouldRestartTouchDevices(watchedIDs: [1], currentIDs: [2], allRunning: true, needsRestart: false)
+                && !shouldRestartTouchDevices(watchedIDs: [1], currentIDs: [1], allRunning: true, needsRestart: false)
+                && !shouldRestartTouchDevices(watchedIDs: [], currentIDs: [], allRunning: false, needsRestart: false),
+            "shouldRestartTouchDevices restarts after sleep, stop, reconnect, or initial empty attach only")
+        assert(
+            CanvasView.shouldEnableCanvasTouch(
+                outOfSight: false, appHidden: false, systemAsleep: false, sessionInactive: false,
+                lockedOrSaver: false, hasInside: false)
+                && CanvasView.shouldEnableCanvasTouch(
+                    outOfSight: true, appHidden: false, systemAsleep: false, sessionInactive: false,
+                    lockedOrSaver: false, hasInside: true)
+                && !CanvasView.shouldEnableCanvasTouch(
+                    outOfSight: true, appHidden: false, systemAsleep: false, sessionInactive: false,
+                    lockedOrSaver: false, hasInside: false)
+                && !CanvasView.shouldEnableCanvasTouch(
+                    outOfSight: false, appHidden: false, systemAsleep: true, sessionInactive: false,
+                    lockedOrSaver: false, hasInside: true)
+                && !CanvasView.shouldEnableCanvasTouch(
+                    outOfSight: false, appHidden: false, systemAsleep: false, sessionInactive: true,
+                    lockedOrSaver: false, hasInside: true)
+                && !CanvasView.shouldEnableCanvasTouch(
+                    outOfSight: false, appHidden: false, systemAsleep: false, sessionInactive: false,
+                    lockedOrSaver: true, hasInside: true),
+            "shouldEnableCanvasTouch blocks sleep/inactive/locked even when inside a tile")
 
         // 11f. Stage Manager skew/size guards, MediaLookupCache TTLs, coverSampleHash, setCanvasMediaAway.
         if let space = CGColorSpace(name: CGColorSpace.sRGB),
@@ -3833,9 +3855,7 @@
         assert(
             contextCopySamples.allSatisfy { !$0.contains("\u{2014}") && !$0.contains("\u{2013}") },
             "ContextDrop copy stays free of em and en dashes")
-        let capSuite = "chukki.selfcheck.capture.\(getpid())"
-        UserDefaults().removePersistentDomain(forName: capSuite)
-        let capSt = Settings(UserDefaults(suiteName: capSuite)!)
+        let capSt = Settings(MemoryDefaults())
         assert(
             capSt.apply(line: "captureVideoFPS=30") && capSt.string(.captureVideoFPS) == "30"
                 && !capSt.apply(line: "captureVideoFPS=120") && capSt.string(.captureVideoFPS) == "30"
@@ -3949,7 +3969,6 @@
                         startFrame: start, liveFrame: dragged),
                 "shouldCancelPipWindowDrag cancels Meet header drags without blocking clicks or resizes")
         }
-        UserDefaults().removePersistentDomain(forName: capSuite)
         assert(
             CanvasView.shouldRecoverStagePlaces(
                 hasStages: true, placesEmpty: true, stageLayoutNeeded: false,
@@ -4426,6 +4445,19 @@
                 && CanvasView.secondaryLiveFPS(zoom: 1.0, maxHz: 60, media: .audio, videoAt: 0) == 30,
             "secondaryLiveFPS caps non-focus audio-only tiles at 30 fps and non-focus video at 60 fps")
         assert(
+            CanvasView.overviewVideoFPS(maxHz: 120, onBattery: false) == 120
+                && CanvasView.overviewVideoFPS(maxHz: 120, onBattery: true) == 60
+                && CanvasView.overviewVideoFPS(maxHz: 60, onBattery: false) == 60
+                && !CanvasView.isOccludedByOpenSplit(
+                    isPageFull: true, splitPairActive: false, seamVisible: true, inSplit: false)
+                && !CanvasView.isOccludedByOpenSplit(
+                    isPageFull: false, splitPairActive: true, seamVisible: false, inSplit: false)
+                && !CanvasView.isOccludedByOpenSplit(
+                    isPageFull: false, splitPairActive: true, seamVisible: true, inSplit: true)
+                && CanvasView.isOccludedByOpenSplit(
+                    isPageFull: false, splitPairActive: true, seamVisible: true, inSplit: false),
+            "overviewVideoFPS keeps full AC/60 battery video rate and isOccludedByOpenSplit never hides PageFull")
+        assert(
             CanvasView.resWithHysteresis(
                 bestRes: 0.5, currentRes: 1.0, bestFps: 5, part: 1, underPressure: false, saver: false) == 1.0
                 && CanvasView.resWithHysteresis(
@@ -4449,6 +4481,22 @@
                 && !CanvasView.mayStir(solidActive: false, directActive: true)
                 && !CanvasView.mayStir(solidActive: true, directActive: true),
             "CanvasView.mayStir skips stir() during solid(true) or active Metal direct scanout")
+        assert(
+            !CanvasView.shouldEnableSolid(
+                pageActive: false, fullAtRest: false, splitActive: true, splitReady: false, focusFilled: false)
+                && !CanvasView.shouldEnableSolid(
+                    pageActive: false, fullAtRest: false, splitActive: true, splitReady: true, focusFilled: false)
+                && !CanvasView.shouldEnableSolid(
+                    pageActive: false, fullAtRest: true, splitActive: true, splitReady: false, focusFilled: false)
+                && CanvasView.shouldEnableSolid(
+                    pageActive: false, fullAtRest: true, splitActive: true, splitReady: true, focusFilled: false)
+                && CanvasView.shouldEnableSolid(
+                    pageActive: true, fullAtRest: false, splitActive: false, splitReady: false, focusFilled: false)
+                && CanvasView.shouldEnableSolid(
+                    pageActive: false, fullAtRest: true, splitActive: false, splitReady: false, focusFilled: true)
+                && !CanvasView.shouldEnableSolid(
+                    pageActive: false, fullAtRest: true, splitActive: false, splitReady: false, focusFilled: false),
+            "CanvasView.shouldEnableSolid defers solid black backdrop until Split Focus lands with seam mounted")
         assert(
             !CanvasView.needsMainLinkForPointer(
                 inside: true, pipInside: false, hasHand: true, handStill: 0, sinceEnter: 0.2)
@@ -5239,14 +5287,10 @@
             "LastHand keeps 0.7 s default clickWindow while supporting 1.2 s for Dock/link browser launches")
 
         // 8. Bluetooth Magic Trackpad 3-finger drag detection.
-        let builtIn = UserDefaults(suiteName: "chukki.selfcheck.builtin")!
-        let bt = UserDefaults(suiteName: "chukki.selfcheck.bt")!
-        builtIn.removePersistentDomain(forName: "chukki.selfcheck.builtin")
-        bt.removePersistentDomain(forName: "chukki.selfcheck.bt")
+        let builtIn = MemoryDefaults()
+        let bt = MemoryDefaults()
         bt.set(true, forKey: "TrackpadThreeFingerDrag")
         let combinedFingers = swipeFingersNeeded(builtIn: builtIn, bluetooth: bt)
-        builtIn.removePersistentDomain(forName: "chukki.selfcheck.builtin")
-        bt.removePersistentDomain(forName: "chukki.selfcheck.bt")
         assert(
             combinedFingers == 4,
             "swipeFingersNeeded checks both built-in and external Bluetooth trackpad suites")
@@ -5372,6 +5416,108 @@
                 && sweepStep == (action: .arm(anchorX: grabberHit.x + 20), onGrabber: true),
             "focusTopDwellStep differentiates grabber hits from edge dwell and ignores tab body"
         )
+        let canvasGrabberFrame = CanvasView.focusGrabberFrame(bounds: viewBounds, topOffset: 0, canvasMode: true)
+        assert(
+            canvasGrabberFrame.width == 96 && canvasGrabberFrame.height == 10
+                && abs(canvasGrabberFrame.midX - viewBounds.midX) <= 1
+                && canvasGrabberFrame.maxY == viewBounds.maxY,
+            "focusGrabberFrame centers a 96x10 pt hit zone flush at top edge in canvas mode"
+        )
+        assert(
+            CanvasView.topGrabberMode(
+                immersed: true, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                hideForShot: false, isTopBar: true, topBarHiddenByTile: false, enteringFull: false) == .focusBar
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                    hideForShot: false, isTopBar: true, topBarHiddenByTile: true, enteringFull: false) == .commandPill
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                    hideForShot: false, isTopBar: false, topBarHiddenByTile: true, enteringFull: false) == .hidden
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                    hideForShot: false, isTopBar: true, topBarHiddenByTile: false, enteringFull: false) == .hidden
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                    hideForShot: false, isTopBar: true, topBarHiddenByTile: true, enteringFull: true) == .hidden
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: true, splitOpen: false, modalOpen: false,
+                    hideForShot: false, isTopBar: true, topBarHiddenByTile: true, enteringFull: false) == .hidden
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: true, modalOpen: false,
+                    hideForShot: false, isTopBar: true, topBarHiddenByTile: true, enteringFull: false) == .commandPill
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: true, modalOpen: false,
+                    hideForShot: false, isTopBar: true, topBarHiddenByTile: false, enteringFull: false) == .hidden
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: true, modalOpen: false,
+                    hideForShot: false, isTopBar: false, topBarHiddenByTile: true, enteringFull: false) == .hidden
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: false, modalOpen: true,
+                    hideForShot: false, isTopBar: true, topBarHiddenByTile: true, enteringFull: false) == .hidden
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                    hideForShot: true, isTopBar: true, topBarHiddenByTile: true, enteringFull: false) == .hidden
+                && CanvasView.topGrabberMode(
+                    immersed: true, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                    hideForShot: false, isTopBar: true, topBarHiddenByTile: false, enteringFull: false,
+                    indicatorEnabled: false) == .hidden
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                    hideForShot: false, isTopBar: true, topBarHiddenByTile: true, enteringFull: false,
+                    indicatorEnabled: false) == .hidden
+                && CanvasView.topGrabberMode(
+                    immersed: false, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                    hideForShot: false, isTopBar: true, topBarHiddenByTile: true, enteringFull: false,
+                    overlayBlocks: true) == .hidden,
+            "topGrabberMode selects focusBar, commandPill, or hidden across modes and blockers"
+        )
+        let canvasGrabberHit = CGPoint(x: canvasGrabberFrame.midX, y: canvasGrabberFrame.midY)
+        let cmdGrabberArm = CanvasView.focusTopDwellStep(
+            at: canvasGrabberHit, bounds: viewBounds, grabberZone: canvasGrabberFrame, immersed: false, headUp: false,
+            dwellAt: 0, anchorX: 0, commandGrabber: true)
+        let cmdEdgeIgnore = CanvasView.focusTopDwellStep(
+            at: offCenterTop, bounds: viewBounds, grabberZone: canvasGrabberFrame, immersed: false, headUp: false,
+            dwellAt: 0, anchorX: 0, commandGrabber: true)
+        let cmdLeaveCancel = CanvasView.focusTopDwellStep(
+            at: tabBody, bounds: viewBounds, grabberZone: canvasGrabberFrame, immersed: false, headUp: false,
+            dwellAt: 10, anchorX: canvasGrabberHit.x, commandGrabber: true)
+        assert(
+            cmdGrabberArm == (action: .arm(anchorX: canvasGrabberHit.x), onGrabber: true)
+                && cmdEdgeIgnore == (action: .none, onGrabber: false)
+                && cmdLeaveCancel == (action: .cancel, onGrabber: false),
+            "focusTopDwellStep arms only on the centered grabber in commandPill mode"
+        )
+        // SplitGlide: critically damped zero-overshoot settle, velocity-preserving retarget, 0 px gap,
+        // rubber-band resistance, and momentum projection snap.
+        var sg = CanvasView.SplitGlide(
+            x: 864, velocity: 0, targetX: 1123, leftOrigin: .zero, totalW: 1728, height: 1080,
+            k: 1, rimX: 0, leftID: 1, rightID: 2, response: 0.24, damping: 1.0, lastAt: 0)
+        var sgMaxX = sg.x
+        var sgMidV: CGFloat = 0
+        var sgSettled = false
+        for step in 0..<120 {
+            sgSettled = sg.step(dt: 1.0 / 120.0)
+            sgMaxX = max(sgMaxX, sg.x)
+            if step == 4 { sgMidV = sg.velocity }
+            let rects = CanvasView.SplitGlide.paneRects(
+                x: sg.x, leftOrigin: sg.leftOrigin, totalW: sg.totalW, height: sg.height)
+            assert(
+                rects.left.maxX + SplitSeamView.seamWidth == rects.right.minX
+                    && rects.seamCenterX == rects.left.maxX + SplitSeamView.seamWidth / 2,
+                "SplitGlide.paneRects keeps 0 px gap across every frame")
+            if sgSettled { break }
+        }
+        assert(
+            sgSettled && sg.x == sg.targetX && sg.velocity == 0 && sgMaxX <= 1123.5 && sgMidV > 0,
+            "SplitGlide critically damped spring settles monotonically with zero overshoot")
+        let rbLow = CanvasView.SplitGlide.rubberBand(500, min: 605, max: 1123, span: 432)
+        let rbHigh = CanvasView.SplitGlide.rubberBand(1250, min: 605, max: 1123, span: 432)
+        let projRatio = CanvasView.SplitGlide.nearestRatio(
+            forX: CanvasView.SplitGlide.project(x: 900, velocity: 2200),
+            wideRightX: 605, evenX: 864, wideLeftX: 1123)
+        assert(
+            rbLow < 605 && rbLow > 500 && rbHigh > 1123 && rbHigh < 1250 && projRatio == .wideLeft,
+            "SplitGlide rubberBand resists boundaries and project snaps flicks forward")
         assert(
             CanvasView.effectiveStageLiveWanted(baseLiveWanted: 1, activeCutoutSourceCount: 0) == 1
                 && CanvasView.effectiveStageLiveWanted(baseLiveWanted: 1, activeCutoutSourceCount: 1) == 2
@@ -6054,18 +6200,18 @@
                         baseFps: 30, onBattery: true, inputIdle: 10.0, hasLiveVideo: true, isRecording: false) == 30
                     && CanvasView.overviewIdleFPS(
                         baseFps: 60, onBattery: true, inputIdle: 10.0, hasLiveVideo: false, isRecording: true) == 60
-                    && CanvasView.directIdleLimit(isPageFull: true, typing: false, recentScroll: false, onBattery: true)
-                        == 8
-                    && CanvasView.directIdleLimit(isPageFull: false, typing: true, recentScroll: true, onBattery: false)
-                        == 1
-                    && CanvasView.directIdleLimit(isPageFull: false, typing: false, recentScroll: true, onBattery: true)
-                        == 3
-                    && CanvasView.directIdleLimit(
-                        isPageFull: false, typing: false, recentScroll: true, onBattery: false) == 6
-                    && CanvasView.directIdleLimit(
-                        isPageFull: false, typing: false, recentScroll: false, onBattery: true) == 2
-                    && CanvasView.directIdleLimit(
-                        isPageFull: false, typing: false, recentScroll: false, onBattery: false) == 4
+                    && CanvasView.presenterTeardownLimit(
+                        isPageFull: true, typing: false, recentScroll: false, onBattery: true) == 4
+                    && CanvasView.presenterTeardownLimit(
+                        isPageFull: false, typing: true, recentScroll: true, onBattery: false) == 1
+                    && CanvasView.presenterTeardownLimit(
+                        isPageFull: false, typing: false, recentScroll: true, onBattery: true) == 1
+                    && CanvasView.presenterTeardownLimit(
+                        isPageFull: false, typing: false, recentScroll: true, onBattery: false) == 2
+                    && CanvasView.presenterTeardownLimit(
+                        isPageFull: false, typing: false, recentScroll: false, onBattery: true) == 1
+                    && CanvasView.presenterTeardownLimit(
+                        isPageFull: false, typing: false, recentScroll: false, onBattery: false) == 1
                     && CanvasView.backInBand(edgeBand: 2) == 4
                     && CanvasView.backInBand(edgeBand: 4) == 6
                     && CanvasView.resizeLivenessTimeout(isLargeReflow: true) >= 0.55
@@ -6333,10 +6479,8 @@
                 "CompanionAppStore.isEligibleCompanionWindow strictly filters launchers, browsers, dialogs, sheets, modals, tiny, and non-opted-in windows"
             )
 
-            let tmpName = "chukki.selfcheck.companion.\(UUID().uuidString)"
-            let tmpDefaults = UserDefaults(suiteName: tmpName)!
+            let tmpDefaults = MemoryDefaults()
             let tmpSettings = Settings(tmpDefaults)
-            defer { tmpDefaults.removePersistentDomain(forName: tmpName) }
             assert(
                 tmpSettings.string(.canvasApps) == ""
                     && tmpSettings.apply(line: "canvasApps=dev.zed.Zed, com.mitchellh.ghostty, dev.zed.Zed")
@@ -6350,6 +6494,561 @@
                     && tmpSettings.string(.canvasApps) == "",
                 "Settings.canvasApps defaults empty, deduplicates valid bundle IDs, and refuses excluded or malformed values"
             )
+
+            // 13. Pillar 2 safety & native macOS invariants (P0-1..P0-5, P1-1..P1-5, P2-1).
+            // P0-3: SystemPrefsCache off-main refresh, <100 ns cached reads, 30 s lazy interval.
+            do {
+                let savedReader = SystemPrefsCache.readerForTesting
+                let savedSnap = SystemPrefsCache.snapshot
+                defer {
+                    SystemPrefsCache.readerForTesting = savedReader
+                    SystemPrefsCache.setForTesting(savedSnap)
+                }
+                let sample = SystemPrefsCache.Snapshot(
+                    voiceOver: true, reduceMotion: true, increaseContrast: true, reduceTransparency: false,
+                    swipeFingersBuiltIn: 4, swipeFingersBluetooth: 3, spotlightHasSpace: false, stageManagerOn: true)
+                SystemPrefsCache.setForTesting(sample)
+                assert(
+                    SystemPrefsCache.lazyRefreshInterval == 30.0
+                        && isVoiceOverEnabledCached()
+                        && SystemPrefsCache.reduceMotion
+                        && SystemPrefsCache.increaseContrast
+                        && !SystemPrefsCache.reduceTransparency
+                        && SystemPrefsCache.swipeFingersBuiltIn == 4
+                        && SystemPrefsCache.swipeFingersBluetooth == 3
+                        && !spotlightHasSpace()
+                        && SystemPrefsCache.stageManagerOn,
+                    "SystemPrefsCache serves all cached system prefs synchronously without main-thread cfprefsd XPC")
+                SystemPrefsCache.noteStageManager(false)
+                assert(!SystemPrefsCache.stageManagerOn, "SystemPrefsCache.noteStageManager updates state immediately")
+
+                let refreshSem = DispatchSemaphore(value: 0)
+                var ranOffMain = false
+                SystemPrefsCache.readerForTesting = {
+                    ranOffMain = !Thread.isMainThread
+                    defer { refreshSem.signal() }
+                    return SystemPrefsCache.Snapshot(
+                        voiceOver: false, reduceMotion: false, increaseContrast: false, reduceTransparency: true,
+                        swipeFingersBuiltIn: 3, swipeFingersBluetooth: 4, spotlightHasSpace: true, stageManagerOn: false
+                    )
+                }
+                SystemPrefsCache.refreshAsync(force: true)
+                assert(
+                    refreshSem.wait(timeout: .now() + 2.0) == .success && ranOffMain,
+                    "SystemPrefsCache.refreshAsync runs exclusively off-main on utility queue")
+            }
+
+            // P0-2: StageTransactionCoordinator FIFO serialization, >= 2.6 s spacing, atomic pre-stamp, coalescing, sleep/lid reject.
+            do {
+                var fakeNow = 100.0
+                var lastStamp = 90.0
+                var scheduled: [(at: Double, work: () -> Void)] = []
+                var blocked = false
+                let coord = StageTransactionCoordinator(
+                    now: { fakeNow },
+                    remainingFor: { _, t in max(0, lastStamp + DisplayGate.quietSeconds - t) },
+                    stamp: { _, t in lastStamp = t },
+                    isBlocked: { blocked },
+                    schedule: { delay, block in scheduled.append((fakeNow + delay, block)) })
+                var logOps: [(name: String, at: Double, stampedBeforeWork: Bool)] = []
+                var droppedKeys: [String] = []
+                assert(
+                    coord.enqueue(kind: .adaptDisplay, coalesceKey: "adaptDisplay") {
+                        logOps.append(("adapt1", fakeNow, lastStamp == fakeNow))
+                    }
+                        && coord.enqueue(
+                            kind: .stageMove, coalesceKey: "layoutStage",
+                            onDrop: { droppedKeys.append("layout-old") }
+                        ) {
+                            logOps.append(("layout-old", fakeNow, lastStamp == fakeNow))
+                        }
+                        && coord.enqueue(kind: .stageMove, coalesceKey: "layoutStage") {
+                            logOps.append(("layout-new", fakeNow, lastStamp == fakeNow))
+                        }
+                        && coord.enqueue(
+                            kind: .keepModes, coalesceKey: "keepModes",
+                            onDrop: { droppedKeys.append("keepModes-old") }
+                        ) {
+                            logOps.append(("keepModes-old", fakeNow, lastStamp == fakeNow))
+                        }
+                        && coord.enqueue(kind: .keepModes, coalesceKey: "keepModes") {
+                            logOps.append(("keepModes-new", fakeNow, lastStamp == fakeNow))
+                        }
+                        && coord.enqueue(kind: .fullScreen, coalesceKey: "toggleFullScreen") {
+                            logOps.append(("fullScreen", fakeNow, lastStamp == fakeNow))
+                        }
+                        && coord.enqueue(
+                            kind: .stageDrop, coalesceKey: "dropStage",
+                            shouldRun: { false },
+                            onDrop: { droppedKeys.append("skipped") }
+                        ) {
+                            logOps.append(("skipped", fakeNow, lastStamp == fakeNow))
+                        }
+                        && coord.enqueue(kind: .stageDrop, coalesceKey: "dropStageReal") {
+                            logOps.append(("dropStage", fakeNow, lastStamp == fakeNow))
+                        },
+                    "StageTransactionCoordinator enqueues and coalesces duplicate keys")
+                while !scheduled.isEmpty {
+                    scheduled.sort { $0.at < $1.at }
+                    let next = scheduled.removeFirst()
+                    fakeNow = max(fakeNow, next.at)
+                    next.work()
+                }
+                assert(
+                    logOps.map(\.name) == ["adapt1", "layout-new", "keepModes-new", "fullScreen", "dropStage"]
+                        && logOps.allSatisfy(\.stampedBeforeWork)
+                        && droppedKeys == ["layout-old", "keepModes-old", "skipped"],
+                    "StageTransactionCoordinator enforces FIFO order, coalescing, shouldRun skip, onDrop callbacks, and atomic pre-stamp"
+                )
+                for i in 1..<logOps.count {
+                    assert(
+                        logOps[i].at - logOps[i - 1].at >= DisplayGate.quietSeconds,
+                        "StageTransactionCoordinator spaces consecutive transactions by >= 2.6 s")
+                }
+                // Verify pump() invokes onDrop when hardware becomes blocked while an entry waits, so flags reset cleanly.
+                var flagStuck = true
+                _ = coord.enqueue(
+                    kind: .stageCreate, coalesceKey: "makeStage",
+                    onDrop: { flagStuck = false }
+                ) { flagStuck = false }
+                blocked = true
+                coord.pump()
+                assert(!flagStuck, "StageTransactionCoordinator invokes onDrop when pump() purges a blocked entry")
+                blocked = false
+                var rebuiltAfterUnblock = false
+                _ = coord.enqueue(kind: .stageCreate, coalesceKey: "makeStage") { rebuiltAfterUnblock = true }
+                while !scheduled.isEmpty {
+                    scheduled.sort { $0.at < $1.at }
+                    let next = scheduled.removeFirst()
+                    fakeNow = max(fakeNow, next.at)
+                    next.work()
+                }
+                assert(rebuiltAfterUnblock, "Re-enqueue after onDrop reset runs cleanly once unblocked")
+                blocked = true
+                var ranWhileBlocked = false
+                var droppedOnBlockedEnqueue = false
+                assert(
+                    !coord.enqueue(
+                        kind: .stageMove, coalesceKey: "blocked",
+                        onDrop: { droppedOnBlockedEnqueue = true }
+                    ) { ranWhileBlocked = true }
+                        && !ranWhileBlocked && droppedOnBlockedEnqueue
+                        && DisplayGate.isHardwareEnvironmentBlocked(
+                            kind: .stageCreate, lidShut: true, hasOutsideScreen: true,
+                            systemAsleepOrInactive: false, mainDisplayAsleep: false)
+                        && !DisplayGate.isHardwareEnvironmentBlocked(
+                            kind: .fullScreen, lidShut: true, hasOutsideScreen: true,
+                            systemAsleepOrInactive: false, mainDisplayAsleep: false)
+                        && !DisplayGate.isHardwareEnvironmentBlocked(
+                            kind: .keepModes, lidShut: true, hasOutsideScreen: true,
+                            systemAsleepOrInactive: false, mainDisplayAsleep: false)
+                        && DisplayGate.isHardwareEnvironmentBlocked(
+                            kind: .fullScreen, lidShut: true, hasOutsideScreen: false,
+                            systemAsleepOrInactive: false, mainDisplayAsleep: false)
+                        && DisplayGate.isHardwareEnvironmentBlocked(
+                            kind: .stageCreate, lidShut: false, hasOutsideScreen: false,
+                            systemAsleepOrInactive: true, mainDisplayAsleep: false)
+                        && DisplayGate.isHardwareEnvironmentBlocked(
+                            kind: .fullScreen, lidShut: false, hasOutsideScreen: true,
+                            systemAsleepOrInactive: false, mainDisplayAsleep: true)
+                        && !DisplayGate.isHardwareEnvironmentBlocked(
+                            kind: .stageCreate, lidShut: false, hasOutsideScreen: false,
+                            systemAsleepOrInactive: false, mainDisplayAsleep: false),
+                    "StageTransactionCoordinator blocks virtual displays behind any shut lid while allowing clamshell fullScreen/keepModes on an external monitor"
+                )
+            }
+
+            // P0-1: Calm 3.0 s lock teardown, 1.5 s calm drain vs 60 ms lid slam, falling-lid drain preemption, ghost wake latch.
+            do {
+                assert(
+                    CanvasView.lockStageTeardownDelay == 3.0
+                        && CanvasView.calmStageDrainTimeout == 1.5
+                        && CanvasView.urgentLidDrainTimeout == 0.06
+                        && resolveCalmDrainOutcome(urgentLid: true, lidReady: true, stillSafe: false) == .releaseNow
+                        && resolveCalmDrainOutcome(urgentLid: true, lidReady: false, stillSafe: true) == .keepDisplay
+                        && resolveCalmDrainOutcome(urgentLid: false, lidReady: false, stillSafe: true) == .releaseNow
+                        && resolveCalmDrainOutcome(urgentLid: false, lidReady: false, stillSafe: false) == .keepDisplay,
+                    "Calm teardown uses 3.0 s lock delay, 1.5 s stream drain, 60 ms urgent slam, and immediate lid-fall preemption"
+                )
+                assert(
+                    shouldTearDownStageOnLock(
+                        isLocked: true, systemAsleep: false, mainDisplayAsleep: false, lidAway: false, hasStage: true,
+                        dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 2.0)
+                        && !shouldTearDownStageOnLock(
+                            isLocked: false, systemAsleep: false, mainDisplayAsleep: false, lidAway: false,
+                            hasStage: true, dyingEmpty: true, lidShut: false, displayQuiet: true, sinceSpaceChange: 2.0)
+                        && !mayRestoreStage(
+                            locked: true, lockStageAway: true, idleSeconds: 50, lidRecentlyOpened: false)
+                        && mayRestoreStage(
+                            locked: true, lockStageAway: true, idleSeconds: 0.5, lidRecentlyOpened: false),
+                    "Lock teardown fires only when locked and quiet, and never tears down during normal awake reading"
+                )
+                assert(
+                    CanvasView.isGhostWakeWhileLocked(
+                        notificationName: NSWorkspace.screensDidWakeNotification, isLockedOrSaver: true,
+                        screenLocked: true, idleSeconds: 40, lidClosed: false, mainDisplayAsleep: false)
+                        && CanvasView.isGhostWakeWhileLocked(
+                            notificationName: NSWorkspace.screensDidWakeNotification, isLockedOrSaver: false,
+                            screenLocked: true, idleSeconds: 0.5, lidClosed: true, mainDisplayAsleep: false)
+                        && !CanvasView.isGhostWakeWhileLocked(
+                            notificationName: NSWorkspace.screensDidWakeNotification, isLockedOrSaver: true,
+                            screenLocked: true, idleSeconds: 0.8, lidClosed: false, mainDisplayAsleep: false)
+                        && !CanvasView.isGhostWakeWhileLocked(
+                            notificationName: NSWorkspace.screensDidWakeNotification, isLockedOrSaver: false,
+                            screenLocked: false, idleSeconds: 40, lidClosed: false, mainDisplayAsleep: false),
+                    "Locked ghost screensDidWake keeps systemAsleep latched until unlock or genuine HID wake")
+            }
+
+            // P0-4: Non-blocking pageUp, conservative needsPageOutVerification, safe toggleFullScreen on pagesOut failure, hardware-gated quit exit & endStage.
+            do {
+                assert(
+                    CanvasView.isPageUpState(
+                        waited: false, trackedPageID: 10, picturesKept: false,
+                        tiles: [(id: 10, held: false, hasAXAndApp: true, isFocus: true, cachedAXFull: nil)])
+                        && CanvasView.isPageUpState(
+                            waited: true, trackedPageID: 10, picturesKept: false,
+                            tiles: [(id: 10, held: true, hasAXAndApp: true, isFocus: true, cachedAXFull: nil)])
+                        && CanvasView.isPageUpState(
+                            waited: true, trackedPageID: 10, picturesKept: false,
+                            tiles: [(id: 10, held: true, hasAXAndApp: true, isFocus: true, cachedAXFull: true)])
+                        && !CanvasView.isPageUpState(
+                            waited: true, trackedPageID: 10, picturesKept: false,
+                            tiles: [(id: 10, held: true, hasAXAndApp: true, isFocus: true, cachedAXFull: false)])
+                        && CanvasView.isPageUpState(
+                            waited: false, trackedPageID: nil, picturesKept: false,
+                            tiles: [(id: 11, held: false, hasAXAndApp: true, isFocus: true, cachedAXFull: true)])
+                        && !CanvasView.isPageUpState(
+                            waited: false, trackedPageID: nil, picturesKept: false,
+                            tiles: [(id: 11, held: false, hasAXAndApp: true, isFocus: true, cachedAXFull: nil)])
+                        && CanvasView.needsPageOutVerification(
+                            waited: false, trackedPageID: nil, picturesKept: false,
+                            tiles: [(id: 11, held: false, hasAXAndApp: true, isFocus: true, cachedAXFull: false)])
+                        && !CanvasView.needsPageOutVerification(
+                            waited: true, trackedPageID: nil, picturesKept: false,
+                            tiles: [(id: 11, held: false, hasAXAndApp: true, isFocus: true, cachedAXFull: false)]),
+                    "isPageUpState never clears tracked pages on unanswered AX and needsPageOutVerification requires fresh pagesOut before display/full-screen changes"
+                )
+                let macFail = quitStep(
+                    .leavingFullScreen(macWaits: true, openedAgain: false),
+                    .pageOutFinished(ok: false, fullScreen: true))
+                let userFail = quitStep(
+                    .leavingFullScreen(macWaits: false, openedAgain: false),
+                    .pageOutFinished(ok: false, fullScreen: true))
+                assert(
+                    macFail.phase == .active
+                        && macFail.actions == [.orderOutWithoutToggle, .replyTerminate(true)]
+                        && userFail.phase == .active
+                        && userFail.actions == [.abortPageStays]
+                        && CanvasWindow.resolveFailedPageOutOnToggle(leaving: true, macEnds: true)
+                            == .orderOutForMacEnds
+                        && CanvasWindow.resolveFailedPageOutOnToggle(leaving: true, macEnds: false) == .abortUserQuit
+                        && CanvasWindow.resolveFailedPageOutOnToggle(leaving: false, macEnds: false) == .toastOnly
+                        && AppDelegate.canLeaveFullScreenNow(
+                            lidClosed: false, hasOutsideScreen: false, systemAsleep: false, mainDisplayAsleep: false,
+                            displayRemaining: 0, stageRemaining: 0)
+                        && AppDelegate.canLeaveFullScreenNow(
+                            lidClosed: true, hasOutsideScreen: true, systemAsleep: false, mainDisplayAsleep: false,
+                            displayRemaining: 0, stageRemaining: 0)
+                        && !AppDelegate.canLeaveFullScreenNow(
+                            lidClosed: true, hasOutsideScreen: false, systemAsleep: false, mainDisplayAsleep: false,
+                            displayRemaining: 0, stageRemaining: 0)
+                        && !AppDelegate.canLeaveFullScreenNow(
+                            lidClosed: false, hasOutsideScreen: false, systemAsleep: false, mainDisplayAsleep: true,
+                            displayRemaining: 0, stageRemaining: 0)
+                        && !AppDelegate.canLeaveFullScreenNow(
+                            lidClosed: false, hasOutsideScreen: false, systemAsleep: false, mainDisplayAsleep: false,
+                            displayRemaining: 0.5, stageRemaining: 0)
+                        && !CanvasView.mayNarrowStage(
+                            displayQuiet: false, outsEmpty: true, dyingEmpty: true, systemAsleep: false,
+                            sessionInactive: false, outOfSight: false, lidClosed: false, screenLocked: false,
+                            hasRealDisplay: true, sinceSpaceChange: 2.0, sinceFingers: 2.0, lidAway: false,
+                            lidAngleSafe: true)
+                        && canRunBlockingEndStage(lidClosed: false, systemAsleep: false, mainDisplayAsleep: false)
+                        && !canRunBlockingEndStage(lidClosed: true, systemAsleep: false, mainDisplayAsleep: false)
+                        && !canRunBlockingEndStage(lidClosed: false, systemAsleep: false, mainDisplayAsleep: true),
+                    "Quit/fullscreen exit allows clamshell external screen and non-empty dying queue, never bypasses DisplayGate on pagesOut failure, and narrowStage postpones when a display change lands mid-AX"
+                )
+            }
+
+            // P2-21: SystemPrefsCache holds completions across _forcePending follow-up read so observers see newest snapshot.
+            do {
+                let prevReader = SystemPrefsCache.readerForTesting
+                let prevSnap = SystemPrefsCache.snapshot
+                defer {
+                    SystemPrefsCache.readerForTesting = prevReader
+                    SystemPrefsCache.setForTesting(prevSnap)
+                }
+                let firstStarted = DispatchSemaphore(value: 0)
+                let releaseFirst = DispatchSemaphore(value: 0)
+                let readLock = NSLock()
+                var readCount = 0
+                SystemPrefsCache.readerForTesting = {
+                    readLock.lock()
+                    readCount += 1
+                    let n = readCount
+                    readLock.unlock()
+                    if n == 1 {
+                        firstStarted.signal()
+                        _ = releaseFirst.wait(timeout: .now() + 2.0)
+                        var s = SystemPrefsCache.Snapshot()
+                        s.increaseContrast = false
+                        return s
+                    }
+                    var s = SystemPrefsCache.Snapshot()
+                    s.increaseContrast = true
+                    return s
+                }
+                var sawContrastInCompletion: Bool?
+                SystemPrefsCache.refreshAsync(force: true)
+                _ = firstStarted.wait(timeout: .now() + 2.0)
+                SystemPrefsCache.refreshAsync(force: true) {
+                    sawContrastInCompletion = SystemPrefsCache.increaseContrast
+                }
+                releaseFirst.signal()
+                let waitEnd = Date().addingTimeInterval(2.0)
+                while sawContrastInCompletion == nil && Date() < waitEnd {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                }
+                assert(
+                    sawContrastInCompletion == true && readCount >= 2,
+                    "SystemPrefsCache holds forced refresh completions until follow-up read finishes")
+            }
+
+            // P0-5: Lid-fall 70-95 deg confirmation (ergonomic tilt stop vs slow close vs 400 ms slam).
+            do {
+                assert(
+                    shouldConfirmLidFallVelocity(seen: 68, midAngle: 68, nowAngle: 68)
+                        && !shouldConfirmLidFallVelocity(seen: 84, midAngle: 84, nowAngle: 84, dt: 0.10)
+                        && !shouldConfirmLidFallVelocity(seen: 86, midAngle: 85, nowAngle: 84, dt: 0.10)
+                        && !shouldConfirmLidFallVelocity(seen: 92, midAngle: 86, nowAngle: 84, dt: 0.10)
+                        && shouldConfirmLidFallVelocity(seen: 84, midAngle: 81, nowAngle: 79, dt: 0.10)
+                        && shouldConfirmLidFallVelocity(seen: 94, midAngle: 88, nowAngle: 83, dt: 0.10),
+                    "shouldConfirmLidFallVelocity stops ergonomic 84-86 deg tilts while confirming sustained closes")
+                // Trace 1: Ergonomic tilt 115 -> 84 and stop: confirmation must reject.
+                var ergonomic = LidFall()
+                var ergonomicDropped = false
+                for (t, a) in [(0.0, 115), (0.10, 100), (0.20, 84)] {
+                    if ergonomic.take(a, at: t),
+                        shouldConfirmLidFallVelocity(seen: a, midAngle: 84, nowAngle: 84, dt: 0.10)
+                    {
+                        ergonomicDropped = true
+                    }
+                }
+                // Trace 2: Slow close 105 -> 38: must trigger and confirm before 40 deg.
+                var slow = LidFall()
+                var slowDropAngle: Int?
+                for step in 0...67 {
+                    let a = 105 - step
+                    let t = Double(step) * 0.15
+                    if slow.take(a, at: t), slowDropAngle == nil,
+                        a < 70 || shouldConfirmLidFallVelocity(seen: a, midAngle: a, nowAngle: a - 1, dt: 0.10)
+                    {
+                        slowDropAngle = a
+                    }
+                }
+                // Trace 3: Fast 400 ms slam 110 -> 0 (275 deg/s): must drop >= 180 ms before 0 deg.
+                var slam = LidFall()
+                var slamDropAt: Double?
+                for (t, a) in [(0.0, 110), (0.05, 96), (0.10, 82), (0.15, 68), (0.20, 55), (0.30, 27), (0.40, 0)] {
+                    if slam.take(a, at: t), slamDropAt == nil {
+                        if a < 70 {
+                            slamDropAt = t
+                        } else if shouldConfirmLidFallVelocity(
+                            seen: a, midAngle: a - 14, nowAngle: a - 27, dt: 0.10)
+                        {
+                            slamDropAt = t + 0.10
+                        }
+                    }
+                }
+                assert(
+                    !ergonomicDropped
+                        && (slowDropAngle ?? 0) >= 40
+                        && (slamDropAt.map { 0.40 - $0 >= 0.18 } ?? false),
+                    "Lid-fall traces reject 115->84 tilt, drop slow close >= 40 deg, and drop 400 ms slam >= 180 ms early"
+                )
+            }
+
+            // P1-1 & P2-1: Menu-bar host strip filter, deferred leaveTile, unreachable key, strayAXQueue, shortcut burst, same-slot click retry.
+            do {
+                let stage = CGRect(x: 1728, y: -1135, width: 1728, height: 1135)
+                let hiddenArea = Area(each: [stage])
+                let stripFrame = CGRect(x: 1728, y: -1135, width: 1728, height: 32)
+                let launcherFrame = CGRect(x: 2000, y: -800, width: 420, height: 240)
+                assert(
+                    isMenuBarHostStrip(stripFrame, on: stage)
+                        && !isMenuBarHostStrip(launcherFrame, on: stage)
+                        && !isMenuBarHostStrip(CGRect(x: 1728, y: -1080, width: 1728, height: 32), on: stage),
+                    "isMenuBarHostStrip identifies top full-width menu-bar strips without filtering normal panels")
+                let straysRes = strayPanels(
+                    [
+                        [
+                            kCGWindowNumber as String: CGWindowID(7001),
+                            kCGWindowOwnerPID as String: pid_t(8801),
+                            kCGWindowLayer as String: 25,
+                            kCGWindowAlpha as String: 1.0,
+                            kCGWindowOwnerName as String: "MenuHelper",
+                            kCGWindowBounds as String: [
+                                "X": stripFrame.minX, "Y": stripFrame.minY,
+                                "Width": stripFrame.width, "Height": stripFrame.height,
+                            ],
+                        ],
+                        [
+                            kCGWindowNumber as String: CGWindowID(7002),
+                            kCGWindowOwnerPID as String: pid_t(8802),
+                            kCGWindowLayer as String: 20,
+                            kCGWindowAlpha as String: 1.0,
+                            kCGWindowOwnerName as String: "LauncherPanel",
+                            kCGWindowBounds as String: [
+                                "X": launcherFrame.minX, "Y": launcherFrame.minY,
+                                "Width": launcherFrame.width, "Height": launcherFrame.height,
+                            ],
+                        ],
+                    ],
+                    on: hiddenArea,
+                    not: [],
+                    app: { _ in ("/Applications/Helper.app", "com.example.helper") })
+                assert(
+                    straysRes.map(\.id) == [7002]
+                        && !CanvasView.shouldLeaveTileBeforeStrayAX(auth: false)
+                        && CanvasView.shouldLeaveTileBeforeStrayAX(auth: true)
+                        && StrayWindowKey(pid: 10, id: 20) == StrayWindowKey(pid: 10, id: 20)
+                        && StrayWindowKey(pid: 10, id: 20) != StrayWindowKey(pid: 10, id: 21)
+                        && strayAXQueue.label == "chukki.ax.stray"
+                        && strayAXTimeout == 0.25,
+                    "strayPanels filters menu-bar host strips, bringHome defers leaveTile for non-auth, and strayAXQueue is isolated"
+                )
+                assert(
+                    CanvasView.shouldTriggerShortcutStrayBurst(flags: [.command, .shift], keyCode: 9)
+                        && CanvasView.shouldTriggerShortcutStrayBurst(flags: [.option], keyCode: 49)
+                        && CanvasView.shouldTriggerShortcutStrayBurst(flags: [.control], keyCode: 49)
+                        && !CanvasView.shouldTriggerShortcutStrayBurst(flags: [.shift], keyCode: 0)
+                        && CanvasView.shouldRetrySameSlotClickBlocker(
+                            blockerID: 200, targetID: 100, sameSlotTileIDs: [200, 300], attempt: 0)
+                        && !CanvasView.shouldRetrySameSlotClickBlocker(
+                            blockerID: 200, targetID: 100, sameSlotTileIDs: [200, 300], attempt: 1)
+                        && !CanvasView.shouldRetrySameSlotClickBlocker(
+                            blockerID: 999, targetID: 100, sameSlotTileIDs: [200, 300], attempt: 0),
+                    "Shortcut stray burst covers Cmd+Shift+*/Opt+Space/Ctrl+Space and sendClick retries same-slot blocker once"
+                )
+            }
+
+            // P1-2: Safe stage corners away from bottom-right screenshot thumbnail & non-activating drag hover.
+            do {
+                let mac = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+                let stageSz = CGSize(width: 3456, height: 1135)
+                let leftSpot = CanvasView.safeStageSpots([mac], stageSz, 1, preferRight: false)
+                let rightSpot = CanvasView.safeStageSpots([mac], stageSz, 1, preferRight: true)
+                let brCorner = CGPoint(x: mac.maxX, y: mac.maxY)
+                assert(
+                    leftSpot.count == 1 && rightSpot.count == 1
+                        && leftSpot[0] != rightSpot[0]
+                        && leftSpot[0] != brCorner && rightSpot[0] != brCorner
+                        && !CGRect(origin: leftSpot[0], size: stageSz).intersects(mac)
+                        && !CGRect(origin: rightSpot[0], size: stageSz).intersects(mac)
+                        && !CanvasView.shouldActivateAppDuringDragHover(),
+                    "safeStageSpots avoids bottom-right thumbnail corner and drag hover raises without activating browser"
+                )
+            }
+
+            // P1-3: Notification Center swipe guard & external fullscreen menu bar strip detection.
+            do {
+                let screen = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+                let menuBarWin: [String: Any] = [
+                    kCGWindowOwnerName as String: "Window Server",
+                    kCGWindowLayer as String: 24,
+                    kCGWindowAlpha as String: 1.0,
+                    kCGWindowBounds as String: ["X": 0.0, "Y": 0.0, "Width": 1728.0, "Height": 38.0],
+                ]
+                let browserWin: [String: Any] = [
+                    kCGWindowOwnerName as String: "Google Chrome",
+                    kCGWindowLayer as String: 24,
+                    kCGWindowAlpha as String: 1.0,
+                    kCGWindowBounds as String: ["X": 0.0, "Y": 0.0, "Width": 1728.0, "Height": 38.0],
+                ]
+                let belowNotchWin = CGRect(x: 0, y: 33, width: 1728, height: 1084)
+                let notchStrip: [String: Any] = [
+                    kCGWindowOwnerName as String: "Window Server",
+                    kCGWindowLayer as String: 24,
+                    kCGWindowAlpha as String: 1.0,
+                    kCGWindowBounds as String: ["X": 0.0, "Y": 0.0, "Width": 1728.0, "Height": 33.0],
+                ]
+                let slidDownMenuBar: [String: Any] = [
+                    kCGWindowOwnerName as String: "Window Server",
+                    kCGWindowLayer as String: 24,
+                    kCGWindowAlpha as String: 1.0,
+                    kCGWindowBounds as String: ["X": 0.0, "Y": 0.0, "Width": 1728.0, "Height": 65.0],
+                ]
+                assert(
+                    CanvasView.shouldBlockScrollReentryForForeignOverlay(
+                        inForeignGrace: true, liveTopWindow: 42, canvasWindow: 42)
+                        && CanvasView.shouldBlockScrollReentryForForeignOverlay(
+                            inForeignGrace: false, liveTopWindow: 99, canvasWindow: 42)
+                        && !CanvasView.shouldBlockScrollReentryForForeignOverlay(
+                            inForeignGrace: false, liveTopWindow: 42, canvasWindow: 42)
+                        && CanvasView.externalFullScreenMenuBarInset(
+                            screenFrameTopDown: screen, windows: [menuBarWin], fullScreen: true) == 38
+                        && CanvasView.externalFullScreenMenuBarInset(
+                            screenFrameTopDown: screen, windowFrameTopDown: belowNotchWin,
+                            windows: [notchStrip], fullScreen: true) == 0
+                        && CanvasView.externalFullScreenMenuBarInset(
+                            screenFrameTopDown: screen, windowFrameTopDown: belowNotchWin,
+                            windows: [slidDownMenuBar], fullScreen: true) == 32
+                        && CanvasView.externalFullScreenMenuBarInset(
+                            screenFrameTopDown: screen, windows: [menuBarWin], fullScreen: false) == 0
+                        && CanvasView.externalFullScreenMenuBarInset(
+                            screenFrameTopDown: screen, windows: [browserWin], fullScreen: true) == 0
+                        && CanvasView.computeNotchOverlap(
+                            contentScreenMaxY: 1084, screenMaxY: 1117, safeAreaTop: 33) == 0
+                        && CanvasView.computeNotchOverlap(
+                            contentScreenMaxY: 1117, screenMaxY: 1117, safeAreaTop: 33) == 33
+                        && CanvasView.computeNotchOverlap(
+                            contentScreenMaxY: 1117, screenMaxY: 1117, safeAreaTop: 0) == 0
+                        && CanvasView.topToolbarOriginY(
+                            boundsHeight: 1084, barHeight: 34, centeredTopInset: 16) == 1034
+                        && CanvasView.labelMaxWidthBeforeTopChrome(
+                            stripViewRect: CGRect(x: 12, y: 1052, width: 1704, height: 28),
+                            labelStartViewX: 70,
+                            chromeFrames: [CGRect(x: 733, y: 1034, width: 262, height: 34)], gap: 12) == 651,
+                    "Scroll reentry respects foreign overlay grace, below-notch fullscreen ignores permanent notch strip, top toolbar stays at 16 pt top inset, and label truncates 12 pt before top bar"
+                )
+            }
+
+            // P1-4: Emoji Picker keysTile IMK target & 1.2 s changeCount-guarded pasteboard restore.
+            do {
+                let dummyTile = Tile(
+                    id: 9090, window: nil, size: CGSize(width: 800, height: 600), origin: .zero)
+                assert(
+                    CanvasView.menuLookTargetTile(inside: nil, keysTile: dummyTile) === dummyTile
+                        && CanvasView.emojiPasteRestoreDelay == 1.2
+                        && CanvasView.shouldRestoreEmojiPasteboard(currentChangeCount: 15, writtenChangeCount: 15)
+                        && !CanvasView.shouldRestoreEmojiPasteboard(currentChangeCount: 16, writtenChangeCount: 15)
+                        && !CanvasView.shouldRestoreEmojiPasteboard(currentChangeCount: 15, writtenChangeCount: nil),
+                    "Emoji Picker supports keysTile IMK capture when inside == nil and 1.2 s changeCount-guarded restore"
+                )
+            }
+
+            // P1-5: Dynamic stageHz upgrade on 60 Hz external -> 120 Hz built-in transition.
+            do {
+                let upgrade = planDisplayAdaptation(
+                    screenSize: CGSize(width: 1728, height: 1117), safeAreaTop: 38,
+                    screenMaxHz: 120, stageHzCap: 60,
+                    allRealScreens: [(width: 1728, backing: 2)],
+                    currentTileSize: CGSize(width: 1728, height: 1079),
+                    currentStageScale: 2, currentActiveHz: 60, forceStage60: false)
+                let forced60 = planDisplayAdaptation(
+                    screenSize: CGSize(width: 1728, height: 1117), safeAreaTop: 38,
+                    screenMaxHz: 120, stageHzCap: 60,
+                    allRealScreens: [(width: 1728, backing: 2)],
+                    currentTileSize: CGSize(width: 1728, height: 1079),
+                    currentStageScale: 2, currentActiveHz: 60, forceStage60: true)
+                assert(
+                    resolvedStageHz(realScreenHz: [60], force60: false) == 60
+                        && resolvedStageHz(realScreenHz: [60, 120], force60: false) == 120
+                        && resolvedStageHz(realScreenHz: [120], force60: true) == 60
+                        && upgrade.needsStageSwap && upgrade.maxHz == 120 && upgrade.needsRateUpdate
+                        && !forced60.needsStageSwap && forced60.maxHz == 60,
+                    "Dynamic stageHz upgrades 60 Hz -> 120 Hz on fresh stage creation unless --stage60 is forced")
+            }
         }
     }
 #endif

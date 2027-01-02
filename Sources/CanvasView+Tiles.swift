@@ -46,14 +46,46 @@ extension CanvasView {
     }
 
     /// Pure progressive strip LOD decision shared across resting layout, hover/focus reveal, and tests.
+    /// 4-Tier Ring-First Chrome: at cramped/micro rest, active accent ring ONLY (zero resting dark floating slabs).
+    /// Hover reveals a smart-placed compact pill (`above` if clear, else inset top-left inside the tile).
     static func shouldShowStrip(
         width W: CGFloat, height H: CGFloat, aboveClearance: CGFloat,
         hovered: Bool, focused: Bool, closing: Bool, draggedHidden: Bool
     ) -> (show: Bool, floatingPill: Bool) {
         if closing || draggedHidden { return (false, false) }
         let cramped = W < 110 || H < 64 || aboveClearance < 30
-        if hovered || focused { return (true, cramped) }
+        if hovered { return (true, cramped) }
+        _ = focused
         return (!cramped, false)
+    }
+
+    private func cachedRightGap(for t: Tile, scale s: CGFloat, moving: Bool) -> CGFloat {
+        let entry = stripGapEntry(for: self)
+        if !moving {
+            let worldGap = computeRightNeighborWorldGap(for: t)
+            if entry.right.count > tiles.count + 16 {
+                entry.right = entry.right.filter { tiles[$0.key] != nil }
+            }
+            entry.right[t.id] = worldGap
+            return worldGap.isFinite ? worldGap * s : .infinity
+        }
+        let cached = entry.right[t.id] ?? .infinity
+        return cached.isFinite ? cached * s : .infinity
+    }
+
+    private func computeRightNeighborWorldGap(for t: Tile) -> CGFloat {
+        let f = t.layer.frame
+        var best: CGFloat = .infinity
+        for u in tiles.values where u !== t && u.window != nil && !u.closing {
+            if u.layer.isHidden || u.layer.opacity < 0.05 || isHiddenCard(u) { continue }
+            if fan != nil, !fanned(u.id) { continue }
+            let o = u.layer.frame
+            guard min(f.maxY + 32, o.maxY + 32) - max(f.minY, o.minY) > 4 else { continue }
+            if o.minX >= f.maxX - 6 {
+                best = min(best, max(0, o.minX - f.maxX))
+            }
+        }
+        return best
     }
 
     private func cachedNeighborGap(for t: Tile, above: Bool, scale s: CGFloat, moving: Bool) -> CGFloat {
@@ -111,6 +143,51 @@ extension CanvasView {
         return gap.isFinite ? gap * s : .infinity
     }
 
+    /// Pure horizontal truncation limit for a tile label sharing the top strip lane with a centered Command Pill or
+    /// top-center grabber: clamps the label's right edge `gap` pt (12 pt) before the chrome's left edge so tile names
+    /// cleanly truncate with `…` instead of touching or running behind the bar.
+    static func labelMaxWidthBeforeTopChrome(
+        stripViewRect: CGRect, labelStartViewX: CGFloat, chromeFrames: [CGRect], gap: CGFloat = 12
+    ) -> CGFloat? {
+        var cap: CGFloat?
+        for chrome in chromeFrames where !chrome.isEmpty {
+            let sharesTopLane = stripViewRect.maxY > chrome.minY - 10 && stripViewRect.minY < chrome.maxY + 6
+            guard sharesTopLane, labelStartViewX < chrome.minX else { continue }
+            let limit = max(0, chrome.minX - gap - labelStartViewX)
+            cap = cap.map { min($0, limit) } ?? limit
+        }
+        return cap
+    }
+
+    /// Active visible top-center chrome frames (revealed Command Pill / Zen Pill and/or top-center grabber) that
+    /// tile labels in the top strip lane must truncate cleanly before.
+    private func activeTopCenterChromeFrames() -> [CGRect] {
+        guard HotSettings.shared.toolbarPlace != "Left", !immersed, splitPair == nil else { return [] }
+        var frames: [CGRect] = []
+        if let bar = zenMode ? zenPill : toolbar, !bar.isHidden, barsNear || bar.alphaValue > 0.05 {
+            frames.append(bar.frame)
+        }
+        if let g = focusGrabber, !g.isHidden, g.interactive || g.alphaValue > 0.05 {
+            // Clamp against the visible 48 pt pill inside the 96 pt hit zone so truncation leaves clean breathing room.
+            let pillW = FocusGrabberView.pillSize.width
+            let pillRect = CGRect(
+                x: (g.frame.midX - pillW / 2).rounded(), y: g.frame.minY, width: pillW, height: g.frame.height)
+            frames.append(pillRect)
+        }
+        return frames
+    }
+
+    /// Refreshes label truncation on visible tiles when top-center bar/grabber visibility or position changes.
+    func relayoutVisibleTileLabels() {
+        guard !tiles.isEmpty else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for t in tiles.values where t.window != nil && !t.closing && !isHiddenCard(t) && !t.layer.isHidden {
+            layoutLabel(t)
+        }
+        CATransaction.commit()
+    }
+
     /// The strip above a tile (TileChrome.swift): a constant 28 points on the screen at any zoom, one layer
     /// group moved and scaled whole. `moving` is true on every frame the view moves. Redrawing the text at each
     /// change of the name's width cost ticks of 15 to 23 ms, so mid-motion the clip (the label's superlayer)
@@ -124,10 +201,11 @@ extension CanvasView {
         let H = t.layer.bounds.height * s
         let half = split(of: t) != nil
         let aboveClear = cachedNeighborGap(for: t, above: true, scale: s, moving: moving)
+        let suppressForQuickPeek = quickPeekOverlay?.tileID == t.id
         let lod = Self.shouldShowStrip(
             width: W, height: H, aboveClearance: aboveClear,
-            hovered: hovered === t, focused: focus === t,
-            closing: t.closing, draggedHidden: drag?.hid.contains(t.id) == true)
+            hovered: hovered === t && !suppressForQuickPeek, focused: focus === t,
+            closing: t.closing, draggedHidden: drag?.hid.contains(t.id) == true || suppressForQuickPeek)
         let show: Float = lod.show ? 1 : 0
         // Mid-motion fast path: when the strip is invisible, hide it and skip all 8 child sublayer writes.
         if moving, show == 0 {
@@ -178,14 +256,23 @@ extension CanvasView {
                 t.stripIconsDirty = true
             }
         }
-        t.strip.position = CGPoint(x: f.minX, y: f.maxY)
+        // Smart-placed hover pill: place above when >= 30 pt clearance exists, else inset +4 pt inside tile top
+        // edge so hover pills NEVER overlap an upper tile or Zone header. Elevate zPosition while hovered so a
+        // hovered strip/pill can NEVER render behind any sibling or upper tile's layer or focus ring.
+        let insetPill = lod.floatingPill && aboveClear < 30
+        let wantStripZ: CGFloat = hovered === t ? 5 : 0
+        if t.strip.zPosition != wantStripZ { t.strip.zPosition = wantStripZ }
+        let pillH: CGFloat = lod.floatingPill ? (W < 110 ? 22 : 24) : CanvasView.header
+        let stripX = insetPill ? (f.minX + 4 / s) : f.minX
+        let stripY = insetPill ? (f.maxY - (pillH + 4) / s) : f.maxY
+        t.strip.position = CGPoint(x: stripX, y: stripY)
         t.strip.setAffineTransform(CGAffineTransform(scaleX: 1 / s, y: 1 / s))
         // Its colour's edge (2 points on the screen) or the theme's hairline (1). While moving, set only
         // when 10% off; exact at rest (updateLOD's pass). A border width is a redraw.
         if t.layer.borderColor != nil, !moving || abs(t.layer.borderWidth * s / t.edgeWidth - 1) > 0.1 {
             t.layer.borderWidth = t.edgeWidth / s
         }
-        let showClose = W >= 60
+        let showClose = W >= 140
         let showMore = W >= 180
         let showFocus = W >= 220 && !half
         let showHide = W >= (half ? 220 : 260)
@@ -215,35 +302,93 @@ extension CanvasView {
             capGap
             + (showRecBadge ? badgeW : (capVis.rec ? 22 : 0))
             + (capVis.shot ? 22 : 0)
-        let actionsW = baseActionsW + capW
+        let actionsShown = hovered === t
+        let reclaimHiddenActions = !actionsShown && (W < 110 || lod.floatingPill)
+        let reservedBaseActionsW: CGFloat = reclaimHiddenActions ? 4 : baseActionsW
+        let reservedCapW: CGFloat =
+            reclaimHiddenActions ? (showRecBadge ? (capGap + badgeW) : 0) : capW
+        let reservedActionsW = reservedBaseActionsW + reservedCapW
         let hasStackBadge =
             t.badge != nil && fan == nil && !half && page?.id != t.id
             && (pile(t).map { $0.first === t && $0.count > 1 } ?? false)
         let bw = t.badge?.bounds.width ?? 0
-        let rightEdge = W - actionsW - 4
-        let showBadge = hasStackBadge && bw > 0 && rightEdge - bw >= t.label.position.x + 4
+        let rightEdge = W - reservedActionsW - 4
+        let showBadge = hasStackBadge && W >= 140 && bw > 0 && rightEdge - bw >= t.label.position.x + 4
         if let badge = t.badge, hasStackBadge { badge.blend(hidden: !showBadge) }
         let b: CGFloat = showBadge ? bw + 6 : 0
-        let room = actionsW + b  // a pile's badge sits left of the actions (Stacks.swift)
-        let availW = max(W - t.label.position.x - room - 4, 0)
-        // Hide title completely below 44 pt so narrow tiles never render "..." or "D..." stubs.
-        let showLabel = availW >= 44
-        let w = showLabel ? min(availW, t.titleW) : 0
+        let room = reservedActionsW + b  // a pile's badge sits left of the actions (Stacks.swift)
+        let stripViewX = cam.offset.x + stripX * s
+        let stripViewY = cam.offset.y + stripY * s
+        let stripViewRect = CGRect(x: stripViewX, y: stripViewY, width: W, height: pillH)
+        let topChromeFrames = activeTopCenterChromeFrames()
+        let topChromeCap =
+            topChromeFrames.isEmpty
+            ? nil
+            : Self.labelMaxWidthBeforeTopChrome(
+                stripViewRect: stripViewRect, labelStartViewX: stripViewX + t.label.position.x,
+                chromeFrames: topChromeFrames)
+        let badgeChromeReserve: CGFloat = showBadge ? bw + 8 : 0
+        let labelTopChromeCap = topChromeCap.map { max(0, $0 - badgeChromeReserve) }
+        let baseAvailW = max(W - t.label.position.x - room - 4, 0)
+        let availW = labelTopChromeCap.map { min(baseAvailW, $0) } ?? baseAvailW
+        // Hide title on micro (< 60 pt) pills and narrow frameless strips so bare ellipsis stubs never render;
+        // colliding/cramped floating pills (>= 60 pt) carry a legible title tightly clamped clear of neighbors.
+        let showLabel =
+            lod.floatingPill
+            ? (W >= 60 && t.titleW > 0)
+            : availW >= (W < 140 ? 52 : 44)
+        let actionsRoom: CGFloat = (actionsShown && showClose) || showRecBadge ? reservedActionsW : 0
+        let badgeRoom: CGFloat = showBadge ? b : 0
+        let pillW: CGFloat
+        if lod.floatingPill {
+            let rightClear = cachedRightGap(for: t, scale: s, moving: moving)
+            let rawNeighborCap = rightClear.isFinite ? max(W, W + max(0, rightClear - 6)) : .infinity
+            let neighborCap = insetPill && rawNeighborCap.isFinite ? max(30, rawNeighborCap - 4) : rawNeighborCap
+            let maxExpandTitleW = max(availW, 110)
+            let wantLabelW = showLabel ? min(t.titleW, min(180, maxExpandTitleW)) : 0
+            if !showLabel {
+                let compactBase = max(t.label.position.x + badgeRoom + (actionsRoom > 0 ? 0 : 2), 30)
+                pillW = min(compactBase + actionsRoom, neighborCap)
+            } else {
+                let contentRight = t.label.position.x + wantLabelW + badgeRoom + actionsRoom
+                // Cap floating pill expansion so hovering a cramped tile never spills across adjacent tiles/splits.
+                let maxPillW = min(
+                    neighborCap,
+                    max(W + 64, min(t.label.position.x + 120 + badgeRoom + actionsRoom + 8, 220)))
+                pillW = min(max(t.label.position.x + 8, contentRight + 8), maxPillW)
+            }
+        } else {
+            pillW = W
+        }
+        let stripW = lod.floatingPill ? pillW : W
+        let stripRightEdge = stripW - reservedActionsW - 4
+        let rawLabelMaxW = max(stripRightEdge - b - t.label.position.x, 0)
+        let labelMaxW = labelTopChromeCap.map { min(rawLabelMaxW, $0) } ?? rawLabelMaxW
+        let w =
+            showLabel
+            ? (lod.floatingPill ? min(t.titleW, labelMaxW) : min(availW, t.titleW))
+            : 0
         t.label.isHidden = !showLabel
         let have = t.label.bounds.width
         // Mid-motion the clip cuts the text and no text draws; the exact width and its ellipsis come at
-        // rest.
-        if !moving, showLabel, abs(have - w) > 4 { t.label.bounds.size.width = w }
+        // rest (also expanding whenever `have` sits 1-4 pt short of the full title width).
+        if !moving, showLabel, abs(have - w) > 4 || have > w || (have < t.titleW && w >= t.titleW) {
+            t.label.bounds.size.width = w
+        }
+        let clipRight = t.label.position.x + (showLabel ? (moving ? w : t.label.bounds.width) : 0)
         t.label.superlayer?.bounds.size = CGSize(
-            // a bounds change on the clip draws nothing; at rest it holds the whole label, as before
-            width: t.label.position.x + (showLabel ? (moving ? w : t.label.bounds.width) : 0),
+            // a bounds change on the clip draws nothing; at rest it holds the whole label, clamped clear of actions
+            width: min(clipRight, max(t.label.position.x, stripRightEdge - b)),
             height: CanvasView.header)
+        let wasFloating = t.strip.backgroundColor != nil
         if lod.floatingPill {
             let light = Settings.shared.theme.light
             let styleKey = PillStyle(name: Settings.shared.theme.name, light: light, highContrast: highContrast)
-            let pillW = max(W, t.label.position.x + (showLabel ? w : 0) + room + 8)
-            if abs(t.strip.bounds.width - pillW) > 0.5 || t.strip.bounds.height != CanvasView.header {
-                t.strip.bounds = CGRect(x: 0, y: 0, width: pillW, height: CanvasView.header)
+            let pillOriginY = ((CanvasView.header - pillH) / 2).rounded()
+            if abs(t.strip.bounds.width - pillW) > 0.5 || t.strip.bounds.height != pillH
+                || t.strip.bounds.origin.y != pillOriginY
+            {
+                t.strip.bounds = CGRect(x: 0, y: pillOriginY, width: pillW, height: pillH)
             }
             let entry = stripGapEntry(for: self)
             if t.strip.backgroundColor == nil || entry.pillStyleKey[t.id] != styleKey {
@@ -253,6 +398,24 @@ extension CanvasView {
                 t.strip.backgroundColor = Tokens.hudFill(light: light).cgColor
                 t.strip.borderWidth = highContrast ? 1 : Tokens.hairline
                 t.strip.borderColor = ink.withAlphaComponent(highContrast ? 0.50 : 0.16).cgColor
+            }
+            // Micro/Compact hover tag entrance delight: pure in-place 110 ms fade when inset inside the tile top edge
+            // (zero downward drop from above), else subtle upward lift (0 ms instant-swap across adjacent tiles).
+            if !wasFloating, !moving, !calm, !shouldInstantSwapFloatingPill(for: t.id) {
+                let op = CABasicAnimation(keyPath: "opacity")
+                op.fromValue = 0
+                op.toValue = 1
+                op.duration = Tokens.time(0.11)
+                op.timingFunction = Tokens.uiEaseOut
+                t.strip.add(op, forKey: "pillInOp")
+                if !insetPill {
+                    let dy = CABasicAnimation(keyPath: "transform.translation.y")
+                    dy.fromValue = -4.0
+                    dy.toValue = 0.0
+                    dy.duration = Tokens.time(0.11)
+                    dy.timingFunction = Tokens.uiEaseOut
+                    t.strip.add(dy, forKey: "pillInY")
+                }
             }
         } else if t.strip.backgroundColor != nil || t.strip.borderWidth != 0 {
             stripGapEntry(for: self).pillStyleKey.removeValue(forKey: t.id)
@@ -272,7 +435,7 @@ extension CanvasView {
                 t.strip.add(a, forKey: "lod")
             }  // Strips below minW fade over 120 ms; a drag (Guides) and a close keep their own fades.
         }
-        var rx = W - 24
+        var rx = lod.floatingPill ? (stripW - 22) : (stripW - 24)
         t.closer.position.x = rx
         if showMore {
             rx -= 22
@@ -291,7 +454,7 @@ extension CanvasView {
             t.backMark.position.x = rx
         }
         if showRecBadge || capVis.rec || capVis.shot {
-            var cx = W - baseActionsW - 4
+            var cx = stripW - reservedBaseActionsW - 4
             if showRecBadge {
                 cx -= badgeW
                 t.recBadge.bounds.size.width = badgeW
@@ -316,17 +479,23 @@ extension CanvasView {
         t.recMark.blend(hidden: !capVis.rec)
         t.recBadge.blend(hidden: !showRecBadge)
         if !moving, isWaking(t) { fitWakeLine(t) }
-        // Dock the stack count capsule cleanly right after the visible title text (clamped clear of actions).
+        // Dock the stack count capsule cleanly right after the visible title text (clamped clear of actions and top chrome).
         if showBadge, let badge = t.badge {
-            let titleEnd = t.label.position.x + min(w, t.titleW) + 8
-            let bx = max(t.label.position.x + 4, min(titleEnd, rightEdge - bw))
-            badge.position.x = bx + bw / 2
+            let badgeMaxRight =
+                topChromeCap.map { min(stripRightEdge, t.label.position.x + $0) } ?? stripRightEdge
+            if badgeMaxRight - bw < t.label.position.x + 4 {
+                badge.blend(hidden: true)
+            } else {
+                let titleEnd = t.label.position.x + (showLabel ? min(w, t.titleW) + 8 : 4)
+                let bx = max(t.label.position.x + 4, min(titleEnd, badgeMaxRight - bw))
+                badge.position.x = bx + bw / 2
+            }
         }
         if let o = t.opener {
             let v = cam.toView(f)
             let below = cachedNeighborGap(for: t, above: false, scale: s, moving: moving)
             o.position = CGPoint(
-                x: (block(t).midX - f.minX) * s, y: openerY(v, o.bounds.width, belowClearance: below) - v.maxY)
+                x: (block(t).midX - stripX) * s, y: openerY(v, o.bounds.width, belowClearance: below) - stripViewY)
         }  // the middle of the page's bottom edge (Stacks.swift)
     }
     /// The tile's own name: yours, else page title, then profile, as the switcher has it (a cut takes the end,
@@ -520,15 +689,24 @@ extension CanvasView {
     }
     /// The tile whose name strip is at this point of the view (zero-allocation reverse z-order scan).
     func headerTile(at p: CGPoint) -> Tile? {
-        let h = CanvasView.header / cam.scale
+        let s = max(cam.scale, 0.001)
         let wp = cam.toWorld(p)
         for t in zOrdered.reversed()
         where t.window != nil && t.layer.opacity > 0 && !t.layer.isHidden
             && t.strip.opacity > 0 && !t.strip.isHidden && (fan == nil || fanned(t.id))
         {
             let f = t.layer.frame
-            if wp.x >= f.minX && wp.x <= f.maxX && wp.y >= f.maxY && wp.y <= f.maxY + h { return t }
+            let stripOriginX = t.strip.position.x
+            let stripOriginY = t.strip.position.y
+            let stripWorldW = t.strip.bounds.width > 0 ? t.strip.bounds.width / s : f.width
+            let stripWorldH = (t.strip.bounds.height > 0 ? t.strip.bounds.height : CanvasView.header) / s
+            if wp.x >= stripOriginX && wp.x <= stripOriginX + stripWorldW
+                && wp.y >= stripOriginY && wp.y <= stripOriginY + stripWorldH
+            {
+                return t
+            }
         }
+        let h = CanvasView.header / s
         if !loaders.isEmpty {
             for t in loaders.reversed()
             where t.expect != 0 && t.card == .zero && t.layer.opacity > 0 && !t.layer.isHidden
@@ -699,7 +877,7 @@ extension CanvasView {
         }
     }
     func launchWaiting() -> Set<String> {
-        if !launchIDs.isEmpty, Date().timeIntervalSince(savedAt) > 60, !screenLocked() {
+        if !launchIDs.isEmpty, Date().timeIntervalSince(savedAt) > 60, !screenLocked(), !lidAway, !lidClosed() {
             launchIDs = []
             log("launch: 60 s, the windows of the last run that did not come back are forgotten")
         }
@@ -854,13 +1032,17 @@ extension CanvasView {
                     x: rect.minX + r.minX * rect.width, y: rect.minY + (1 - r.maxY) * rect.height,
                     width: r.width * rect.width, height: r.height * rect.height)
             }  // MiniPlayer.swift: compose partKey with video crop so popups never bleed in
+            let displayRect =
+                (splitPair != nil && inSplit(t))
+                ? (pictureWhole(surface, t).map { part($0.rect, fillPart($0.size, into: t.layer.bounds.size)) } ?? rect)
+                : rect
             if let s,
                 direct(
                     t, s, crop: cut.map { $0.integral } ?? CGRect(x: 0, y: 0, width: s.width, height: s.height),
-                    rect: rect, sampleBuffer: sampleBuffer)
+                    rect: displayRect, sampleBuffer: sampleBuffer)
             {
             } else {
-                t.setDisplayedContents(surface, sampleBuffer: sampleBuffer, rect: rect)
+                t.setDisplayedContents(surface, sampleBuffer: sampleBuffer, rect: displayRect)
             }
             // the window alone again: the spill goes in the same frame as the tile's new picture comes,
             // so nothing flickers
@@ -943,6 +1125,8 @@ extension CanvasView {
         if appearing { appear(t) }
         firstTileRing(t)  // delight 1, once ever
         stayConcealed(t)  // hidden before it left, or in the last run: covered before its first picture (Conceal.swift)
+        pruneWorkingScope()
+        if selectedZoneID != nil { layoutZoneActionBar() }
         return t
     }
 
@@ -1094,6 +1278,7 @@ private final class StripGapEntry {
     weak var owner: CanvasView?
     var above: [CGWindowID: CGFloat] = [:]
     var below: [CGWindowID: CGFloat] = [:]
+    var right: [CGWindowID: CGFloat] = [:]
     var pillStyleKey: [CGWindowID: PillStyle] = [:]
     init(owner: CanvasView) { self.owner = owner }
 }

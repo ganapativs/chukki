@@ -427,7 +427,7 @@ extension CanvasView {
             userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 
-    /// One-shot 450 ms accent ring highlight on the watched tile when jumping from an alert (skipped in `calm`).
+    /// One-shot 320 ms uiEaseOut outward accent ring pulse when jumping from an alert (skipped in `calm`).
     private func pulseAccentRing(on tile: Tile) {
         guard !calm else { return }
         let ringLayer = CALayer()
@@ -439,18 +439,27 @@ extension CanvasView {
         ringLayer.opacity = 0
         ringLayer.zPosition = 5
         tile.layer.addSublayer(ringLayer)
+        let dur = Tokens.time(0.32)
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 1.0
         fade.toValue = 0.0
-        fade.duration = 0.45
-        fade.timingFunction = easeOut
+        fade.duration = dur
+        fade.timingFunction = Tokens.uiEaseOut
+        let pulse = CABasicAnimation(keyPath: "transform.scale")
+        pulse.fromValue = 1.0
+        pulse.toValue = 1.015
+        pulse.duration = dur
+        pulse.timingFunction = Tokens.uiEaseOut
         CATransaction.begin()
         CATransaction.setCompletionBlock { ringLayer.removeFromSuperlayer() }
         ringLayer.add(fade, forKey: "watchPulse")
+        ringLayer.add(pulse, forKey: "watchScale")
         CATransaction.commit()
     }
 
-    /// Places or hides static armed badges anchored at the top-right inside each watched tile.
+    /// Places or hides static armed Page Watch indicator strictly in the strip band ABOVE the tile (never inside the
+    /// tile occluding webpage content), hiding cleanly when cramped against an upper tile or while strip hover actions
+    /// occupy the right edge (`t.stateMark` always carries the strip eye cue).
     func syncPageWatchBadges() {
         let host = watchHost(for: self)
         let focusActive = full != nil || immersed
@@ -458,20 +467,15 @@ extension CanvasView {
         let pageFullActive = page != nil
         let solidMode = bg.isHidden
         let overlayBlocks = wipeCompareOverlay != nil || isCutoutCropActive
-        for (id, badge) in Array(host.badges) {
-            guard host.engine.entry(for: id) != nil, let t = tiles[id], !t.closing, !isConcealed(t),
-                t.paused != .concealed
-            else {
-                badge.removeFromSuperview()
-                host.badges.removeValue(forKey: id)
-                continue
-            }
-            let r = cam.toView(t.layer.frame)
-            let show = PageWatchEngine.shouldShowBadge(
+
+        func stripIndicatorFrame(for t: Tile, tileRect r: CGRect, badgeSize: CGSize) -> (show: Bool, origin: NSPoint) {
+            let aboveClear = stripAboveClearance(for: t, scale: cam.scale)
+            let roomAbove = aboveClear >= badgeSize.height + 6 && hovered !== t
+            let baseShow = PageWatchEngine.shouldShowBadge(
                 camScale: cam.scale,
                 tileViewRect: r,
                 canvasBounds: bounds,
-                badgeSize: badge.frame.size,
+                badgeSize: badgeSize,
                 solidMode: solidMode,
                 focusActive: focusActive,
                 splitActive: splitActive,
@@ -483,13 +487,24 @@ extension CanvasView {
                 closing: false,
                 overlayBlocks: overlayBlocks,
                 nearFocusedTile: cam.near(tileView(t)))
-            badge.isHidden = !show
-            if show {
-                badge.setFrameOrigin(
-                    NSPoint(
-                        x: (r.maxX - badge.frame.width - 10).rounded(), y: (r.maxY - badge.frame.height - 10).rounded())
-                )
+            let origin = NSPoint(
+                x: (r.maxX - badgeSize.width).rounded(),
+                y: (r.maxY + 4).rounded())
+            return (baseShow && roomAbove, origin)
+        }
+
+        for (id, badge) in Array(host.badges) {
+            guard host.engine.entry(for: id) != nil, let t = tiles[id], !t.closing, !isConcealed(t),
+                t.paused != .concealed
+            else {
+                badge.removeFromSuperview()
+                host.badges.removeValue(forKey: id)
+                continue
             }
+            let r = cam.toView(t.layer.frame)
+            let placed = stripIndicatorFrame(for: t, tileRect: r, badgeSize: badge.frame.size)
+            badge.isHidden = !placed.show
+            if placed.show { badge.setFrameOrigin(placed.origin) }
         }
         for id in host.engine.entries.keys where host.badges[id] == nil {
             guard let t = tiles[id], !t.closing, !isConcealed(t), t.paused != .concealed else {
@@ -504,27 +519,10 @@ extension CanvasView {
             addSubview(badge)
             host.badges[id] = badge
             let r = cam.toView(t.layer.frame)
-            let show = PageWatchEngine.shouldShowBadge(
-                camScale: cam.scale,
-                tileViewRect: r,
-                canvasBounds: bounds,
-                badgeSize: badge.frame.size,
-                solidMode: solidMode,
-                focusActive: focusActive,
-                splitActive: splitActive,
-                pageFullActive: pageFullActive,
-                tileHidden: t.layer.isHidden,
-                hiddenInStack: isHiddenCard(t),
-                fanHidesTile: fan != nil && !fanned(t.id),
-                concealed: false,
-                closing: false,
-                overlayBlocks: overlayBlocks,
-                nearFocusedTile: cam.near(tileView(t)))
-            badge.isHidden = !show
-            badge.setFrameOrigin(
-                NSPoint(x: (r.maxX - badge.frame.width - 10).rounded(), y: (r.maxY - badge.frame.height - 10).rounded())
-            )
-            if show, !calm, let l = badge.layer {
+            let placed = stripIndicatorFrame(for: t, tileRect: r, badgeSize: badge.frame.size)
+            badge.isHidden = !placed.show
+            badge.setFrameOrigin(placed.origin)
+            if placed.show, !calm, let l = badge.layer {
                 let pop = Tokens.spring("transform.scale", Tokens.badgePop)
                 pop.fromValue = 0.92
                 pop.toValue = 1.0

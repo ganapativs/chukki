@@ -133,6 +133,20 @@ extension CanvasView {
         LOD(res: 0.75, fps: min(maxHz, onBattery ? 12 : 24))
     }
 
+    /// True only when an open, visible Split Focus covers non-split tiles behind it.
+    /// Never treats the active `PageFull` tile as occluded (even while `PageFull` keeps a hidden `SplitSeamView` attached).
+    static func isOccludedByOpenSplit(
+        isPageFull: Bool, splitPairActive: Bool, seamVisible: Bool, inSplit: Bool
+    ) -> Bool {
+        !isPageFull && splitPairActive && seamVisible && !inSplit
+    }
+
+    /// Target capture cadence for a visible zoomed-out tile actively playing video in Overview:
+    /// full display rate (`maxHz`, e.g. 120 fps) on AC power and smooth 60 fps on battery.
+    static func overviewVideoFPS(maxHz: Int, onBattery: Bool) -> Int {
+        onBattery ? min(maxHz, 60) : maxHz
+    }
+
     /// Caps quiet Overview tiles after 3 s without direct input (10 fps on battery, 15 fps on AC) while leaving
     /// live-video, recording, and actively used tiles untouched.
     static func overviewIdleFPS(
@@ -318,8 +332,16 @@ extension CanvasView {
         if !outOfSight {
             awayAt = 0
             awaySuspendAt = 0
+            deepSleepGen = -1
+            deepSleepDone = false
         } else {
             if awayAt == 0 || slidingIn { awayAt = CACurrentMediaTime() }
+            if slidingIn {
+                // Brief Space peeks/swipes-past can unlid tiles or trigger fresh full-res Exposé freezes without
+                // completing an in-sight updateLOD pass; reset deepSleepDone so returning off-Space schedules cleanup.
+                deepSleepGen = -1
+                deepSleepDone = false
+            }
             // Unlid with alpha 0 while sliding back in so Chrome starts painting during the Space swipe with zero stall.
             if Self.shouldUnlidForSlide(
                 slidingIn: slidingIn, hasLids: !lids.isEmpty, now: CACurrentMediaTime(), leftSpaceAt: leftSpaceAt)
@@ -515,16 +537,16 @@ extension CanvasView {
             }
             streamsCheckDue = false
             settled = true
-            if modal == nil, !deepSleepDone, deepSleepGen != hideGen {
+            let hasOversizedFreeze = tiles.values.contains { $0.hasOversizedExposeFreeze() }
+            if Self.shouldScheduleDeepSleep(
+                modalOpen: modal != nil, deepSleepDone: deepSleepDone, deepSleepGen: deepSleepGen,
+                hideGen: hideGen, hasOversizedFreeze: hasOversizedFreeze)
+            {
                 deepSleepGen = hideGen
                 let gen = hideGen
                 DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
                     guard let self, self.hideGen == gen, self.outOfSight else { return }
-                    self.deepSleepDone = true
-                    self.clearAllTileSnaps()
-                    Backgrounds.ci.clearCaches()
-                    malloc_zone_pressure_relief(nil, 0)
-                    log("energy: off-space deep sleep caches cleared")
+                    self.performDeepSleep()
                 }
             }
             return
@@ -556,7 +578,7 @@ extension CanvasView {
             return
         }
         if let dt = directTile,
-            dt !== focus || dt === mini?.tile || hasVisibleCutout(for: dt.id)
+            dt !== focus || dt === mini?.tile || hasVisibleCutout(for: dt.id) || isInWipeCompare(dt.id)
                 || fly != nil || steering != nil || drag != nil
         {
             _ = dt.clearDirectFeed()
@@ -593,6 +615,7 @@ extension CanvasView {
             focus.map { !$0.rests && ($0.hasActiveStream || ($0.window == nil && $0.lod.fps > 0)) } ?? false
         for t in tiles.values {
             t.isPriority = t === focus || page?.id == t.id
+            t.isExposeFullRes = t.isPriority || inSplit(t)
             t.setPointerActive(t === inside || t === hovered)
             t.setSkipVideoLook(page?.id == t.id)
             // Keep staged non-occluded tiles consistently on stageRect capture so FPS/res changes stay in-place
@@ -675,7 +698,11 @@ extension CanvasView {
                 let r = c.toView(t.layer.frame)
                 let seen = r.intersection(bounds)
                 // behind an open split you see none of the others
-                let away = splitSeam != nil && !inSplit(t)
+                let away = Self.isOccludedByOpenSplit(
+                    isPageFull: page?.id == t.id,
+                    splitPairActive: splitPair != nil,
+                    seamVisible: splitSeam.map { !$0.isHidden } ?? false,
+                    inSplit: inSplit(t))
                 let p = seen.isNull || away ? 0 : seen.width * seen.height / (r.width * r.height)
                 // sharp for a pan to it: set at rest, never in a flight
                 let l = LOD.pickCrisp(zoom: c.scale * t.zoom, visible: p, near: fly == nil && r.intersects(around))
@@ -685,11 +712,16 @@ extension CanvasView {
             if saver, t !== focus { best.fps = max(1, best.fps / 2) }
             // behind an open stack, or a hidden card of a pile (Stacks.swift): 1 picture a second, at
             // the size it has. At rest only: the flight pass above only raises
-            if isHiddenCard(t) || fan != nil && !fanned(t.id) { best.fps = 1 }
+            let hiddenBehindStack = page?.id != t.id && (isHiddenCard(t) || (fan != nil && !fanned(t.id)))
+            if hiddenBehindStack { best.fps = 1 }
+            let tileMoving = moving(t)
+            let overviewPlayingVideo =
+                part >= 0.25 && !saver && !underPressure && t.videoAt > 0 && t.media == .audio && !hiddenBehindStack
             // The tile with the keyboard gets full/live rate while active (inside, away, Focus, Split, PageFull,
             // or zoom >= 0.60); in true Overview at rest (< 0.60x), focused tiles follow LOD.pickCrisp (10 fps at
             // 0.2-0.5x, 5 fps < 0.2x) so small animating pages don't burn 230+ MP/s. Quiet moving secondary tiles
-            // boost only at zoom >= 0.50, while audio tiles keep >= 0.30.
+            // boost only at zoom >= 0.50, while audio tiles keep >= 0.30. Visible tiles playing video keep smooth
+            // overviewVideoFPS (120 fps AC / 60 fps battery) even when zoomed out.
             let effZoom = cam.scale * t.zoom
             let focusActive =
                 page?.id == t.id || inside === t || away === t || fills(t) || inSplit(t) || effZoom >= 0.60
@@ -728,19 +760,24 @@ extension CanvasView {
                         t.batteryReadingCapped = false
                     }
                 } else {
-                    let hasLiveVideo = t.videoAt > 0 && t.media == .audio
+                    let hasLiveVideo = (t.videoAt > 0 && t.media == .audio) || overviewPlayingVideo
                     best.fps = Self.batteryPassiveFocusFPS(
                         maxHz: maxHz, rateForZoom: LOD.rate(zoom: effZoom),
                         activeTier: away === t || fills(t) || inSplit(t) || hasLiveVideo,
                         onBattery: unplugged, isRecording: t.isRecording)
+                    if overviewPlayingVideo {
+                        best.fps = max(best.fps, Self.overviewVideoFPS(maxHz: maxHz, onBattery: unplugged))
+                    }
                     t.batteryReadingCapped = false
                 }
             } else {
                 t.batteryReadingCapped = false
                 if t === inside, part > 0 {
                     best.fps = maxHz
-                } else if part >= 0.5, !saver,
-                    (t.media == .audio && effZoom >= 0.30) || (moving(t) && effZoom >= 0.50)
+                } else if overviewPlayingVideo {
+                    best.fps = max(best.fps, Self.overviewVideoFPS(maxHz: maxHz, onBattery: unplugged))
+                } else if !hiddenBehindStack, part >= 0.5, !saver,
+                    (t.media == .audio && effZoom >= 0.30) || (tileMoving && effZoom >= 0.50)
                 {
                     best.fps = Self.secondaryLiveFPS(
                         zoom: effZoom, maxHz: maxHz, media: t.media, videoAt: t.videoAt)
@@ -753,20 +790,25 @@ extension CanvasView {
             }  // hover() asks for this pass; dwell/cooldown prevents reconfig thrashing
             let isMini = t === mini?.tile
             let hasCutout = hasVisibleCutout(for: t.id)
+            let inWipe = isInWipeCompare(t.id) || isInQuickPeek(t.id)
             let inFocusGrace =
                 away === t && t.focusLeftInsideAt > 0 && now - t.focusLeftInsideAt < Self.focusInsideGrace
             if inside == nil, self.full == nil, splitPair == nil, page == nil, t !== hovered, part > 0, !isMini,
-                !hasCutout, !inFocusGrace
+                !hasCutout, !inWipe, !inFocusGrace
             {
-                let hasLiveVideo = t.videoAt > 0 && t.media == .audio
+                let hasLiveVideo = (t.videoAt > 0 && t.media == .audio) || overviewPlayingVideo
                 best.fps = Self.overviewIdleFPS(
                     baseFps: best.fps, onBattery: unplugged,
                     inputIdle: Tile.secondsSinceDirectInput(now: now), hasLiveVideo: hasLiveVideo,
                     isRecording: t.isRecording)
             }
-            let protectFromShed = t === hovered || t === inside || isMini || hasCutout
+            let protectFromShed = t === hovered || t === inside || isMini || hasCutout || inWipe
             best.fps = SystemPressure.shedFPS(
                 best.fps, focused: t === focus && focusActive, hovered: protectFromShed, underPressure: underPressure)
+            if inWipe {
+                // Full 1.0x Retina sharpness even when Wipe Compare is launched from zoomed-out Overview.
+                best = LOD(res: 1.0, fps: max(best.fps, min(maxHz, 30)))
+            }
             if hasCutout, part == 0 {
                 let cLod = Self.cutoutOffscreenLOD(onBattery: unplugged, maxHz: maxHz)
                 best = LOD(res: max(best.res, cLod.res), fps: max(best.fps, cLod.fps))
@@ -789,7 +831,7 @@ extension CanvasView {
             }
             let batteryPeripheral =
                 part > 0 && inside != nil && unplugged && t !== focus && t !== inside && !inSplit(t) && !isMini
-                && !hasCutout && !isPinnedLive(t) && t.media == .quiet && !t.isRecording
+                && !hasCutout && !inWipe && !isPinnedLive(t) && t.media == .quiet && !t.isRecording
             best.res = Self.resWithHysteresis(
                 bestRes: best.res, currentRes: t.lod.res, bestFps: best.fps, part: part,
                 underPressure: underPressure, saver: saver)
@@ -798,7 +840,6 @@ extension CanvasView {
             // Require 3 quiet report ticks before re-promoting an animating tile that lowered to < 1.0x so 7-8 fps
             // animations near the moving(t) threshold never oscillate 0.5x <-> 1.0x every second, while focusing a
             // previously static unfocused tile promotes immediately.
-            let tileMoving = moving(t)
             if tileMoving {
                 t.overviewMovedRecently = true
                 t.overviewQuietTicks = 0
@@ -810,12 +851,12 @@ extension CanvasView {
             let keepFocusRes =
                 t === focus && (overviewActive || overviewStill || (focusActive && effZoom >= 0.75))
             let keepFullRes =
-                keepFocusRes
+                inWipe || keepFocusRes
                 || (!underPressure && t.id == fullBefore && (effZoom >= 0.75 || overviewStill))
-            if keepFullRes, part > 0 { best.res = 1.0 }
+            if keepFullRes, part > 0 || inWipe { best.res = 1.0 }
             if batteryPeripheral { best.res = min(best.res, 0.5) }
             best.res = SystemPressure.shedRes(
-                best.res, focused: keepFocusRes, hovered: protectFromShed, underPressure: underPressure)
+                best.res, focused: keepFocusRes || inWipe, hovered: protectFromShed, underPressure: underPressure)
             // In edge-to-edge Focus Mode or PageFull (not split), suspend streams on completely hidden background
             // tiles so WindowServer/GPU only composite the one active window. Exempt audio tiles still probing for
             // video onset so a background tab that starts playing video can still open MiniPlayer.
@@ -831,7 +872,7 @@ extension CanvasView {
                 best.fps = max(best.fps, min(maxHz, recTarget))
                 best.res = 1.0
             }
-            if singleFull, focusHasLiveStream, part == 0, t !== focus, !isMini, !hasCutout, !keepRec,
+            if singleFull, focusHasLiveStream, part == 0, t !== focus, !isMini, !hasCutout, !inWipe, !keepRec,
                 !probingAudioVideo, !t.rests,
                 t.window != nil
             {
@@ -875,13 +916,14 @@ extension CanvasView {
                     resumedAnchorID = t.id
                 }
             }
-            if full, fly == nil, steering == nil, !Tile.held, !t.rests, part > 0 || isMini || hasCutout,
-                t.lod.fps == 0 || (wasOffSpaceSlow && (t.wanted != t.lod || t.offSpaceSlow)), t.wanted.fps > 0,
-                t.wanted.res > 0
+            if full, fly == nil, steering == nil, !Tile.held, !t.rests, part > 0 || isMini || hasCutout || inWipe,
+                t.lod.fps == 0 || (wasOffSpaceSlow && (t.wanted != t.lod || t.offSpaceSlow))
+                    || (inWipe && t.lod.res < 1.0),
+                t.wanted.fps > 0, t.wanted.res > 0
             {
                 resumeTiles.append(t)
             }
-            if full, part == 0, t !== focus, t !== mini?.tile, !hasCutout, !t.isRecording, !probingAudioVideo,
+            if full, part == 0, t !== focus, t !== mini?.tile, !hasCutout, !inWipe, !t.isRecording, !probingAudioVideo,
                 t.staged,
                 t.window != nil,
                 painted(t),
@@ -926,7 +968,11 @@ extension CanvasView {
                 let needsWake = f.lod.fps == 0 || resumedAnchorID == f.id
                 if resumeStream(f, priority: true), needsWake { resumedAny = true }
             }
-            for t in resumeTiles where t !== focus && (t.lod.fps == 0 || t.id == resumedAnchorID) {
+            for t in resumeTiles
+            where t !== focus
+                && (t.lod.fps == 0 || t.id == resumedAnchorID
+                    || ((isInWipeCompare(t.id) || isInQuickPeek(t.id)) && t.lod.res < 1.0))
+            {
                 if resumeStream(t) { resumedAny = true }
             }
             for t in tiles.values where !t.rests && t.miniCropDue && t.wanted.fps > 0 && t.wanted.res > 0 {
@@ -944,14 +990,71 @@ extension CanvasView {
     /// Unlids only tiles visible in the current viewport (plus `focus` and active MiniPlayer) during a Space swipe IN
     /// so hidden offscreen Focus-Mode background windows stay lidded instead of waking Chrome and re-lidding on land.
     func unlidVisibleForSlide() {
+        deepSleepGen = -1
+        deepSleepDone = false
         guard !lids.isEmpty else { return }
         let keepCovered = Set(
             lids.keys.filter { id in
                 guard let t = tiles[id] else { return false }
-                if t === focus || t === mini?.tile || hasVisibleCutout(for: t.id) { return false }
+                if t === focus || t === mini?.tile || hasVisibleCutout(for: t.id) || isInWipeCompare(t.id) {
+                    return false
+                }
                 return !cam.toView(t.layer.frame).intersects(bounds)
             })
         if keepCovered.count != lids.count { lid(keepCovered) }
+    }
+
+    /// True when off-space deep sleep should be armed for the current `hideGen`: runs once per off-space visit,
+    /// and re-arms if any tile still holds an oversized full-res Exposé freeze after a brief Space peek.
+    static func shouldScheduleDeepSleep(
+        modalOpen: Bool, deepSleepDone: Bool, deepSleepGen: Int, hideGen: Int, hasOversizedFreeze: Bool
+    ) -> Bool {
+        !modalOpen && (!deepSleepDone || hasOversizedFreeze) && deepSleepGen != hideGen
+    }
+
+    /// Releases off-space caches, downscales any oversized frozen tile `CGImage`s (> 1280 px) off-main so
+    /// full-res focused/Split Exposé freezes never sit pinned at 200+ MB idle, and purges malloc free pages.
+    func performDeepSleep(shouldCommit: (() -> Bool)? = nil, completion: (() -> Void)? = nil) {
+        deepSleepDone = true
+        clearAllTileSnaps()
+        Backgrounds.ci.clearCaches()
+        let gen = hideGen
+        let commitCheck =
+            shouldCommit
+            ?? { [weak self] in
+                guard let self else { return false }
+                return self.outOfSight && self.hideGen == gen
+            }
+        let oversized = tiles.values.filter { $0.hasOversizedExposeFreeze() }
+        if oversized.isEmpty {
+            DispatchQueue.global(qos: .utility).async {
+                malloc_zone_pressure_relief(nil, 0)
+            }
+            log("energy: off-space deep sleep caches cleared")
+            completion?()
+            return
+        }
+        let group = DispatchGroup()
+        var downscaledCount = 0
+        for t in oversized {
+            group.enter()
+            let started = t.downscaleOversizedContentsForDeepSleep(
+                shouldCommit: commitCheck,
+                completion: { group.leave() })
+            if started {
+                downscaledCount += 1
+            } else {
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) { [weak self] in
+            if self != nil { CATransaction.flush() }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.1) {
+                malloc_zone_pressure_relief(nil, 0)
+            }
+            log("energy: off-space deep sleep caches cleared (\(downscaledCount) frozen tiles downscaled)")
+            completion?()
+        }
     }
 
     /// Picks the single tile to hold an active stream alive in place out of sight so `activeStreams` never drops to 0.
@@ -1123,7 +1226,14 @@ extension CanvasView {
             compactSharedPicture(t, forceLow: true)
         }
         clearAllTileSnaps()
-        malloc_zone_pressure_relief(nil, 0)
+        if outOfSight {
+            for t in tiles.values where t.hasOversizedExposeFreeze() {
+                t.downscaleOversizedContentsForDeepSleep(shouldCommit: { [weak self] in self?.outOfSight == true })
+            }
+        }
+        DispatchQueue.global(qos: .utility).async {
+            malloc_zone_pressure_relief(nil, 0)
+        }
         if fly == nil, steering == nil { updateLOD(force: true) }
     }
 
@@ -1155,10 +1265,10 @@ extension CanvasView {
         lidTrim = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.trimLids() }
     }
-    /// The page in t moves: at the stage's rate it still sends 12 or more pictures a second; below it, 80% of
-    /// what it is asked for.
+    /// The page in t moves: at >= 20 fps capture rates, >= 12 fps means live video/animation (so 24/30 fps
+    /// video captured at 60 fps never oscillates back down); at lower rates (5-19 fps), 80% of the requested rate.
     func moving(_ t: Tile) -> Bool {
-        t.lod.fps >= effectiveMaxHz ? t.rate >= 12 : t.lod.fps >= 5 && t.rate * 5 >= t.lod.fps * 4
+        t.lod.fps >= 20 ? t.rate >= 12 : t.lod.fps >= 5 && t.rate * 5 >= t.lod.fps * 4
     }
     /// Flights in from 45% had commits of 4.4 to 40.3 ms because the stream went to the landing's size in the
     /// first frame. Now the tile under the pointer gets the landing's size and every picture at rest after a

@@ -26,7 +26,7 @@ final class ZenPillView: NSView {
         content = inner
         super.init(frame: frame)
         wantsLayer = true
-        layer!.zPosition = 5  // Above canvas tiles and standard bars, below modals (8–9) and drawn pointer (10).
+        layer!.zPosition = 6  // Above canvas tiles and SplitSeamView (5), below PageCover (7) and modals (60–61).
         bgHost.frame = bounds
         bgHost.autoresizingMask = [.width, .height]
         addSubview(bgHost)
@@ -125,13 +125,21 @@ final class ZenPillView: NSView {
 
         guard !calm, let l = layer else { return }
         let target = pressed ? scaled(l, 0.94) : CATransform3DIdentity
-        let animT = CABasicAnimation(keyPath: "transform")
-        animT.fromValue = NSValue(caTransform3D: l.presentation()?.transform ?? l.transform)
-        animT.toValue = NSValue(caTransform3D: target)
-        animT.duration = pressed ? Tokens.press : Tokens.panelOpen.response
-        animT.timingFunction = easeOut
+        let from = l.presentation()?.transform ?? l.transform
         l.transform = target
-        l.add(animT, forKey: "press")
+        if pressed {
+            let animT = CABasicAnimation(keyPath: "transform")
+            animT.fromValue = NSValue(caTransform3D: from)
+            animT.toValue = NSValue(caTransform3D: target)
+            animT.duration = Tokens.press
+            animT.timingFunction = Tokens.uiEaseOut
+            l.add(animT, forKey: "press")
+        } else {
+            let spring = Tokens.spring("transform", Tokens.pressBack)
+            spring.fromValue = NSValue(caTransform3D: from)
+            spring.toValue = NSValue(caTransform3D: target)
+            l.add(spring, forKey: "press")
+        }
     }
 
     func update(music: Bool, locked: Bool, theme th: Theme) {
@@ -233,17 +241,20 @@ extension CanvasView {
         zenState.gen += 1
         let gen = zenState.gen
         endRename(commit: true)
+        if on, selectedZoneID != nil { selectedZoneID = nil }
         haptic(.change)
         log("zen: \(on ? "on" : "off")")
         let centerX = bounds.midX
         let bottomViews: [NSView] = [toolbar, map, playBar].compactMap { $0 }
         layoutClock()
+        layoutWorkingScopeChip()
+        syncPageCutouts()
 
         if on {
             let pill = zenPillView ?? makeZenPill()
             // Keep the Zen capsule at the top of normal chrome subviews so nothing intercepts hover or clicks.
             if modal == nil { addSubview(pill) }
-            pill.layer?.zPosition = 5
+            pill.layer?.zPosition = 6
             pill.layer?.removeAnimation(forKey: "edge")
             pill.update(music: playing.contains(where: \.on), locked: !lock.isEmpty, theme: Settings.shared.theme)
             layoutZen()
@@ -392,7 +403,7 @@ extension CanvasView {
         p.onExpand = { [weak self] in self?.setZen(false) }
         p.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin]
         addSubview(p)
-        p.layer?.zPosition = 5
+        p.layer?.zPosition = 6
         zenPillView = p
         return p
     }
@@ -402,9 +413,17 @@ extension CanvasView {
         pill.update(music: playing.contains(where: \.on), locked: !lock.isEmpty, theme: Settings.shared.theme)
         pill.relayout()
         let isTop = Settings.shared.string(.toolbarPlace) != "Left"
-        let y = isTop ? bounds.height - topSafeInset() - pill.frame.height : Shelf.edge
-        pill.frame.origin = NSPoint(x: ((bounds.width - pill.frame.width) / 2).rounded(), y: y)
+        let pillMinX = ((bounds.width - pill.frame.width) / 2).rounded()
+        let y =
+            isTop
+            ? Self.topToolbarOriginY(
+                boundsHeight: bounds.height, barHeight: pill.frame.height,
+                centeredTopInset: centeredTopSafeInset())
+            : Shelf.edge
+        let oldFrame = pill.frame
+        pill.frame.origin = NSPoint(x: pillMinX, y: max(Shelf.edge, y))
         pill.autoresizingMask = isTop ? [.minXMargin, .maxXMargin, .minYMargin] : [.minXMargin, .maxXMargin]
+        if pill.frame != oldFrame { relayoutVisibleTileLabels() }
     }
 
     func paintZen(_ th: Theme) {

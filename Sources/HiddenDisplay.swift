@@ -2,17 +2,30 @@
 import AppKit
 
 // MARK: hidden display (the stage where the real Chrome windows live)
-/// The stage's refresh rate, fixed for the run: Chrome paints every window on the stage at this rate, and a switch
-/// at run time does not work (a stage made at 60 then set to 120 gave 87 to 94 frames a second, one made at 120
-/// gave 119 to 121). Windows out of view are under lids and do not paint. On a 60 Hz screen a 120 Hz stage made
-/// Chrome paint twice the frames the screen shows (about 1.5x the paint cost, 8 ms more lag). So the stage runs at
-/// the canvas screen's rate: 120 when it does 100 or more, else 60. First read in main.swift (main thread).
-// 60 only with the built-in panel as the main display. With the lid closed a 120 Hz panel is not in the list, and a
-// rate read then would hold for the whole run.
-let stageHz =
-    // A desktop Mac on a 60 Hz screen keeps 60. A lid opened later on a 120 Hz panel stays at 60 until the next
-    // launch (a "stage:" row says so).
+/// The stage's refresh rate, updated only when a brand-new `CGVirtualDisplay` is created (`newStage()`):
+/// calling `apply(stageMode)` on an existing stage to switch 60 -> 120 gave 87 to 94 fps, whereas creating a
+/// fresh 120 Hz stage on dock/undock or lid open gives 119 to 121 fps. Lock-guarded for off-main stream readers.
+private let stageHzLock = NSLock()
+private var _stageHz: Int =
     CommandLine.arguments.contains("--stage60") || (canvasScreen()?.maximumFramesPerSecond ?? 120) < 100 ? 60 : 120
+var stageHz: Int {
+    get {
+        stageHzLock.lock()
+        defer { stageHzLock.unlock() }
+        return _stageHz
+    }
+    set {
+        stageHzLock.lock()
+        _stageHz = newValue
+        stageHzLock.unlock()
+    }
+}
+/// Pure refresh-rate decision for a fresh virtual stage given all active real display refresh rates.
+func resolvedStageHz(realScreenHz: [Int], force60: Bool = CommandLine.arguments.contains("--stage60")) -> Int {
+    guard !force60 else { return 60 }
+    guard let fastest = realScreenHz.max() else { return 120 }
+    return fastest >= 100 ? 120 : 60
+}
 
 /// True when `id` is one of Chukki's own virtual stage displays (vendor 0x7AB).
 func isChukkiStage(_ id: CGDirectDisplayID) -> Bool {
@@ -74,13 +87,16 @@ func planDisplayAdaptation(
     allRealScreens: [(width: CGFloat, backing: CGFloat)],
     currentTileSize: CGSize,
     currentStageScale: Int,
-    currentActiveHz: Int
+    currentActiveHz: Int,
+    forceStage60: Bool = CommandLine.arguments.contains("--stage60")
 ) -> DisplayAdaptationPlan {
     let clampedSize = CGSize(
         width: max(600, screenSize.width.rounded()),
         height: max(400, (screenSize.height - max(0, safeAreaTop)).rounded()))
     let scale = stagePixelScale(screens: allRealScreens, slotWidth: clampedSize.width)
-    let nextHz = screenMaxHz >= 30 ? min(stageHzCap, screenMaxHz) : stageHzCap
+    let hzUpgradeNeedsSwap = !forceStage60 && screenMaxHz >= 100 && stageHzCap < 100
+    let effectiveCap = hzUpgradeNeedsSwap ? 120 : stageHzCap
+    let nextHz = screenMaxHz >= 30 ? min(effectiveCap, screenMaxHz) : effectiveCap
     let sizeChanged =
         abs(clampedSize.width - currentTileSize.width) >= 2
         || abs(clampedSize.height - currentTileSize.height) >= 2
@@ -88,7 +104,7 @@ func planDisplayAdaptation(
         tileSize: clampedSize,
         pixelScale: scale,
         maxHz: nextHz,
-        needsStageSwap: sizeChanged || scale != currentStageScale,
+        needsStageSwap: sizeChanged || scale != currentStageScale || hzUpgradeNeedsSwap,
         needsRateUpdate: nextHz != currentActiveHz)
 }
 
@@ -317,6 +333,193 @@ enum DisplayGate {
         if isQuietForStageLaunch() { return change() }
         DispatchQueue.main.asyncAfter(deadline: .now() + remainingForStageLaunch() + 0.05) {
             whenQuietForStageLaunch(change)
+        }
+    }
+
+    enum TransactionKind: Equatable {
+        case stageCreate
+        case stageMove
+        case stageSwap
+        case stageDrop
+        case keepModes
+        case fullScreen
+        case adaptDisplay
+    }
+
+    /// App-level sleep/session predicate wired by `CanvasView` so `StageTransactionCoordinator` rejects display
+    /// transactions during sleep, Fast User Switching, closed lid, or asleep main display.
+    static var isAppAsleepOrInactive: () -> Bool = { false }
+
+    static func isHardwareEnvironmentBlocked(
+        kind: TransactionKind = .stageCreate,
+        lidShut: Bool = lidClosed(),
+        hasOutsideScreen: Bool = outsideScreen(),
+        systemAsleepOrInactive: Bool = isAppAsleepOrInactive(),
+        mainDisplayAsleep: Bool = CGDisplayIsAsleep(CGMainDisplayID()) != 0
+    ) -> Bool {
+        if systemAsleepOrInactive || mainDisplayAsleep { return true }
+        switch kind {
+        case .stageCreate, .stageMove, .stageSwap, .stageDrop:
+            return lidShut
+        case .fullScreen, .keepModes, .adaptDisplay:
+            return lidShut && !hasOutsideScreen
+        }
+    }
+
+    /// Serializes virtual-display, stage-layout, mode-restore, and full-screen transactions through the global
+    /// FIFO `StageTransactionCoordinator` (at most one transaction per `2.6 s` `DisplayGate` window, atomic
+    /// pre-invocation stamp, duplicate `coalesceKey` coalescing, and sleep/lid rejection).
+    /// `onDrop` is always invoked if an entry is rejected, replaced by a duplicate key, cancelled, skipped by
+    /// `shouldRun == false`, or purged when hardware becomes blocked.
+    @discardableResult
+    static func enqueue(
+        kind: TransactionKind,
+        coalesceKey: String? = nil,
+        launchWindow: Bool = false,
+        shouldRun: (() -> Bool)? = nil,
+        onDrop: (() -> Void)? = nil,
+        work: @escaping () -> Void
+    ) -> Bool {
+        StageTransactionCoordinator.shared.enqueue(
+            kind: kind, coalesceKey: coalesceKey, launchWindow: launchWindow, shouldRun: shouldRun, onDrop: onDrop,
+            work: work)
+    }
+}
+
+/// Serial FIFO coordinator guaranteeing at most one virtual-display / full-screen / stage transaction executes per
+/// `DisplayGate` quiet window (2.6 s hardware, or 1.5 s full-screen launch), stamping `DisplayGate` atomically
+/// before invoking `work`, coalescing duplicate keys, and rejecting execution when the lid is closed or the
+/// system/session/main display is asleep. Injectable clock/scheduler for deterministic off-screen self-checks.
+final class StageTransactionCoordinator {
+    static let shared = StageTransactionCoordinator()
+
+    private struct Entry {
+        let kind: DisplayGate.TransactionKind
+        let coalesceKey: String?
+        let launchWindow: Bool
+        let shouldRun: (() -> Bool)?
+        let onDrop: (() -> Void)?
+        let work: () -> Void
+    }
+
+    private let now: () -> Double
+    private let remainingFor: (Bool, Double) -> Double
+    private let stamp: (DisplayGate.TransactionKind, Double) -> Void
+    private let isBlockedFor: (DisplayGate.TransactionKind) -> Bool
+    private let schedule: (Double, @escaping () -> Void) -> Void
+
+    private var queue: [Entry] = []
+    private var pumpScheduled = false
+    private var running = false
+    private var pumpGen: UInt64 = 0
+
+    init(
+        now: @escaping () -> Double = { CACurrentMediaTime() },
+        remainingFor: @escaping (Bool, Double) -> Double = { launchWindow, t in
+            launchWindow ? DisplayGate.remainingForStageLaunch(at: t) : DisplayGate.remaining(at: t)
+        },
+        stamp: @escaping (DisplayGate.TransactionKind, Double) -> Void = { kind, t in
+            switch kind {
+            case .stageCreate:
+                DisplayGate.markStageCreated(at: t)
+            case .stageMove, .stageSwap, .stageDrop, .keepModes, .fullScreen, .adaptDisplay:
+                DisplayGate.markChanged(at: t, real: true)
+            }
+        },
+        isBlocked: (() -> Bool)? = nil,
+        isBlockedFor: ((DisplayGate.TransactionKind) -> Bool)? = nil,
+        schedule: @escaping (Double, @escaping () -> Void) -> Void = { delay, block in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: block)
+        }
+    ) {
+        self.now = now
+        self.remainingFor = remainingFor
+        self.stamp = stamp
+        if let isBlockedFor {
+            self.isBlockedFor = isBlockedFor
+        } else if let isBlocked {
+            self.isBlockedFor = { _ in isBlocked() }
+        } else {
+            self.isBlockedFor = { DisplayGate.isHardwareEnvironmentBlocked(kind: $0) }
+        }
+        self.schedule = schedule
+    }
+
+    var pendingCount: Int { queue.count }
+
+    func cancelAll() {
+        let dropped = queue
+        queue.removeAll(keepingCapacity: true)
+        pumpGen &+= 1
+        pumpScheduled = false
+        for entry in dropped { entry.onDrop?() }
+    }
+
+    @discardableResult
+    func enqueue(
+        kind: DisplayGate.TransactionKind,
+        coalesceKey: String? = nil,
+        launchWindow: Bool = false,
+        shouldRun: (() -> Bool)? = nil,
+        onDrop: (() -> Void)? = nil,
+        work: @escaping () -> Void
+    ) -> Bool {
+        guard !isBlockedFor(kind) else {
+            onDrop?()
+            return false
+        }
+        let entry = Entry(
+            kind: kind, coalesceKey: coalesceKey, launchWindow: launchWindow, shouldRun: shouldRun, onDrop: onDrop,
+            work: work)
+        var replaced: Entry?
+        if let key = coalesceKey, let idx = queue.firstIndex(where: { $0.coalesceKey == key }) {
+            replaced = queue[idx]
+            queue[idx] = entry
+        } else {
+            queue.append(entry)
+        }
+        replaced?.onDrop?()
+        pump()
+        return true
+    }
+
+    func pump() {
+        guard !running else { return }
+        while !queue.isEmpty {
+            let head = queue[0]
+            if isBlockedFor(head.kind) {
+                queue.removeFirst()
+                if queue.isEmpty {
+                    pumpGen &+= 1
+                    pumpScheduled = false
+                }
+                head.onDrop?()
+                continue
+            }
+            if let shouldRun = head.shouldRun, !shouldRun() {
+                queue.removeFirst()
+                head.onDrop?()
+                continue
+            }
+            let t = now()
+            let wait = remainingFor(head.launchWindow, t)
+            if wait > 0 {
+                guard !pumpScheduled else { return }
+                pumpScheduled = true
+                pumpGen &+= 1
+                let gen = pumpGen
+                schedule(wait + 0.05) { [weak self] in
+                    guard let self, self.pumpGen == gen else { return }
+                    self.pumpScheduled = false
+                    self.pump()
+                }
+                return
+            }
+            queue.removeFirst()
+            running = true
+            stamp(head.kind, t)
+            head.work()
+            running = false
         }
     }
 }

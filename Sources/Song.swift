@@ -628,14 +628,36 @@ func push(_ b: AXUIElement, _ page: AXUIElement?, want: Bool?) -> (done: Bool, m
     return (false, ms())
 }
 private var songless = ""  // mediaQueue's: the last strip with no song in it, told once
+let playerWalkMaxElements = 400
+let playerWalkMaxSeconds = 0.12
+private typealias PlayerWalkResult = (
+    song: Song, name: AXUIElement?, words: String, asked: Int, slider: AXUIElement?, keys: [AXUIElement?]
+)
+private let playerWalkCacheLock = NSLock()
+private var playerWalkCache: [String: (at: Double, result: PlayerWalkResult)] = [:]
+
 /// The player in the last 110 points of a web app's window. name: the element that names the song, and its words,
 /// to ask again with one question. asked: how many elements it took. keys: its own buttons (keyOf).
-func playerIn(_ w: AXUIElement) -> (
+func playerIn(
+    _ w: AXUIElement, maxElements: Int = playerWalkMaxElements, maxSeconds: Double = playerWalkMaxSeconds,
+    mediaQuiet: Bool = false
+) -> (
     song: Song, name: AXUIElement?, words: String, asked: Int, slider: AXUIElement?, keys: [AXUIElement?]
 ) {
     var keys: [AXUIElement?] = [nil, nil, nil]
-    guard let f = axFrame(w), f.width > 100, f.height > 200 else { return (Song(), nil, "", 0, nil, keys) }
+    guard !mediaQuiet else { return (Song(), nil, "", 0, nil, keys) }
+    var pid: pid_t = 0
+    AXUIElementGetPid(w, &pid)
+    let winTitle = axString(w, kAXTitleAttribute) ?? ""
+    let cacheKey = pid > 0 && !winTitle.isEmpty ? "\(pid)|\(winTitle)" : nil
     let t0 = CACurrentMediaTime()
+    if let cacheKey {
+        playerWalkCacheLock.lock()
+        let hit = playerWalkCache[cacheKey]
+        playerWalkCacheLock.unlock()
+        if let hit, t0 - hit.at < 1.5 { return hit.result }
+    }
+    guard let f = axFrame(w), f.width > 100, f.height > 200 else { return (Song(), nil, "", 0, nil, keys) }
     // Scope horizontally to the web content area so vertical-tab sidebars (Brave, Edge, Dia, Firefox, Safari)
     // never bleed into player cover or title detection.
     let webFrame: CGRect = {
@@ -664,10 +686,9 @@ func playerIn(_ w: AXUIElement) -> (
     var wide: CGFloat = 120
     // what stands in the strip: roles, boxes and the page's names for them, no words
     var trace: [(String, CGRect, [String])] = []
-    // what lies in the strip first: a list of songs above it is long. ponytail: 1500 elements or half a second,
-    // a page with more keeps its window title
-    while !near.isEmpty || at < q.count, i < 1500, CACurrentMediaTime() - t0 < 0.5 {
-        if near.isEmpty, name != nil, slider != nil, !covers.isEmpty, keys[1] != nil { break }
+    // Bounded walk (400 elements / 120 ms) with landmark early-stop so heavy streaming DOMs never stall AX.
+    while !near.isEmpty || at < q.count, i < maxElements, CACurrentMediaTime() - t0 < maxSeconds {
+        if name != nil, keys[1] != nil, slider != nil || !song.by.isEmpty, near.isEmpty || !covers.isEmpty { break }
         let e: AXUIElement
         let around: CGFloat
         if let n = near.popLast() {
@@ -824,7 +845,14 @@ func playerIn(_ w: AXUIElement) -> (
             x: (r.minX - f.minX) / f.width, y: (r.minY - f.minY) / f.height, width: r.width / f.width,
             height: r.height / f.height)
     }
-    return (song, name, words, i, slider, keys)
+    let out: PlayerWalkResult = (song, name, words, i, slider, keys)
+    if let cacheKey, name != nil {
+        playerWalkCacheLock.lock()
+        if playerWalkCache.count >= 8 { playerWalkCache.removeAll(keepingCapacity: true) }
+        playerWalkCache[cacheKey] = (CACurrentMediaTime(), out)
+        playerWalkCacheLock.unlock()
+    }
+    return out
 }
 /// A page that tells next to nothing, no player and few parts: Chrome has not built its tree for readers yet, or
 /// let go of it. No answer, so it is asked again soon.

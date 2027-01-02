@@ -293,9 +293,13 @@ func renderStacks() {
                 defer: true)
         }
         v.lidPool.forEach { $0.isReleasedWhenClosed = false }
+        // Clear the 30 s memory-pressure cooldown after verifying relieve() so later test groups
+        // (e.g. ONLY=Stacks,Perf) never inherit simulated memory pressure.
+        defer { SystemPressure.resetForTesting() }
         v.relieve()
         print(
-            v.lidPool.isEmpty ? "PASS" : "FAIL", "a memory warning closes the waiting covers: \(v.lidPool.count) left")
+            v.lidPool.isEmpty && SystemPressure.isActive(thermal: .nominal) ? "PASS" : "FAIL",
+            "a memory warning closes the waiting covers and arms SystemPressure: \(v.lidPool.count) left")
         weak var gone: NSWindow?
         autoreleasepool {
             let w = SettingsWindow.make()
@@ -1011,10 +1015,7 @@ func renderHalftoneClick() {
 func renderColours() {
     func ok(_ s: String, _ b: Bool) { print(b ? "PASS" : "FAIL", "colours", s) }
     UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain)  // it would win over the suite
-    let suite = "chukki.colours"
-    UserDefaults().removePersistentDomain(forName: suite)
-    defer { UserDefaults().removePersistentDomain(forName: suite) }
-    let s = Settings(UserDefaults(suiteName: suite)!)
+    let s = Settings(MemoryDefaults())
     let with = Theme.all.filter(\.supportsColourWells)
     let without = Set(["Dusk", "Desktop", "Void"])
     ok(
@@ -2110,9 +2111,7 @@ func renderLayoutAndDisplayFixes() {
             let expectedComposed = miniContentsRect(videoPart: norm!, tileContentsRect: ta.layer.contentsRect)
             let composeOK = composed == expectedComposed
 
-            let suiteName = "chukki.cutout.test.\(UUID().uuidString)"
-            let testDefaults = UserDefaults(suiteName: suiteName)!
-            defer { testDefaults.removePersistentDomain(forName: suiteName) }
+            let testDefaults = MemoryDefaults()
             let cutoutStore = PageCutoutStore(defaults: testDefaults)
             let added = v.addPageCutout(tileID: ta.id, normRect: norm!, title: "Sample Cutout")!
             cutoutStore.save([added])
@@ -2566,9 +2565,7 @@ func renderLayoutAndDisplayFixes() {
                 noPrematureCooldown && jumpedAfterStage && retainedMissingPending && prevBidPassed)
 
             // CanvasZones move syncs shadow/strip with layer.position.
-            let zSuite = "chukki.zone.sync.\(UUID().uuidString)"
-            let zDefaults = UserDefaults(suiteName: zSuite)!
-            defer { zDefaults.removePersistentDomain(forName: zSuite) }
+            let zDefaults = MemoryDefaults()
             v.setZoneStore(CanvasZoneStore(defaults: zDefaults))
             let zTile = v.add(
                 id: 9702, window: nil2(), size: CGSize(width: 600, height: 400),
@@ -2616,6 +2613,171 @@ func renderLayoutAndDisplayFixes() {
             ok(
                 "review UI P0 #1: SplitSeamView title pills stack above control pill with zero horizontal clipping",
                 seamNoClip)
+
+            // Option A: SplitSeamView stays center-only (excluding top 14 pt for FocusGrabberView) and keeps
+            // title pills cleanly above the centered control pill, plus exposes moreBtn.
+            let seamOptA = SplitSeamView(frame: NSRect(x: 0, y: 0, width: SplitSeamView.viewWidth, height: 800))
+            seamOptA.setTitles(left: "Left Pane", right: "Right Pane")
+            seamOptA.relayout()
+            let excludesTopOK =
+                !seamOptA.takes(NSPoint(x: seamOptA.bounds.midX, y: seamOptA.bounds.height - 6))
+                && seamOptA.takes(NSPoint(x: seamOptA.bounds.midX, y: seamOptA.bounds.midY))
+            seamOptA.pointer(at: NSPoint(x: seamOptA.bounds.midX, y: seamOptA.bounds.midY))
+            let centerPillF = seamOptA.testPill.frame
+            let centerLeftF = seamOptA.testLeftTitlePill.frame
+            let centerStackedOK =
+                seamOptA.shown && centerLeftF.minY >= centerPillF.maxY + 4
+                && abs(centerPillF.midY - seamOptA.bounds.midY) < 1
+            let moreA11yOK =
+                seamOptA.testMoreBtn.accessibilityRole() == .button
+                && seamOptA.testMoreBtn.accessibilityLabel() == Copy.Tip.more
+            seamOptA.resetForReuse()
+            ok(
+                "SplitSeamView Option A excludes top 14 pt, keeps center pill and title pills stacked above, and exposes moreBtn",
+                excludesTopOK && centerStackedOK && moreA11yOK)
+
+            // Live Split Focus mounts unified top-center FocusGrabberView at zPosition 6 (8 pt height) and reveals
+            // the Canvas Command Pill above SplitSeamView.
+            UserDefaults.standard.setVolatileDomain(
+                ["theme": "Graphite", "toolbarPlace": "Top", "topGrabber": true], forName: UserDefaults.argumentDomain)
+            let spView = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+            spView.wantsLayer = true
+            spView.makeMap()
+            spView.piles = []
+            spView.places = [
+                CGRect(x: 4000, y: 4000, width: 1728, height: 1085),
+                CGRect(x: 6000, y: 4000, width: 1728, height: 1085),
+            ]
+            let spLeft = spView.add(
+                id: 9801, window: nil2(), size: CGSize(width: 1400, height: 900),
+                centre: CGPoint(x: 0, y: 0), appearing: false)
+            let spRight = spView.add(
+                id: 9802, window: nil2(), size: CGSize(width: 1400, height: 900),
+                centre: CGPoint(x: 1900, y: 0), appearing: false)
+            spLeft.staged = true
+            spRight.staged = true
+            spView.name(spLeft)
+            spView.name(spRight)
+            if let spPair = spView.makeSplit(spLeft, spRight, .even, mid: spLeft.layer.position) {
+                spView.openSplit(spPair, on: spLeft)
+                spView.fly = nil
+                spView.layoutSplitPair(spPair, animated: false)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+                spView.fadeBars()
+                let spGrabberOK =
+                    spView.topGrabberMode == .commandPill
+                    && spView.focusGrabber != nil
+                    && spView.focusGrabber?.isHidden == false
+                    && spView.focusGrabber?.frame.height == 8
+                    && (spView.focusGrabber?.layer?.zPosition ?? 0) == 6
+                spView.activateTopGrabber()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+                let spTb = spView.toolbar
+                let spTbHitOK =
+                    spView.barsNear
+                    && (spTb?.alphaValue ?? 0) > 0.99
+                    && (spTb?.layer?.zPosition ?? 0) > (spView.splitSeam?.layer?.zPosition ?? 99)
+                    && spTb.map({
+                        spView.hitTest(NSPoint(x: $0.frame.midX, y: $0.frame.midY))?.isDescendant(of: $0) == true
+                    }) == true
+                spView.barsNear = false
+                spView.fadeBars()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+                let spRestoredOK = spView.focusGrabber != nil && spView.focusGrabber?.isHidden == false
+
+                // Smooth 120 Hz coupled SplitGlide: zero gap on every intermediate frame, mid-flight retarget,
+                // exact settle, and instant snap under calm (motion: false).
+                spView.setSplitRatio(.wideLeft)
+                var glideGapOK = spView.splitState.glide != nil
+                var glideSawMid = false
+                let evenX = spView.halves(.even).left.width + SplitSeamView.seamWidth / 2
+                let wideLeftX = spView.halves(.wideLeft).left.width + SplitSeamView.seamWidth / 2
+                var lastX: CGFloat = evenX
+                for step in 0..<8 {
+                    _ = spView.testStepSplitGlide(dt: 1.0 / 120.0)
+                    let lf = spLeft.layer.frame
+                    let rf = spRight.layer.frame
+                    let relX = lf.width + SplitSeamView.seamWidth / 2
+                    let seamMid = spView.splitSeam?.frame.midX ?? -1
+                    let wantSeamMid = spView.splitState.glide.map { ($0.rimX + relX * $0.k).rounded() } ?? seamMid
+                    if abs((lf.maxX + SplitSeamView.seamWidth) - rf.minX) > 1 || abs(seamMid - wantSeamMid) > 1.5 {
+                        glideGapOK = false
+                    }
+                    lastX = relX
+                    if step == 4 {
+                        glideSawMid = relX > evenX && relX < wideLeftX
+                    }
+                }
+                spView.setSplitRatio(.wideRight)
+                let retargetNoJump =
+                    spView.splitState.glide.map { abs($0.x - lastX) <= 1.5 } == true
+                var retargetDone = false
+                for _ in 0..<180 {
+                    if spView.testStepSplitGlide(dt: 1.0 / 120.0) {
+                        retargetDone = true
+                        break
+                    }
+                }
+                let finalTarget = spView.halves(.wideRight).left.width
+                let settledOK =
+                    retargetDone && spView.splitState.glide == nil
+                    && abs(spLeft.layer.frame.width - finalTarget) <= 1
+                UserDefaults.standard.setVolatileDomain(
+                    ["theme": "Graphite", "toolbarPlace": "Top", "topGrabber": true, "motion": false],
+                    forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+                spView.setSplitRatio(.even)
+                let calmSnapOK =
+                    spView.splitState.glide == nil
+                    && abs(spLeft.layer.frame.width - spView.halves(.even).left.width) <= 1
+                UserDefaults.standard.setVolatileDomain(
+                    ["theme": "Graphite", "toolbarPlace": "Top", "topGrabber": true, "motion": true],
+                    forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+                ok(
+                    "Split Focus ratio changes glide smoothly on coupled spring with 0 px gap, velocity-safe retarget, and calm snap",
+                    glideGapOK && glideSawMid && retargetNoJump && settledOK && calmSnapOK)
+
+                // PageFull originating from Split keeps its capture rate even while a hidden SplitSeamView remains
+                // attached and splitPair is temporarily nil.
+                spView.focus = spLeft
+                spView.page = (spLeft.id, spLeft.size, true)
+                spView.splitPair = nil
+                spView.splitSeam?.isHidden = true
+                spView.cam = spView.tileView(spLeft)
+                spView.updateLOD(force: true)
+                let splitPageFullRateOK = spLeft.wanted.fps >= min(spView.effectiveMaxHz, 60)
+                spView.page = nil
+
+                // PageFull originating from a stacked hidden card also keeps >= 60 fps.
+                let stView = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+                stView.wantsLayer = true
+                stView.places = [CGRect(x: 4000, y: 4000, width: 1728, height: 1085)]
+                let stTop = stView.add(
+                    id: 9811, window: nil2(), size: CGSize(width: 1400, height: 900),
+                    centre: CGPoint(x: 0, y: 0), appearing: false)
+                let stCard = stView.add(
+                    id: 9812, window: nil2(), size: CGSize(width: 1400, height: 900),
+                    centre: CGPoint(x: 0, y: 0), appearing: false)
+                stView.piles = [[stTop.id, stCard.id]]
+                stView.focus = stCard
+                stView.page = (stCard.id, stCard.size, true)
+                stView.cam = stView.tileView(stCard)
+                stView.updateLOD(force: true)
+                let stackPageFullRateOK = stCard.wanted.fps >= min(stView.effectiveMaxHz, 60)
+                ok(
+                    "PageFull from Split or Stack never drops capture rate to 1 fps",
+                    splitPageFullRateOK && stackPageFullRateOK)
+
+                spView.endSplitPair(animated: false)
+                ok(
+                    "Split Focus mounts unified top-center grabber above seam and reveals Command Pill on activation",
+                    spGrabberOK && spTbHitOK && spRestoredOK)
+            } else {
+                ok(
+                    "Split Focus mounts unified top-center grabber above seam and reveals Command Pill on activation",
+                    false)
+            }
 
             // parsePastedURLs preserves mixed order and balanced parentheses in Markdown Wikipedia links.
             let mixed =
@@ -2789,9 +2951,7 @@ func renderLayoutAndDisplayFixes() {
             wWin.close()
 
             // 6. CanvasZones shared header geometry at zoom < 0.33, Rename menu item, Undo toast on remove, concealed reconcile.
-            let zgSuite = "chukki.zone.geo.\(UUID().uuidString)"
-            let zgDefaults = UserDefaults(suiteName: zgSuite)!
-            defer { zgDefaults.removePersistentDomain(forName: zgSuite) }
+            let zgDefaults = MemoryDefaults()
             let zgStore = CanvasZoneStore(defaults: zgDefaults)
             v.setZoneStore(zgStore)
             let zTile2 = v.add(
@@ -2800,13 +2960,17 @@ func renderLayoutAndDisplayFixes() {
             let z2 = v.createZone(named: "GeoZone", colorIndex: 1, around: [zTile2])
             let zGeo = zoneHeaderGeometry(zone: z2, camScale: 0.20)
             let headerMatchesGeo =
-                zGeo.invScale == 3.0
-                && abs(zGeo.headerRect.maxY - (z2.worldRect.maxY - 12)) < 0.01
+                abs(zGeo.invScale - 5.0) < 0.001
+                && abs(zGeo.headerRect.maxY - (z2.worldRect.maxY - 20)) < 0.01
                 && z2.headerRect(camScale: 0.20) == zGeo.headerRect
                 && z2.hideButtonRect(camScale: 0.20) == zGeo.hideButtonRect
             v.cam = Camera(scale: 0.20, offset: CGPoint(x: 600, y: 500))
             v.apply()
-            let zVisual = z2.visualZone(memberMaxY: zTile2.layer.frame.maxY, camScale: 0.20)
+            let zVisual = z2.visualZone(
+                memberMaxY: zTile2.layer.frame.maxY, camScale: 0.20,
+                stripPresence: CanvasZone.stripPresence(
+                    maxScreenWidth: zTile2.layer.bounds.width * 0.20,
+                    maxScreenHeight: zTile2.layer.bounds.height * 0.20))
             let zVisualGeo = zoneHeaderGeometry(zone: zVisual, camScale: 0.20)
             let headerViewPt = v.cam.toView(
                 CGRect(x: zVisualGeo.headerRect.midX, y: zVisualGeo.headerRect.midY, width: 1, height: 1)
@@ -3032,9 +3196,7 @@ func renderLayoutAndDisplayFixes() {
                 let recropAspectOK = aspectOK(wideView, 0.4)
 
                 // Restore preserves exact source aspect even if stored outer frame was skewed.
-                let restoreSuite = "chukki.cutout.restore.\(UUID().uuidString)"
-                let restoreDefaults = UserDefaults(suiteName: restoreSuite)!
-                defer { restoreDefaults.removePersistentDomain(forName: restoreSuite) }
+                let restoreDefaults = MemoryDefaults()
                 let restoreStore = PageCutoutStore(defaults: restoreDefaults)
                 let skewedSaved = PageCutout(
                     id: UUID(), tileID: ctA.id, identityKey: "tile:\(ctA.id)",
@@ -3244,7 +3406,7 @@ func renderLayoutAndDisplayFixes() {
         }
     }
 
-    // UX & zoomed-out LOD regressions: strip LOD, openerY clearance, uniform checkmark, centered spin, GlassPrompt.
+    // UX & zoomed-out LOD regressions: 4-tier ring-first strip LOD, openerY clearance, uniform checkmark, centered spin, GlassPrompt.
     do {
         let normal = CanvasView.shouldShowStrip(
             width: 240, height: 150, aboveClearance: 60, hovered: false, focused: false, closing: false,
@@ -3258,13 +3420,305 @@ func renderLayoutAndDisplayFixes() {
         let collideRest = CanvasView.shouldShowStrip(
             width: 240, height: 150, aboveClearance: 12, hovered: false, focused: false, closing: false,
             draggedHidden: false)
-        let collideFocus = CanvasView.shouldShowStrip(
+        let collideFocusRest = CanvasView.shouldShowStrip(
             width: 240, height: 150, aboveClearance: 12, hovered: false, focused: true, closing: false,
             draggedHidden: false)
+        let collideHover = CanvasView.shouldShowStrip(
+            width: 240, height: 150, aboveClearance: 12, hovered: true, focused: false, closing: false,
+            draggedHidden: false)
+        let splitHalfRest = CanvasView.shouldShowStrip(
+            width: 105, height: 140, aboveClearance: .infinity, hovered: false, focused: true, closing: false,
+            draggedHidden: false)
         ok(
-            "strip LOD hides micro-zoom and colliding strips at rest and reveals floating pill on hover/focus",
+            "4-tier ring-first strip LOD eliminates resting cramped dark slabs and reveals compact hover pill on hover",
             normal.show && !normal.floatingPill && !microRest.show && microHover.show && microHover.floatingPill
-                && !collideRest.show && collideFocus.show && collideFocus.floatingPill)
+                && !collideRest.show && !collideFocusRest.show && !collideFocusRest.floatingPill
+                && collideHover.show && collideHover.floatingPill
+                && !splitHalfRest.show && !splitHalfRest.floatingPill)
+
+        let lv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800))
+        lv.wantsLayer = true
+        let wideTitle = lv.add(
+            id: 9831, window: nil2(), size: CGSize(width: 260, height: 350), centre: CGPoint(x: 300, y: 200),
+            appearing: false)
+        let blocker = lv.add(
+            id: 9832, window: nil2(), size: CGSize(width: 260, height: 200), centre: CGPoint(x: 300, y: 490),
+            appearing: false)
+        lv.cam = Camera(scale: 0.4, offset: .zero)
+        wideTitle.titleW = 110
+        wideTitle.label.string = "YouTube Music"
+        wideTitle.keyText.string = "4"
+        blocker.layer.position = CGPoint(x: 300, y: 490)
+        // Micro/narrow focused tile at rest hides dark slab (ring-only).
+        lv.focus = blocker
+        blocker.titleW = 90
+        blocker.label.string = "Split Half"
+        lv.layoutStrip(blocker)
+        lv.layoutLabel(blocker)
+        let restRingOnlyOK = blocker.strip.opacity == 0 && blocker.strip.backgroundColor == nil
+        // Colliding focused tile at rest has zero dark slab; hovering reveals tight smart-inset pill clear of blocker above.
+        lv.focus = wideTitle
+        lv.layoutStrip(wideTitle)
+        lv.layoutLabel(wideTitle)
+        let crampedRestHidden = wideTitle.strip.opacity == 0
+        lv.hover(wideTitle)
+        lv.layoutStrip(wideTitle)
+        lv.layoutLabel(wideTitle)
+        let insetBelowTop = wideTitle.strip.position.y < wideTitle.layer.frame.maxY
+        let tightPillOK =
+            wideTitle.strip.backgroundColor != nil && !wideTitle.label.isHidden && insetBelowTop
+            && wideTitle.strip.bounds.width >= 100 && wideTitle.strip.bounds.width <= 190
+        lv.hover(nil)
+        ok(
+            "cramped tiles stay ring-only at rest and hover reveals a smart-inset pill that never overlaps upper tile",
+            restRingOnlyOK && crampedRestHidden && tightPillOK)
+
+        // Bug 1: hovered non-active colliding floating pill keeps close mark strictly right of label & clip,
+        // caps horizontal overflow, insets inside top edge (zero overlap with upper tile), and remains clickable.
+        let winPill = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800), styleMask: .borderless, backing: .buffered,
+            defer: true)
+        winPill.isReleasedWhenClosed = false
+        let pv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800))
+        pv.wantsLayer = true
+        winPill.contentView = pv
+        let collUpper = pv.add(
+            id: 9851, window: nil2(), size: CGSize(width: 400, height: 260), centre: CGPoint(x: 400, y: 500),
+            appearing: false)
+        let collLower = pv.add(
+            id: 9852, window: nil2(), size: CGSize(width: 400, height: 260), centre: CGPoint(x: 400, y: 210),
+            appearing: false)
+        collUpper.staged = true
+        collLower.staged = true
+        collLower.number = 3
+        collLower.tabTitle = "Inbox (4) - long subject line that would otherwise overflow across neighbors"
+        pv.name(collLower)
+        pv.cam = Camera(scale: 0.4, offset: .zero)  // W = 160 pt, gap = 30 * 0.4 = 12 pt (< 26 pt)
+        pv.apply()
+        pv.focus = collUpper
+        pv.hover(collLower)
+        pv.layoutStrip(collLower)
+        pv.layoutLabel(collLower)
+        let lowerW = collLower.layer.bounds.width * pv.cam.scale
+        let labelRight = collLower.label.position.x + collLower.label.bounds.width
+        let clipRight = collLower.label.superlayer?.bounds.width ?? 999
+        let pillWidth = collLower.strip.bounds.width
+        let lowerViewRect = pv.cam.toView(collLower.layer.frame)
+        let upperViewRect = pv.cam.toView(collUpper.layer.frame)
+        let stripViewY = pv.cam.toView(CGRect(origin: collLower.strip.position, size: .zero)).minY
+        let stripViewH = collLower.strip.bounds.height
+        let zeroUpperOverlap =
+            stripViewY + stripViewH <= upperViewRect.minY + 0.5 && stripViewY + stripViewH <= lowerViewRect.maxY
+        let hoverZAboveUpper = collLower.strip.zPosition > collUpper.layer.zPosition && collLower.strip.zPosition == 5
+        let closerClearOK =
+            !collLower.label.isHidden && !collLower.closer.isHidden
+            && collLower.closer.frame.minX >= labelRight + 4
+            && clipRight <= collLower.closer.frame.minX
+            && collLower.closer.frame.maxX <= pillWidth
+            && pillWidth <= max(lowerW + 64, 220)
+            && zeroUpperOverlap && hoverZAboveUpper
+        let closeClickPt = CGPoint(
+            x: lowerViewRect.minX + collLower.closer.frame.midX, y: stripViewY + stripViewH / 2)
+        let closeHitOK = pv.headerTile(at: closeClickPt) === collLower && pv.onCloseMark(collLower, closeClickPt)
+        pv.hover(nil)
+        let unhoverZRestored = collLower.strip.zPosition == 0
+        ok(
+            "hovered non-active smart-inset pill keeps close mark right of label, clears upper tile, elevates zPosition above upper tile, and restores on unhover",
+            closerClearOK && closeHitOK && unhoverZRestored)
+
+        // Bug 2: empty-title cramped hover pill wraps tightly (no wide dark box) and untruncated floating
+        // pill suppresses redundant native title tooltips.
+        collLower.tabTitle = ""
+        collLower.titleW = 0
+        collLower.label.string = ""
+        pv.hover(collLower)
+        pv.focus = collLower
+        pv.layoutStrip(collLower)
+        pv.layoutLabel(collLower)
+        let emptyTightOK = collLower.label.isHidden && collLower.strip.bounds.width <= 64
+        collLower.tabTitle = "Music App"
+        pv.name(collLower)
+        pv.hover(collLower)
+        pv.layoutStrip(collLower)
+        pv.layoutLabel(collLower)
+        let musicRect = pv.cam.toView(collLower.layer.frame)
+        let musicStripY = pv.cam.toView(CGRect(origin: collLower.strip.position, size: .zero)).minY
+        let titleHoverPt = CGPoint(x: musicRect.minX + collLower.label.position.x + 8, y: musicStripY + 12)
+        let hoverTitleEv = NSEvent.mouseEvent(
+            with: .mouseMoved, location: titleHoverPt, modifierFlags: [], timestamp: 0,
+            windowNumber: winPill.windowNumber, context: nil, eventNumber: 1, clickCount: 0, pressure: 0)!
+        pv.mouseMoved(with: hoverTitleEv)
+        let noRedundantTip = !collLower.label.isHidden && pv.toolTip == nil
+        // Expanding 2 pt short of full title width must snap to titleW rather than keeping a bogus ellipsis.
+        collLower.label.bounds.size.width = max(collLower.titleW - 2, 0)
+        pv.layoutLabel(collLower)
+        pv.mouseMoved(with: hoverTitleEv)
+        let snapExpandTipOK = collLower.label.bounds.width >= collLower.titleW && pv.toolTip == nil
+        collLower.tabTitle = "Very Long Window Title That Definitely Truncates Inside The Floating Pill"
+        pv.name(collLower)
+        pv.layoutStrip(collLower)
+        pv.layoutLabel(collLower)
+        pv.mouseMoved(with: hoverTitleEv)
+        let truncatedTipOK = pv.toolTip == collLower.tabTitle
+        winPill.contentView = nil
+        winPill.close()
+        ok(
+            "cramped empty-title pill wraps tightly and tooltips show only when title is truncated",
+            emptyTightOK && noRedundantTip && snapExpandTipOK && truncatedTipOK)
+
+        // Bug 3: Split AND Stack openers/strips always stay above every card layer in the pile (including
+        // after inverted layer order like launch restore) without jumping over unrelated foreground tiles.
+        let zv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800))
+        zv.wantsLayer = true
+        let zl = zv.add(
+            id: 9861, window: nil2(), size: CGSize(width: 600, height: 500), centre: CGPoint(x: 0, y: 0),
+            appearing: false)
+        let zr = zv.add(
+            id: 9862, window: nil2(), size: CGSize(width: 600, height: 500), centre: CGPoint(x: 610, y: 0),
+            appearing: false)
+        let zFg = zv.add(
+            id: 9863, window: nil2(), size: CGSize(width: 400, height: 300), centre: CGPoint(x: 2000, y: 0),
+            appearing: false)
+        let zSp = SplitPair(
+            left: zl.id, right: zr.id, leftWas: zl.size, rightWas: zr.size, leftZoom: 1, rightZoom: 1,
+            ratio: .even)
+        zv.piles = [zSp.pile]
+        zv.splits = [zSp]
+        zv.layPiles()
+        zv.dressStrips()
+        zv.raise(zl)
+        func zIdx(_ l: CALayer) -> Int { zv.world.sublayers?.firstIndex(where: { $0 === l }) ?? -1 }
+        let splitRaiseOK =
+            zl.opener?.superlayer === zl.strip && zIdx(zl.strip) > zIdx(zr.layer) && zIdx(zl.strip) > zIdx(zl.layer)
+        zv.raise(zr)
+        let splitRaiseRightOK = zIdx(zl.strip) > zIdx(zr.layer) && zIdx(zl.strip) > zIdx(zl.layer)
+        // Simulate Loader.swift's old inverted order (r.layer above l.strip) with halo directly above r.layer
+        // while zFg sits in front.
+        zv.raise(zFg)
+        zv.world.insertSublayer(zr.layer, above: zl.strip)
+        zv.world.insertSublayer(zv.halo, above: zr.layer)
+        let wasInverted = zIdx(zr.layer) > zIdx(zl.strip)
+        zv.layPiles()
+        let splitRecoveredOK =
+            wasInverted && zIdx(zl.strip) > zIdx(zr.layer) && zIdx(zl.strip) > zIdx(zl.layer)
+            && zIdx(zl.strip) > zIdx(zv.halo) && zIdx(zFg.layer) > zIdx(zl.strip)
+        zv.halo.removeFromSuperlayer()
+        let zs1 = zv.add(
+            id: 9864, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: -1200, y: 0),
+            appearing: false)
+        let zs2 = zv.add(
+            id: 9865, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: -1200, y: 0),
+            appearing: false)
+        let zs3 = zv.add(
+            id: 9866, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: -1200, y: 0),
+            appearing: false)
+        zv.piles = [zSp.pile, [zs1.id, zs2.id, zs3.id]]
+        zv.layPiles()
+        zv.dressStrips()
+        zv.raise(zs1)
+        let stackRaiseOK =
+            zs1.opener?.superlayer === zs1.strip && zIdx(zs1.strip) > zIdx(zs1.layer)
+            && zIdx(zs1.strip) > zIdx(zs2.layer) && zIdx(zs1.strip) > zIdx(zs3.layer)
+        zv.raise(zFg)
+        zv.world.insertSublayer(zs2.layer, above: zs1.strip)
+        zv.layPiles()
+        let stackRecoveredOK =
+            zIdx(zs1.strip) > zIdx(zs1.layer) && zIdx(zs1.strip) > zIdx(zs2.layer)
+            && zIdx(zs1.strip) > zIdx(zs3.layer) && zIdx(zFg.layer) > zIdx(zs1.strip)
+        ok(
+            "split and stack strips/openers stay above all pile card layers without jumping foreground tiles",
+            splitRaiseOK && splitRaiseRightOK && splitRecoveredOK && stackRaiseOK && stackRecoveredOK)
+
+        // Bug 4: entering Split Focus from zoomed-out canvas keeps theme backdrop, non-split tiles, and
+        // toolbar state intact during the entry flight (no premature solid(true) black void or grabber pop).
+        let prevSolidDomain = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        UserDefaults.standard.setVolatileDomain(
+            ["theme": "Graphite", "toolbarPlace": "Top", "topGrabber": true, "motion": true],
+            forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+        let sv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+        sv.wantsLayer = true
+        sv.makeMap()
+        sv.piles = []
+        sv.places = [
+            CGRect(x: 4000, y: 4000, width: 1728, height: 1085),
+            CGRect(x: 6000, y: 4000, width: 1728, height: 1085),
+        ]
+        let sl = sv.add(
+            id: 9871, window: nil2(), size: CGSize(width: 1400, height: 900), centre: CGPoint(x: 0, y: 0),
+            appearing: false)
+        let sr = sv.add(
+            id: 9872, window: nil2(), size: CGSize(width: 1400, height: 900), centre: CGPoint(x: 1500, y: 0),
+            appearing: false)
+        let sSolo = sv.add(
+            id: 9873, window: nil2(), size: CGSize(width: 1400, height: 900), centre: CGPoint(x: 0, y: 1200),
+            appearing: false)
+        for u in [sl, sr, sSolo] {
+            u.staged = true
+            sv.name(u)
+        }
+        if let sPair = sv.makeSplit(sl, sr, .even, mid: sl.layer.position) {
+            sv.cam = sv.allView()!
+            sv.apply()
+            sv.openSplit(sPair, on: sl)
+            let midFlightSolid = CanvasView.shouldEnableSolid(
+                pageActive: false, fullAtRest: sv.fly == nil, splitActive: sv.splitPair != nil,
+                splitReady: sv.splitPair != nil && sv.splitSeam != nil, focusFilled: false)
+            let midFlightOK =
+                sv.fly != nil && sv.splitSeam == nil && !midFlightSolid
+                && !sv.bg.isHidden && !sSolo.layer.isHidden && sv.topGrabberMode == .hidden
+            sv.fly = nil
+            sv.layoutSplitPair(sPair, animated: false)
+            sv.solid(true)
+            let landedSolid = CanvasView.shouldEnableSolid(
+                pageActive: false, fullAtRest: true, splitActive: sv.splitPair != nil,
+                splitReady: sv.splitPair != nil && sv.splitSeam != nil, focusFilled: false)
+            let landedOK =
+                landedSolid && sv.bg.isHidden && sSolo.layer.isHidden && sv.topGrabberMode == .commandPill
+            sv.endSplitPair(animated: true)
+            let exitOK = !sv.bg.isHidden && !sSolo.layer.isHidden
+            ok(
+                "split focus entry defers solid black backdrop and top grabber until landing",
+                midFlightOK && landedOK && exitOK)
+        } else {
+            ok("split focus entry defers solid black backdrop and top grabber until landing", false)
+        }
+        UserDefaults.standard.setVolatileDomain(prevSolidDomain, forName: UserDefaults.argumentDomain)
+        HotSettings.shared.refresh()
+
+        // Multi-select right-click menu consistency: Split & Wipe Compare for 2 selected tiles only.
+        let mv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800))
+        mv.wantsLayer = true
+        let mt1 = mv.add(
+            id: 9841, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: 0, y: 0),
+            appearing: false)
+        let mt2 = mv.add(
+            id: 9842, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: 700, y: 0),
+            appearing: false)
+        let mt3 = mv.add(
+            id: 9843, window: nil2(), size: CGSize(width: 600, height: 400), centre: CGPoint(x: 1400, y: 0),
+            appearing: false)
+        mv.chosen = [mt1.id, mt2.id]
+        let twoTitles = mv.tileMenu(mt1).items.map(\.title)
+        let twoHasSplit = twoTitles.contains(Copy.Strip.split) && twoTitles.contains("Wipe Compare\u{2026}")
+        mv.piles = [[mt1.id, mt2.id]]
+        mv.splits = [
+            SplitPair(
+                left: mt1.id, right: mt2.id, leftWas: mt1.size, rightWas: mt2.size, leftZoom: 1, rightZoom: 1,
+                ratio: .even)
+        ]
+        let pairedTitles = mv.tileMenu(mt1).items.map(\.title)
+        let pairedHasOpen = pairedTitles.contains(Copy.Strip.openSplit)
+        mv.splits = []
+        mv.piles = []
+        mv.chosen = [mt1.id, mt2.id, mt3.id]
+        let threeTitles = mv.tileMenu(mt1).items.map(\.title)
+        let threeOmitsPair =
+            !threeTitles.contains(Copy.Strip.split) && !threeTitles.contains(Copy.Strip.openSplit)
+            && !threeTitles.contains("Wipe Compare\u{2026}")
+        ok(
+            "multi-select right-click menu offers Split and Wipe Compare for 2 windows only and Open Split when paired",
+            twoHasSplit && pairedHasOpen && threeOmitsPair)
 
         let uv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800))
         uv.wantsLayer = true
@@ -3332,6 +3786,2266 @@ func renderLayoutAndDisplayFixes() {
         ok(
             "GlassPrompt shows inline validation error on bad input and closes on valid submit",
             rejected && accepted)
+
+        // MARK: Pillar 3 Zero-Overlap, Zone Fill & Action Bar, Wipe/PlayBar/Watch/Emoji regressions
+        do {
+            let p3Win = NSWindow(
+                contentRect: CGRect(x: 0, y: 0, width: 1440, height: 900), styleMask: .borderless, backing: .buffered,
+                defer: true)
+            p3Win.isReleasedWhenClosed = false
+            let p3v = CanvasView(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+            p3v.wantsLayer = true
+            p3Win.contentView = p3v
+            p3v.paintInk(Settings.shared.theme)
+            let zDefaults = MemoryDefaults()
+            p3v.setZoneStore(CanvasZoneStore(defaults: zDefaults))
+
+            let zt1 = p3v.add(
+                id: 9921, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 0, y: 0),
+                appearing: false)
+            let zt2 = p3v.add(
+                id: 9922, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 1100, y: 0),
+                appearing: false)
+            let zt3 = p3v.add(
+                id: 9923, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 0, y: -800),
+                appearing: false)
+            let zt4 = p3v.add(
+                id: 9924, window: nil2(), size: CGSize(width: 900, height: 600), centre: CGPoint(x: 1100, y: -800),
+                appearing: false)
+            for (idx, t) in [zt1, zt2, zt3, zt4].enumerated() {
+                t.staged = true
+                t.number = idx + 1
+                t.tabTitle = "Tab \(idx + 1)"
+                p3v.name(t)
+            }
+            let z = p3v.createZone(named: "Zone 1", colorIndex: 0, around: [zt1, zt2, zt3, zt4])
+
+            // 1. Zero-overlap invariant between Zone header and top-row tile strip at 0.2x, 0.5x, 1.0x.
+            var zoneZeroOverlapAllZooms = true
+            for scale in [CGFloat(0.2), CGFloat(0.5), CGFloat(1.0)] {
+                p3v.cam = Camera(scale: scale, offset: CGPoint(x: 400, y: 500))
+                p3v.apply()
+                p3v.layoutZones()
+                let topMaxY = [zt1, zt2, zt3, zt4].map(\.layer.frame.maxY).max()!
+                let dz = z.visualZone(memberMaxY: topMaxY, camScale: scale, memberStripsVisible: true)
+                let headerWorld = dz.headerRect(camScale: scale)
+                let stripTopWorld = topMaxY + CanvasView.header / scale
+                if headerWorld.minY < stripTopWorld + (12 / scale) {
+                    zoneZeroOverlapAllZooms = false
+                }
+            }
+            ok(
+                "zero-overlap invariant: Zone header clears top-row tile strip at 0.2x, 0.5x, and 1.0x",
+                zoneZeroOverlapAllZooms)
+
+            // 2. Zone Action Bar selection & mutual exclusion with PickBar + fillZone + 1-step Undo.
+            p3v.choose([zt1.id, zt2.id])
+            let hadPickBeforeZone = p3v.pickBar != nil && p3v.zoneActionBarView == nil
+            p3v.selectedZoneID = z.id
+            let zoneExcludesPick =
+                p3v.selectedZoneID == z.id && p3v.chosen.isEmpty && p3v.pickBar == nil
+                && p3v.zoneActionBarView != nil
+            let zoneBarLabels =
+                p3v.zoneActionBarView?.descendants.compactMap { ($0 as? Press)?.accessibilityLabel() } ?? []
+            let curatedZoneBarOK =
+                zoneBarLabels.contains("Fill Screen")
+                && zoneBarLabels.contains("Arrange")
+                && zoneBarLabels.contains("Colour")
+                && !zoneBarLabels.contains("Close All")
+                && !zoneBarLabels.contains("Share")
+            let preFillRect = p3v.zoneStore.zone(id: z.id)!.worldRect
+            let preFillPos = zt1.layer.position
+            p3v.fillZone(id: z.id)
+            land(p3v)
+            let filledZoneScopeOK =
+                p3v.activeWorkingScope?.kind == .zone(z.id)
+                && p3v.zoneStore.zone(id: z.id)!.worldRect != preFillRect
+            p3v.window?.undoManager?.undo()
+            let undoRestoredZoneOK =
+                abs(p3v.zoneStore.zone(id: z.id)!.worldRect.minX - preFillRect.minX) < 1
+                && abs(zt1.layer.position.x - preFillPos.x) < 1
+            p3v.selectedZoneID = nil
+            ok(
+                "Zone fillZone activates zone Working Scope, curated Zone Action Bar excludes PickBar, and 1-step Undo restores",
+                hadPickBeforeZone && zoneExcludesPick && curatedZoneBarOK && filledZoneScopeOK && undoRestoredZoneOK)
+
+            // 3. Emoji sanitizer strips Chromium speaker glyphs.
+            let sanitized = BrowserRegistry.shared.cleanTitle(
+                "Music \u{1F50A} - Live \u{1F507}", bundleID: "com.google.Chrome")
+            ok(
+                "BrowserRegistry.cleanTitle strips speaker emojis cleanly",
+                !sanitized.contains("\u{1F50A}") && !sanitized.contains("\u{1F507}"))
+
+            // 4. Wipe Compare top pills clear notch/menu bar (`focusHeadBarTopOffset + 8`), 50% button resets ratio,
+            //    divider/mask/shadow/handle lock 1:1 with zero implicit CA animations during drag, and launching from
+            //    zoomed-out Overview promotes both compared tiles to full 1.0x Retina (restoring LOD on dismiss).
+            p3v.cam = Camera(scale: 0.35, offset: CGPoint(x: 400, y: 400))
+            p3v.apply()
+            zt1.lod = LOD(res: 0.5, fps: 10)
+            zt2.lod = LOD(res: 0.5, fps: 10)
+            zt1.wanted = LOD(res: 0.5, fps: 10)
+            zt2.wanted = LOD(res: 0.5, fps: 10)
+            p3v.startWipeCompare(left: zt1, right: zt2)
+            let wOv = p3v.wipeCompareOverlay!
+            let wipePromotedRetina = zt1.wanted.res == 1.0 && zt2.wanted.res == 1.0 && p3v.isInWipeCompare(zt1.id)
+            let topOffset = p3v.focusHeadBarTopOffset + 8
+            let wipeClearsTop =
+                wOv.testControlPillFrame.maxY <= p3v.bounds.height - topOffset + 1
+                && wOv.testLeftPillFrame.maxY <= p3v.bounds.height - topOffset + 1
+            let wipeActionsDisabled =
+                [wOv.testDividerActions, wOv.testEdgeShadowActions, wOv.testMaskActions, wOv.testHandleActions]
+                .allSatisfy { acts in
+                    acts?["position"] is NSNull && acts?["bounds"] is NSNull
+                }
+            let dragX: CGFloat = 340
+            wOv.updateRatio(forX: dragX, snap: false)
+            let wipeZeroLagLock =
+                abs(wOv.testMaskWidth - dragX) < 1
+                && abs(wOv.testDividerMidX - dragX) < 1
+                && abs(wOv.testEdgeShadowMidX - dragX) < 1
+                && abs(wOv.testHandleMidX - dragX) < 1
+                && wOv.testActiveDragAnimCount == 0
+            wOv.setRatio(0.25, animated: false)
+            wOv.testPctButton.fire()
+            let wipeClickResetOK = abs(wOv.testRatio - 0.50) < 0.01
+            p3v.dismissWipeCompare()
+            let wipeClearedOnDismiss = !p3v.isInWipeCompare(zt1.id) && !p3v.isInWipeCompare(zt2.id)
+            // Paused (.shared) tiles must NEVER start a rogue SCStream when opened in Wipe Compare.
+            let prevPaused = zt1.paused
+            zt1.paused = .shared
+            zt1.lod = LOD(res: 0.5, fps: 0)
+            zt1.wanted = LOD(res: 0.5, fps: 0)
+            p3v.startWipeCompare(left: zt1, right: zt2)
+            let sharedKeptNoStream = zt1.lod.fps == 0
+            p3v.dismissWipeCompare()
+            zt1.paused = prevPaused
+            ok(
+                "Wipe Compare promotes Retina LOD from 0.35x Overview, skips rogue streams on .shared, clears top bar, resets on click, and drags 1:1 with 0 CA lag",
+                wipePromotedRetina && wipeClearedOnDismiss && sharedKeptNoStream && wipeClearsTop
+                    && wipeClickResetOK && wipeActionsDisabled && wipeZeroLagLock)
+
+            // 5. PlayBar compacts when any visible overview tile intersects bottom-right expanded footprint.
+            p3v.clearWorkingScope(animated: false)
+            p3v.cam = Camera(scale: 0.25, offset: CGPoint(x: 1300, y: 100))
+            p3v.apply()
+            // zt1 at (0,0) with size 900x600 at scale 0.25 offset (1300,100) lands at x: 1187..1412, y: 25..175 (hits bottom-right!).
+            let playCompactedOnTileCollision = p3v.playSmall
+            ok("PlayBar compacts on any bottom-right overview tile collision", playCompactedOnTileCollision)
+
+            // 6. Page Watch indicator never sits inside the tile occluding webpage content.
+            p3v.cam = Camera(scale: 0.45, offset: CGPoint(x: 400, y: 400))
+            p3v.apply()
+            p3v.hover(nil)
+            p3v.togglePageWatch(for: zt1, mode: .untilStill)
+            p3v.syncPageWatchBadges()
+            let pwTileRect = p3v.cam.toView(zt1.layer.frame)
+            let pwNoInsideBadge =
+                p3v.pageWatchBadge(for: zt1.id).map { b in
+                    b.isHidden || !b.frame.intersects(pwTileRect)
+                } ?? true
+            p3v.clearPageWatch(for: zt1.id)
+            ok("Page Watch never places an inside-tile badge occluding webpage content", pwNoInsideBadge)
+
+            // 7. SplitSeam slimmed to 164 pt 4-button primary pill.
+            let seamSlim = SplitSeamView(frame: NSRect(x: 0, y: 0, width: SplitSeamView.viewWidth, height: 800))
+            seamSlim.relayout()
+            ok("SplitSeamView primary pill is slimmed to 164 pt", abs(seamSlim.testPill.frame.width - 164) < 0.5)
+
+            p3Win.contentView = nil
+            p3Win.close()
+        }
+
+        // Phase 2 Layout Consistency Matrix & Concealed Marquee Regression Tests.
+        do {
+            let lWin = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 1728, height: 1117),
+                styleMask: [.borderless], backing: .buffered, defer: false)
+            lWin.isReleasedWhenClosed = false
+            let lv = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1117))
+            lv.wantsLayer = true
+            lv.piles = []
+            lWin.contentView = lv
+            lv.paintInk(Settings.shared.theme)
+            lv.layoutToolbar()
+            lv.setZoneStore(CanvasZoneStore(defaults: MemoryDefaults()))
+
+            let t1 = lv.add(
+                id: 9101, window: nil2(), size: CGSize(width: 1100, height: 700),
+                centre: CGPoint(x: 0, y: 0), appearing: false)
+            t1.number = 1
+            t1.used = 10
+            t1.profile = "Work"
+            let t3 = lv.add(
+                id: 9103, window: nil2(), size: CGSize(width: 1200, height: 800),
+                centre: CGPoint(x: 1300, y: 0), appearing: false)
+            t3.number = 3
+            t3.used = 100
+            t3.profile = "Work"
+            let t4 = lv.add(
+                id: 9104, window: nil2(), size: CGSize(width: 700, height: 800),
+                centre: CGPoint(x: 0, y: -900), appearing: false)
+            t4.number = 4
+            t4.used = 50
+            t4.profile = "Personal"
+            let t2 = lv.add(
+                id: 9102, window: nil2(), size: CGSize(width: 700, height: 800),
+                centre: CGPoint(x: 720, y: -900), appearing: false)
+            t2.number = 2
+            t2.used = 40
+            t2.profile = "Personal"
+            for tx in [t1, t3, t4, t2] {
+                tx.staged = true
+                lv.name(tx)
+            }
+            _ = lv.makeSplit(t4, t2, .even, mid: CGPoint(x: 360, y: -900))
+            for tx in [t4, t2] {
+                if let s = tx.want {
+                    tx.want = nil
+                    tx.morphHold = nil
+                    tx.sizing = nil
+                    lv.setSize(tx, size: s, centre: tx.layer.position)
+                }
+            }
+            lv.layPiles()
+            let zone1 = lv.createZone(named: "Zone 1", colorIndex: 0, around: [t1, t3, t4, t2])
+            // Extra unzoned window far outside Zone 1 so scope isolation can be verified.
+            let outside = lv.add(
+                id: 9105, window: nil2(), size: CGSize(width: 1000, height: 650),
+                centre: CGPoint(x: 6000, y: 0), appearing: false)
+            outside.number = 5
+            outside.used = 5
+            outside.staged = true
+            lv.name(outside)
+            let outsideBefore = outside.layer.position
+
+            func settleCam() {
+                if let target = lv.fly?.to {
+                    lv.fly = nil
+                    lv.cam = target
+                }
+                lv.apply()
+            }
+
+            // 1. Selecting all 4 windows of Zone 1 targets .zone(zone1.id) and Fill Screen refits Zone 1 + activates scope.
+            lv.choose([t1.id, t3.id, t4.id, t2.id])
+            let targetAllZone = lv.arrangeTargetScope() == .zone(zone1.id)
+            lv.fillScreen()
+            settleCam()
+            let filledZooms = [t1.zoom, t3.zoom, t4.zoom]
+            let fillGaveUnequalZooms = filledZooms.max()! - filledZooms.min()! > 0.05
+            let fillScopeIsZone = lv.activeWorkingScope?.kind == .zone(zone1.id)
+            let outsideUntouchedOnFill = outside.layer.position == outsideBefore
+            ok(
+                "Selecting all Zone 1 windows routes Magic Fit to .zone, activates scope, and leaves outside tile untouched",
+                targetAllZone && fillScopeIsZone && outsideUntouchedOnFill)
+
+            // 2. Switching from Fill Screen -> Grid, Profile, Around, Recent normalizes zooms to 1.0,
+            //    preserves Split proportions, keeps zero tile overlap, zero header overlap, and Undo restores Fill zooms.
+            var allLayoutsClean = true
+            var undoRestoredZooms = false
+            for (idx, kind) in [Layout.grid, .profile, .around, .recent].enumerated() {
+                if idx == 0 {
+                    lv.choose([t1.id, t3.id, t4.id, t2.id])
+                } else {
+                    lv.choose([])
+                    lv.selectedZoneID = nil
+                }
+                lv.arrange(kind)
+                settleCam()
+                let leaders = lv.zoneLeaderTiles(zone1.id)
+                let zoomsNormalized = leaders.allSatisfy { abs($0.zoom - 1.0) < 0.005 }
+                let splitMatched = abs(t4.zoom - 1.0) < 0.005 && abs(t2.zoom - 1.0) < 0.005
+                let blocks = leaders.map { lv.block($0) }
+                var zeroOverlap = true
+                for i in 0..<blocks.count {
+                    for j in (i + 1)..<blocks.count where blocks[i].intersects(blocks[j]) {
+                        zeroOverlap = false
+                    }
+                }
+                let zNow = lv.zoneStore.zone(id: zone1.id)!
+                let memberMaxY = blocks.map(\.maxY).max() ?? 0
+                let dz = zNow.visualZone(memberMaxY: memberMaxY, camScale: lv.cam.scale, memberStripsVisible: true)
+                let stripTopScreen =
+                    lv.cam.toView(CGRect(x: 0, y: memberMaxY, width: 1, height: 1)).minY + CanvasView.header
+                let headerBottomScreen = lv.cam.toView(dz.headerRect(camScale: lv.cam.scale)).minY
+                let headerClear = headerBottomScreen - stripTopScreen >= 12
+                let stillUntouched = outside.layer.position == outsideBefore
+                if !(zoomsNormalized && splitMatched && zeroOverlap && headerClear && stillUntouched) {
+                    allLayoutsClean = false
+                    print(
+                        "DEBUG layout \(kind): zNorm=\(zoomsNormalized) split=\(splitMatched) overlap=\(zeroOverlap) hdr=\(headerClear) out=\(stillUntouched) gap=\(headerBottomScreen - stripTopScreen)"
+                    )
+                }
+                if idx == 0 && fillGaveUnequalZooms {
+                    lWin.undoManager?.undo()
+                    undoRestoredZooms =
+                        abs(t1.zoom - filledZooms[0]) < 0.01 && abs(t3.zoom - filledZooms[1]) < 0.01
+                        && abs(t4.zoom - filledZooms[2]) < 0.01
+                    lWin.undoManager?.redo()
+                }
+            }
+            ok(
+                "Zone Fill->Grid/Profile/Around/Recent normalizes zoom to 1.0 with zero overlap, header clearance, and Undo",
+                allLayoutsClean && (!fillGaveUnequalZooms || undoRestoredZooms))
+
+            // 3. activeWorkingScope(.selection) scopes Arrange without scrambling outside tiles.
+            lv.clearWorkingScope(animated: false)
+            lv.selectedZoneID = nil
+            lv.choose([t1.id, t3.id])
+            lv.fillScreen()
+            settleCam()
+            lv.choose([])
+            let scopeBeforeArrange = lv.activeWorkingScope?.kind
+            let isSelScope: Bool = {
+                if case .selection = scopeBeforeArrange { return true }
+                return false
+            }()
+            let selTarget = lv.arrangeTargetScope()
+            let matchesSelectionScope: Bool = {
+                if case .selection(let ids) = selTarget {
+                    return Set(ids) == Set([t1.id, t3.id])
+                }
+                return false
+            }()
+            let outPosBefore = outside.layer.position
+            lv.arrange(.grid)
+            settleCam()
+            ok(
+                "activeWorkingScope(.selection) keeps Arrange scoped and never scrambles outside tiles",
+                isSelScope && matchesSelectionScope && outside.layer.position == outPosBefore)
+
+            // 4. Concealed standalone & Split pair are marquee-drag-selectable inside a Zone, show PickMark above Frost,
+            //    and Arrange moves them while keeping concealed state & frost intact.
+            let cWin = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 1728, height: 1117),
+                styleMask: [.borderless], backing: .buffered, defer: false)
+            cWin.isReleasedWhenClosed = false
+            let cv = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1117))
+            cv.wantsLayer = true
+            cv.piles = []
+            cWin.contentView = cv
+            cv.paintInk(Settings.shared.theme)
+            cv.layoutToolbar()
+            cv.setZoneStore(CanvasZoneStore(defaults: MemoryDefaults()))
+            let c1 = cv.add(
+                id: 9201, window: nil2(), size: CGSize(width: 1100, height: 700),
+                centre: CGPoint(x: 0, y: 0), appearing: false)
+            let c3 = cv.add(
+                id: 9203, window: nil2(), size: CGSize(width: 1200, height: 800),
+                centre: CGPoint(x: 1300, y: 0), appearing: false)
+            let c4 = cv.add(
+                id: 9204, window: nil2(), size: CGSize(width: 700, height: 800),
+                centre: CGPoint(x: 0, y: -900), appearing: false)
+            let c2 = cv.add(
+                id: 9202, window: nil2(), size: CGSize(width: 700, height: 800),
+                centre: CGPoint(x: 720, y: -900), appearing: false)
+            for (idx, tx) in [c1, c3, c4, c2].enumerated() {
+                tx.number = idx + 1
+                tx.used = Double(10 + idx * 10)
+                tx.staged = true
+                cv.name(tx)
+            }
+            _ = cv.makeSplit(c4, c2, .even, mid: CGPoint(x: 360, y: -900))
+            for tx in [c4, c2] {
+                if let s = tx.want {
+                    tx.want = nil
+                    tx.morphHold = nil
+                    tx.sizing = nil
+                    cv.setSize(tx, size: s, centre: tx.layer.position)
+                }
+            }
+            cv.layPiles()
+            let cZone = cv.createZone(named: "Hidden Zone", colorIndex: 0, around: [c1, c3, c4, c2])
+            for tx in [c1, c3, c4, c2] {
+                cv.concealed.insert(String(tx.id))
+                cv.frost(tx)
+                cv.setPaused(tx, .concealed)
+            }
+            cv.cam = cv.allView(cZone.worldRect)
+            cv.apply()
+            let zBox = cZone.worldRect
+            let emptyInterior = cv.cam.toView(CGRect(x: zBox.minX + 8, y: zBox.minY + 8, width: 1, height: 1)).origin
+            // Single interior mouseDown must NOT swallow drag (returns false, defers select until mouseUp).
+            let interiorDidNotSwallow = !cv.handleZoneMouseDown(at: emptyInterior)
+            _ = cv.handleZoneMouseDragged(at: CGPoint(x: emptyInterior.x + 12, y: emptyInterior.y + 12))
+            let dragClearedPending = !cv.handleZoneMouseUp(
+                at: CGPoint(x: emptyInterior.x + 12, y: emptyInterior.y + 12))
+            // Plain click (no drag) selects the Zone on mouseUp.
+            _ = cv.handleZoneMouseDown(at: emptyInterior)
+            let clickSelectedZone = cv.handleZoneMouseUp(at: emptyInterior) && cv.selectedZoneID == cZone.id
+            // Marquee box sweeps over all concealed tiles (including concealed Split 4|2).
+            cv.selectedZoneID = nil
+            let vr = cv.cam.toView(zBox)
+            cv.boxBegin(vr.origin, adds: false, flips: false)
+            cv.boxTo(CGPoint(x: vr.maxX, y: vr.maxY))
+            cv.boxEnd()
+            let allConcealedSelected = [c1, c3, c4, c2].allSatisfy { tx in
+                cv.chosen.contains(tx.id) && tx.mark != nil && tx.frost != nil
+                    && tx.mark!.zPosition > tx.frost!.zPosition
+            }
+            let posBeforeArrange = [c1, c3, c4, c2].map(\.layer.position)
+            cv.arrange(.grid)
+            let allStillConcealed = [c1, c3, c4, c2].allSatisfy { cv.isConcealed($0) && $0.paused == .concealed }
+            let concealedMoved = [c1, c3, c4, c2].map(\.layer.position) != posBeforeArrange
+            cWin.contentView = nil
+            cWin.close()
+            ok(
+                "Concealed standalone & Split tiles are marquee-selectable inside Zones (PickMark above Frost) and arrange safely (swallow=\(interiorDidNotSwallow) dragClear=\(dragClearedPending) click=\(clickSelectedZone) sel=\(allConcealedSelected) still=\(allStillConcealed) moved=\(concealedMoved))",
+                interiorDidNotSwallow && dragClearedPending && clickSelectedZone
+                    && allConcealedSelected && allStillConcealed && concealedMoved)
+
+            // Round 3 Opus Audit Regressions (#9, #10, #11, #14, #15, #17, #18, #19, #20, #24).
+            // #9: Tilted lid (lidAway) preserves launchWaiting() past 60 s so saved layout is never wiped.
+            do {
+                let lvLid = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+                lvLid.launchIDs = ["1", "2"]
+                lvLid.savedAt = Date().addingTimeInterval(-70)
+                lvLid.lidAway = true
+                let keptWhileTilted = lvLid.launchWaiting().count == 2
+                lvLid.lidAway = false
+                let expiredWhenOpen = lvLid.launchWaiting().isEmpty
+                ok(
+                    "tilted lid (lidAway) preserves saved launchWaiting places past 60 s until lid opens",
+                    keptWhileTilted && expiredWhenOpen)
+            }
+
+            // #10: Undo of Fill Zone clears activeWorkingScope and refits camera; #20: single covering zone Fill clears scope.
+            do {
+                let zWin = NSWindow(
+                    contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
+                    styleMask: [.borderless], backing: .buffered, defer: false)
+                zWin.isReleasedWhenClosed = false
+                let zv = CanvasView(frame: NSRect(x: 0, y: 0, width: 1440, height: 900))
+                zv.wantsLayer = true
+                zv.piles = []
+                zWin.contentView = zv
+                zv.paintInk(Settings.shared.theme)
+                zv.setZoneStore(CanvasZoneStore(defaults: MemoryDefaults()))
+                let za = zv.add(
+                    id: 9401, window: nil2(), size: CGSize(width: 900, height: 600),
+                    centre: CGPoint(x: 0, y: 0), appearing: false)
+                let zb = zv.add(
+                    id: 9402, window: nil2(), size: CGSize(width: 900, height: 600),
+                    centre: CGPoint(x: 1000, y: 0), appearing: false)
+                za.staged = true
+                zb.staged = true
+                let singleZone = zv.createZone(named: "All", colorIndex: 0, around: [za, zb])
+                // #20: Filling all windows via single covering zone clears working scope.
+                zv.choose([])
+                zv.selectedZoneID = nil
+                zv.fillScreen()
+                if let f = zv.fly?.to {
+                    zv.fly = nil
+                    zv.cam = f
+                }
+                let singleZoneFillClearsScope = zv.activeWorkingScope == nil
+
+                // #10: fillZone sets scope; Undo clears scope and triggers camera refit.
+                let zc = zv.add(
+                    id: 9403, window: nil2(), size: CGSize(width: 900, height: 600),
+                    centre: CGPoint(x: 4000, y: 0), appearing: false)
+                zc.staged = true
+                zv.fillZone(id: singleZone.id)
+                if let f = zv.fly?.to {
+                    zv.fly = nil
+                    zv.cam = f
+                }
+                let scopeActiveAfterFillZone = zv.activeWorkingScope?.kind == .zone(singleZone.id)
+                zWin.undoManager?.undo()
+                let undoClearedScopeAndRefit =
+                    zv.activeWorkingScope == nil
+                    && (zv.fly != nil || zv.cam.toView(zc.layer.frame).intersects(zv.bounds))
+
+                // #19: Escape clears selectedZoneID and hides zoneActionBarView.
+                zv.selectedZoneID = singleZone.id
+                let hadZoneBar = zv.zoneActionBarView != nil
+                if let esc = NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                    context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}",
+                    isARepeat: false, keyCode: UInt16(kVK_Escape))
+                {
+                    zv.keyDown(with: esc)
+                }
+                let escClearedZone = zv.selectedZoneID == nil && zv.zoneActionBarView == nil
+
+                // #14: <= 4 pt zone header drag at 0.25x zoom never nudges window positions.
+                zv.cam = Camera(scale: 0.25, offset: CGPoint(x: 500, y: 400))
+                zv.apply()
+                zv.layoutZones()
+                let zNow14 = zv.zoneStore.zone(id: singleZone.id)!
+                let dzNow = zNow14.visualZone(
+                    memberMaxY: max(za.layer.frame.maxY, zb.layer.frame.maxY), camScale: zv.cam.scale,
+                    memberStripsVisible: true)
+                let hdrWorld = dzNow.headerRect(camScale: zv.cam.scale)
+                let hdrPt = zv.cam.toView(CGRect(x: hdrWorld.midX, y: hdrWorld.midY, width: 1, height: 1)).origin
+                let posBeforeSmallDrag = za.layer.position
+                let rectBeforeSmallDrag = zNow14.worldRect
+                _ = zv.handleZoneMouseDown(at: hdrPt)
+                _ = zv.handleZoneMouseDragged(at: CGPoint(x: hdrPt.x + 3, y: hdrPt.y))
+                _ = zv.handleZoneMouseUp(at: CGPoint(x: hdrPt.x + 3, y: hdrPt.y))
+                let smallDragZeroNudge =
+                    za.layer.position == posBeforeSmallDrag
+                    && zv.zoneStore.zone(id: singleZone.id)!.worldRect == rectBeforeSmallDrag
+
+                // #15: Invisible/tiny zone header buttons (screenW <= 120 pt) ignore clicks.
+                zv.cam = Camera(scale: 0.04, offset: CGPoint(x: 500, y: 400))
+                zv.apply()
+                zv.layoutZones()
+                let zNow15 = zv.zoneStore.zone(id: singleZone.id)!
+                let tinyDZ = zNow15.visualZone(
+                    memberMaxY: max(za.layer.frame.maxY, zb.layer.frame.maxY), camScale: zv.cam.scale,
+                    memberStripsVisible: true)
+                let hideWorld = tinyDZ.hideButtonRect(camScale: zv.cam.scale)
+                let hidePt = zv.cam.toView(CGRect(x: hideWorld.midX, y: hideWorld.midY, width: 1, height: 1)).origin
+                let concealedBeforeTiny = zNow15.concealed
+                let tinyHandled = zv.handleZoneMouseDown(at: hidePt)
+                let tinyIgnored = !tinyHandled && zv.zoneStore.zone(id: singleZone.id)!.concealed == concealedBeforeTiny
+
+                // #11: Arranging & Filling a selection beside an unrelated empty zone never drops members inside it.
+                let emptyZone = CanvasZone(
+                    name: "Empty", colorIndex: 2,
+                    worldRect: CGRect(x: 4550, y: -400, width: 1400, height: 900))
+                zv.zoneStore.upsert(emptyZone)
+                zv.layoutZones()
+                let zd = zv.add(
+                    id: 9404, window: nil2(), size: CGSize(width: 900, height: 600),
+                    centre: CGPoint(x: 3100, y: 0), appearing: false)
+                zd.staged = true
+                zv.selectedZoneID = nil
+                zv.clearWorkingScope(animated: false)
+                zv.choose([zc.id, zd.id])
+                zv.arrange(.grid)
+                let gridKeptEmptyZoneEmpty = zv.tilesInZone(emptyZone.id).isEmpty
+                zv.choose([zc.id, zd.id])
+                zv.fillScreen()
+                let fillKeptEmptyZoneEmpty = zv.tilesInZone(emptyZone.id).isEmpty
+
+                // #18: WorkingScope selection chip uses leaderCount for stacked cards and updates on close.
+                let sTop = zv.add(
+                    id: 9405, window: nil2(), size: CGSize(width: 800, height: 500),
+                    centre: CGPoint(x: -2000, y: 0), appearing: false)
+                let sUnder = zv.add(
+                    id: 9406, window: nil2(), size: CGSize(width: 800, height: 500),
+                    centre: CGPoint(x: -2000, y: 0), appearing: false)
+                let sPeer = zv.add(
+                    id: 9407, window: nil2(), size: CGSize(width: 800, height: 500),
+                    centre: CGPoint(x: -1000, y: 0), appearing: false)
+                zv.piles = [[sTop.id, sUnder.id]]
+                zv.activeWorkingScope = WorkingScope(
+                    kind: .selection([sTop.id, sUnder.id, sPeer.id]),
+                    camera: zv.cam,
+                    worldRect: CGRect(x: -2400, y: -300, width: 1800, height: 600),
+                    label: "3 windows")
+                zv.pruneWorkingScope()
+                let stackLabelOK = zv.activeWorkingScope?.label == "2 windows"
+                let spA = zv.add(
+                    id: 9415, window: nil2(), size: CGSize(width: 600, height: 500),
+                    centre: CGPoint(x: -3600, y: 0), appearing: false)
+                let spB = zv.add(
+                    id: 9416, window: nil2(), size: CGSize(width: 600, height: 500),
+                    centre: CGPoint(x: -2994, y: 0), appearing: false)
+                _ = zv.makeSplit(spA, spB, .even, mid: CGPoint(x: -3300, y: 0))
+                zv.activeWorkingScope = WorkingScope(
+                    kind: .selection([sTop.id, sUnder.id, sPeer.id, spA.id, spB.id]),
+                    camera: zv.cam,
+                    worldRect: CGRect(x: -4000, y: -300, width: 3200, height: 600),
+                    label: "3 windows")
+                zv.pruneWorkingScope()
+                let leaderCountLabelOK = stackLabelOK && zv.activeWorkingScope?.label == "4 windows"
+
+                // #17: Single stray AX timeout does not blacklist; 3 failures suppress until 5 s TTL expires.
+                let sk = StrayWindowKey(pid: 4242, id: 8888)
+                zv.recordStrayFailure(sk, now: 100)
+                let notSuppressedAfter1 = !zv.isStraySuppressed(sk, now: 100.1)
+                zv.recordStrayFailure(sk, now: 100.2)
+                let notSuppressedAfter2 = !zv.isStraySuppressed(sk, now: 100.3)
+                zv.recordStrayFailure(sk, now: 100.4)
+                let suppressedAfter3 = zv.isStraySuppressed(sk, now: 101.0)
+                let expiredAfterTTL = !zv.isStraySuppressed(sk, now: 106.0)
+
+                // #24: Unpausing a .shared tile during Wipe Compare clears its still screenshot and switches to the live surface.
+                func tinyCG(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> CGImage {
+                    let ctx = CGContext(
+                        data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 0,
+                        space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                    ctx.setFillColor(red: r, green: g, blue: b, alpha: 1)
+                    ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+                    return ctx.makeImage()!
+                }
+                let stillPic = tinyCG(1, 0, 0)
+                let livePic = tinyCG(0, 0, 1)
+                za.paused = .shared
+                za.layer.contents = livePic
+                zv.startWipeCompare(left: za, right: zb)
+                zv.testSetWipeSharedImage(stillPic, for: za.id)
+                zv.syncWipeCompare()
+                let showedStillWhileShared =
+                    (zv.wipeCompareOverlay?.testLeftContents as AnyObject?) === (stillPic as AnyObject)
+                za.paused = nil
+                zv.syncWipeCompare()
+                let wipeUnpauseOK =
+                    showedStillWhileShared && zv.testWipeSharedImage(for: za.id) == nil
+                    && (zv.wipeCompareOverlay?.testLeftContents as AnyObject?) === (livePic as AnyObject)
+                zv.dismissWipeCompare()
+
+                // #22: watchStageManager triggers off-main SystemPrefsCache refresh so Stage Manager flips surface within 2 ticks.
+                let prevSMReader = SystemPrefsCache.readerForTesting
+                let prevSMSnap = SystemPrefsCache.snapshot
+                var smVal = false
+                SystemPrefsCache.readerForTesting = {
+                    var s = SystemPrefsCache.Snapshot()
+                    s.stageManagerOn = smVal
+                    return s
+                }
+                var initSnap = SystemPrefsCache.Snapshot()
+                initSnap.stageManagerOn = false
+                SystemPrefsCache.setForTesting(initSnap, refreshedAt: CACurrentMediaTime() - 1.0)
+                zv.stageManagerCame = false
+                smVal = true
+                zv.watchStageManager()
+                let smDeadline = Date().addingTimeInterval(1.0)
+                while !SystemPrefsCache.stageManagerOn && Date() < smDeadline {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                }
+                zv.watchStageManager()
+                let smNoticedQuickly = zv.stageManagerCame == true
+                zv.hideToast()
+                SystemPrefsCache.readerForTesting = prevSMReader
+                SystemPrefsCache.setForTesting(prevSMSnap)
+
+                // Blocker #1: Real lidFalls() entry point immediately preempts an active calm teardown drain.
+                let lidV = CanvasView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+                lidV.lidAway = true
+                lidV.systemAsleep = false
+                var preemptedUrgent = false
+                lidV.testRegisterPendingCalmTeardown { urgent, ready in
+                    preemptedUrgent = urgent && ready
+                    lidV.testClearPendingCalmTeardown()
+                }
+                lidV.lidFalls(seen: 60, at: CACurrentMediaTime())
+                lidV.testClearPendingCalmTeardown()
+                let lidPreemptViaEntryPointOK = preemptedUrgent
+
+                // Leftover E: Undoing a plain "Move" never resurrects an already-exited Working Scope.
+                zv.activeWorkingScope = WorkingScope(
+                    kind: .selection([za.id, zb.id]),
+                    camera: zv.cam,
+                    worldRect: CGRect(x: -500, y: -400, width: 2000, height: 800),
+                    label: "2 windows")
+                zv.registerUndo("Move", zv.centres())
+                zv.clearWorkingScope(animated: false)
+                zWin.undoManager?.undo()
+                let moveUndoPreservedClearedScope = zv.activeWorkingScope == nil
+
+                // User feedback #138-#140: Top-center Command Pill & grabber ALWAYS sit strictly outside/above tile
+                // body in zoomed-in tileView (both notched & notchless), and long tile names truncate cleanly 12 pt
+                // before the bar/grabber (with PNG visual check in Graphite & Paper).
+                for (themeName, pngName) in [
+                    ("Graphite", "zoomed-top-bar-graphite.png"), ("Paper", "zoomed-top-bar-paper.png"),
+                ] {
+                    UserDefaults.standard.setVolatileDomain(
+                        ["theme": themeName, "toolbarPlace": "Top", "topGrabber": true, "motion": false],
+                        forName: UserDefaults.argumentDomain)
+                    HotSettings.shared.refresh()
+                    let zTopV = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1085))
+                    zTopV.wantsLayer = true
+                    zTopV.lens.bounds = zTopV.bounds
+                    zTopV.lens.position = CGPoint(x: zTopV.bounds.midX, y: zTopV.bounds.midY)
+                    zTopV.makeMap()
+                    zTopV.paintInk(Settings.shared.theme)
+                    let longTile = zTopV.add(
+                        id: 9501, window: nil2(), size: CanvasView.workSize,
+                        centre: CGPoint(x: 0, y: 0), appearing: false)
+                    longTile.staged = true
+                    longTile.number = 1
+                    longTile.keyText.string = "1"
+                    let mockW = Int(CanvasView.workSize.width)
+                    let mockH = Int(CanvasView.workSize.height)
+                    if let mc = CGContext(
+                        data: nil, width: mockW, height: mockH, bitsPerComponent: 8, bytesPerRow: 0,
+                        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                    {
+                        mc.setFillColor(
+                            NSColor(white: Settings.shared.theme.light ? 0.98 : 0.09, alpha: 1).cgColor)
+                        mc.fill(CGRect(x: 0, y: 0, width: mockW, height: mockH))
+                        mc.setFillColor(
+                            NSColor(calibratedRed: 0.28, green: 0.18, blue: 0.10, alpha: 1).cgColor)
+                        mc.fill(CGRect(x: 0, y: mockH - 42, width: mockW, height: 42))
+                        longTile.layer.contents = mc.makeImage()
+                    }
+                    longTile.layer.backgroundColor = nil
+                    longTile.tabTitle = String(repeating: "Very Long Project Documentation Title Segment ", count: 4)
+                    zTopV.name(longTile)
+                    zTopV.focus = longTile
+                    zTopV.cam = zTopV.tileView(longTile)
+                    zTopV.apply()
+                    zTopV.barsNear = false
+                    zTopV.fadeBars()
+                    let tileRectView = zTopV.cam.toView(longTile.layer.frame)
+                    let grabberOutsideTile =
+                        zTopV.focusGrabber.map { !$0.isHidden && $0.frame.minY >= tileRectView.maxY } == true
+                    let grabberPillMinX =
+                        zTopV.focusGrabber.map { ($0.frame.midX - FocusGrabberView.pillSize.width / 2).rounded() }
+                        ?? zTopV.bounds.midX
+                    let labelMaxXWithGrabber =
+                        tileRectView.minX + longTile.label.position.x + longTile.label.bounds.width
+                    let truncatedBeforeGrabber = labelMaxXWithGrabber <= grabberPillMinX - 11.5
+
+                    // Reveal Command Pill and confirm bar shares exact Overview 16 pt top inset / 34 pt height + title truncates 12 pt before it.
+                    zTopV.revealTopCommandBar()
+                    zTopV.layoutToolbar()
+                    zTopV.relayoutVisibleTileLabels()
+                    let barFrame = zTopV.toolbar?.frame ?? .zero
+                    let barMatchesOverview =
+                        !barFrame.isEmpty && abs(barFrame.height - 34) <= 0.5
+                        && abs(barFrame.maxY - (zTopV.bounds.height - zTopV.centeredTopSafeInset())) <= 0.5
+                    let labelMaxXWithBar =
+                        tileRectView.minX + longTile.label.position.x + longTile.label.bounds.width
+                    let truncatedBeforeBar = labelMaxXWithBar <= barFrame.minX - 11.5
+                    if let outDir = ProcessInfo.processInfo.environment["STACK_OUT"],
+                        let ctx = CGContext(
+                            data: nil, width: Int(zTopV.bounds.width), height: Int(zTopV.bounds.height),
+                            bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                    {
+                        ctx.setFillColor(Settings.shared.theme.base.cgColor)
+                        ctx.fill(zTopV.bounds)
+                        zTopV.world.transform = CATransform3DMakeScale(zTopV.cam.scale, zTopV.cam.scale, 1)
+                        zTopV.world.position = zTopV.cam.offset
+                        let host = CALayer()
+                        host.frame = zTopV.bounds
+                        zTopV.world.removeFromSuperlayer()
+                        host.addSublayer(zTopV.world)
+                        host.render(in: ctx)
+                        if let bar = zTopV.toolbar {
+                            let repBar = bar.bitmapImageRepForCachingDisplay(in: bar.bounds)!
+                            bar.cacheDisplay(in: bar.bounds, to: repBar)
+                            if let barCG = repBar.cgImage {
+                                ctx.draw(barCG, in: bar.frame)
+                            }
+                        }
+                        if let img = ctx.makeImage() {
+                            let rep = NSBitmapImageRep(cgImage: img)
+                            if let png = rep.representation(using: .png, properties: [:]) {
+                                try? png.write(to: URL(fileURLWithPath: outDir).appendingPathComponent(pngName))
+                            }
+                        }
+                    }
+                    ok(
+                        "\(themeName): zoomed-in grabber sits centered outside tile, Command Pill keeps Overview 16 pt / 34 pt position, and tile name truncates cleanly before both",
+                        grabberOutsideTile && truncatedBeforeGrabber && barMatchesOverview && truncatedBeforeBar)
+                }
+                UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+
+                // User feedback #141: 4-finger tap (toggleFocusOverview) is a pure Focus <-> Zoomed Canvas View toggle
+                // that NEVER escalates or resets zoom out to All Windows (both with & without WorkingScope).
+                do {
+                    let t4Win = NSWindow(
+                        contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
+                        styleMask: [.borderless], backing: .buffered, defer: false)
+                    t4Win.isReleasedWhenClosed = false
+                    let t4v = CanvasView(frame: NSRect(x: 0, y: 0, width: 1440, height: 900))
+                    t4v.wantsLayer = true
+                    t4v.piles = []
+                    t4Win.contentView = t4v
+                    t4v.places = [CGRect(x: 4000, y: 4000, width: 1440, height: 900)]
+                    let tiles4 = (0..<5).map { i -> Tile in
+                        let t = t4v.add(
+                            id: CGWindowID(9601 + i), window: nil2(), size: CGSize(width: 900, height: 600),
+                            centre: CGPoint(x: CGFloat(i) * 1200, y: 0), appearing: false)
+                        t.staged = true
+                        t.used = Double(50 - i)
+                        t4v.name(t)
+                        return t
+                    }
+                    func settle4() {
+                        if let to = t4v.fly?.to {
+                            t4v.fly = nil
+                            t4v.cam = to
+                            t4v.apply()
+                        }
+                    }
+                    // Case 1: Manually zoomed canvas (NO WorkingScope) -> 4-finger tap toggles Focus <-> Zoomed View indefinitely.
+                    let manualZoom = Camera(scale: 0.45, offset: CGPoint(x: 220, y: 420))
+                    t4v.cam = manualZoom
+                    t4v.apply()
+                    t4v.focus = tiles4[0]
+                    t4v.hover(nil)
+                    t4v.toggleFocusOverview()  // tap 1: into tile 0, saves manualZoom
+                    settle4()
+                    let tap1Entered = t4v.cam.near(t4v.tileView(tiles4[0]))
+                    t4v.toggleFocusOverview()  // tap 2: back to manualZoom
+                    settle4()
+                    let tap2BackToManual = t4v.cam.near(manualZoom)
+                    t4v.hover(nil)
+                    t4v.toggleFocusOverview()  // tap 3 (pointer on empty canvas!): back INTO tile 0, NEVER All Windows!
+                    settle4()
+                    let tap3BackIntoTile = t4v.cam.near(t4v.tileView(tiles4[0]))
+                    t4v.toggleFocusOverview()  // tap 4: back to manualZoom again!
+                    settle4()
+                    let tap4BackToManual = t4v.cam.near(manualZoom)
+
+                    // Case 2: With WorkingScope (4-tile subset) -> 4-finger tap never clears scope or zooms to all 5 tiles.
+                    t4v.choose(Set(tiles4.prefix(4).map(\.id)))
+                    t4v.fillScreen()
+                    settle4()
+                    t4v.choose([])
+                    let scopeCam4 = t4v.activeWorkingScope!.camera
+                    t4v.focus = tiles4[0]
+                    t4v.toggleFocusOverview()  // into tile 0
+                    settle4()
+                    t4v.toggleFocusOverview()  // back to 4-tile scope
+                    settle4()
+                    let backToScope = t4v.cam.near(scopeCam4) && t4v.activeWorkingScope != nil
+                    t4v.hover(nil)
+                    t4v.toggleFocusOverview()  // tap again on empty canvas -> back INTO tile 0 (scope kept!)
+                    settle4()
+                    let keptScopeAndEntered = t4v.cam.near(t4v.tileView(tiles4[0])) && t4v.activeWorkingScope != nil
+                    t4v.toggleFocusOverview()  // back to 4-tile scope
+                    settle4()
+                    let backToScopeAgain = t4v.cam.near(scopeCam4) && t4v.activeWorkingScope != nil
+                    // Explicit All Windows ("All ↗" / fitAll) exits to full 5-tile canvas and clears scope.
+                    t4v.exitWorkingScopeToAllWindows()
+                    settle4()
+                    let explicitAllCleared = t4v.activeWorkingScope == nil && t4v.cam.near(t4v.allView()!)
+                    t4Win.contentView = nil
+                    t4Win.close()
+                    ok(
+                        "4-finger tap (toggleFocusOverview) is a pure Focus <-> Zoomed/WorkingScope toggle and never escalates to All Windows",
+                        tap1Entered && tap2BackToManual && tap3BackIntoTile && tap4BackToManual
+                            && backToScope && keptScopeAndEntered && backToScopeAgain && explicitAllCleared)
+                }
+
+                // User feedback #146: Both-hidden Split Focus keeps frost 1:1 with pane bounds on entry, at 65/35,
+                // during seam drag, and after endSplitPair, and click-to-show cleanly unconceals a hidden half.
+                do {
+                    UserDefaults.standard.setVolatileDomain(
+                        ["theme": "Graphite", "motion": false], forName: UserDefaults.argumentDomain)
+                    HotSettings.shared.refresh()
+                    let shWin = NSWindow(
+                        contentRect: NSRect(x: 0, y: 0, width: 1728, height: 1085),
+                        styleMask: [.borderless], backing: .buffered, defer: false)
+                    shWin.isReleasedWhenClosed = false
+                    let shv = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1085))
+                    shv.wantsLayer = true
+                    shv.lens.bounds = shv.bounds
+                    shv.lens.position = CGPoint(x: shv.bounds.midX, y: shv.bounds.midY)
+                    shv.piles = []
+                    shWin.contentView = shv
+                    shv.places = [
+                        CGRect(x: 4000, y: 4000, width: 1728, height: 1085),
+                        CGRect(x: 6000, y: 4000, width: 1728, height: 1085),
+                    ]
+                    shv.paintInk(Settings.shared.theme)
+                    let shL = shv.add(
+                        id: 9701, window: nil2(), size: CGSize(width: 700, height: 600),
+                        centre: CGPoint(x: 0, y: 0), appearing: false)
+                    let shR = shv.add(
+                        id: 9702, window: nil2(), size: CGSize(width: 700, height: 600),
+                        centre: CGPoint(x: 720, y: 0), appearing: false)
+                    shL.staged = true
+                    shR.staged = true
+                    shv.name(shL)
+                    shv.name(shR)
+                    let shPair = shv.makeSplit(shL, shR, .even, mid: CGPoint(x: 360, y: 0))!
+                    for t in [shL, shR] {
+                        shv.concealed.insert(String(t.id))
+                        shv.frost(t)
+                        shv.setPaused(t, .concealed)
+                    }
+                    shv.openSplit(shPair, on: shL)
+                    // Hidden Split Focus entry hides strips/shadows and pre-sizes concealed halves to exact target
+                    // split ratio before landing (zero purple background flash or post-landing snap).
+                    let preLandHalfSizes = shv.halves(shPair.ratio)
+                    let entryPreSizedOK =
+                        shL.strip.isHidden && shR.strip.isHidden && shL.shadow.isHidden && shR.shadow.isHidden
+                        && abs(shL.layer.bounds.width - (preLandHalfSizes.left.width * shL.zoom).rounded()) <= 1
+                        && abs(shL.layer.bounds.height - (preLandHalfSizes.left.height * shL.zoom).rounded()) <= 1
+                        && shL.frost?.frame == shL.layer.bounds && shR.frost?.frame == shR.layer.bounds
+                    shv.fly = nil
+                    shv.layoutSplitPair(shPair, animated: false)
+                    let entryFrostOK =
+                        entryPreSizedOK && shL.frost?.frame == shL.layer.bounds
+                        && shR.frost?.frame == shR.layer.bounds
+                        && shL.layer.bounds.height > 900 && shR.layer.bounds.height > 900
+                    // Real NSEvent drag directly on SplitSeamView spanning > 0.10 s so dragSamples pruning runs
+                    // (regression for Swift exclusivity SIGABRT crash in dragSamples.removeAll).
+                    var realSeamDragOK = false
+                    if let seam = shv.splitSeam {
+                        let midWin = seam.convert(NSPoint(x: seam.bounds.midX, y: seam.bounds.midY), to: nil)
+                        func seamEv(_ type: NSEvent.EventType, x: CGFloat, t: TimeInterval) -> NSEvent {
+                            NSEvent.mouseEvent(
+                                with: type, location: NSPoint(x: x, y: midWin.y), modifierFlags: [],
+                                timestamp: t, windowNumber: shWin.windowNumber, context: nil,
+                                eventNumber: 0, clickCount: 1, pressure: 1)!
+                        }
+                        seam.mouseDown(with: seamEv(.leftMouseDown, x: midWin.x, t: 10.0))
+                        for step in 1...10 {
+                            seam.mouseDragged(
+                                with: seamEv(
+                                    .leftMouseDragged, x: midWin.x + CGFloat(step * 18),
+                                    t: 10.0 + Double(step) * 0.015))
+                        }
+                        seam.mouseUp(with: seamEv(.leftMouseUp, x: midWin.x + 180, t: 10.17))
+                        let settled = drainSplitGlideCheckingFrost([shL, shR])
+                        realSeamDragOK =
+                            settled && !shv.splitState.draggingSeam && shL.frost?.frame == shL.layer.bounds
+                            && shR.frost?.frame == shR.layer.bounds
+                            && seam.takes(NSPoint(x: seam.bounds.midX + 5, y: seam.bounds.midY))
+                        shv.setSplitRatio(.even)
+                        _ = drainSplitGlideCheckingFrost([shL, shR])
+                    }
+                    if let outDir = ProcessInfo.processInfo.environment["STACK_OUT"],
+                        let ctx = CGContext(
+                            data: nil, width: Int(shv.bounds.width), height: Int(shv.bounds.height),
+                            bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                    {
+                        ctx.setFillColor(NSColor.black.cgColor)
+                        ctx.fill(shv.bounds)
+                        shv.world.transform = CATransform3DMakeScale(shv.cam.scale, shv.cam.scale, 1)
+                        shv.world.position = shv.cam.offset
+                        let host = CALayer()
+                        host.frame = shv.bounds
+                        shv.world.removeFromSuperlayer()
+                        host.addSublayer(shv.world)
+                        host.render(in: ctx)
+                        if let img = ctx.makeImage() {
+                            let rep = NSBitmapImageRep(cgImage: img)
+                            if let png = rep.representation(using: .png, properties: [:]) {
+                                try? png.write(
+                                    to: URL(fileURLWithPath: outDir).appendingPathComponent(
+                                        "split-both-hidden-dark.png"))
+                            }
+                        }
+                        shv.world.removeFromSuperlayer()
+                        shv.lens.addSublayer(shv.world)
+                    }
+                    func drainSplitGlideCheckingFrost(_ tilesToCheck: [Tile]) -> Bool {
+                        var everyFrameOK = true
+                        for _ in 0..<120 {
+                            let done = shv.testStepSplitGlide(dt: 1.0 / 60.0)
+                            for t in tilesToCheck where shv.isConcealed(t) {
+                                if t.frost?.frame != t.layer.bounds { everyFrameOK = false }
+                            }
+                            if done { break }
+                        }
+                        return everyFrameOK
+                    }
+                    shv.setSplitRatio(.wideLeft)
+                    let ratioGlideOK = drainSplitGlideCheckingFrost([shL, shR])
+                    let ratioFrostOK =
+                        ratioGlideOK && shL.frost?.frame == shL.layer.bounds && shR.frost?.frame == shR.layer.bounds
+                        && shL.layer.bounds.width > shR.layer.bounds.width
+                    shv.dragSplitSeam(to: shv.bounds.width * 0.42)
+                    let dragFrostOK =
+                        shL.frost?.frame == shL.layer.bounds && shR.frost?.frame == shR.layer.bounds
+                    shv.endSplitSeamDrag(at: shv.bounds.width * 0.42, velocityX: 0)
+                    let dragSettleOK = drainSplitGlideCheckingFrost([shL, shR])
+                    // A cancelled seam drag (Escape, Cmd-Tab) goes back to the committed ratio the windows still have,
+                    // not the preview ratio the drag wrote into splitPair.
+                    let committedRatio = shv.splitPair?.ratio
+                    shv.dragSplitSeam(to: shv.bounds.width * (committedRatio == .wideLeft ? 0.15 : 0.85))
+                    let seamPreviewMoved = shv.splitPair?.ratio != committedRatio
+                    shv.cancelSplitSeamDrag()
+                    let committedLeftWidth = committedRatio.map { shv.halves($0).left.width }
+                    let seamCancelOK =
+                        seamPreviewMoved && !shv.splitState.draggingSeam && shv.splitPair?.ratio == committedRatio
+                        && shv.splits.first(where: { $0.has(shL.id) })?.ratio == committedRatio
+                        && committedLeftWidth.map { abs(shL.layer.bounds.width - $0) <= 1 } == true
+                        && shL.frost?.frame == shL.layer.bounds && shR.frost?.frame == shR.layer.bounds
+                    // Click-to-show on concealed left half cleanly unconceals it -> 1-hidden + 1-live Split Focus.
+                    shv.wakeUp(shL)
+                    let clickToShowOK = dragSettleOK && !shv.isConcealed(shL) && shv.isConcealed(shR)
+                    shv.setSplitRatio(.wideRight)
+                    let oneHiddenGlideOK = drainSplitGlideCheckingFrost([shR])
+                    let oneHiddenRatioOK =
+                        oneHiddenGlideOK && shR.frost?.frame == shR.layer.bounds
+                        && shR.layer.bounds.width > shL.layer.bounds.width
+                    shv.endSplitPair(animated: false)
+                    let exitFrostOK = shR.frost?.frame == shR.layer.bounds
+
+                    // Concealed card in Stack Fan keeps frost fitted 1:1, and WipeCompare/QuickPeek reject concealed tiles.
+                    let fanTop = shv.add(
+                        id: 9703, window: nil2(), size: CGSize(width: 900, height: 600),
+                        centre: CGPoint(x: 2200, y: 0), appearing: false)
+                    let fanHidden = shv.add(
+                        id: 9704, window: nil2(), size: CGSize(width: 900, height: 600),
+                        centre: CGPoint(x: 2200, y: 0), appearing: false)
+                    fanTop.staged = true
+                    fanHidden.staged = true
+                    shv.piles.append([fanTop.id, fanHidden.id])
+                    shv.layPiles()
+                    shv.concealed.insert(String(fanHidden.id))
+                    shv.frost(fanHidden)
+                    shv.setPaused(fanHidden, .concealed)
+                    shv.fanOut(fanTop)
+                    let fanFrostOK = fanHidden.frost?.frame == fanHidden.layer.bounds
+                    let fannedHiddenRect = shv.cam.toView(fanHidden.layer.frame)
+                    shv.updateQuickPeek(
+                        at: CGPoint(x: fannedHiddenRect.midX, y: fannedHiddenRect.midY),
+                        optionHeld: true, holdDelay: 0)
+                    let quickPeekRejectedFannedConcealed = shv.quickPeekOverlay == nil
+                    shv.gather(follow: false)
+                    shv.startWipeCompare(left: fanTop, right: fanHidden)
+                    let wipeRejectedConcealed = shv.wipeCompareOverlay == nil
+                    shv.cam = Camera(scale: 0.4, offset: CGPoint(x: 400, y: 400))
+                    shv.apply()
+                    // Zoomed-out Split focus ring sits above BOTH halves (all 4 sides clear along center seam).
+                    shv.cam = Camera(scale: 0.4, offset: CGPoint(x: 400, y: 400))
+                    shv.apply()
+                    shv.focus = shR
+                    shv.layoutRing()
+                    let splitRingAboveBothOK: Bool = {
+                        guard let subs = shv.world.sublayers,
+                            let ri = subs.firstIndex(where: { $0 === shv.ring }),
+                            let li = subs.firstIndex(where: { $0 === shL.layer }),
+                            let rti = subs.firstIndex(where: { $0 === shR.layer })
+                        else { return false }
+                        return shv.ring.zPosition >= 2 && ri > li && ri > rti
+                    }()
+                    if let outDir = ProcessInfo.processInfo.environment["STACK_OUT"] {
+                        let c = shv.cam.toView(shL.layer.frame.union(shR.layer.frame))
+                        shv.cam = Camera(
+                            scale: 0.4,
+                            offset: CGPoint(
+                                x: shv.cam.offset.x + shv.bounds.midX - c.midX,
+                                y: shv.cam.offset.y + shv.bounds.midY - c.midY))
+                        shv.apply()
+                        shv.layoutRing()
+                        if let ctx = CGContext(
+                            data: nil, width: Int(shv.bounds.width), height: Int(shv.bounds.height),
+                            bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                        {
+                            ctx.setFillColor(hex(0x16161A).cgColor)
+                            ctx.fill(shv.bounds)
+                            shv.world.transform = CATransform3DMakeScale(shv.cam.scale, shv.cam.scale, 1)
+                            shv.world.position = shv.cam.offset
+                            let host = CALayer()
+                            host.frame = shv.bounds
+                            shv.world.removeFromSuperlayer()
+                            host.addSublayer(shv.world)
+                            host.render(in: ctx)
+                            if let img = ctx.makeImage(),
+                                let png = NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:])
+                            {
+                                try? png.write(
+                                    to: URL(fileURLWithPath: outDir).appendingPathComponent(
+                                        "split-ring-zoomed-dark.png"))
+                            }
+                            shv.world.removeFromSuperlayer()
+                            shv.lens.addSublayer(shv.world)
+                        }
+                    }
+                    // Cramped hover pill jumps straight to insetPill coords on frame 0 without pillInY drop animation.
+                    UserDefaults.standard.setVolatileDomain(
+                        ["theme": "Graphite", "motion": true], forName: UserDefaults.argumentDomain)
+                    HotSettings.shared.refresh()
+                    let upperTile = shv.add(
+                        id: 9705, window: nil2(), size: CGSize(width: 900, height: 600),
+                        centre: CGPoint(x: 2200, y: 612), appearing: false)
+                    upperTile.staged = true
+                    shv.cam = Camera(scale: 0.35, offset: CGPoint(x: 200, y: 500))
+                    shv.apply()
+                    shv.layoutLabel(fanTop)
+                    shv.hover(fanTop)
+                    let insetNoDropAnimOK =
+                        fanTop.strip.animation(forKey: "pillInY") == nil
+                        && fanTop.strip.position.y < fanTop.layer.frame.maxY
+                    shv.hover(nil)
+                    UserDefaults.standard.setVolatileDomain(
+                        ["theme": "Graphite", "motion": false], forName: UserDefaults.argumentDomain)
+                    HotSettings.shared.refresh()
+                    let shRRect = shv.cam.toView(shR.layer.frame)
+                    shv.updateQuickPeek(
+                        at: CGPoint(x: shRRect.midX, y: shRRect.midY), optionHeld: true, holdDelay: 0)
+                    let quickPeekRejectedConcealed =
+                        quickPeekRejectedFannedConcealed && shv.quickPeekOverlay == nil
+
+                    // Escape during a marquee ends it and aborts the press: the next drag event must not pan the
+                    // canvas by the whole marquee distance.
+                    shv.choose([])
+                    func dragEvent(_ p: CGPoint) -> NSEvent {
+                        NSEvent.mouseEvent(
+                            with: .leftMouseDragged, location: p, modifierFlags: [], timestamp: 0,
+                            windowNumber: shWin.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                            pressure: 1)!
+                    }
+                    shv.downAt = CGPoint(x: 40, y: 200)
+                    shv.lastDrag = shv.downAt
+                    shv.dragged = false
+                    shv.mouseDragged(with: dragEvent(CGPoint(x: 140, y: 300)))
+                    let marqueeStarted = shv.box != nil
+                    shv.keyDown(
+                        with: NSEvent.keyEvent(
+                            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                            windowNumber: shWin.windowNumber, context: nil, characters: "\u{1b}",
+                            charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: UInt16(kVK_Escape))!)
+                    let camAfterEscape = shv.cam
+                    shv.mouseDragged(with: dragEvent(CGPoint(x: 420, y: 620)))
+                    let escMarqueeOK =
+                        marqueeStarted && shv.box == nil && shv.steering == nil && shv.cam.near(camAfterEscape)
+
+                    // Below-notch fullscreen (0 notchOverlap, 0 fullScreenMenuReveal) across Overview/Zoomed/Focus/Zen/Split.
+                    let belowNotchFullOK =
+                        CanvasView.computeNotchOverlap(contentScreenMaxY: 1084, screenMaxY: 1117, safeAreaTop: 33) == 0
+                        && shv.fullScreenMenuReveal == 0
+                        && shv.centeredTopSafeInset() == Shelf.edge
+                        && CanvasView.focusGrabberTopOffset(fullScreen: true, notchOverlap: 0, menuReveal: 0) == 0
+                        && CanvasView.focusHeadBarTopOffset(
+                            fullScreen: true, safeAreaTop: 33, notchOverlap: 0, menuReveal: 0) == 0
+
+                    let stateModeAllOK =
+                        entryFrostOK && ratioFrostOK && dragFrostOK && clickToShowOK && oneHiddenRatioOK
+                        && exitFrostOK && fanFrostOK && wipeRejectedConcealed && quickPeekRejectedConcealed
+                        && belowNotchFullOK
+                    shWin.contentView = nil
+                    shWin.close()
+                    ok(
+                        "State x Mode: Both-hidden & 1-hidden Split Focus keep frost 1:1 across entry/65-35/35-65/drag/click-to-show/exit, Stack Fan/WipeCompare/QuickPeek guard concealed tiles, and below-notch fullscreen keeps 16 pt Overview & 0 pt Focus top spacing",
+                        stateModeAllOK)
+                    ok(
+                        "a cancelled Split seam drag returns to the committed ratio the windows have, and Escape during a marquee ends the press so the next drag never pans the canvas",
+                        seamCancelOK && escMarqueeOK)
+                    ok(
+                        "RC1 live-QA fixes: real NSEvent Split seam drag (>0.10s prune) avoids exclusivity crash, hidden Split open pre-sizes panes, zoomed-out Split ring sits above both halves, and cramped hover pill has no vertical drop",
+                        realSeamDragOK && entryPreSizedOK && splitRingAboveBothOK && insetNoDropAnimOK)
+
+                    // #182: WorkingScopeChip, ZoneActionBar, and PickBar stay hidden over any focused / near-full /
+                    // fullscreen / split / fan / page / zen view and return cleanly in multi-window Working View.
+                    let ovWin = NSWindow(
+                        contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
+                        styleMask: [.borderless], backing: .buffered, defer: false)
+                    ovWin.isReleasedWhenClosed = false
+                    let ov = CanvasView(frame: NSRect(x: 0, y: 0, width: 1440, height: 900))
+                    ov.wantsLayer = true
+                    ovWin.contentView = ov
+                    let oa = ov.add(
+                        id: 9801, window: nil2(), size: CGSize(width: 1200, height: 800),
+                        centre: CGPoint(x: 0, y: 0), appearing: false)
+                    let ob = ov.add(
+                        id: 9802, window: nil2(), size: CGSize(width: 1200, height: 800),
+                        centre: CGPoint(x: 1400, y: 0), appearing: false)
+                    let oc = ov.add(
+                        id: 9803, window: nil2(), size: CGSize(width: 1200, height: 800),
+                        centre: CGPoint(x: 2800, y: 0), appearing: false)
+                    for t in [oa, ob, oc] { t.staged = true }
+                    ov.choose([oa.id, ob.id])
+                    ov.fillScreen()
+                    if let target = ov.fly?.to {
+                        ov.fly = nil
+                        ov.cam = target
+                        ov.apply()
+                    }
+                    ov.choose([])
+                    ov.layoutWorkingScopeChip()
+                    let scopeShownInMulti = ov.workingScopeChipView != nil
+                    // Jump camera to single tileView (near-full without fullScreen/immersed) -> chip MUST vanish!
+                    ov.cam = ov.tileView(oa)
+                    ov.apply()
+                    ov.fadeBars()
+                    let scopeHiddenOnTileView = ov.workingScopeChipView == nil
+                    // Return to multi-window Working View -> chip cleanly returns!
+                    if let scopeCam = ov.activeWorkingScope?.camera {
+                        ov.cam = scopeCam
+                        ov.apply()
+                    }
+                    ov.fadeBars()
+                    let scopeReturned = ov.workingScopeChipView != nil
+                    // Select oa+ob -> PickBar visible in multi-window view, hidden on tileView!
+                    ov.choose([oa.id, ob.id])
+                    let pickVisibleMulti = ov.pickBar != nil
+                    ov.cam = ov.tileView(oa)
+                    ov.apply()
+                    ov.fadeBars()
+                    let pickHiddenOnTileView = ov.pickBar == nil
+                    ov.choose([])
+                    // Selected ZoneActionBar hidden on tileView!
+                    ov.setZoneStore(CanvasZoneStore(defaults: MemoryDefaults()))
+                    let oz = ov.createZone(named: "Work", colorIndex: 0, around: [oa, ob])
+                    if let scopeCam = ov.activeWorkingScope?.camera {
+                        ov.cam = scopeCam
+                        ov.apply()
+                    }
+                    ov.selectedZoneID = oz.id
+                    ov.layoutZoneActionBar()
+                    let zoneBarVisibleMulti = ov.zoneActionBarView != nil
+                    ov.cam = ov.tileView(oa)
+                    ov.apply()
+                    ov.fadeBars()
+                    let zoneBarHiddenOnTileView = ov.zoneActionBarView == nil
+                    ov.selectedZoneID = nil
+                    // #200: Unified isFocusedOrSingleTileView hides Minimap (even with barsNear=true & showMap=true),
+                    // Clock, WorkingScopeChip, ZoneActionBar, PickBar, and FilterLensBar at 152% single-tile zoom,
+                    // while Overview restores Minimap cleanly.
+                    UserDefaults.standard.setVolatileDomain(
+                        ["theme": "Graphite", "motion": false, "showMap": true], forName: UserDefaults.argumentDomain)
+                    HotSettings.shared.refresh()
+                    ov.makeMap()
+                    ov.showFilterLensBar()
+                    ov.cam = Camera(
+                        scale: 1.52,
+                        offset: CGPoint(
+                            x: ov.bounds.midX - oa.layer.frame.midX * 1.52,
+                            y: ov.bounds.midY - oa.layer.frame.midY * 1.52))
+                    ov.apply()
+                    ov.barsNear = true
+                    ov.fadeBars()
+                    let zoom152HidesAll =
+                        ov.isFocusedOrSingleTileView()
+                        && (ov.map?.isHidden == true || ov.map?.alphaValue == 0)
+                        && ov.timeClock.layer.opacity == 0
+                        && ov.workingScopeChipView == nil
+                        && ov.zoneActionBarView == nil
+                        && ov.pickBar == nil
+                        && (ov.filterLensBar == nil || ov.filterLensBar?.isHidden == true)
+                    ov.barsNear = false
+                    ov.cam = ov.allView()!
+                    ov.apply()
+                    ov.fadeBars()
+                    let overviewRestoresMap = !ov.isFocusedOrSingleTileView() && ov.map?.isHidden == false
+                    ov.hideFilterLensBar(reset: true, animated: false)
+                    UserDefaults.standard.setVolatileDomain(
+                        ["theme": "Graphite", "motion": false], forName: UserDefaults.argumentDomain)
+                    HotSettings.shared.refresh()
+                    ovWin.contentView = nil
+                    ovWin.close()
+                    ok(
+                        "WorkingScopeChip, PickBar, and ZoneActionBar stay hidden on focused/near-full single-tile views and return cleanly in multi-window Working View",
+                        scopeShownInMulti && scopeHiddenOnTileView && scopeReturned
+                            && pickVisibleMulti && pickHiddenOnTileView
+                            && zoneBarVisibleMulti && zoneBarHiddenOnTileView
+                            && zoom152HidesAll && overviewRestoresMap)
+
+                    // #188: Zone smoothstep stripPresence eliminates the binary W == 110 pt zoom snap, and apply()
+                    // updates Zone layers continuously on every zoom scale change.
+                    var prevScreenH: CGFloat = -1
+                    var maxStepPt: CGFloat = 0
+                    let testZone = CanvasZone(
+                        id: "z-smooth", name: "Smooth", colorIndex: 0,
+                        worldRect: CGRect(x: -500, y: -300, width: 1000, height: 600))
+                    var stepPct = 15
+                    while stepPct <= 100 {
+                        let s = CGFloat(stepPct) / 100
+                        let p = CanvasZone.stripPresence(maxScreenWidth: 900 * s, maxScreenHeight: 600 * s)
+                        let vz = testZone.visualZone(
+                            memberMaxY: 300, camScale: s, memberStripsVisible: p > 0.01, stripPresence: p)
+                        let sh = vz.worldRect.height * s
+                        if prevScreenH >= 0 { maxStepPt = max(maxStepPt, abs(sh - prevScreenH)) }
+                        prevScreenH = sh
+                        stepPct += 1
+                    }
+                    let ozLayer = ov.world.sublayers?.compactMap { $0 as? CanvasZoneLayer }.first {
+                        $0.zoneID == oz.id
+                    }
+                    let ozMidZoom = ozLayer?.frame.height ?? 0
+                    ov.cam = Camera(scale: 0.2, offset: ov.cam.offset)
+                    ov.apply(flying: true)
+                    let ozTinyZoom = ozLayer?.frame.height ?? 0
+                    // #189: Zone header stays exact screen-space 1/s scale (never shrinking to ants), fades out cleanly
+                    // at micro-zoom, and hovering a tile inside a zoomed-out Zone changes Zone height by 0.0 pt!
+                    let headerScaleExact =
+                        abs(zoneHeaderGeometry(zone: testZone, camScale: 0.25).invScale - 4.0) < 0.001
+                        && abs(zoneHeaderGeometry(zone: testZone, camScale: 0.6).invScale - (1.0 / 0.6)) < 0.001
+                        && CanvasZone.headerPresence(for: testZone.worldRect, camScale: 0.08) == 0
+                    ov.cam = Camera(scale: 0.09, offset: ov.cam.offset)
+                    ov.apply()
+                    ov.layoutZones()
+                    let zoneHBeforeHover = ozLayer?.frame.height ?? 0
+                    ov.hover(oa)
+                    ov.layoutZones()
+                    let zoneHAfterHover = ozLayer?.frame.height ?? 0
+                    ov.hover(nil)
+                    ok(
+                        "Zones morph continuously across 0.15x..1.0x zoom via smoothstep stripPresence (constant 1/s header scale, fade-out at micro-zoom, 0.0 pt height jump on tile hover, live apply updates)",
+                        maxStepPt <= 16 && ozMidZoom != ozTinyZoom && headerScaleExact
+                            && zoneHBeforeHover == zoneHAfterHover)
+
+                    // #190: Zone Fill == Zone Arrange(Fill Screen), and repeated Fill/Grid calls are strictly idempotent.
+                    ov.selectedZoneID = oz.id
+                    ov.fillZone(id: oz.id)
+                    let rectAfterFill1 = ov.zoneStore.zone(id: oz.id)!.worldRect
+                    let posAfterFill1 = (oa.layer.position, ob.layer.position)
+                    ov.arrangeZone(id: oz.id, kind: .fill)
+                    let rectAfterArrangeFill = ov.zoneStore.zone(id: oz.id)!.worldRect
+                    let posAfterArrangeFill = (oa.layer.position, ob.layer.position)
+                    let fillParityOK =
+                        abs(rectAfterFill1.minX - rectAfterArrangeFill.minX) <= 0.5
+                        && abs(rectAfterFill1.minY - rectAfterArrangeFill.minY) <= 0.5
+                        && abs(rectAfterFill1.width - rectAfterArrangeFill.width) <= 0.5
+                        && abs(rectAfterFill1.height - rectAfterArrangeFill.height) <= 0.5
+                        && hypot(
+                            posAfterFill1.0.x - posAfterArrangeFill.0.x, posAfterFill1.0.y - posAfterArrangeFill.0.y)
+                            <= 0.5
+                        && hypot(
+                            posAfterFill1.1.x - posAfterArrangeFill.1.x, posAfterFill1.1.y - posAfterArrangeFill.1.y)
+                            <= 0.5
+                    ov.arrangeZone(id: oz.id, kind: .grid)
+                    let rectAfterGrid1 = ov.zoneStore.zone(id: oz.id)!.worldRect
+                    let posAfterGrid1 = (oa.layer.position, ob.layer.position)
+                    ov.arrangeZone(id: oz.id, kind: .grid)
+                    let rectAfterGrid2 = ov.zoneStore.zone(id: oz.id)!.worldRect
+                    let posAfterGrid2 = (oa.layer.position, ob.layer.position)
+                    let gridIdempotentOK =
+                        abs(rectAfterGrid1.minX - rectAfterGrid2.minX) <= 0.5
+                        && abs(rectAfterGrid1.minY - rectAfterGrid2.minY) <= 0.5
+                        && abs(rectAfterGrid1.width - rectAfterGrid2.width) <= 0.5
+                        && abs(rectAfterGrid1.height - rectAfterGrid2.height) <= 0.5
+                        && hypot(posAfterGrid1.0.x - posAfterGrid2.0.x, posAfterGrid1.0.y - posAfterGrid2.0.y) <= 0.5
+                        && hypot(posAfterGrid1.1.x - posAfterGrid2.1.x, posAfterGrid1.1.y - posAfterGrid2.1.y) <= 0.5
+                    ok(
+                        "Zone Fill matches Zone Arrange (Fill Screen) exactly and repeated Fill/Grid calls are idempotent (<=0.5 pt drift)",
+                        fillParityOK && gridIdempotentOK)
+
+                    // #203: Generic dictation/mic apps never trigger desktop screen-share auto-hide; real conferencing
+                    // apps do; manual reveal clears autoHiddenTiles & autoHiddenByShare so share-end stays clean.
+                    let dictEntry = AudioProcessEntry(
+                        objectID: 1, pid: 9001, hostPID: 9001, bundleID: "com.example.dictation",
+                        hostBundleID: "com.example.dictation", output: false, input: true)
+                    let zoomEntry = AudioProcessEntry(
+                        objectID: 2, pid: 9002, hostPID: 9002, bundleID: "us.zoom.xos",
+                        hostBundleID: "us.zoom.xos", output: false, input: true)
+                    let genericMicIgnored = !hasExternalCallInput(
+                        entries: [dictEntry], ownBundleID: "app.chukki.mac", browserPrefixes: ["com.google.Chrome"])
+                    let zoomTriggersShare = hasExternalCallInput(
+                        entries: [zoomEntry], ownBundleID: "app.chukki.mac", browserPrefixes: ["com.google.Chrome"])
+                    ov.setZoneAutoHideOnShare(id: oz.id, enabled: true)
+                    _ = ov.syncZonesWithScreenShare(isSharing: true, desktopSharing: false)
+                    let hidForShare = ov.zoneStore.zone(id: oz.id)?.autoHiddenByShare == true
+                    ov.toggleConcealed([oa, ob])
+                    let manualRevealCleared =
+                        ov.zoneStore.zone(id: oz.id)?.concealed == false
+                        && ov.zoneStore.zone(id: oz.id)?.autoHiddenByShare == false
+                    // Re-sync while share is STILL active: manually revealed Zone stays open until share ends.
+                    let stayOpenDuringShare = ov.syncZonesWithScreenShare(isSharing: true, desktopSharing: false)
+                    let stillOpenDuringShare =
+                        ov.zoneStore.zone(id: oz.id)?.concealed == false && stayOpenDuringShare.hidden.isEmpty
+                    let shareEndNoOp = ov.syncZonesWithScreenShare(isSharing: false, desktopSharing: false)
+                    // Next share after share ended auto-hides the Zone cleanly again.
+                    let nextShareHides = ov.syncZonesWithScreenShare(isSharing: true, desktopSharing: false)
+                    _ = ov.syncZonesWithScreenShare(isSharing: false, desktopSharing: false)
+                    let extraConferencingOK = hasExternalCallInput(
+                        entries: [
+                            AudioProcessEntry(
+                                objectID: 3, pid: 9003, hostPID: 9003, bundleID: "Cisco-Systems.Spark",
+                                hostBundleID: "Cisco-Systems.Spark", output: false, input: true)
+                        ], ownBundleID: "app.chukki.mac", browserPrefixes: ["com.google.Chrome"])
+                    ok(
+                        "Auto-hide on share ignores generic mic/dictation apps, fires on conferencing apps (incl. Webex Spark), stays open after manual reveal while still sharing, and re-arms on next share",
+                        genericMicIgnored && zoomTriggersShare && extraConferencingOK && hidForShare
+                            && manualRevealCleared && stillOpenDuringShare && shareEndNoOp.shown.isEmpty
+                            && nextShareHides.hidden.contains(oz.id))
+
+                    // #204: 1 Zone ([1] + Split [2|5]) + 2 outside tiles ([3], [4]) -> Fill Screen keeps Fill Screen
+                    // layout (does NOT abort to sparse 25% grid), preserves zero overlap, and keeps high fill ratio.
+                    let z204Win = NSWindow(
+                        contentRect: NSRect(x: 0, y: 0, width: 1728, height: 1084),
+                        styleMask: [.borderless], backing: .buffered, defer: false)
+                    z204Win.isReleasedWhenClosed = false
+                    let z204 = CanvasView(frame: NSRect(x: 0, y: 0, width: 1728, height: 1084))
+                    z204.wantsLayer = true
+                    z204.piles = []
+                    z204Win.contentView = z204
+                    z204.setZoneStore(CanvasZoneStore(defaults: MemoryDefaults()))
+                    let t1 = z204.add(
+                        id: 9811, window: nil2(), size: CGSize(width: 1400, height: 900),
+                        centre: CGPoint(x: 0, y: 0), appearing: false)
+                    let t2 = z204.add(
+                        id: 9812, window: nil2(), size: CGSize(width: 850, height: 900),
+                        centre: CGPoint(x: 1500, y: 0), appearing: false)
+                    let t5 = z204.add(
+                        id: 9815, window: nil2(), size: CGSize(width: 850, height: 900),
+                        centre: CGPoint(x: 2356, y: 0), appearing: false)
+                    let t3 = z204.add(
+                        id: 9813, window: nil2(), size: CGSize(width: 1400, height: 900),
+                        centre: CGPoint(x: 0, y: -2600), appearing: false)
+                    let t4 = z204.add(
+                        id: 9814, window: nil2(), size: CGSize(width: 1400, height: 900),
+                        centre: CGPoint(x: 1550, y: -2600), appearing: false)
+                    for t in [t1, t2, t5, t3, t4] { t.staged = true }
+                    _ = z204.makeSplit(t2, t5, .even, mid: CGPoint(x: 1928, y: 0))
+                    let zone204 = z204.createZone(named: "Zone 1", colorIndex: 0, around: [t1, t2, t5])
+                    z204.fillScreen()
+                    let z204After = z204.zoneStore.zone(id: zone204.id)!.worldRect
+                    let z204Clear = z204.clearRoom(Tokens.fillGap)
+                    let allBlocks204 = [z204.block(t1), z204.block(t2), z204.block(t3), z204.block(t4)]
+                    let union204 = allBlocks204.dropFirst().reduce(allBlocks204[0]) { $0.union($1) }
+                    let fillRatio204 =
+                        allBlocks204.reduce(CGFloat(0)) { $0 + $1.width * $1.height }
+                        / max(1, union204.width * union204.height)
+                    let zoneContainsMembers =
+                        z204After.contains(CGPoint(x: z204.block(t1).midX, y: z204.block(t1).midY))
+                        && z204After.contains(CGPoint(x: z204.block(t2).midX, y: z204.block(t2).midY))
+                    let outsideClearOfZone =
+                        !z204After.intersects(z204.block(t3)) && !z204After.intersects(z204.block(t4))
+                    let allZoomsReadable = [t1, t2, t3, t4].allSatisfy { $0.zoom >= 0.19 }
+                    let highDensity =
+                        fillRatio204 >= 0.48 && allZoomsReadable && union204.width <= z204Clear.width * 1.15
+                    z204Win.contentView = nil
+                    z204Win.close()
+                    ok(
+                        "Fill Screen with Zone ([1] + Split [2|5]) + 2 outside tiles ([3], [4]) stays compact in Fill Screen (no sparse 25% grid fallback)",
+                        zoneContainsMembers && outsideClearOfZone && highDensity)
+                }
+
+                zWin.contentView = nil
+                zWin.close()
+                ok(
+                    "Round 3 Opus regressions: single-zone Fill clears scope, Undo Fill Zone clears scope+refits, Move undo keeps cleared scope, Escape clears zone, <=4pt drag zero-nudge, tiny zone buttons ignored, selection avoids empty zones, scope leaderCount, stray 3-fail TTL, Wipe unpause, fast Stage Manager detection, and real lidFalls calm-drain preemption",
+                    singleZoneFillClearsScope && scopeActiveAfterFillZone && undoClearedScopeAndRefit
+                        && moveUndoPreservedClearedScope && hadZoneBar && escClearedZone && smallDragZeroNudge
+                        && tinyIgnored && gridKeptEmptyZoneEmpty && fillKeptEmptyZoneEmpty && leaderCountLabelOK
+                        && notSuppressedAfter1 && notSuppressedAfter2 && suppressedAfter3 && expiredAfterTTL
+                        && wipeUnpauseOK && smNoticedQuickly && lidPreemptViaEntryPointOK)
+            }
+
+            // Deep QA Visual P1-1..6, Interactions P1-1..5 & P1-7, macOS P1-2 (MenuBarAgent), Perf P1-1 (zero-copy snapshot).
+            do {
+                let qWin = NSWindow(
+                    contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800), styleMask: .borderless,
+                    backing: .buffered, defer: true)
+                qWin.isReleasedWhenClosed = false
+                let qv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800))
+                qv.wantsLayer = true
+                qWin.contentView = qv
+                qv.makeMap()
+                qv.places = [CGRect(x: 4000, y: 4000, width: 1280, height: 800)]
+                qv.setZoneStore(CanvasZoneStore(defaults: MemoryDefaults()))
+                let qTiles = (1...5).map { i -> Tile in
+                    let t = qv.add(
+                        id: CGWindowID(9600 + i), window: nil2(), size: CGSize(width: 900, height: 600),
+                        centre: CGPoint(x: CGFloat(i) * 1050, y: 0), appearing: false)
+                    t.staged = true
+                    t.number = i
+                    t.used = Double(i * 10)
+                    t.tabTitle = "Deep QA Window \(i)"
+                    qv.name(t)
+                    return t
+                }
+                qv.cam = qv.allView()!
+                qv.apply()
+
+                // Visual P1-1: Toast lifts above intersecting PickBar / ZoneActionBar / WorkingScopeChip and drops back.
+                qv.choose([qTiles[0].id, qTiles[1].id])
+                qv.showToast("Copied link to clipboard")
+                let toastLiftedOverPick =
+                    qv.toast != nil && qv.pickBar != nil && qv.toast!.frame.minY >= qv.pickBar!.frame.maxY + 8
+                qv.choose([])
+                let toastReturnedAfterPick = qv.toast != nil && abs(qv.toast!.frame.minY - 16) < 1
+                ok(
+                    "Visual P1-1: Toast lifts >= 8 pt above intersecting PickBar and lowers when bar hides",
+                    toastLiftedOverPick && toastReturnedAfterPick)
+
+                // Visual P1-2: Zoomed-in Stack [stack N] badge clamps strictly before top-center Command Pill (-12 pt).
+                qv.stack([qTiles[1]], onto: qTiles[0])
+                let stackTop = qv.pile(qTiles[0])!.first!
+                qv.setSize(stackTop, size: CGSize(width: 1200, height: 760), centre: stackTop.layer.position)
+                stackTop.tabTitle = String(repeating: "Long Stack Title Segment ", count: 6)
+                qv.name(stackTop)
+                qv.cam = qv.tileView(stackTop)
+                qv.barsNear = true
+                qv.toolbar?.isHidden = false
+                qv.toolbar?.alphaValue = 1
+                qv.layoutToolbar()
+                qv.apply()
+                qv.layoutLabel(stackTop)
+                let badgeClearOfToolbar: Bool = {
+                    guard let bar = qv.toolbar, let badge = stackTop.badge else { return false }
+                    if badge.isHidden { return true }
+                    let stripViewX = qv.cam.offset.x + stackTop.strip.position.x * qv.cam.scale
+                    let badgeRightViewX = stripViewX + badge.position.x + badge.bounds.width / 2
+                    return badgeRightViewX <= bar.frame.minX - 12 + 0.5
+                }()
+                ok(
+                    "Visual P1-2: Zoomed-in Stack badge clears docked top-center Command Pill by >= 12 pt",
+                    badgeClearOfToolbar)
+                qv.setSize(stackTop, size: CGSize(width: 900, height: 600), centre: stackTop.layer.position)
+
+                // Visual P1-3 & P2-3: Cramped Stack hover (insetPill) keeps opener at tile bottom (zero -28 pt drop) & +4 pt X inset.
+                let upper = qTiles[2]
+                qv.put(stackTop, CGPoint(x: 0, y: 0))
+                qv.put(upper, CGPoint(x: 0, y: 620))
+                qv.layPiles()
+                qv.cam = Camera(scale: 0.4, offset: CGPoint(x: 500, y: 300))
+                qv.apply()
+                qv.hover(nil)
+                qv.layoutStrip(stackTop)
+                qv.layoutLabel(stackTop)
+                let openerRestY =
+                    stackTop.opener.map { qv.cam.offset.y + stackTop.strip.position.y * qv.cam.scale + $0.position.y }
+                    ?? 0
+                qv.hover(stackTop)
+                qv.layoutStrip(stackTop)
+                qv.layoutLabel(stackTop)
+                let openerHoverY =
+                    stackTop.opener.map { qv.cam.offset.y + stackTop.strip.position.y * qv.cam.scale + $0.position.y }
+                    ?? -999
+                let insetXShifted = stackTop.strip.position.x > stackTop.layer.frame.minX + 1
+                qv.hover(nil)
+                ok(
+                    "Visual P1-3/P2-3: Cramped Stack insetPill keeps opener Y stable (0 pt drop) and insets pill +4 pt horizontally",
+                    stackTop.opener != nil && abs(openerHoverY - openerRestY) < 0.5 && insetXShifted)
+
+                // Visual P1-4 + #195/#196: Zen Pill, Command Pill, and Focus Bar all share exact `centeredTopSafeInset()`
+                // Y parity across Overview, Near-Full Focus, and Fullscreen Focus; grabber hides on menu reveal.
+                qv.cam = qv.tileView(qTiles[3])
+                qv.apply()
+                qv.setZen(true)
+                qv.layoutZen()
+                let expectedZenY = qv.bounds.height - qv.centeredTopSafeInset() - (qv.zenPill?.frame.height ?? 30)
+                let zenMatchesTopInset = qv.zenPill.map { abs($0.frame.origin.y - expectedZenY) <= 0.5 } == true
+                qv.fullScreenMenuReveal = 38
+                qv.layoutZen()
+                let zenClearsReveal = qv.zenPill.map { $0.frame.maxY <= qv.bounds.height - 38 } == true
+                let grabberHiddenOnReveal =
+                    CanvasView.topGrabberMode(
+                        immersed: false, headUp: false, pageFull: false, splitOpen: false, modalOpen: false,
+                        hideForShot: false, isTopBar: true, topBarHiddenByTile: true, enteringFull: false,
+                        menuRevealActive: true) == .hidden
+                let zenNotchTopY =
+                    CanvasView.topToolbarOriginY(
+                        boundsHeight: 1117, barHeight: 30, centeredTopInset: Shelf.edge + 33) + 30
+                let zenClearsNotch = zenNotchTopY <= 1117 - 33
+                qv.fullScreenMenuReveal = 0
+                qv.setZen(false)
+                ok(
+                    "Visual P1-4 & #195/#196: Zen Pill keeps exact 16 pt top inset matching Command Pill/Focus Bar, clears notch & menu reveal, and grabber hides on menu reveal",
+                    zenMatchesTopInset && zenClearsReveal && zenClearsNotch && grabberHiddenOnReveal)
+
+                // Visual P1-5: FocusGrabberView.applyDualToneStyle preserves high-contrast ink polarity under solidMaterials.
+                let lightPillLayer = CALayer()
+                let darkPillLayer = CALayer()
+                FocusGrabberView.applyDualToneStyle(to: lightPillLayer, light: true, solid: true)
+                FocusGrabberView.applyDualToneStyle(to: darkPillLayer, light: false, solid: true)
+                let lightBg = lightPillLayer.backgroundColor.flatMap { NSColor(cgColor: $0)?.usingColorSpace(.sRGB) }
+                let darkBg = darkPillLayer.backgroundColor.flatMap { NSColor(cgColor: $0)?.usingColorSpace(.sRGB) }
+                let solidPolarityOK =
+                    (lightBg?.redComponent ?? 1) < 0.25 && (darkBg?.redComponent ?? 0) > 0.85
+                ok(
+                    "Visual P1-5: Focus/Split grabber keeps dark-on-light and light-on-dark polarity under Reduce Transparency",
+                    solidPolarityOK)
+
+                // #195/#196/#197: Overview, Near-Full Focus, and Fullscreen Focus all place top bars at exact
+                // `bounds.height - centeredTopSafeInset() - 34`; labels truncate 12 pt before BOTH resting grabber &
+                // hovered 16 pt toolbar; smooth stripPresence height ramp has zero cutoff at 48 pt.
+                let q3Top = qTiles[3].layer.frame.maxY
+                qv.cam = Camera(
+                    scale: 0.45,
+                    offset: CGPoint(
+                        x: qv.bounds.midX - qTiles[3].layer.frame.midX * 0.45, y: qv.bounds.height - 8 - q3Top * 0.45))
+                qv.apply()
+                qv.layoutToolbar()
+                let overviewBarY = qv.toolbar?.frame.origin.y ?? -1
+                let expectedBarY = qv.bounds.height - qv.centeredTopSafeInset() - 34
+                let overviewBarStaysFixed =
+                    abs((qv.toolbar?.frame.height ?? 0) - 34) <= 0.5 && abs(overviewBarY - expectedBarY) <= 0.5
+                qv.cam = qv.tileView(qTiles[3])
+                qv.apply()
+                qv.layoutToolbar()
+                let nearFullBarY = qv.toolbar?.frame.origin.y ?? -1
+                let nearFullMatchesOverview =
+                    abs((qv.toolbar?.frame.height ?? 0) - 34) <= 0.5 && abs(nearFullBarY - overviewBarY) <= 0.5
+                let truncBefore16Bar =
+                    CanvasView.labelMaxWidthBeforeTopChrome(
+                        stripViewRect: CGRect(x: 12, y: qv.bounds.height - 32, width: 1704, height: 28),
+                        labelStartViewX: 70,
+                        chromeFrames: [CGRect(x: 733, y: expectedBarY, width: 262, height: 34)], gap: 12) == 651
+                let smoothHeightRampOK =
+                    CanvasZone.stripPresence(maxScreenWidth: 200, maxScreenHeight: 40) == 0
+                    && CanvasZone.stripPresence(maxScreenWidth: 200, maxScreenHeight: 47.9) > 0
+                    && CanvasZone.stripPresence(maxScreenWidth: 200, maxScreenHeight: 48.1) < 1
+                ok(
+                    "Top bars keep exact 16 pt / 34 pt Y parity across Overview & Near-Full Focus, labels truncate 12 pt before the 16 pt bar, and Zone stripPresence ramps smoothly across 40..56 pt height",
+                    overviewBarStaysFixed && nearFullMatchesOverview && truncBefore16Bar && smoothHeightRampOK)
+
+                // Visual P1-6 & P2s: playSmall includes WorkingScopeChip; openerY tucks below 42 pt; ShortcutSheet copy fits.
+                qv.cam = qv.allView()!
+                qv.apply()
+                qv.activeWorkingScope = WorkingScope(
+                    kind: .selection([qTiles[3].id, qTiles[4].id]), camera: qv.cam,
+                    worldRect: qTiles[3].layer.frame, label: "2 windows")
+                qv.layoutWorkingScopeChip()
+                let playSmallForScope = qv.workingScopeChipView != nil && qv.playSmall
+                qv.clearWorkingScope(animated: false)
+                let openerTuck40 = qv.openerY(CGRect(x: 100, y: 200, width: 300, height: 200), 60, belowClearance: 40)
+                let openerFree44 = qv.openerY(CGRect(x: 100, y: 200, width: 300, height: 200), 60, belowClearance: 44)
+                let copyFits = Copy.key("g.stack").key == "Drag onto tile"
+                ok(
+                    "Visual P1-6 & P2s: playSmall compacts for WorkingScopeChip, openerY tucks at 40 pt (< 42), and Stack shortcut copy shortened",
+                    playSmallForScope && openerTuck40 > 200 && openerFree44 == 200 && copyFits)
+
+                // Interactions P1-1, P1-2, P1-3: Zone pendingSelectZone never steals opener clicks; Lock.positions blocks zone drag; cancelAllOverlayDrags clears stuck drags.
+                qv.put(upper, CGPoint(x: 2400, y: 0))
+                let zStack = qv.createZone(named: "Opener Zone", colorIndex: 0, around: [stackTop])
+                qv.cam = qv.allView(zStack.worldRect)
+                qv.apply()
+                qv.layoutZones()
+                qv.showOpeners(nil)
+                qv.layoutLabel(stackTop)
+                let openerPt = qv.openerRect(stackTop).map { CGPoint(x: $0.midX, y: $0.midY) } ?? .zero
+                let openerNotStolen =
+                    qv.openerRect(stackTop) != nil
+                    && !qv.handleZoneMouseDown(at: openerPt) && !qv.handleZoneMouseUp(at: openerPt)
+                    && qv.selectedZoneID == nil
+                let zBeforeLock = qv.zoneStore.zone(id: zStack.id)!
+                let hdrView = qv.cam.toView(
+                    zBeforeLock.visualZone(memberMaxY: stackTop.layer.frame.maxY, camScale: qv.cam.scale)
+                        .headerRect(camScale: qv.cam.scale))
+                let headerPt = CGPoint(x: hdrView.minX + 36, y: hdrView.midY)
+                qv.setLock(.positions)
+                _ = qv.handleZoneMouseDown(at: headerPt)
+                _ = qv.handleZoneMouseDragged(at: CGPoint(x: headerPt.x + 40, y: headerPt.y + 40))
+                let lockBlockedDrag =
+                    !qv.isDraggingZone && qv.zoneStore.zone(id: zStack.id)?.worldRect == zBeforeLock.worldRect
+                    && qv.moveZone(id: zStack.id, by: CGPoint(x: 50, y: 50)).isEmpty
+                qv.setLock([])
+                _ = qv.handleZoneMouseDown(at: headerPt)
+                let startedDrag = qv.isDraggingZone
+                qv.cancelAllOverlayDrags()
+                let cancelClearedZoneDrag = startedDrag && !qv.isDraggingZone
+                ok(
+                    "Interactions P1-1/P1-2/P1-3: Zone never steals Stack opener clicks, Lock.positions blocks zone drag/move, and cancelAllOverlayDrags clears stuck drags",
+                    openerNotStolen && lockBlockedDrag && cancelClearedZoneDrag)
+
+                // Interactions P1-4: fitAll() cleanly exits Focus Mode and Stack Fan.
+                qv.focusWindow(qTiles[3])
+                if let f = qv.fly {
+                    qv.cam = f.to
+                    qv.fly = nil
+                    qv.apply()
+                }
+                let wasInFull = qv.full != nil
+                let focusScale = qv.cam.scale
+                qv.fitAll()
+                let afterScale = (qv.fly?.to ?? qv.cam).scale
+                let fitExitedFocus =
+                    wasInFull && qv.full == nil && !qv.bg.isHidden && afterScale < focusScale - 0.2
+                qv.fly = nil
+                qv.fanOut(stackTop)
+                let wasFanned = qv.fan != nil
+                qv.fitAll()
+                let fitExitedFan = wasFanned && qv.fan == nil
+                ok(
+                    "Interactions P1-4: fitAll() exits Focus Mode (solid off) and Stack Fan cleanly",
+                    fitExitedFocus && fitExitedFan)
+
+                // Interactions P1-5: Cmd-A (Select All) and multi-zone partial selection preserve Zones on Arrange & Magic Fit.
+                qv.unstack(stackTop)
+                qv.removeZone(id: zStack.id)
+                qv.put(qTiles[0], CGPoint(x: 0, y: 0))
+                qv.put(qTiles[1], CGPoint(x: 1000, y: 0))
+                qv.put(qTiles[2], CGPoint(x: 0, y: 800))
+                qv.put(qTiles[3], CGPoint(x: 1000, y: 800))
+                qv.put(qTiles[4], CGPoint(x: 2400, y: 400))
+                let zA = qv.createZone(named: "Z-A", colorIndex: 0, around: [qTiles[0], qTiles[1]])
+                let zB = qv.createZone(named: "Z-B", colorIndex: 1, around: [qTiles[2], qTiles[3]])
+                qv.choose(Set(qTiles.map(\.id)))
+                let selectAllIsCanvas = qv.arrangeTargetScope() == .canvas
+                qv.arrange(.grid)
+                let zAAfterAll = qv.zoneStore.zone(id: zA.id)!
+                let zBAfterAll = qv.zoneStore.zone(id: zB.id)!
+                let selectAllPreservedZones =
+                    zAAfterAll.containsTileFrame(qTiles[0].layer.frame)
+                    && zAAfterAll.containsTileFrame(qTiles[1].layer.frame)
+                    && zBAfterAll.containsTileFrame(qTiles[2].layer.frame)
+                    && zBAfterAll.containsTileFrame(qTiles[3].layer.frame)
+                // Multi-zone partial selection (Z-A + Z-B, excluding loose qTiles[4]) preserves both zones on Arrange & Fill Screen.
+                qv.choose([qTiles[0].id, qTiles[1].id, qTiles[2].id, qTiles[3].id])
+                qv.arrange(.grid)
+                let zAAfterPartialGrid = qv.zoneStore.zone(id: zA.id)!
+                let zBAfterPartialGrid = qv.zoneStore.zone(id: zB.id)!
+                let partialGridPreserved =
+                    zAAfterPartialGrid.containsTileFrame(qTiles[0].layer.frame)
+                    && zAAfterPartialGrid.containsTileFrame(qTiles[1].layer.frame)
+                    && zBAfterPartialGrid.containsTileFrame(qTiles[2].layer.frame)
+                    && zBAfterPartialGrid.containsTileFrame(qTiles[3].layer.frame)
+                qv.fillScreen()
+                let zAAfterPartialFill = qv.zoneStore.zone(id: zA.id)!
+                let zBAfterPartialFill = qv.zoneStore.zone(id: zB.id)!
+                let partialFillPreserved =
+                    zAAfterPartialFill.containsTileFrame(qTiles[0].layer.frame)
+                    && zAAfterPartialFill.containsTileFrame(qTiles[1].layer.frame)
+                    && zBAfterPartialFill.containsTileFrame(qTiles[2].layer.frame)
+                    && zBAfterPartialFill.containsTileFrame(qTiles[3].layer.frame)
+                qv.choose([])
+                ok(
+                    "Interactions P1-5: Select All and multi-zone partial selection preserve Zone membership across Arrange & Magic Fit",
+                    selectAllIsCanvas && selectAllPreservedZones && partialGridPreserved && partialFillPreserved)
+
+                // Interactions P1-7: Right-click tileMenu omits Wipe Compare on concealed Split pair.
+                _ = qv.makeSplit(qTiles[0], qTiles[1], .even, mid: CGPoint(x: 500, y: 0))
+                qv.concealed.insert(String(qTiles[1].id))
+                let menuConcealedHasWipe = qv.tileMenu(qTiles[0]).items.contains { $0.title.contains("Wipe Compare") }
+                qv.concealed.remove(String(qTiles[1].id))
+                let menuVisibleHasWipe = qv.tileMenu(qTiles[0]).items.contains { $0.title.contains("Wipe Compare") }
+                ok(
+                    "Interactions P1-7: tileMenu hides Wipe Compare on concealed Split tile and shows it when both halves are visible",
+                    !menuConcealedHasWipe && menuVisibleHasWipe)
+
+                // macOS P1-2 (MenuBarAgent) & Perf P1-1 (zero-copy snapshotSurface).
+                let screenTD = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+                let belowNotchWinTD = CGRect(x: 0, y: 33, width: 1728, height: 1084)
+                let menuAgentRest: [[String: Any]] = [
+                    [
+                        kCGWindowOwnerName as String: "MenuBarAgent",
+                        kCGWindowLayer as String: 25,
+                        kCGWindowAlpha as String: 1.0,
+                        kCGWindowBounds as String: ["X": 0.0, "Y": 0.0, "Width": 1728.0, "Height": 33.0],
+                    ]
+                ]
+                let menuAgentRevealed: [[String: Any]] = [
+                    [
+                        kCGWindowOwnerName as String: "MenuBarAgent",
+                        kCGWindowLayer as String: 25,
+                        kCGWindowAlpha as String: 1.0,
+                        kCGWindowBounds as String: ["X": 0.0, "Y": 0.0, "Width": 1728.0, "Height": 71.0],
+                    ]
+                ]
+                let restInset = CanvasView.externalFullScreenMenuBarInset(
+                    screenFrameTopDown: screenTD, windowFrameTopDown: belowNotchWinTD,
+                    windows: menuAgentRest, fullScreen: true)
+                let revealedInset = CanvasView.externalFullScreenMenuBarInset(
+                    screenFrameTopDown: screenTD, windowFrameTopDown: belowNotchWinTD,
+                    windows: menuAgentRevealed, fullScreen: true)
+                let testSurf = IOSurface(properties: [
+                    .width: 64, .height: 32, .bytesPerElement: 4, .bytesPerRow: 256,
+                    .pixelFormat: kCVPixelFormatType_32BGRA,
+                ])!
+                let snapImg = snapshotSurface(testSurf, maxDim: 32)
+                let snapOK = snapImg?.width == 32 && snapImg?.height == 16
+                ok(
+                    "macOS P1-2 & Perf P1-1: MenuBarAgent reports 0 at rest / 38 revealed on notched fullscreen and zero-copy snapshotSurface scales cleanly",
+                    restInset == 0 && revealedInset == 38 && snapOK)
+
+                qWin.contentView = nil
+                qWin.close()
+            }
+
+            // Multi-monitor 4K Fill Screen, Zone zero-drift idempotence, expandContainingZone Focus/Split guard,
+            // setFrameSize MacBook<->4K camera adaptation, revive deferral, Split pair 4-corner + 3-edge resize,
+            // and 12 public-content visual QA snapshots across resolutions, layouts, scopes, and themes.
+            do {
+                let snapMM: (CanvasView, String) -> Void = { view, name in
+                    guard let outDir = ProcessInfo.processInfo.environment["STACK_OUT"] else { return }
+                    let w = max(1, Int(view.bounds.width.rounded()))
+                    let h = max(1, Int(view.bounds.height.rounded()))
+                    let scale: CGFloat = max(w, h) > 2200 ? 0.5 : 1.0
+                    let pw = max(1, Int((CGFloat(w) * scale).rounded()))
+                    let ph = max(1, Int((CGFloat(h) * scale).rounded()))
+                    guard
+                        let ctx = CGContext(
+                            data: nil, width: pw, height: ph,
+                            bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                    else { return }
+                    ctx.scaleBy(x: scale, y: scale)
+                    ctx.setFillColor(Settings.shared.theme.base.cgColor)
+                    ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+                    let targetCam = view.fly?.to ?? view.cam
+                    let savedCam = view.cam
+                    let savedFly = view.fly
+                    view.fly = nil
+                    view.cam = targetCam
+                    view.apply()
+                    view.layoutZones()
+                    view.world.transform = CATransform3DMakeScale(view.cam.scale, view.cam.scale, 1)
+                    view.world.position = view.cam.offset
+                    func quiet(_ l: CALayer) {
+                        l.removeAllAnimations()
+                        l.sublayers?.forEach(quiet)
+                    }
+                    quiet(view.world)
+                    let host = CALayer()
+                    host.frame = view.bounds
+                    let prevSuper = view.world.superlayer
+                    let prevIdx = prevSuper?.sublayers?.firstIndex(of: view.world)
+                    view.world.removeFromSuperlayer()
+                    host.addSublayer(view.world)
+                    host.render(in: ctx)
+                    view.world.removeFromSuperlayer()
+                    if let s = prevSuper {
+                        if let idx = prevIdx, idx <= (s.sublayers?.count ?? 0) {
+                            s.insertSublayer(view.world, at: UInt32(idx))
+                        } else {
+                            s.addSublayer(view.world)
+                        }
+                    }
+                    if let bar = view.toolbar, !bar.isHidden,
+                        let repBar = bar.bitmapImageRepForCachingDisplay(in: bar.bounds)
+                    {
+                        bar.cacheDisplay(in: bar.bounds, to: repBar)
+                        if let barCG = repBar.cgImage { ctx.draw(barCG, in: bar.frame) }
+                    }
+                    view.cam = savedCam
+                    view.fly = savedFly
+                    if let img = ctx.makeImage(),
+                        let png = NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:])
+                    {
+                        try? png.write(to: URL(fileURLWithPath: outDir).appendingPathComponent(name))
+                    }
+                }
+                let styleTile: (Tile, String, NSColor) -> Void = { t, title, color in
+                    t.label.string = title
+                    t.layer.backgroundColor = color.cgColor
+                    t.layer.borderColor = NSColor(white: 1, alpha: 0.22).cgColor
+                    t.layer.borderWidth = 1
+                    t.layer.cornerRadius = 10
+                }
+                let ptToView: (Camera, CGPoint) -> CGPoint = { c, p in
+                    CGPoint(x: p.x * c.scale + c.offset.x, y: p.y * c.scale + c.offset.y)
+                }
+
+                let mWin = NSWindow(
+                    contentRect: CGRect(x: 0, y: 0, width: 1728, height: 1117), styleMask: .borderless,
+                    backing: .buffered, defer: true)
+                mWin.isReleasedWhenClosed = false
+                let mv = CanvasView(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+                mv.wantsLayer = true
+                mv.piles = []
+                mWin.contentView = mv
+                mv.setZoneStore(CanvasZoneStore(defaults: MemoryDefaults()))
+                let t1 = mv.add(
+                    id: 99101, window: nil2(), size: CGSize(width: 1704, height: 1085),
+                    centre: CGPoint(x: 0, y: 0), appearing: false)
+                let t2 = mv.add(
+                    id: 99102, window: nil2(), size: CGSize(width: 850, height: 1085),
+                    centre: CGPoint(x: 1900, y: 0), appearing: false)
+                let t5 = mv.add(
+                    id: 99105, window: nil2(), size: CGSize(width: 850, height: 1085),
+                    centre: CGPoint(x: 2756, y: 0), appearing: false)
+                let t3 = mv.add(
+                    id: 99103, window: nil2(), size: CGSize(width: 1704, height: 1085),
+                    centre: CGPoint(x: 0, y: -1500), appearing: false)
+                let t4 = mv.add(
+                    id: 99104, window: nil2(), size: CGSize(width: 1704, height: 1085),
+                    centre: CGPoint(x: 1900, y: -1500), appearing: false)
+                styleTile(t1, "Docs", NSColor(calibratedRed: 0.16, green: 0.30, blue: 0.56, alpha: 1))
+                styleTile(t2, "Code", NSColor(calibratedRed: 0.15, green: 0.42, blue: 0.36, alpha: 1))
+                styleTile(t5, "Music", NSColor(calibratedRed: 0.46, green: 0.22, blue: 0.44, alpha: 1))
+                styleTile(t3, "Notes", NSColor(calibratedRed: 0.52, green: 0.34, blue: 0.16, alpha: 1))
+                styleTile(t4, "Board", NSColor(calibratedRed: 0.30, green: 0.26, blue: 0.52, alpha: 1))
+                for t in [t1, t2, t5, t3, t4] { t.staged = true }
+                _ = mv.makeSplit(t2, t5, .even, mid: CGPoint(x: 2328, y: 0))
+                let z = mv.createZone(named: "Zone 1", colorIndex: 0, around: [t1, t2, t5])
+
+                // Shot 01: MacBook 1728x1117 Fill Screen with Zone + Split + standalone.
+                mv.fillScreen()
+                mv.fly.map { mv.cam = $0.to }
+                mv.fly = nil
+                mv.apply()
+                snapMM(mv, "mm_01_macbook_fill_zone_split.png")
+
+                // Shot 02: Move directly from MacBook to 4K 3840x2160.
+                mv.setFrameSize(NSSize(width: 3840, height: 2160))
+                mWin.setContentSize(NSSize(width: 3840, height: 2160))
+                mv.apply()
+                let mm02Box = mv.cam.toView(
+                    [t3, t4].map { mv.block($0) }.reduce(mv.zoneStore.zone(id: z.id)!.worldRect) { $0.union($1) })
+                let mm02Centered = abs(mm02Box.midX - 1920) < 40 && abs(mm02Box.midY - 1080) < 80
+                snapMM(mv, "mm_02_move_macbook_to_4k.png")
+
+                // 1) 4K Fill Screen fits cleanly inside clearRoom with zero drift on 3x repeat clicks.
+                mv.fillScreen()
+                let zAfterFill1 = mv.zoneStore.zone(id: z.id)!.worldRect
+                let t1AfterFill1 = t1.layer.position
+                mv.cam = mv.fly?.to ?? mv.cam
+                mv.fly = nil
+                mv.apply()
+                snapMM(mv, "mm_03_4k_fill_zone_split.png")
+                let clear4K = mv.clearRoom(Tokens.fillGap)
+                let allInView4K = [t1, t2, t3, t4].allSatisfy { tile in
+                    let vr = mv.cam.toView(mv.block(tile))
+                    return vr.minY >= clear4K.minY - 2 && vr.maxY <= clear4K.maxY + 2
+                }
+                mv.fillScreen()
+                mv.fly = nil
+                mv.fillScreen()
+                let zAfterFill2 = mv.zoneStore.zone(id: z.id)!.worldRect
+                mv.fly = nil
+                mv.apply()
+                snapMM(mv, "mm_04_4k_repeat_fill_zero_drift.png")
+                let fillZeroDrift =
+                    abs(zAfterFill2.midY - zAfterFill1.midY) < 0.5
+                    && abs(zAfterFill2.midX - zAfterFill1.midX) < 0.5
+                    && hypot(t1.layer.position.x - t1AfterFill1.x, t1.layer.position.y - t1AfterFill1.y) < 0.5
+
+                // Shot 05: Shrink back 4K -> MacBook 1728x1117.
+                mv.setFrameSize(NSSize(width: 1728, height: 1117))
+                mWin.setContentSize(NSSize(width: 1728, height: 1117))
+                mv.apply()
+                snapMM(mv, "mm_05_move_4k_to_macbook.png")
+
+                // Shot 06: Ultrawide 3440x1440 Fill Screen.
+                mv.setFrameSize(NSSize(width: 3440, height: 1440))
+                mWin.setContentSize(NSSize(width: 3440, height: 1440))
+                mv.fillScreen()
+                mv.cam = mv.fly?.to ?? mv.cam
+                mv.fly = nil
+                mv.apply()
+                snapMM(mv, "mm_06_ultrawide_3440_fill.png")
+
+                // Shot 07: Portrait 1080x1920 Fill Screen.
+                mv.setFrameSize(NSSize(width: 1080, height: 1920))
+                mWin.setContentSize(NSSize(width: 1080, height: 1920))
+                mv.fillScreen()
+                mv.cam = mv.fly?.to ?? mv.cam
+                mv.fly = nil
+                mv.apply()
+                snapMM(mv, "mm_07_portrait_1080_fill.png")
+
+                // Restore 4K for remaining layout & interaction checks.
+                mv.setFrameSize(NSSize(width: 3840, height: 2160))
+                mWin.setContentSize(NSSize(width: 3840, height: 2160))
+
+                // 2) Repeated arrange(.grid) with Zone has zero upward drift.
+                mv.arrange(.grid)
+                let zGrid1 = mv.zoneStore.zone(id: z.id)!.worldRect
+                mv.fly = nil
+                mv.arrange(.grid)
+                let zGrid2 = mv.zoneStore.zone(id: z.id)!.worldRect
+                let gridZeroDrift =
+                    abs(zGrid2.midY - zGrid1.midY) < 0.5 && abs(zGrid2.midX - zGrid1.midX) < 0.5
+                if !gridZeroDrift {
+                    print("DIAG gridDrift zGrid1=", zGrid1, "zGrid2=", zGrid2)
+                }
+
+                // Shot 08: fillZone -> Focus [t1] -> exit Focus -> outside tiles NOT swallowed, scope intact.
+                mv.fillZone(id: z.id)
+                let zBeforeFocus = mv.zoneStore.zone(id: z.id)!.worldRect
+                let scopeBeforeFocus = mv.activeWorkingScope?.kind
+                let t1FrameBeforeFocus = t1.layer.frame
+                mv.full = (t1.id, t1.size)
+                mv.frameTile(t1, CGRect(x: -2000, y: -2000, width: 5000, height: 4000))
+                mv.expandContainingZone(for: t1)
+                let focusBlockedExpand = mv.zoneStore.zone(id: z.id)!.worldRect == zBeforeFocus
+                mv.full = nil
+                mv.frameTile(t1, t1FrameBeforeFocus)
+                mv.cam = mv.fly?.to ?? mv.cam
+                mv.fly = nil
+                mv.apply()
+                let scopeKeptAfterFocus = mv.activeWorkingScope?.kind == scopeBeforeFocus
+                let zRectAfter = mv.zoneStore.zone(id: z.id)!.worldRect
+                let outsideNotSwallowed = !zRectAfter.intersects(mv.block(t3)) && !zRectAfter.intersects(mv.block(t4))
+                snapMM(mv, "mm_08_zone_fill_focus_back.png")
+
+                // Shot 12: Active WorkingScope moved MacBook -> 4K -> MacBook re-fits cleanly.
+                mv.setFrameSize(NSSize(width: 1728, height: 1117))
+                mv.setFrameSize(NSSize(width: 3840, height: 2160))
+                let scope4KScale = mv.cam.scale
+                mv.apply()
+                snapMM(mv, "mm_12_scope_move_macbook_to_4k.png")
+                mv.setFrameSize(NSSize(width: 1728, height: 1117))
+                let scopeBackLaptopScale = mv.cam.scale
+                let scopeResizeOK =
+                    scope4KScale >= 0.99 && scopeBackLaptopScale >= 0.99 && mv.showsVisibleTile(at: mv.cam)
+                mv.activeWorkingScope = nil
+                mv.setFrameSize(NSSize(width: 3840, height: 2160))
+
+                // 4) setFrameSize MacBook <-> 4K adapts allView camera cleanly & redirects in-flight fly.
+                mv.activeWorkingScope = nil
+                mv.fly = nil
+                mv.setFrameSize(NSSize(width: 1728, height: 1117))
+                mv.cam = mv.allView()!
+                let camLaptop = mv.cam
+                mv.glide(to: mv.allView()!)
+                mv.setFrameSize(NSSize(width: 3840, height: 2160))
+                let cam4K = mv.fly?.to ?? mv.cam
+                let adaptedGrow = cam4K.scale > camLaptop.scale * 1.4 && mv.showsVisibleTile(at: cam4K)
+
+                // 5) deferStageForFullScreenLaunch blocks adaptToCurrentDisplay during revive full screen.
+                let savedDefer = AppDelegate.deferStageForFullScreenLaunch
+                AppDelegate.deferStageForFullScreenLaunch = true
+                mv.deferredSetLive = false
+                mv.adaptToCurrentDisplay()
+                let deferredDuringRevive = mv.deferredSetLive
+                AppDelegate.deferStageForFullScreenLaunch = savedDefer
+                mv.deferredSetLive = false
+
+                // 6) Split pair 4 outer corners + 3 outer edges resize both halves in lockstep; inner seam inert; Undo restores both.
+                mv.setSize(t2, zoom: 0.5, centre: CGPoint(x: 0, y: 0))
+                if let b = mv.besideLeft(mv.split(of: t2)!) { mv.setSize(t5, zoom: b.zoom, centre: b.at) }
+                mv.cam = Camera(scale: 1, offset: CGPoint(x: 1920, y: 1080))
+                mv.apply()
+                let sb = mv.cam.toView(mv.block(t2))
+                let hitTL = mv.corner(at: CGPoint(x: sb.minX + 1, y: sb.maxY - 1))
+                let hitBL = mv.corner(at: CGPoint(x: sb.minX + 1, y: sb.minY + 1))
+                let hitTR = mv.corner(at: CGPoint(x: sb.maxX - 1, y: sb.maxY - 1))
+                let hitBR = mv.corner(at: CGPoint(x: sb.maxX - 1, y: sb.minY + 1))
+                let hitL = mv.corner(at: CGPoint(x: sb.minX + 1, y: sb.midY))
+                let hitR = mv.corner(at: CGPoint(x: sb.maxX - 1, y: sb.midY))
+                let hitB = mv.corner(at: CGPoint(x: sb.midX + 60, y: sb.minY + 1))
+                let hitSeam = mv.corner(at: CGPoint(x: sb.midX, y: sb.midY))
+                let splitGripsOK =
+                    hitTL != nil && hitBL != nil && hitTR != nil && hitBR != nil
+                    && hitL != nil && hitR != nil && hitB != nil && hitSeam == nil
+                let zSplitStart = t2.zoom
+                var splitScaleLockstep = false
+                if let c = hitR {
+                    let f0 = mv.block(t2)
+                    mv.resizing = (
+                        c.tile, c.anchor, c.dx, c.dy, mv.centres(), mv.zooms(),
+                        CGPoint(x: c.anchor.x + c.dx * f0.width - f0.maxX, y: 0)
+                    )
+                    mv.resizeBy(ptToView(mv.cam, CGPoint(x: f0.maxX + 180, y: f0.midY)))
+                    splitScaleLockstep = t2.zoom > zSplitStart && abs(t2.zoom - t5.zoom) < 0.001
+                    mv.resizeEnd()
+                }
+                mv.apply()
+                snapMM(mv, "mm_09_split_resize_drag.png")
+                let undoRestoredSplit: Bool
+                if let um = mWin.undoManager, um.canUndo {
+                    um.undo()
+                    undoRestoredSplit = abs(t2.zoom - zSplitStart) < 0.002 && abs(t5.zoom - zSplitStart) < 0.002
+                } else {
+                    undoRestoredSplit = false
+                }
+
+                // 7) adaptWindowSizesAfterDisplayChange: preserve user-chosen sizes, upsize nearOldWork,
+                // clamp oversized + Split was, and skip focused tile (`full?.id == t.id`).
+                let savedTileSize = CanvasView.tileSize
+                CanvasView.setTileSize(CGSize(width: 3840, height: 2160))
+                let target4KWork = CanvasView.workSize
+                let laptopWorkRef = CGSize(width: 1704, height: 1085)
+                mv.setSize(t1, zoom: 1, centre: t1.layer.position)
+                t1.want = CGSize(width: 1100, height: 700)
+                t3.want = laptopWorkRef
+                mv.full = nil
+                if let spIdx = mv.splits.firstIndex(where: { $0.left == t2.id || $0.right == t2.id }) {
+                    mv.splits[spIdx].leftWas = CGSize(width: 1920, height: target4KWork.height)
+                    mv.splits[spIdx].rightWas = CGSize(width: 1920, height: target4KWork.height)
+                }
+                mv.adaptWindowSizesAfterDisplayChange(from: laptopWorkRef, to: target4KWork)
+                let keptUserSize = (t1.want ?? t1.size) == CGSize(width: 1100, height: 700)
+                let upsizedFullWork = (t3.want ?? t3.size) == target4KWork
+                t1.want = target4KWork
+                t3.want = target4KWork
+                mv.full = (t1.id, target4KWork)
+                CanvasView.setTileSize(CGSize(width: 1728, height: 1117))
+                let laptopWork = CanvasView.workSize
+                mv.adaptWindowSizesAfterDisplayChange(from: target4KWork, to: laptopWork)
+                let focusedSkipped = (t1.want ?? t1.size) == target4KWork
+                let clampedToLaptop =
+                    (t3.want ?? t3.size).width <= laptopWork.width && (t3.want ?? t3.size).height <= laptopWork.height
+                    && (mv.full?.was.width ?? 9999) <= laptopWork.width
+                    && mv.splits.allSatisfy {
+                        $0.leftWas.width <= laptopWork.width && $0.rightWas.height <= laptopWork.height
+                    }
+                mv.full = nil
+                CanvasView.setTileSize(savedTileSize)
+                let notchClamped =
+                    CanvasView.computeNotchOverlap(contentScreenMaxY: 2160, screenMaxY: 1117, safeAreaTop: 32) == 32
+
+                // 7b) P1-1: 4x shrink-and-restore cycles keep custom cam.scale unchanged (no permanent zoom-out).
+                var cResize0 = Camera(scale: 0.70, offset: .zero)
+                cResize0.look(at: t1.layer.position, in: mv.bounds.size)
+                mv.cam = cResize0
+                mv.fly = nil
+                for _ in 0..<4 {
+                    mv.setFrameSize(NSSize(width: 1200, height: 800))
+                    mv.setFrameSize(NSSize(width: 1728, height: 1117))
+                }
+                let resizeScalePreserved = abs(mv.cam.scale - 0.70) < 0.001
+                mv.setFrameSize(NSSize(width: 3840, height: 2160))
+
+                // 7c) Round 2 P1: filled Zone (scale 1.0) shrink+restore stays 1.0 (never clamped to allView's cap),
+                // and panning away on 4K returns centered at >= 0.99.
+                mv.setFrameSize(NSSize(width: 1728, height: 1117))
+                mv.fillZone(id: z.id)
+                mv.cam = mv.fly?.to ?? mv.cam
+                mv.fly = nil
+                let fillScale0 = mv.cam.scale
+                mv.setFrameSize(NSSize(width: 700, height: 500))
+                mv.setFrameSize(NSSize(width: 1728, height: 1117))
+                let fillAfter700 = abs(mv.cam.scale - fillScale0) < 0.001
+                mv.setFrameSize(NSSize(width: 1200, height: 800))
+                mv.setFrameSize(NSSize(width: 1728, height: 1117))
+                let fillAfter1200 = abs(mv.cam.scale - fillScale0) < 0.001
+                mv.setFrameSize(NSSize(width: 3840, height: 2160))
+                var panned = mv.cam
+                panned.offset.x += 500
+                mv.cam = panned
+                let returned4K = mv.adaptedWorkingScopeCamera()
+                let returnedRect4K = returned4K.map { $0.toView(mv.zoneStore.zone(id: z.id)!.worldRect) } ?? .zero
+                let scopeReturn4KOK =
+                    (returned4K?.scale ?? 0) >= fillScale0 - 0.001 && abs(returnedRect4K.midX - 1920) < 40
+                let scopeViewportUpdated = fillAfter700 && fillAfter1200 && scopeReturn4KOK
+                mv.activeWorkingScope = nil
+
+                // 7d) P2-2: deferredSetLive clears when adaptToCurrentDisplay sees no swap needed.
+                mv.deferredSetLive = true
+                if let scr = NSScreen.screens.first(where: { !isChukkiStage($0.displayID) }) {
+                    CanvasView.setTileSize(
+                        CGSize(width: scr.frame.width, height: scr.frame.height - scr.safeAreaInsets.top))
+                    mv.adaptToCurrentDisplay(screen: scr)
+                    CanvasView.setTileSize(savedTileSize)
+                }
+                let deferredCleared = !mv.deferredSetLive
+
+                // 7e) P1-4: repeated non-Zone Fill Screen has 0.0 pt drift on 1728x1117 and 3840x2160.
+                var noZoneFillZeroDrift = true
+                for sz in [CGSize(width: 1728, height: 1117), CGSize(width: 3840, height: 2160)] {
+                    let nzWin = NSWindow(
+                        contentRect: CGRect(origin: .zero, size: sz), styleMask: .borderless,
+                        backing: .buffered, defer: true)
+                    nzWin.isReleasedWhenClosed = false
+                    let nzv = CanvasView(frame: CGRect(origin: .zero, size: sz))
+                    nzv.wantsLayer = true
+                    nzv.piles = []
+                    nzWin.contentView = nzv
+                    let n1 = nzv.add(
+                        id: 99201, window: nil2(), size: CGSize(width: 1200, height: 800),
+                        centre: CGPoint(x: 0, y: 0), appearing: false)
+                    let n2 = nzv.add(
+                        id: 99202, window: nil2(), size: CGSize(width: 1200, height: 800),
+                        centre: CGPoint(x: 1300, y: 0), appearing: false)
+                    let n3 = nzv.add(
+                        id: 99203, window: nil2(), size: CGSize(width: 1200, height: 800),
+                        centre: CGPoint(x: 0, y: -900), appearing: false)
+                    for t in [n1, n2, n3] { t.staged = true }
+                    nzv.fillScreen()
+                    nzv.fly = nil
+                    let p1 = nzv.centres()
+                    nzv.fillScreen()
+                    nzv.fly = nil
+                    let p2 = nzv.centres()
+                    for (id, a) in p1 {
+                        if let b = p2[id], hypot(a.x - b.x, a.y - b.y) >= 0.5 { noZoneFillZeroDrift = false }
+                    }
+                    nzWin.contentView = nil
+                    nzWin.close()
+                }
+
+                // 8) packCompactInZone subtracts fixed headers/gaps before computing k (no overflow).
+                let packed = CanvasView.packCompactInZone(
+                    Array(repeating: CGSize(width: 1200, height: 800), count: 6),
+                    in: CGSize(width: 1200, height: 800), gap: 16, header: 28)
+                let packNoOverflow = packed.allSatisfy {
+                    $0.minX >= -0.5 && $0.maxX <= 1200.5 && $0.minY >= -0.5 && $0.maxY <= 800.5
+                }
+
+                // 9) Single-window Zone fillZone refit + Undo (P2-3) + clearRoom determinism.
+                let tSolo = mv.add(
+                    id: 99106, window: nil2(), size: CGSize(width: 1704, height: 1085),
+                    centre: CGPoint(x: 4200, y: 0), appearing: false)
+                tSolo.staged = true
+                styleTile(tSolo, "Solo", NSColor(calibratedRed: 0.24, green: 0.40, blue: 0.50, alpha: 1))
+                let zSolo = mv.createZone(named: "Solo", colorIndex: 1, around: [tSolo])
+                let origSoloRect = mv.block(tSolo).insetBy(dx: -300, dy: -300)
+                mv.restoreZoneRectSnapshot([zSolo.id: origSoloRect])
+                mv.fillZone(id: zSolo.id)
+                let soloRefitOK = mv.zoneStore.zone(id: zSolo.id)?.worldRect.contains(mv.block(tSolo)) == true
+                let soloUndoOK: Bool
+                if let um = mWin.undoManager, um.canUndo {
+                    um.undo()
+                    soloUndoOK = mv.zoneStore.zone(id: zSolo.id)?.worldRect == origSoloRect
+                } else {
+                    soloUndoOK = false
+                }
+                let clearA = mv.clearRoom(Tokens.fillGap)
+                mv.toolbar?.isHidden = true
+                let clearB = mv.clearRoom(Tokens.fillGap)
+                mv.toolbar?.isHidden = false
+                let clearDeterministic = abs(clearA.height - clearB.height) <= 44
+
+                // Shot 10: 4K arrange(.grid) with Zone + Split + Stack + standalone.
+                mv.removeZone(id: zSolo.id)
+                mv.piles.append([t3.id, tSolo.id])
+                mv.arrange(.grid)
+                mv.cam = mv.fly?.to ?? mv.cam
+                mv.fly = nil
+                mv.apply()
+                snapMM(mv, "mm_10_4k_grid_with_zone_and_stack.png")
+
+                // Shot 11: 4K Zone + Split Fill Screen in Paper (Light) theme, then restore Graphite.
+                mv.piles.removeAll { $0 == [t3.id, tSolo.id] }
+                UserDefaults.standard.setVolatileDomain(["theme": "Paper"], forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+                mv.paintInk(Settings.shared.theme)
+                mv.fillScreen()
+                mv.cam = mv.fly?.to ?? mv.cam
+                mv.fly = nil
+                mv.apply()
+                snapMM(mv, "mm_11_4k_light_theme_fill.png")
+                UserDefaults.standard.setVolatileDomain(["theme": "Graphite"], forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+                mv.paintInk(Settings.shared.theme)
+
+                // 10) Minimap focus click (inside Zone & standalone) hides minimap with zero re-show flicker across
+                // repeated layoutMap/stepMap/fadeBars ticks, and returning to overview restores it cleanly.
+                let prevShowMap = UserDefaults.standard.bool(forKey: "showMap")
+                UserDefaults.standard.setVolatileDomain(
+                    ["theme": "Graphite", "showMap": true], forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+                mv.makeMap()
+                mv.cam = mv.allView()!
+                mv.fly = nil
+                mv.fadeBars()
+                mv.layoutMap()
+                let mapOKInOverview = mv.map.map { !$0.isHidden } == true
+                mv.jump(to: t1)
+                mv.fadeBars()
+                mv.stepMap(1.0 / 60.0)
+                mv.layoutMap()
+                mv.fadeBars()
+                let mapHiddenInZoneFocus = mv.map.map { $0.isHidden && $0.alphaValue == 0 } == true
+                mv.fitAll()
+                mv.cam = mv.fly?.to ?? mv.cam
+                mv.fly = nil
+                mv.fadeBars()
+                mv.layoutMap()
+                let mapBackAfterZone = mv.map.map { !$0.isHidden } == true
+                mv.jump(to: t3)
+                mv.fadeBars()
+                mv.stepMap(1.0 / 60.0)
+                mv.layoutMap()
+                mv.fadeBars()
+                let mapHiddenInStandaloneFocus = mv.map.map { $0.isHidden && $0.alphaValue == 0 } == true
+                mv.fitAll()
+                mv.cam = mv.fly?.to ?? mv.cam
+                mv.fly = nil
+                mv.fadeBars()
+                mv.layoutMap()
+                let mapBackAfterStandalone = mv.map.map { !$0.isHidden } == true
+                let mapFocusNoFlicker =
+                    mapOKInOverview && mapHiddenInZoneFocus && mapBackAfterZone && mapHiddenInStandaloneFocus
+                    && mapBackAfterStandalone
+                UserDefaults.standard.setVolatileDomain(
+                    ["theme": "Graphite", "showMap": prevShowMap], forName: UserDefaults.argumentDomain)
+                HotSettings.shared.refresh()
+
+                mWin.contentView = nil
+                mWin.close()
+                ok(
+                    "Multi-monitor Fill/Arrange zero-drift (with & without Zone) and MacBook->4K recentering (mm02=\(mm02Centered) box=\(mm02Box) in4K=\(allInView4K) fillZ=\(fillZeroDrift) gridZ=\(gridZeroDrift) noZ=\(noZoneFillZeroDrift) notch=\(notchClamped) pack=\(packNoOverflow) clr=\(clearDeterministic))",
+                    mm02Centered && allInView4K && fillZeroDrift && gridZeroDrift && noZoneFillZeroDrift
+                        && notchClamped && packNoOverflow && clearDeterministic)
+                ok(
+                    "Multi-monitor Zone fill/focus guard, single-window Zone Undo, and filled-Zone shrink/restore scale preservation (fExp=\(focusBlockedExpand) sKept=\(scopeKeptAfterFocus) out=\(outsideNotSwallowed) sRes=\(scopeResizeOK) f700=\(fillAfter700) f1200=\(fillAfter1200) s4K=\(scopeReturn4KOK) solo=\(soloRefitOK) sUndo=\(soloUndoOK))",
+                    focusBlockedExpand && scopeKeptAfterFocus && outsideNotSwallowed && scopeResizeOK
+                        && scopeViewportUpdated && soloRefitOK && soloUndoOK)
+                ok(
+                    "Multi-monitor camera scale preservation, display adaptation, focus skip, and revive deferral (grow=\(adaptedGrow) scale=\(resizeScalePreserved) user=\(keptUserSize) up=\(upsizedFullWork) skip=\(focusedSkipped) clamp=\(clampedToLaptop) def=\(deferredDuringRevive) clrDef=\(deferredCleared))",
+                    adaptedGrow && resizeScalePreserved && keptUserSize && upsizedFullWork && focusedSkipped
+                        && clampedToLaptop && deferredDuringRevive && deferredCleared)
+                ok(
+                    "Split pair 4-corner/3-edge lockstep resize and Undo",
+                    splitGripsOK && splitScaleLockstep && undoRestoredSplit)
+                ok(
+                    "Minimap focus click hides cleanly with zero re-show flicker inside Zone and standalone",
+                    mapFocusNoFlicker)
+            }
+
+            lWin.contentView = nil
+            lWin.close()
+        }
     }
     Camera.maxScale = 1
 }

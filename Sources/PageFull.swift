@@ -402,22 +402,74 @@ extension CanvasView {
             }
         }
     }
-    /// A window in a page's full screen, or on its way in or out. The window you work in is asked directly:
-    /// after f, Chrome's notice is not here yet. Within 2 s of a wait that ended well (pagesOut) only Chrome's
-    /// own "yes" counts: a window that never reaches its place stays held, and a quit would wait again and
-    /// again. Never an answer from before: a quit or a change of full screen that believed one would come at the
-    /// same time as Chrome's own, which stops the window server.
-    var pageUp: Bool {
-        let waited = CACurrentMediaTime() - outAt < 2
-        return tiles.values.contains { t in
-            let on = held(t) && !picturesKept || page?.id == t.id
-            guard on || focus === t, let ax = t.ax, t.app != nil else { return false }
-            if on, !waited { return true }
-            var v: CFTypeRef?
-            let e = AXUIElementCopyAttributeValue(ax, "AXFullScreen" as CFString, &v)
-            // no answer in time: Chrome may be on its way in
-            return v as? Bool == true || e == .cannotComplete && !waited
+    /// Pure non-blocking `pageUp` predicate: evaluates tracked page full-screen state plus asynchronously refreshed
+    /// AXObserver full-screen cache without issuing synchronous main-thread AX IPC.
+    static func isPageUpState(
+        waited: Bool,
+        trackedPageID: CGWindowID?,
+        picturesKept: Bool,
+        tiles: [(id: CGWindowID, held: Bool, hasAXAndApp: Bool, isFocus: Bool, cachedAXFull: Bool?)]
+    ) -> Bool {
+        tiles.contains { t in
+            let on = (t.held && !picturesKept) || trackedPageID == t.id
+            guard on || t.isFocus, t.hasAXAndApp else { return false }
+            // Only an explicit Chrome `false` after a recent `pagesOut` proves a tracked/held page is out;
+            // an unanswered/nil AX cache entry never clears a tracked/held page.
+            if on { return !waited || t.cachedAXFull != false }
+            return t.cachedAXFull == true
         }
+    }
+
+    /// True when a full-screen or virtual-display transition must verify with Chrome off-main via `pagesOut`
+    /// rather than trusting an unverified/stale cache entry (e.g. a focused browser tile right after pressing `f`).
+    static func needsPageOutVerification(
+        waited: Bool,
+        trackedPageID: CGWindowID?,
+        picturesKept: Bool,
+        tiles: [(id: CGWindowID, held: Bool, hasAXAndApp: Bool, isFocus: Bool, cachedAXFull: Bool?)]
+    ) -> Bool {
+        if isPageUpState(waited: waited, trackedPageID: trackedPageID, picturesKept: picturesKept, tiles: tiles) {
+            return true
+        }
+        guard !waited else { return false }
+        return tiles.contains { t in
+            t.hasAXAndApp && (t.isFocus || (t.held && !picturesKept) || trackedPageID == t.id)
+        }
+    }
+
+    private func pageUpSnapshot() -> [(
+        id: CGWindowID, held: Bool, hasAXAndApp: Bool, isFocus: Bool, cachedAXFull: Bool?
+    )] {
+        tiles.values.map { t in
+            (
+                id: t.id,
+                held: held(t),
+                hasAXAndApp: t.ax != nil && t.app != nil,
+                isFocus: focus === t,
+                cachedAXFull: axFullScreenCache[t.id]
+            )
+        }
+    }
+
+    /// A window in a page's full screen, or on its way in or out. Strictly non-blocking on the main thread:
+    /// uses tracked `page`/`held` state plus `axFullScreenCache` updated off-main by AXObserver/`pagesOut`/`pageCheck`.
+    var pageUp: Bool {
+        Self.isPageUpState(
+            waited: CACurrentMediaTime() - outAt < 2,
+            trackedPageID: page?.id,
+            picturesKept: picturesKept,
+            tiles: pageUpSnapshot())
+    }
+
+    /// Conservative check for display/full-screen/quit transitions: requires a live off-main `pagesOut` query
+    /// whenever a focused/tracked browser window hasn't been confirmed out within the last 4 s (longer than
+    /// `DisplayGate.quietSeconds` + timer jitter so a queued toggle never loops back into a second `pagesOut`).
+    var needsPageOutCheck: Bool {
+        Self.needsPageOutVerification(
+            waited: CACurrentMediaTime() - outAt < 4.0,
+            trackedPageID: page?.id,
+            picturesKept: picturesKept,
+            tiles: pageUpSnapshot())
     }
     /// Every Chrome window out of full screen, then `done(true)` 0.7 s later, when its Space has ended;
     /// `done(false)` after 6 s with Chrome still in it. All of this app's own changes of full screen and the
@@ -446,15 +498,21 @@ extension CanvasView {
             }
         }
         func look(_ n: Int) {
-            let ax = tiles.values.filter { held($0) || page?.id == $0.id || focus === $0 }.compactMap(\.ax)
+            let pairs: [(id: CGWindowID, ax: AXUIElement)] = tiles.values.compactMap { t in
+                guard held(t) || page?.id == t.id || focus === t, let ax = t.ax else { return nil }
+                return (t.id, ax)
+            }
+            let ax = pairs.map(\.ax)
             axQueue.async { [weak self] in
                 let said = ax.map(axFull)
                 let left = zip(ax, said).filter { $1 != false }.map(\.0)
+                let updatedCache = zip(pairs.map(\.id), said).compactMap { id, val in val.map { (id, $0) } }
                 if n % 5 == 0 {
                     left.forEach { AXUIElementSetAttributeValue($0, "AXFullScreen" as CFString, kCFBooleanFalse) }
                 }
                 DispatchQueue.main.async {
                     guard let self else { return }
+                    for (id, val) in updatedCache { self.axFullScreenCache[id] = val }
                     let s = CACurrentMediaTime() - t0
                     if said.contains(true) { wasIn = true }
                     if left.isEmpty {
@@ -484,10 +542,12 @@ extension CanvasView {
     /// An older answer (the window list) or a lost one ended it just after it began.
     func pageCheck(_ t: Tile) {
         guard let ax = t.ax else { return }
+        let tid = t.id
         axQueue.async { [weak self, weak t] in
             let full = axFull(ax)
             DispatchQueue.main.async {
                 guard let self, let t, !Tile.quitting, self.tiles[t.id] === t else { return }
+                if let full { self.axFullScreenCache[tid] = full }
                 if full == false {
                     self.pageEnd(t)
                 } else if full == true, self.page?.id == t.id, self.pageCover?.closing == true {
@@ -523,6 +583,7 @@ extension CanvasView {
             closeFilm(t, instantBlack: enterCovered)
         }
         page = nil
+        axFullScreenCache[t.id] = false
         resetTransparentCursorToArrow()
         if let keepSeen { reanchorPointerPreservingSeenAt(t, keep: keepSeen) }
         t.setSkipVideoLook(false)
@@ -906,8 +967,23 @@ class CanvasWindow: NSWindow {
         waitGen += 1
         waiting = false
     }
+    enum FailedPageOutResolution: Equatable {
+        case orderOutForMacEnds
+        case abortUserQuit
+        case toastOnly
+    }
+
+    /// Pure resolution when `pagesOut` returns `false` inside `CanvasWindow.toggleFullScreen`:
+    /// never bypass `DisplayGate` with `toggleNow` while Chrome is still in native full screen.
+    static func resolveFailedPageOutOnToggle(leaving: Bool, macEnds: Bool) -> FailedPageOutResolution {
+        guard leaving else { return .toastOnly }
+        return macEnds ? .orderOutForMacEnds : .abortUserQuit
+    }
+
     override func toggleFullScreen(_ sender: Any?) {
-        guard let v = contentView as? CanvasView, v.pageUp || !turn && v.outs.contains(where: { !$0.quick }) else {
+        guard let v = contentView as? CanvasView,
+            v.pageUp || (!turn && (v.needsPageOutCheck || v.outs.contains(where: { !$0.quick })))
+        else {
             guard DisplayGate.isQuiet() || (NSApp.delegate as? AppDelegate)?.leaving == true else {
                 return toggleWhenQuiet(sender)
             }
@@ -916,16 +992,21 @@ class CanvasWindow: NSWindow {
         log("full screen: the canvas waits its turn")
         v.pagesOut { [weak self, weak v] ok in
             guard let self, let v else { return }
-            let leaving = (NSApp.delegate as? AppDelegate)?.leaving == true
+            let app = NSApp.delegate as? AppDelegate
+            let leaving = app?.leaving == true
             if ok {
                 self.turn = true
                 self.toggleFullScreen(sender)
                 self.turn = false
-            } else if leaving {
-                // Avoid re-entering pagesOut in an infinite loop when a page refuses to exit full screen on quit.
-                self.toggleNow(sender)
             } else {
-                v.showToast(Copy.Toast.pageStays)
+                switch Self.resolveFailedPageOutOnToggle(
+                    leaving: leaving, macEnds: app?.quitPhase.macWaits == true)
+                {
+                case .orderOutForMacEnds, .abortUserQuit:
+                    app?.handleFullScreenPageStaysOnQuit()
+                case .toastOnly:
+                    v.showToast(Copy.Toast.pageStays)
+                }
             }
         }
     }
@@ -936,17 +1017,30 @@ class CanvasWindow: NSWindow {
         let gen = waitGen
         let full = styleMask.contains(.fullScreen)
         log("full screen: waits \(Int(DisplayGate.remaining() * 1000)) ms for the last display change")
-        DisplayGate.whenQuiet { [weak self] in
+        let enqueued = DisplayGate.enqueue(
+            kind: .fullScreen,
+            coalesceKey: "toggleFullScreenWindow",
+            shouldRun: { [weak self] in
+                guard let self, self.waitGen == gen else { return false }
+                let app = NSApp.delegate as? AppDelegate
+                return app?.leaving != true && app?.gone != true
+                    && (self.contentView as? CanvasView)?.systemAsleep != true
+                    && self.styleMask.contains(.fullScreen) == full
+            },
+            onDrop: { [weak self] in
+                guard let self, self.waitGen == gen else { return }
+                self.waiting = false
+            }
+        ) { [weak self] in
             guard let self, self.waitGen == gen else { return }
             self.waiting = false
-            let app = NSApp.delegate as? AppDelegate
-            // a quit began, the Mac went to sleep, or the launch or Settings made the same change in the wait
-            guard app?.leaving != true, app?.gone != true,
-                (self.contentView as? CanvasView)?.systemAsleep != true,
-                self.styleMask.contains(.fullScreen) == full
-            else { return }
-            self.toggleFullScreen(sender)
+            if let v = self.contentView as? CanvasView, v.needsPageOutCheck {
+                self.toggleFullScreen(sender)
+            } else {
+                self.toggleNow(sender)
+            }
         }
+        if !enqueued { waiting = false }
     }
     func toggleNow(_ sender: Any?) {
         let now = CACurrentMediaTime()

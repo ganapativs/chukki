@@ -26,6 +26,9 @@ extension CanvasView {
         let now = ids.filter { tiles[$0].map { $0.window != nil && !$0.closing } ?? false }
         guard now != chosen else { return }
         chosen = now
+        if !now.isEmpty, selectedZoneID != nil {
+            selectedZoneID = nil
+        }
         for t in tiles.values where now.contains(t.id) != (t.mark != nil) {
             guard let m = t.mark else {
                 t.mark = PickMark(t.layer)
@@ -98,7 +101,10 @@ extension CanvasView {
         let o = cam.toView(CGRect(origin: b.from, size: .zero)).origin
         // its first corner stays on the canvas when you scroll with the button down
         let r = CGRect(x: min(p.x, o.x), y: min(p.y, o.y), width: abs(p.x - o.x), height: abs(p.y - o.y))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         b.layer.frame = r
+        CATransaction.commit()
         let hit = Set(
             tiles.values.filter { !isHiddenCard($0) && cam.toView($0.layer.frame).intersects(r) }.flatMap {
                 pile($0) ?? [$0]
@@ -124,18 +130,33 @@ extension CanvasView {
     }
 
     /// The bar of the selection, bottom centre between the toolbar and the map: how many, what can be done with
-    /// them, and the way out. Symbols alone where the words have no room.
+    /// them, and the way out. Reuses one persistent glass capsule and pooled `Press` buttons (Pillar 1 #6 +
+    /// Motion Fix #4) so marquee selection never tears down/rebuilds `NSGlassEffectView` or flashes double-glass seams.
     func layoutPickBar() {
-        defer { layoutClock() }  // it gives way to this bar
-        guard !chosen.isEmpty, !immersed, splitPair == nil, !zenMode else {
+        defer {
+            layoutClock()
+            layoutWorkingScopeChip()
+            layoutToastAndCoach()
+            playBar?.place()
+        }  // it gives way to this bar
+        let pool = workingScopeHost(for: self).pickPool
+        guard !chosen.isEmpty, !isFocusedOrSingleTileView()
+        else {
             if let b = pickBar {
                 pickBar = nil
                 pickBarState = nil
+                pool.panel = nil
+                pool.content = nil
+                pool.label = nil
+                pool.leftDivider = nil
+                pool.rightDivider = nil
+                pool.buttons.removeAll(keepingCapacity: true)
+                pool.doneButton = nil
+                pool.lastSig = ""
                 sink(b, Tokens.panelClose)
             }
             return
         }
-        let old = pickBar
         let n = chosen.count
         let left: CGFloat = Settings.shared.string(.toolbarPlace) == "Left" ? (toolbar?.frame.maxX ?? 0) : Shelf.edge
         // The map sits top-right now; reserve bottom-right PlayBar and any right-side Dock.
@@ -145,11 +166,10 @@ extension CanvasView {
         let isPair = n == 2
         let isUnstack = pickedStack != nil
         let isSplit = pickedStack.map { split(of: $0) != nil } == true
-        let sig =
-            "\(isMulti)-\(isPair)-\(isUnstack)-\(isSplit)-\(Int((room / 40).rounded()))-\(Settings.shared.theme.name)-\(solidMaterials)"
-        // Zero-churn fast path: when marquee-selecting across many tiles, update the count in-place instead of
-        // tearing down and recreating the NSGlassEffectView on every tile entered.
-        if let bar = old, let state = pickBarState, state.sig == sig {
+        let themeKey = "\(Settings.shared.theme.name)-\(solidMaterials)-\(highContrast)"
+        let sig = "\(isMulti)-\(isPair)-\(isUnstack)-\(isSplit)-\(Int((room / 40).rounded()))-\(themeKey)"
+        // Zero-churn fast path: when marquee-selecting across many tiles, update the count in-place.
+        if let bar = pickBar, let state = pickBarState, state.sig == sig, pool.panel === bar {
             let text = Copy.Strip.selected(n)
             if state.label.stringValue != text {
                 let oldW = state.label.frame.width
@@ -164,7 +184,7 @@ extension CanvasView {
                 return
             }
         }
-        typealias Act = (icon: String, title: String, act: (Press) -> Void)
+        typealias Act = (icon: String, sysIcon: String?, title: String, act: (Press) -> Void)
         let up = { [weak self] (m: NSMenu, b: Press) in  // it grows up from its button, as the toolbar's menus do
             guard let s = self else { return }
             let o = b.convert(NSPoint.zero, to: s)
@@ -175,19 +195,32 @@ extension CanvasView {
             (n == 2
                 ? [
                     (
-                        "splitFocus", isSplit ? Copy.Strip.openSplit : Copy.Strip.split,
+                        "splitFocus", nil, isSplit ? Copy.Strip.openSplit : Copy.Strip.split,
                         { [weak self] _ in self?.focusSplitPair() }
                     )
                 ] : [])
             + [
-                ("arrange", Copy.Canvas.arrange, { [weak self] b in if let s = self { up(s.layoutItems(), b) } }),
-                pickedStack.map { t in ("unstack", apart(t), { [weak self] _ in self?.unstack(t) }) } ?? (
-                    "stack", Copy.Strip.stack, { [weak self] _ in self?.stackPicks() }
+                ("arrange", nil, Copy.Canvas.arrange, { [weak self] b in if let s = self { up(s.layoutItems(), b) } }),
+                pickedStack.map { t in ("unstack", nil, apart(t), { [weak self] _ in self?.unstack(t) }) } ?? (
+                    "stack", nil, Copy.Strip.stack, { [weak self] _ in self?.stackPicks() }
+                ),
+                (
+                    "newZone", "rectangle.dashed", "New Zone",
+                    { [weak self] _ in
+                        guard let self, !self.picks.isEmpty else { return }
+                        let idx = self.canvasZones.count + 1
+                        let z = self.createZone(
+                            named: "Zone \(idx)",
+                            colorIndex: self.canvasZones.count % CanvasZone.paletteNames.count,
+                            around: self.picks)
+                        self.choose([])
+                        self.selectedZoneID = z.id
+                    }
                 ),
             ]
         let all: [Act] = [
             (
-                "colour", Copy.Strip.colour,
+                "colour", nil, Copy.Strip.colour,
                 { [weak self] b in
                     if let s = self {
                         let m = NSMenu()
@@ -196,90 +229,200 @@ extension CanvasView {
                     }
                 }
             ),
-            ("share", Copy.Tip.share, { [weak self] b in if let s = self { s.share(s.picks, from: b) } }),
-            ("closeWindow", Copy.Tip.closeSelected, { [weak self] _ in if let s = self { s.requestClose(s.picks) } }),
+            ("share", nil, Copy.Tip.share, { [weak self] b in if let s = self { s.share(s.picks, from: b) } }),
+            (
+                "closeWindow", nil, Copy.Tip.closeSelected,
+                { [weak self] _ in if let s = self { s.requestClose(s.picks) } }
+            ),
         ]
         let acts = (n > 1 ? many : []) + all
-        let label = textLabel(Copy.Strip.selected(n), Tokens.pill, ink.withAlphaComponent(Tokens.inkPrimary))
-        let lw = label.fittingSize.width.rounded(.up)
-        func make(_ icon: NSImage?, _ name: String, words: Bool, _ act: @escaping (Press) -> Void) -> Press {
-            let b = Press(title: words ? name : "") {}
-            b.act = { [weak b] in if let b { act(b) } }
-            // Every symbol in a box of one size, in its middle: the words then stand on one line, at
-            // one distance from their symbols.
-            b.image = icon?.withSymbolConfiguration(.init(pointSize: 13, weight: .medium)).map { s in
-                let i = NSImage(size: NSSize(width: 20, height: 18), flipped: false) { r in
-                    s.draw(
-                        in: NSRect(
-                            x: (r.width - s.size.width) / 2, y: (r.height - s.size.height) / 2, width: s.size.width,
-                            height: s.size.height))
-                    return true
-                }
-                i.isTemplate = true
-                return i
+
+        func cachedSymbolImage(key: String, raw: NSImage?) -> NSImage? {
+            if let hit = pool.iconCache[key] { return hit }
+            guard
+                let img = raw?.withSymbolConfiguration(.init(pointSize: 13, weight: .medium)).map({ s in
+                    let i = NSImage(size: NSSize(width: 20, height: 18), flipped: false) { r in
+                        s.draw(
+                            in: NSRect(
+                                x: (r.width - s.size.width) / 2, y: (r.height - s.size.height) / 2, width: s.size.width,
+                                height: s.size.height))
+                        return true
+                    }
+                    i.isTemplate = true
+                    return i
+                })
+            else { return nil }
+            pool.iconCache[key] = img
+            return img
+        }
+
+        // Reuse single persistent glass capsule unless theme/material changed or none is mounted.
+        let needFreshPanel = pool.panel == nil || pool.panel !== pickBar || pool.themeKey != themeKey
+        let panel: NSView
+        let content: NSView
+        let label: NSTextField
+        let leftDiv: NSBox
+        let rightDiv: NSBox
+        let done: Press
+        if needFreshPanel {
+            let old = pickBar
+            let g = glass(NSSize(width: 240, height: 36), radius: Tokens.Radius.toolbar)
+            panel = g.panel
+            content = g.content
+            label = textLabel(Copy.Strip.selected(n), Tokens.pill, ink.withAlphaComponent(Tokens.inkPrimary))
+            content.addSubview(label)
+            leftDiv = NSBox(frame: NSRect(x: 0, y: 10, width: 1, height: 16))
+            leftDiv.boxType = .separator
+            content.addSubview(leftDiv)
+            rightDiv = NSBox(frame: NSRect(x: 0, y: 10, width: 1, height: 16))
+            rightDiv.boxType = .separator
+            content.addSubview(rightDiv)
+            pool.buttons.removeAll(keepingCapacity: true)
+            for _ in 0..<8 {
+                let b = Press(title: "") {}
+                b.isBordered = false
+                b.imageHugsTitle = true
+                b.font = Tokens.font(Tokens.pill)
+                b.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
+                b.hoverInk = ink
+                b.press = true
+                b.wantsLayer = true
+                b.isHidden = true
+                content.addSubview(b)
+                pool.buttons.append(b)
             }
-            b.imagePosition = words ? .imageLeading : .imageOnly
-            b.imageHugsTitle = true
-            b.isBordered = false
-            b.font = Tokens.font(Tokens.pill)
-            b.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
-            b.hoverInk = ink
-            b.press = true
-            b.wantsLayer = true
-            b.setAccessibilityLabel(name)
-            if !words { b.toolTip = name }
-            b.frame.size = NSSize(width: words ? b.fittingSize.width.rounded(.up) + 20 : 28, height: 28)
-            return b
+            done = Press(title: "") { [weak self] in self?.choose([]) }
+            done.image = cachedSymbolImage(
+                key: "deselect",
+                raw: NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: Copy.Tip.deselect))
+            done.imagePosition = .imageOnly
+            done.isBordered = false
+            done.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
+            done.hoverInk = ink
+            done.press = true
+            done.wantsLayer = true
+            done.toolTip = Copy.Tip.deselect
+            done.setAccessibilityLabel(Copy.Tip.deselect)
+            done.frame.size = NSSize(width: 28, height: 28)
+            content.addSubview(done)
+
+            pool.panel = panel
+            pool.content = content
+            pool.label = label
+            pool.leftDivider = leftDiv
+            pool.rightDivider = rightDiv
+            pool.doneButton = done
+            pool.themeKey = themeKey
+            if let old { sink(old, Tokens.hoverOut, to: 0) }
+        } else {
+            panel = pool.panel!
+            content = pool.content!
+            label = pool.label!
+            leftDiv = pool.leftDivider!
+            rightDiv = pool.rightDivider!
+            done = pool.doneButton!
         }
-        func row(words: Bool) -> (buttons: [Press], width: CGFloat) {
-            let b = acts.map { make(Copy.icon($0.icon), $0.title, words: words, $0.act) }
-            b.last?.setAccessibilityLabel(Copy.Strip.close(n))
-            return (b, b.reduce(16 + lw + 10 + 9 + 9 + 28 + 4) { $0 + $1.frame.width + 2 })
+
+        label.stringValue = Copy.Strip.selected(n)
+        let lw = label.fittingSize.width.rounded(.up)
+
+        func configureButtons(words: Bool) -> CGFloat {
+            while pool.buttons.count < acts.count {
+                let b = Press(title: "") {}
+                b.isBordered = false
+                b.imageHugsTitle = true
+                b.font = Tokens.font(Tokens.pill)
+                b.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
+                b.hoverInk = ink
+                b.press = true
+                b.wantsLayer = true
+                content.addSubview(b)
+                pool.buttons.append(b)
+            }
+            var total = 16 + lw + 10 + 9 + 9 + 28 + 4
+            for (idx, b) in pool.buttons.enumerated() {
+                guard idx < acts.count else {
+                    b.isHidden = true
+                    b.act = {}
+                    continue
+                }
+                let a = acts[idx]
+                b.isHidden = false
+                b.title = words ? a.title : ""
+                b.imagePosition = words ? .imageLeading : .imageOnly
+                b.image = cachedSymbolImage(
+                    key: a.icon,
+                    raw: a.sysIcon.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: a.title) }
+                        ?? Copy.icon(a.icon))
+                b.contentTintColor = ink.withAlphaComponent(Tokens.inkPrimary)
+                b.hoverInk = ink
+                b.toolTip = words ? nil : a.title
+                b.setAccessibilityLabel(idx == acts.count - 1 ? Copy.Strip.close(n) : a.title)
+                b.act = { [weak b] in if let b { a.act(b) } }
+                let bw: CGFloat = words ? b.fittingSize.width.rounded(.up) + 20 : 28
+                b.frame.size = NSSize(width: bw, height: 28)
+                total += bw + 2
+            }
+            return total
         }
-        var r = row(words: true)
-        if r.width > room { r = row(words: false) }
-        let (panel, content) = glass(NSSize(width: r.width, height: 36), radius: Tokens.Radius.toolbar)
+
+        var width = configureButtons(words: true)
+        if width > room { width = configureButtons(words: false) }
+
         label.frame = NSRect(x: 16, y: 10, width: lw, height: 16)
-        content.addSubview(label)
-        func divider(_ x: CGFloat) {
-            let d = NSBox(frame: NSRect(x: x, y: 10, width: 1, height: 16))
-            d.boxType = .separator
-            content.addSubview(d)
-        }
         var x = 16 + lw + 10
-        divider(x)
+        leftDiv.frame = NSRect(x: x, y: 10, width: 1, height: 16)
         x += 5
-        for b in r.buttons {
+        for idx in 0..<acts.count {
+            let b = pool.buttons[idx]
             b.setFrameOrigin(NSPoint(x: x, y: 4))
-            content.addSubview(b)
             x += b.frame.width + 2
         }
         x += 2
-        divider(x)
+        rightDiv.frame = NSRect(x: x, y: 10, width: 1, height: 16)
         x += 5
-        let done = make(
-            NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: Copy.Tip.deselect),
-            Copy.Tip.deselect, words: false
-        ) { [weak self] _ in self?.choose([]) }
-        done.contentTintColor = ink.withAlphaComponent(Tokens.inkSecondary)
         done.setFrameOrigin(NSPoint(x: x, y: 4))
-        content.addSubview(done)
-        let px = max(min(((bounds.width - r.width) / 2).rounded(), right - 8 - r.width), left + 8)
-        let py: CGFloat = 16
-        panel.setFrameOrigin(NSPoint(x: px, y: py))
+
+        let px = max(min(((bounds.width - width) / 2).rounded(), right - 8 - width), left + 8)
+        let targetFrame = NSRect(x: px, y: 16, width: width, height: 36)
         panel.autoresizingMask = [.minXMargin, .maxXMargin]
         panel.setAccessibilityElement(true)
         panel.setAccessibilityRole(.group)
         panel.setAccessibilityLabel(Copy.Strip.selected(n))
         pickBar = panel
-        pickBarState = r.buttons.last.map { (sig, label, $0) }
-        if let old {
-            addSubview(panel, positioned: .below, relativeTo: old)
-            sink(old, Tokens.hoverOut, to: 0)
-        } else {
+        pickBarState = acts.isEmpty ? nil : (sig, label, pool.buttons[acts.count - 1])
+        pool.lastSig = sig
+
+        if needFreshPanel {
+            panel.frame = targetFrame
+            if #available(macOS 26.0, *), let g = panel as? NSGlassEffectView {
+                g.contentView?.frame = panel.bounds
+            } else {
+                content.frame = panel.bounds
+            }
             addSubview(panel)
             rise(panel)
-        }  // a new count: the old words dissolve over the new ones
+        } else if panel.frame != targetFrame {
+            if calm {
+                panel.frame = targetFrame
+                if #available(macOS 26.0, *), let g = panel as? NSGlassEffectView {
+                    g.contentView?.frame = panel.bounds
+                } else {
+                    content.frame = panel.bounds
+                }
+            } else {
+                NSAnimationContext.runAnimationGroup {
+                    $0.duration = Tokens.time(Tokens.panelOpen.response)
+                    $0.timingFunction = Tokens.uiEaseOut
+                    panel.animator().frame = targetFrame
+                    if #available(macOS 26.0, *), let g = panel as? NSGlassEffectView {
+                        g.contentView?.animator().frame = NSRect(origin: .zero, size: targetFrame.size)
+                    } else {
+                        content.animator().frame = NSRect(origin: .zero, size: targetFrame.size)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -290,7 +433,9 @@ final class PickMark: CALayer {
     init(_ host: CALayer) {
         super.init()
         actions = Chrome.still("bounds", "position", "borderWidth", "cornerRadius")
-        zPosition = 1
+        // Above Frost (zPosition = 4) so selected concealed/hidden windows still show the selection ring & tick
+        // without revealing their frosted contents.
+        zPosition = 5
         cornerCurve = .continuous
         check.actions = actions
         check.contentsGravity = .resizeAspect

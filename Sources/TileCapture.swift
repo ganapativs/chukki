@@ -1623,7 +1623,8 @@ extension CanvasView {
             card.setFrameOrigin(NSPoint(x: x.rounded(), y: y.rounded()))
         }
         if let pill = recordingPill {
-            var topOffset = focusHeadBarTopOffset + (headUp ? 50 : 12)
+            let grabberUp = focusGrabber.map { $0.interactive && !$0.isHidden } == true
+            var topOffset = focusHeadBarTopOffset + (headUp ? 50 : (grabberUp ? 16 : 12))
             if !immersed, !zenMode, Settings.shared.string(.toolbarPlace) != "Left",
                 let tools = toolbar, !tools.isHidden, tools.alphaValue > 0.01
             {
