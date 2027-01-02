@@ -7277,10 +7277,55 @@ func seamInHand() {
     }()
     ok(
         "the half that grows is asked for what the hand will have reached",
-        abs(moving - 600 * SeamLead.time) < 1 && fast == 240)
+        abs(moving - 600 * SeamLead.time) < 1 && fast == 120)
     ok(
         "a hand that holds still gets the exact size once",
         !lead.rests(100.26) && lead.rests(100.32) && lead.at(150, 100.32) == 0 && !lead.rests(100.5))
+
+    // the seam goes to a place for which both pages have a picture, and to no other
+    func sheet(_ w: CGFloat) -> SeamJoin.Picture {
+        .init(surface: IOSurface(properties: [.width: 8, .height: 8, .bytesPerElement: 4])!, buffer: nil, width: w)
+    }
+    do {
+        var j = SeamJoin(x: 600, hand: 600)
+        j.take(1, sheet(600))
+        let alone = j.pair(left: 1, right: 2, all: 1000)
+        j.take(2, sheet(400))
+        let first = j.pair(left: 1, right: 2, all: 1000)
+        // the left page is a step ahead: the newest place that both have
+        j.take(1, sheet(610))
+        j.take(2, sheet(390))
+        j.take(1, sheet(620))
+        let behind = j.pair(left: 1, right: 2, all: 1000)
+        // something else moves on one page, and the seam stands still
+        let old = sheet(620)
+        j.take(1, old)
+        let waits = j.pair(left: 1, right: 2, all: 1000)
+        j.take(2, sheet(380))
+        let next = j.pair(left: 1, right: 2, all: 1000)
+        j.take(2, sheet(380))
+        let still = j.pair(left: 1, right: 2, all: 1000)
+        ok(
+            "the seam waits until both pages have a picture for the same place",
+            alone == nil && first?.left == 600 && behind?.left == 610 && waits == nil && next?.left == 620)
+        ok(
+            "a page that changes while the seam rests is shown at once",
+            still?.pictures.count == 1 && still?.left == 620)
+        let single = { () -> CGFloat? in
+            var k = SeamJoin(x: 0, hand: 0)
+            k.take(1, sheet(700))
+            return k.pair(left: 1, right: nil, all: 1000)?.left
+        }()
+        ok("one live half leads the seam alone", single == 700)
+        let many = (0..<6).map { sheet(CGFloat(500 + $0)) }
+        var k = SeamJoin(x: 0, hand: 0)
+        many.forEach { k.take(1, $0) }
+        let held = many.filter { $0.surface.isInUse }.count
+        k.drop()
+        ok(
+            "it keeps three pictures of a page at most, and gives them all back",
+            held == 3 && !many.contains { $0.surface.isInUse })
+    }
 
     // both browsers get a step together, and the next one when both have taken it
     do {

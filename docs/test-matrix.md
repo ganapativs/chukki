@@ -10,7 +10,7 @@ A case that `DESIGN.md` says nothing about has the result its neighbours have. H
 
 | Id | State x action | Expected | Covered by | Result |
 | --- | --- | --- | --- | --- |
-| seam-1 | Seam in your hand x 120 Hz screen x two heavy pages | No frame late, both pages in step, and no half wider than its picture. | Debug Mode: "split: the seam moved ..." (widths of each half, bare frames) and `scripts/perf.py`: "seams" | 1.16.0: 1 of 890 late; 129 to 142 and 128 to 131 widths in 2.8 s; bare on 54 of 1312 frames |
+| seam-1 | Seam in your hand x 120 Hz screen x two heavy pages | No frame late, and the seam never moves without both pages. | Debug Mode: "split: the seam moved ..." (steps as one, steps without the pages, points to the hand) and `scripts/perf.py`: "seams" | 1.16.0: 4 of 1187 late; 1239 steps as one, 0 without the pages; 113 to 127 places in 2.8 s, 17 ms apart; 3 points to the hand in the middle, 49 at most |
 | seam-2 | Seam in your hand x 4K screen at 60 Hz, native scale | The same, and the pages use the full height. | by hand | 1.16.0: 2 of 620 late; 1917 x 2130 |
 | seam-3 | Seam x one half hidden | The other one follows live. | by hand | 1.16.0 ok, in the app |
 | seam-4 | Out of the split while the seam still glides | Both windows get the ratio that is kept. | "left in the middle of a drag, a window gets back the size that is kept" | 1.16.0 ok, in the app |

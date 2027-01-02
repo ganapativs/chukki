@@ -2,6 +2,7 @@
 // first, so on the canvas it is one thing: it moves, arranges and comes apart as a stack does. Open, it fills the screen
 // with a seam between the halves (`SplitSeamView`), which cycles the ratio, swaps them and goes out. Its windows keep the
 // size of a half, so going in and out asks the browsers for nothing.
+import CoreMedia
 import AppKit
 
 /// The left half's share. Your hand gives any; the button goes round the three that the seam is drawn to.
@@ -988,9 +989,8 @@ final class SplitSeamView: NSView {
 
 /// How far ahead of the seam a browser is asked, from how fast the seam goes.
 struct SeamLead {
-    /// From the ask to the picture on the glass: at 0.05 a half was up to 38 points wider than its picture at 400 points
-    /// a second.
-    static let time: CGFloat = 0.08
+    /// From the ask to the frame that shows it, measured: 33 ms to the picture, and one frame.
+    static let time: CGFloat = 0.04
     private(set) var x: CGFloat = 0
     private var v: CGFloat = 0, t = 0.0, asked: CGFloat = 0
     /// The seam is at x: points to the right it will have gone when the picture comes, less than 0 to the left.
@@ -999,11 +999,76 @@ struct SeamLead {
         v = t == 0 || dt > 0.1 ? 0 : v + ((x - self.x) / max(dt, 0.004) - v) * 0.35
         if t != 0, dt > 0.04 { v = 0 }  // it stood still
         (self.x, t) = (x, now)
-        asked = min(max(v * Self.time, -240), 240)
+        asked = min(max(v * Self.time, -120), 120)
         return asked
     }
     /// It has stood still for a moment, and the last ask was ahead of it.
     func rests(_ now: Double) -> Bool { abs(asked) >= 1 && now - t > 0.05 }
+}
+
+/// The seam and both pages go as one: new pictures wait here until there is one of each half for the same place of the seam.
+struct SeamJoin {
+    struct Picture {
+        let surface: IOSurface, buffer: CMSampleBuffer?, width: CGFloat  // in points
+    }
+    static let patience = 0.15  // how long the seam waits for a page that does not draw
+    var x: CGFloat, hand: CGFloat  // where it is drawn, and where it should be
+    var since: Double?  // it has waited since then
+    var land: Double?  // it comes to rest, then at the latest
+    private var new: [CGWindowID: [Picture]] = [:]
+    private var shown: [CGWindowID: CGFloat] = [:]
+    init(x: CGFloat, hand: CGFloat) { (self.x, self.hand) = (x, hand) }
+
+    mutating func take(_ id: CGWindowID, _ p: Picture) {
+        p.surface.incrementUseCount()
+        var q = new[id] ?? []
+        // of each width the newest, and three widths: the system has 8 pictures a window
+        if q.last?.width == p.width { q.removeLast().surface.decrementUseCount() }
+        q.append(p)
+        if q.count > 3 { q.removeFirst().surface.decrementUseCount() }
+        new[id] = q
+    }
+    /// The newest two that fit together, all: what both are wide. A half with no new one keeps the one you see. nil as a
+    /// side: that half shows no live picture. The caller takes over the use count of the pictures it gets.
+    mutating func pair(left: CGWindowID?, right: CGWindowID?, all: CGFloat) -> (
+        pictures: [(CGWindowID, Picture)], left: CGFloat?, right: CGFloat?
+    )? {
+        func choices(_ id: CGWindowID?) -> [(n: Int?, w: CGFloat?)] {
+            guard let id else { return [(nil, nil)] }
+            let q = new[id] ?? []
+            return q.indices.reversed().map { ($0, q[$0].width) } + (shown[id].map { [(nil, $0)] } ?? [])
+        }
+        var best: (l: (n: Int?, w: CGFloat?), r: (n: Int?, w: CGFloat?), age: Int)?
+        for (i, l) in choices(left).enumerated() {
+            for (k, r) in choices(right).enumerated() where l.n != nil || r.n != nil {
+                if let a = l.w, let b = r.w, abs(a + b - all) > 2 { continue }
+                if best.map({ i + k < $0.age }) ?? true { best = (l, r, i + k) }
+            }
+        }
+        guard let best else { return nil }
+        var out: [(CGWindowID, Picture)] = []
+        for (id, c) in [(left, best.l), (right, best.r)] {
+            guard let id, let n = c.n, let q = new[id] else { continue }
+            q[..<n].forEach { $0.surface.decrementUseCount() }
+            new[id] = Array(q[(n + 1)...])
+            shown[id] = q[n].width
+            out.append((id, q[n]))
+        }
+        return (out, best.l.w, best.r.w)
+    }
+    mutating func newest() -> [(CGWindowID, Picture)] {
+        defer { new = [:] }
+        return new.compactMap { id, q in
+            q.dropLast().forEach { $0.surface.decrementUseCount() }
+            guard let p = q.last else { return nil }
+            shown[id] = p.width
+            return (id, p)
+        }
+    }
+    mutating func drop() {
+        new.values.joined().forEach { $0.surface.decrementUseCount() }
+        new = [:]
+    }
 }
 
 /// The sizes of both halves go to their browsers together, and the next two when both have laid out these. Each at its
@@ -1044,12 +1109,12 @@ enum SeamPace {
 }
 
 /// Debug Mode: how many sizes the browsers took while the seam moved, how long each took them, and how many of them each
-/// half showed you. bare: on how many frames a half was wider than its picture, and by how much at most.
+/// half showed you. one: the frames on which the seam moved together with both pages, apart: without them.
 enum SeamRun {
     private static let lock = NSLock()
     private static var n = 0, sum = 0.0, most = 0.0, from = 0.0, last = 0.0
     private static var widths: [CGWindowID: (n: Int, last: CGFloat)] = [:]  // main thread, and the next line
-    private static var frames = 0, bare = 0, barest: CGFloat = 0
+    private static var one: [Double] = [], apart = 0, ahead: [CGFloat] = []
     /// A browser got a size from the seam a moment ago. By time, so that it can never stay on.
     static var moving: Bool { lock.withLock { CACurrentMediaTime() - last < 0.5 } }
     static func start() { lock.withLock { if from == 0 { (n, sum, most, from) = (0, 0, 0, CACurrentMediaTime()) } } }
@@ -1060,12 +1125,13 @@ enum SeamRun {
         let was = widths[id] ?? (0, 0)
         if was.last != w { widths[id] = (was.n + 1, w) }
     }
-    static func open(_ points: CGFloat) {
-        frames += 1
-        if points >= 1 { (bare, barest) = (bare + 1, max(barest, points)) }
+    /// ahead: how far the hand is from the seam, in points.
+    static func step(_ ahead: CGFloat, as one: Bool, _ now: Double) {
+        if one { Self.one.append(now) } else { apart += 1 }
+        Self.ahead.append(abs(ahead))
     }
     static func end() {
-        defer { (frames, bare, barest) = (0, 0, 0) }
+        defer { (one, apart, ahead) = ([], 0, []) }
         let seen = widths.sorted { $0.key < $1.key }.map { "window \($0.key) showed \($0.value.n)" }
         widths = [:]
         let (n, sum, most, from) = lock.withLock {
@@ -1073,11 +1139,18 @@ enum SeamRun {
             return (Self.n, Self.sum, Self.most, Self.from)
         }
         guard n > 0, from > 0, hooks || Perf.on else { return }
+        func part(_ v: [Double], _ p: Double) -> Double { v.isEmpty ? 0 : v.sorted()[Int(Double(v.count - 1) * p)] }
+        func middle(_ v: [Double]) -> Double { part(v, 0.5) }
+        let gaps = zip(one.dropFirst(), one).map { ($0 - $1) * 1000 }.filter { $0 < 200 }  // not the hand's own rests
         log(
             String(
                 format: "split: the seam moved for %.2f s, the browsers took %d sizes, %.1f ms each, %.1f at most; ",
                 CACurrentMediaTime() - from, n, sum / Double(n) * 1000, most * 1000) + seen.joined(separator: ", ")
-                + String(format: "; bare %d of %d frames, %.0f points at most", bare, frames, barest))
+                + String(
+                    format: "; %d steps as one, %.0f ms apart in the middle, 95%% under %.0f, %d without the pages; "
+                        + "hand %.0f points ahead in the middle, %.0f at most", one.count, middle(gaps),
+                    part(gaps, 0.95),
+                    apart, middle(ahead.map(Double.init)), ahead.max() ?? 0))
     }
 }
 
@@ -1845,7 +1918,7 @@ extension CanvasView {
     }
 
     func isSplitGliding(_ t: Tile) -> Bool {
-        (splitState.glide != nil || splitState.draggingSeam) && inSplit(t)
+        (splitState.glide != nil || splitState.draggingSeam || splitState.join != nil) && inSplit(t)
     }
 
     /// Applies exact coupled geometry to both split panes and the center seam inside a single disabled-action commit.
@@ -1877,10 +1950,8 @@ extension CanvasView {
                 let h = halfPart(pic, into: rect.size)
                 t.layer.contentsScale = h.scale
                 t.cut(to: h.rect, center: h.center)
-                if t.room != nil { SeamRun.open(rect.width - pic.size.width / h.scale) }
             }
         }
-        followSeam(x, lt, g.left.size, rt, g.right.size)
         if let seam = splitSeam {
             seam.setOriginX((rimX + g.seamCenterX * k - SplitSeamView.viewWidth / 2).rounded())
             if updateSeamTracking { seam.updateTrackingAreas() }
@@ -1889,31 +1960,82 @@ extension CanvasView {
         CATransaction.commit()
     }
 
-    /// The browsers take the sizes of their halves while the seam moves. Their pictures come some 80 ms later, so the half
-    /// that grows is asked for what your hand will have reached by then: its picture covers it on every frame, and the
-    /// rest is cut off at its right. The one that shrinks has a picture that is too wide anyway.
-    func followSeam(
-        _ x: CGFloat, _ lt: Tile, _ left: CGSize, _ rt: Tile, _ right: CGSize, now: Double = CACurrentMediaTime()
-    ) {
-        guard lt.room != nil || rt.room != nil else { return }
+    /// The seam in your hand, or on its way, is at x. The browsers take the sizes their halves will have when the pictures
+    /// come, and the seam is drawn with those (joinHalves). exact: it comes to rest there.
+    func followSeam(_ x: CGFloat, exact: Bool = false, now: Double = CACurrentMediaTime()) {
+        guard splitState.join != nil, let p = splitPair, let lt = tiles[p.left], let rt = tiles[p.right] else { return }
+        let g = seamTrack(p)
+        let x = min(max(x, g.ends.lowerBound), g.ends.upperBound)  // no browser gets narrower for you
+        splitState.join?.hand = x
         let ahead = splitState.lead.at(x, now)
+        let to = min(max(exact ? x : x + ahead, g.ends.lowerBound), g.ends.upperBound)
+        let r = SplitGlide.paneRects(x: to, leftOrigin: g.left, totalW: g.w, height: g.h)
         SeamPace.ask(
-            [(lt, left, ahead), (rt, right, -ahead)].compactMap { t, size, grow in
-                guard let room = t.room, let ax = t.ax else { return nil }
-                let wide = min(size.width + max(0, grow), max(room.width, size.width)).rounded()
-                return SeamPace.Order(queue: Self.pidAXQueue(for: t.pid ?? 0)) {
-                    axSet(ax, size: CGSize(width: wide, height: size.height))
-                }
+            [(lt, r.left.size), (rt, r.right.size)].compactMap { t, size in
+                guard t.room != nil, let ax = t.ax else { return nil }
+                return SeamPace.Order(queue: Self.pidAXQueue(for: t.pid ?? 0)) { axSet(ax, size: size) }
             })
     }
 
-    func stepSplitGlide(now: Double) {
-        // the hand holds still: no event comes, and the half that grew still has the size asked for ahead
-        if splitState.draggingSeam, splitState.lead.rests(now), let p = splitPair, let lt = tiles[p.left],
-            let rt = tiles[p.right]
-        {
-            followSeam(splitState.lead.x, lt, lt.layer.bounds.size, rt, rt.layer.bounds.size, now: now)
+    /// Each frame: the seam goes to the newest place for which there is a picture of each half, in one commit with both.
+    /// Drawn at your hand instead, it ran ahead of the pages and they jumped after it, 56 times a second: all that lies at
+    /// a page's right shook by 10 points.
+    func joinHalves(now: Double) {
+        guard splitState.join != nil else { return }
+        guard let p = splitPair, let lt = tiles[p.left], let rt = tiles[p.right], lt.room != nil || rt.room != nil
+        else {
+            return splitState.dropJoin()
         }
+        let g = seamTrack(p)
+        let bar = SplitSeamView.seamWidth
+        let hand = splitState.join?.hand ?? 0
+        var to: CGFloat?
+        if let new = splitState.join?.pair(
+            left: lt.room != nil ? lt.id : nil, right: rt.room != nil ? rt.id : nil, all: g.w - bar)
+        {
+            let x = new.left.map { $0 + bar / 2 } ?? new.right.map { g.w - $0 - bar / 2 } ?? hand
+            to = min(max(x, g.ends.lowerBound), g.ends.upperBound)
+            for (id, pic) in new.pictures {
+                tiles[id]?.setDisplayedContents(pic.surface, sampleBuffer: pic.buffer)
+                SeamRun.shown(id, pic.width)
+                pic.surface.decrementUseCount()
+            }
+            splitState.join?.since = nil
+        } else if let since = splitState.join?.since, now - since > SeamJoin.patience {
+            // a page that cannot keep up: the seam goes with your hand, the pages are cut or go on in their edge's colour
+            to = hand
+            for (id, pic) in splitState.join?.newest() ?? [] {
+                tiles[id]?.setDisplayedContents(pic.surface, sampleBuffer: pic.buffer)
+                pic.surface.decrementUseCount()
+            }
+        }
+        if let to {
+            SeamRun.step(hand - to, as: splitState.join?.since == nil, now)
+            splitState.join?.x = to
+            applySplitGeometry(
+                x: to, left: lt, right: rt, leftOrigin: g.left, totalW: g.w, height: g.h, k: g.k, rimX: g.rim,
+                updateSeamTracking: false)
+        }
+        let apart = abs(hand - (splitState.join?.x ?? hand)) > 1.5
+        if !apart {
+            splitState.join?.since = nil
+        } else if splitState.join?.since == nil {
+            splitState.join?.since = now
+        }
+        guard let rest = splitState.join?.land, splitState.glide == nil, !splitState.draggingSeam,
+            !apart || now >= rest
+        else { return }
+        splitState.dropJoin()
+        applySplitGeometry(
+            x: hand, left: lt, right: rt, leftOrigin: g.left, totalW: g.w, height: g.h, k: g.k, rimX: g.rim,
+            updateSeamTracking: true)
+        landHalves()
+    }
+
+    func stepSplitGlide(now: Double) {
+        defer { joinHalves(now: now) }
+        // the hand holds still: no event comes, and the last ask was ahead of it
+        if splitState.draggingSeam, splitState.lead.rests(now) { followSeam(splitState.lead.x, exact: true, now: now) }
         guard var g = splitState.glide else { return }
         guard let p = splitPair, let lt = tiles[p.left], let rt = tiles[p.right],
             p.left == g.leftID, p.right == g.rightID
@@ -1925,6 +2047,11 @@ extension CanvasView {
         g.lastAt = now
         let done = g.step(dt: dt)
         splitState.glide = done ? nil : g
+        if splitState.join != nil {
+            followSeam(g.x, exact: done, now: now)
+            if done { splitState.join?.land = now + 0.25 }
+            return
+        }
         applySplitGeometry(
             x: g.x, left: lt, right: rt, leftOrigin: g.leftOrigin, totalW: g.totalW, height: g.height,
             k: g.k, rimX: g.rimX, updateSeamTracking: done)
@@ -1972,11 +2099,36 @@ extension CanvasView {
         }
         splitState.lead = SeamLead()
         guard lt.room != nil || rt.room != nil else { return }
+        let at = lt.layer.bounds.width + SplitSeamView.seamWidth / 2
+        if splitState.join == nil { splitState.join = SeamJoin(x: at, hand: at) }
+        splitState.join?.land = nil
         SeamRun.start()
-        // With Chrome in front, one of two of its windows that change size together draws nothing until the hand rests: 10
-        // widths in 2.8 s beside 125 of the other, and 131 beside 125 with Chukki in front.
+        // Both on top at their places on the hidden display. Now and then one of them drew nothing while it changed size, in
+        // 3 of 6 tries after a start, and in none since they are raised here. The seam waits for both.
+        let halves = focus === lt ? [rt, lt] : [lt, rt]  // the one with the keyboard last
+        if Perf.on || hooks { logCovered(halves) }
+        for t in halves {
+            guard t.room != nil, let ax = t.ax else { continue }
+            Self.pidAXQueue(for: t.pid ?? 0).async { AXUIElementPerformAction(ax, kAXRaiseAction as CFString) }
+        }
         if window != nil, NSWorkspace.shared.frontmostApplication != .current {
             NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+    /// Debug Mode: a half that another window covers on the hidden display.
+    private func logCovered(_ halves: [Tile]) {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        let all = list.compactMap { w -> (id: CGWindowID, at: CGRect)? in
+            guard w[kCGWindowLayer as String] as? Int == 0, let id = w[kCGWindowNumber as String] as? CGWindowID,
+                let b = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b)
+            else { return nil }
+            return (id, r)
+        }  // front to back
+        for t in halves {
+            guard let me = all.firstIndex(where: { $0.id == t.id }) else { continue }
+            if let over = all[..<me].first(where: { $0.at.contains(all[me].at.insetBy(dx: 2, dy: 2)) }) {
+                log("split: window \(t.id) lay under window \(over.id) on the hidden display")
+            }
         }
     }
     /// The seam rests: the windows keep the size their halves have.
@@ -1987,6 +2139,7 @@ extension CanvasView {
             return layoutSplitPair(p, animated: false)
         }
         SeamPace.stop()
+        splitState.dropJoin()
         let s = halves(p.ratio)
         for (id, size) in [(p.left, s.left), (p.right, s.right)] {
             guard let t = tiles[id] else { continue }
@@ -2006,9 +2159,13 @@ extension CanvasView {
         let raw = SplitGlide.rubberBand(
             (viewX - g.rim) / g.k, min: g.ends.lowerBound, max: g.ends.upperBound, span: g.w * 0.25)
         let to = Self.drawn(raw, to: SplitRatio.allCases.map(splitRatioCenterX), near: 12 / g.k)
-        applySplitGeometry(
-            x: to.x, left: lt, right: rt, leftOrigin: g.left, totalW: g.w, height: g.h, k: g.k, rimX: g.rim,
-            updateSeamTracking: false)
+        if splitState.join != nil {
+            followSeam(to.x)
+        } else {
+            applySplitGeometry(
+                x: to.x, left: lt, right: rt, leftOrigin: g.left, totalW: g.w, height: g.h, k: g.k, rimX: g.rim,
+                updateSeamTracking: false)
+        }
         if to.on != splitState.spot {
             splitState.spot = to.on
             if to.on != nil { haptic(.snap) }
@@ -2167,6 +2324,7 @@ extension CanvasView {
         linkedScrollEnabled = false
         splitState.gen += 1
         SeamPace.stop()
+        splitState.dropJoin()
         // left with the seam in motion: the windows have a size of the moment, and get back the one that is kept
         let kept = halves(splits.first { $0.same(p) }?.ratio ?? p.ratio)
         for (id, size) in [(p.left, kept.left), (p.right, kept.right)] {

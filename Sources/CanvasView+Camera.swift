@@ -316,7 +316,7 @@ extension CanvasView {
     /// so pointer movement can stay on the lightweight 20 Hz edge/bar watcher instead of spinning 120 CA commits/s.
     func shouldDeferLinkToHand(now: Double) -> Bool {
         guard inside != nil, hand?.isAimed == true, !pipInside, fly == nil, steering == nil, !landingLODDue,
-            splitState.glide == nil, !splitState.draggingSeam,
+            splitState.glide == nil, !splitState.draggingSeam, splitState.join == nil,
             !streamsCheckDue, drag == nil, mini?.held != true, mapPart == mapWant, playBar?.moving != true,
             now - lastMove > 0.15, !Backgrounds.isParallaxSpringRunning, afterFlight == nil, !afterFlightPending,
             !dipped, cursorHasArtwork, !cursor.isHidden, now - inAt >= 0.05,
@@ -1872,7 +1872,7 @@ extension CanvasView {
             sinceEnter: now - inAt)
         return fly != nil || steering != nil || landingLODDue || budget < most || keys || pacing || mini?.held == true
             || mapPart != mapWant || playBar?.moving == true || lastMove > now || Backgrounds.isParallaxSpringRunning
-            || splitState.glide != nil || splitState.draggingSeam || mainPointerActive
+            || splitState.glide != nil || splitState.draggingSeam || splitState.join != nil || mainPointerActive
     }
 
     func report() {

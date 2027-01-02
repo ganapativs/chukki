@@ -1030,6 +1030,13 @@ extension CanvasView {
             t.morphHold = nil
             sized(t)  // the caller's commit (showPictures): frame and picture on the same frame of your screen
         }
+        // the seam moves: it waits for the other half's (joinHalves)
+        if splitState.join != nil, t.room != nil, let s = surface as? IOSurface, let whole = pictureWhole(surface, t) {
+            let scale = whole.size.height / max(t.layer.bounds.height, 1)
+            splitState.join?.take(
+                t.id, .init(surface: s, buffer: sampleBuffer, width: whole.size.width / max(scale, 0.01)))
+            return
+        }
         // the new one takes its place in the same commit
         if t.heldPicture != nil { t.heldPicture = t.lidded ? surface as? IOSurface : nil }
         guard let s = surface as? IOSurface, let g = t.grown(s.width, s.height) else {
@@ -1054,7 +1061,6 @@ extension CanvasView {
             {
             } else {
                 if let half { t.layer.contentsScale = half.scale }
-                if t.room != nil, let p = pictureWhole(surface, t) { SeamRun.shown(t.id, p.size.width) }
                 t.setDisplayedContents(
                     surface, sampleBuffer: sampleBuffer, rect: displayRect, center: half?.center ?? Tile.unitRect)
             }
