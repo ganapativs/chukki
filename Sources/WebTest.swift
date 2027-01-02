@@ -579,6 +579,7 @@ import ScreenCaptureKit
                             (.leftMouseDragged, CGPoint(x: s.x + (e.x - s.x) * k, y: s.y + (e.y - s.y) * k), 1))
                     }
                 }
+                if moves > 48 { for _ in 0..<24 { steps.append((.leftMouseDragged, q!, 1)) } }  // a hand that stops
                 steps.append((.leftMouseUp, q!, 1))
             default: break
             }
